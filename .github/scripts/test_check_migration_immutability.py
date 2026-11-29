@@ -137,7 +137,7 @@ class MigrationImmutabilityTest(unittest.TestCase):
         result = self.guard()
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("renamed from", result.stderr)
+        self.assertRegex(result.stderr, r"deleted|not allowed")
 
     def test_non_migration_addition_is_rejected(self):
         (self.repo / MIGRATION_DIR / "README.md").write_text("notes\n", encoding="utf-8")

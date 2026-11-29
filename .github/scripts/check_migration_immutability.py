@@ -26,7 +26,6 @@ def changed_migrations(repo_root: Path, base: str, head: str) -> list[tuple[str,
             "git",
             "diff",
             "--name-status",
-            "--find-renames",
             "-z",
             base,
             head,
@@ -77,8 +76,6 @@ def classify(changes: list[tuple[str, str, str | None]]) -> tuple[list[str], lis
             violations.append((path, "existing migration was modified"))
         elif code == "D":
             violations.append((path, "existing migration was deleted"))
-        elif code == "R":
-            violations.append((path, f"existing migration was renamed from {old_path}"))
         else:
             violations.append((path, f"change status {status} is not allowed"))
     return allowed, violations
