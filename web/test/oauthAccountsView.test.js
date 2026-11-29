@@ -1239,6 +1239,7 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
         assert.match(text(migratedRow), /官方 agy ACP/)
         assert.match(text(migratedRow.querySelector('.oauth-account-models')), /gemini-4-argon/)
         assert.doesNotMatch(text(migratedRow.querySelector('.oauth-account-models')), /claude-sonnet-4-5/)
+        assert.ok(buttonNamed(migratedRow, '测试'), 'agy account keeps the connectivity test button')
       }
       assert.equal(writes().length, 0, 'CLI login must not overwrite legacy credentials, settings or routing')
       assert.match(text(host.querySelector('.toast')), /官方 agy 登录成功/)
