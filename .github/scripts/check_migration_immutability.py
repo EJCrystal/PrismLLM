@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 MIGRATION_DIR = Path("prism-db-migrations/src/main/resources/db/migration")
-VERSIONED_MIGRATION = re.compile(r"^V[0-9][^/]*__[^/]+\.sql$")
+VERSIONED_MIGRATION = re.compile(r"^V[0-9]+(?:[._][0-9]+)*__[^/]+\.sql$")
 ZERO_SHA = re.compile(r"^0+$")
 
 

@@ -74,6 +74,25 @@ class MigrationImmutabilityTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("allowed new migration", result.stdout)
 
+    def test_dotted_and_underscored_versions_are_allowed(self):
+        for name in ("V81.1__new.sql", "V81_1__new.sql", "V81.1.2__new.sql"):
+            (self.repo / MIGRATION_DIR / name).write_text("select 2;\n", encoding="utf-8")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("3 new migration(s)", result.stdout)
+
+    def test_invalid_version_name_is_rejected(self):
+        (self.repo / MIGRATION_DIR / "V81draft__new.sql").write_text("select 2;\n", encoding="utf-8")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("not a versioned", result.stderr)
+
     def test_modified_migration_is_rejected(self):
         (self.repo / EXISTING).write_text("select 1; -- edited\n", encoding="utf-8")
         self.commit()
