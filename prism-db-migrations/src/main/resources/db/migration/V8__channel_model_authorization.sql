@@ -15,3 +15,5 @@ from (
     select channel_id, upstream_model from model_prices
 ) existing_models
 on conflict (channel_id, upstream_model) do nothing;
+
+-- protection probe: this edit must fail the required check
