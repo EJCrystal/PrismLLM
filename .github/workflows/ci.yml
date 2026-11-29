@@ -130,23 +130,6 @@ jobs:
               - 'docker-compose.yml'
               - 'docker-compose.build.yml'
 
-  migration-guard:
-    name: Check migration immutability
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Reject modified or deleted migrations
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
-        run: python3 .github/scripts/check_migration_immutability.py --base "$BASE_SHA" --head "$HEAD_SHA"
-
   workflow:
     name: Validate workflow
     needs: changes

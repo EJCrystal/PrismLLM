@@ -76,6 +76,13 @@ CI 的 `Check migration immutability` job 在 PR 和 main push 上比较基线�
 `prism-db-migrations/src/main/resources/db/migration` 下已有 `V*.sql` 的修改、删除、
 重命名都会失败；只允许新增版本号为数字段、描述仅含字母数字与 `._-` 的版本化迁移文件。
 
+检查在独立工作流 `.github/workflows/migration-immutability.yml` 中执行：PR 由
+`pull_request_target` 触发，工作流定义与守卫脚本都取自 base 分支，PR 对二者的修改在
+合入 main 前不影响检查，无法在同一次提交里同时改迁移并弱化检查；该 job 只 checkout
+可信的 base 提交并 fetch merge ref 做 diff，不执行 PR 代码。main push 用
+`before..after` 比较。残余限制：直接 push 到 main 不经过 PR，被推送的工作流与脚本
+对 push 自身仍不可信。
+
 本地复现：
 
 ```bash
