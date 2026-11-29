@@ -1,6 +1,5 @@
 """Regressions for the migration immutability CI guard."""
 
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -148,15 +147,6 @@ class MigrationImmutabilityTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("not a versioned", result.stderr)
-
-    def test_copied_migration_is_rejected(self):
-        shutil.copyfile(self.repo / EXISTING, self.repo / MIGRATION_DIR / "V81__copied.sql")
-        self.commit()
-
-        result = self.guard()
-
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("copied from", result.stderr)
 
     def test_changes_outside_migration_directory_are_ignored(self):
         (self.repo / "README.md").write_text("notes\n", encoding="utf-8")

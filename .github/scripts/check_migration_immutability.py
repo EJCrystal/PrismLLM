@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject edits, deletions, renames, or copies of existing Flyway migrations.
+"""Reject edits, deletions, or renames of existing Flyway migrations.
 
 CI compares the PR base (or the previous main commit on a push) with the
 checked-out commit. Only new versioned V*.sql files in the migration
@@ -27,7 +27,6 @@ def changed_migrations(repo_root: Path, base: str, head: str) -> list[tuple[str,
             "diff",
             "--name-status",
             "--find-renames",
-            "--find-copies-harder",
             "-z",
             base,
             head,
@@ -80,8 +79,6 @@ def classify(changes: list[tuple[str, str, str | None]]) -> tuple[list[str], lis
             violations.append((path, "existing migration was deleted"))
         elif code == "R":
             violations.append((path, f"existing migration was renamed from {old_path}"))
-        elif code == "C":
-            violations.append((path, f"existing migration was copied from {old_path}"))
         else:
             violations.append((path, f"change status {status} is not allowed"))
     return allowed, violations

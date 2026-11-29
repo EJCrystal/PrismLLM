@@ -74,7 +74,7 @@ app 保留的非集成测试和相关集成测试在同一次 Surefire 执行中
 
 CI 的 `Check migration immutability` job 在 PR 和 main push 上比较基线与目标提交：
 `prism-db-migrations/src/main/resources/db/migration` 下已有 `V*.sql` 的修改、删除、
-重命名或复制都会失败；只允许新增版本号为数字段、描述仅含字母数字与 `._-` 的版本化迁移文件。
+重命名都会失败；只允许新增版本号为数字段、描述仅含字母数字与 `._-` 的版本化迁移文件。
 
 本地复现：
 
