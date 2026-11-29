@@ -54,11 +54,14 @@ let agyRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
 onUnmounted(() => { disposed = true; clearTimeout(agyRefreshTimer) })
 
+type SettingRowGroup = 'request' | 'channel' | 'ops'
+
 interface SettingRow {
   id: string
   title: string
   description: string
   icon: string
+  group: SettingRowGroup
   loading: boolean
   error: string
   value: string
@@ -234,6 +237,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: 'Antigravity 运行环境',
       description: '开启后检查服务环境，按需下载并安装缺失依赖',
       icon: 'layers',
+      group: 'channel',
       loading: antigravityAgy.loading,
       error: antigravityAgy.error,
       value: antigravityAgy.data ? agyEnvironmentStatus(antigravityAgy.data.status) : '',
@@ -249,6 +253,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: '模型测试',
       description: '全局默认测试提示词',
       icon: 'models',
+      group: 'request',
       loading: modelTest.loading,
       error: modelTest.error,
       value: modelTest.data ? promptValue(modelTest.data.defaultPrompt) : '',
@@ -264,6 +269,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: '系统提示词',
       description: '按出口协议或渠道覆盖系统提示词',
       icon: 'edit',
+      group: 'request',
       loading: systemPrompt.loading,
       error: systemPrompt.error,
       value: systemPrompt.data
@@ -281,6 +287,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: '上游请求',
       description: '请求头预设与全局覆盖',
       icon: 'channels',
+      group: 'request',
       loading: upstream.loading,
       error: upstream.error,
       value: upstream.data
@@ -300,6 +307,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: 'Web 搜索',
       description: '内置 web_search 的搜索后端',
       icon: 'globe',
+      group: 'request',
       loading: webSearch.loading,
       error: webSearch.error,
       value: webSearch.data
@@ -326,6 +334,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: '渠道出口代理',
       description: '非回环代理主机的放行名单，保存后立即生效',
       icon: 'layers',
+      group: 'channel',
       loading: channelEgress.loading,
       error: channelEgress.error,
       value: channelEgress.data
@@ -345,6 +354,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: '密钥自动禁用',
       description: '渠道密钥失败保护规则',
       icon: 'shield',
+      group: 'channel',
       loading: autoDisable.loading,
       error: autoDisable.error,
       value: autoDisable.data
@@ -362,6 +372,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: '运行通知',
       description: '渠道、密钥及连续失败事件的通知目标',
       icon: 'bell',
+      group: 'ops',
       loading: notification.loading,
       error: notification.error,
       value: notification.data
@@ -379,6 +390,7 @@ const settingRows = computed<SettingRow[]>(() => {
       title: '请求日志',
       description: '请求正文记录与过期日志清理',
       icon: 'logs',
+      group: 'ops',
       loading: retention.loading,
       error: retention.error,
       value: retention.data
@@ -393,6 +405,27 @@ const settingRows = computed<SettingRow[]>(() => {
     },
   ]
 })
+
+const settingGroups = computed(() => {
+  const groups: { id: SettingRowGroup; title: string; rows: SettingRow[] }[] = [
+    { id: 'request', title: '请求与模型', rows: [] },
+    { id: 'channel', title: '渠道与密钥', rows: [] },
+    { id: 'ops', title: '运维监控', rows: [] },
+  ]
+  for (const row of settingRows.value) {
+    groups.find(group => group.id === row.group)?.rows.push(row)
+  }
+  return groups
+})
+
+function openRow(row: SettingRow) {
+  if (row.error) {
+    row.onRetry()
+    return
+  }
+  if (row.loading) return
+  row.onAction()
+}
 
 function onUpstreamSaved() {
   clearAllUpstreamModelCache()
@@ -416,37 +449,58 @@ onMounted(() => { void loadAll() })
       </button>
     </div>
 
-    <div class="panel system-config-settings">
-      <div v-for="row in settingRows" :key="row.id" class="system-config-setting">
-        <span class="system-config-icon">
-          <Icon :name="row.icon" :size="18" />
-        </span>
-        <div class="system-config-setting-copy">
-          <h3>{{ row.title }}</h3>
-          <p>{{ row.description }}</p>
-        </div>
-        <div class="system-config-setting-state">
-          <span v-if="row.error" class="text-danger" role="alert">{{ row.error }}</span>
-          <span v-else-if="row.loading" class="system-config-setting-muted">加载中…</span>
-          <template v-else>
-            <div class="system-config-state-main">
-              <span v-if="row.tone" class="system-config-dot" :class="'is-' + row.tone" aria-hidden="true"></span>
-              <strong :title="row.valueTitle || undefined">{{ row.value }}</strong>
+    <div v-for="group in settingGroups" :key="group.id" class="panel system-config-group">
+      <div class="system-config-group-head">
+        <h2>{{ group.title }}</h2>
+        <span>{{ group.rows.length }} 个模块</span>
+      </div>
+      <div class="system-config-grid">
+        <div
+          v-for="row in group.rows"
+          :key="row.id"
+          class="system-config-setting"
+          role="button"
+          tabindex="0"
+          @click="openRow(row)"
+          @keydown.enter.prevent="openRow(row)"
+          @keydown.space.prevent="openRow(row)"
+        >
+          <div class="system-config-card-head">
+            <span class="system-config-icon">
+              <Icon :name="row.icon" :size="18" />
+            </span>
+            <div class="system-config-setting-copy">
+              <h3>{{ row.title }}</h3>
+              <p>{{ row.description }}</p>
             </div>
-            <small v-if="row.meta">{{ row.meta }}</small>
-            <small v-if="row.alert" class="text-danger">{{ row.alert }}</small>
-          </template>
-        </div>
-        <div class="system-config-setting-action">
-          <button v-if="row.error" type="button" class="button ghost mini" @click="row.onRetry">重新加载</button>
-          <button
-            v-else
-            type="button" class="button ghost mini" :disabled="row.loading"
-            @click="row.onAction"
-          >
-            <Icon name="edit" :size="13" />
-            编辑
-          </button>
+            <div class="system-config-setting-action">
+              <button
+                v-if="row.error"
+                type="button" class="button ghost mini"
+                @click.stop="row.onRetry" @keydown.stop
+              >重新加载</button>
+              <button
+                v-else
+                type="button" class="button ghost mini" :disabled="row.loading"
+                @click.stop="row.onAction" @keydown.stop
+              >
+                <Icon name="edit" :size="13" />
+                编辑
+              </button>
+            </div>
+          </div>
+          <div class="system-config-setting-state">
+            <span v-if="row.error" class="text-danger" role="alert">{{ row.error }}</span>
+            <span v-else-if="row.loading" class="system-config-setting-muted">加载中…</span>
+            <template v-else>
+              <div class="system-config-state-main">
+                <span v-if="row.tone" class="system-config-dot" :class="'is-' + row.tone" aria-hidden="true"></span>
+                <strong :title="row.valueTitle || undefined">{{ row.value }}</strong>
+              </div>
+              <small v-if="row.meta">{{ row.meta }}</small>
+              <small v-if="row.alert" class="text-danger">{{ row.alert }}</small>
+            </template>
+          </div>
         </div>
       </div>
     </div>
@@ -491,26 +545,61 @@ onMounted(() => { void loadAll() })
   font-size: 13px;
 }
 
-.system-config-settings {
-  overflow: hidden;
+.system-config-group {
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px 18px;
+}
+
+.system-config-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.system-config-group-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: .02em;
+}
+
+.system-config-group-head span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.system-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .system-config-setting {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.1fr) 132px;
-  align-items: center;
-  gap: 8px 18px;
-  min-height: 74px;
-  padding: 14px 20px;
-  transition: background .14s ease;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--glass-line);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease;
 }
 
 .system-config-setting:hover {
-  background: color-mix(in srgb, var(--brand) 3.5%, transparent);
+  background: color-mix(in srgb, var(--brand) 4%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 22%, var(--glass-line));
 }
 
-.system-config-setting + .system-config-setting {
-  border-top: 1px solid var(--glass-line);
+.system-config-setting:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.system-config-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
 }
 
 .system-config-icon {
@@ -525,7 +614,11 @@ onMounted(() => { void loadAll() })
   color: var(--brand);
 }
 
-.system-config-setting-copy,
+.system-config-setting-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .system-config-setting-state {
   min-width: 0;
 }
@@ -547,6 +640,7 @@ onMounted(() => { void loadAll() })
 .system-config-setting-state {
   display: grid;
   gap: 3px;
+  padding-left: 48px;
 }
 
 .system-config-state-main {
@@ -612,6 +706,7 @@ onMounted(() => { void loadAll() })
 .system-config-setting-action {
   display: flex;
   justify-content: flex-end;
+  flex: 0 0 auto;
 }
 
 .system-config-setting-action .button {
@@ -625,30 +720,9 @@ onMounted(() => { void loadAll() })
   line-height: 1.6;
 }
 
-@media (max-width: 1024px) {
-  .system-config-setting {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "icon copy action"
-      "state state state";
-    align-items: start;
-  }
-
-  .system-config-setting .system-config-icon {
-    grid-area: icon;
-  }
-
-  .system-config-setting-copy {
-    grid-area: copy;
-  }
-
-  .system-config-setting-state {
-    grid-area: state;
-    padding-left: 54px;
-  }
-
-  .system-config-setting-action {
-    grid-area: action;
+@media (max-width: 900px) {
+  .system-config-grid {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -666,13 +740,13 @@ onMounted(() => { void loadAll() })
     min-height: 36px;
   }
 
+  .system-config-group {
+    padding: 14px 14px 16px;
+  }
+
   .system-config-setting {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "icon copy action"
-      "state state state";
-    gap: 10px 14px;
-    padding: 14px 16px;
+    gap: 8px;
+    padding: 13px 14px;
   }
 
   .system-config-setting-state {
@@ -693,20 +767,6 @@ onMounted(() => { void loadAll() })
 
   .system-config-setting-state strong {
     white-space: normal;
-  }
-}
-
-@media (max-width: 360px) {
-  .system-config-setting {
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-areas:
-      "icon copy"
-      "state state"
-      "action action";
-  }
-
-  .system-config-setting-action {
-    justify-content: flex-end;
   }
 }
 </style>
