@@ -112,6 +112,16 @@ class MigrationImmutabilityTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("2 new migration(s)", result.stdout)
 
+    def test_symlinked_migration_is_rejected(self):
+        (self.repo / "outside.sql").write_text("select 3;\n", encoding="utf-8")
+        (self.repo / MIGRATION_DIR / "V81__linked.sql").symlink_to(Path("../outside.sql"))
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("symlink", result.stderr)
+
     def test_modified_migration_is_rejected(self):
         (self.repo / EXISTING).write_text("select 1; -- edited\n", encoding="utf-8")
         self.commit()

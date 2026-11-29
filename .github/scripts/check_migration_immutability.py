@@ -19,13 +19,17 @@ VERSIONED_MIGRATION = re.compile(r"^V[0-9]+(?:[._][0-9]+)*__[A-Za-z0-9_.-]+\.sql
 ZERO_SHA = re.compile(r"^0+$")
 
 
-def changed_migrations(repo_root: Path, base: str, head: str) -> list[tuple[str, str, str | None]]:
-    """Return (status, path, old_path) entries under the migration directory."""
+def changed_migrations(repo_root: Path, base: str, head: str) -> list[tuple[str, str, str | None, str]]:
+    """Return (status, path, old_path, dst_mode) entries under the migration directory.
+
+    --raw keeps the destination file mode so symlinks (120000) and git links
+    (160000) can be told apart from regular migration files.
+    """
     completed = subprocess.run(
         [
             "git",
             "diff",
-            "--name-status",
+            "--raw",
             "-z",
             base,
             head,
@@ -42,34 +46,43 @@ def changed_migrations(repo_root: Path, base: str, head: str) -> list[tuple[str,
         raise RuntimeError(detail or "git diff failed")
 
     fields = completed.stdout.decode("utf-8", "replace").split("\0")
-    changes: list[tuple[str, str, str | None]] = []
+    changes: list[tuple[str, str, str | None, str]] = []
     index = 0
     while index < len(fields):
-        status = fields[index]
-        if not status:
+        meta = fields[index]
+        if not meta:
             index += 1
             continue
+        parts = meta[1:].split(" ")
+        if len(parts) != 5:
+            raise RuntimeError("malformed git diff output")
+        dst_mode, status = parts[1], parts[4]
         if status[0] in {"R", "C"}:
             if index + 2 >= len(fields):
                 raise RuntimeError("malformed git diff output")
-            changes.append((status, fields[index + 2], fields[index + 1]))
+            changes.append((status, fields[index + 2], fields[index + 1], dst_mode))
             index += 3
         else:
             if index + 1 >= len(fields):
                 raise RuntimeError("malformed git diff output")
-            changes.append((status, fields[index + 1], None))
+            changes.append((status, fields[index + 1], None, dst_mode))
             index += 2
     return changes
 
 
-def classify(changes: list[tuple[str, str, str | None]]) -> tuple[list[str], list[tuple[str, str]]]:
+def classify(changes: list[tuple[str, str, str | None, str]]) -> tuple[list[str], list[tuple[str, str]]]:
     """Split changes into allowed additions and forbidden migration changes."""
     allowed: list[str] = []
     violations: list[tuple[str, str]] = []
-    for status, path, old_path in changes:
+    for status, path, old_path, dst_mode in changes:
         code = status[0]
         if code == "A" and VERSIONED_MIGRATION.fullmatch(Path(path).name):
-            allowed.append(path)
+            if dst_mode == "120000":
+                violations.append((path, "added migration is a symlink, not a regular file"))
+            elif dst_mode == "160000":
+                violations.append((path, "added migration is a git link (submodule), not a regular file"))
+            else:
+                allowed.append(path)
         elif code == "A":
             violations.append((path, "added file is not a versioned V*.sql migration"))
         elif code == "M":
