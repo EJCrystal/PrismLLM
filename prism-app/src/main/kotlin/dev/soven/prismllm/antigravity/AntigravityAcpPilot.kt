@@ -61,7 +61,7 @@ internal class AcpPilotException(val kind: Kind, val rpcCode: Int? = null) : Run
         SUBSCRIPTION_REQUIRED("The Antigravity account is not verified as a Google AI Pro subscription"),
         QUOTA_EXHAUSTED("The ACP agent reported exhausted quota or a rate limit"),
         MODEL_UNAVAILABLE("The selected model is not available in the ACP session"),
-        MODEL_MISMATCH("The ACP session is not using the configured model; model switching is disabled"),
+        MODEL_MISMATCH("The ACP session left the configured model; models outside the verified catalog are rejected"),
     }
 }
 
@@ -90,12 +90,13 @@ internal class AntigravityAcpPilot(
         text: String,
         modelId: String,
         requiredTier: String? = null,
+        allowModelSelection: Boolean = false,
         onCancelled: (Boolean) -> Unit = {},
         onText: suspend (String) -> Unit,
     ): AcpStopReason {
         require(text.isNotBlank() && text.length <= MAX_PROMPT_CHARS) { "Invalid ACP pilot prompt length" }
         return withConnection { connection ->
-            runTurn(connection, text, modelId, requiredTier, onCancelled, onText)
+            runTurn(connection, text, modelId, requiredTier, allowModelSelection, onCancelled, onText)
         }
     }
 
@@ -176,6 +177,7 @@ internal class AntigravityAcpPilot(
         text: String,
         modelId: String,
         requiredTier: String?,
+        allowModelSelection: Boolean,
         onCancelled: (Boolean) -> Unit,
         onText: suspend (String) -> Unit,
     ): AcpStopReason {
@@ -186,7 +188,12 @@ internal class AntigravityAcpPilot(
         }
         if (modelId !in session.catalog.modelIds) throw AcpPilotException(AcpPilotException.Kind.MODEL_UNAVAILABLE)
         if (session.catalog.currentModelId != modelId) {
-            throw AcpPilotException(AcpPilotException.Kind.MODEL_MISMATCH)
+            if (!allowModelSelection) throw AcpPilotException(AcpPilotException.Kind.MODEL_MISMATCH)
+            connection.send(request(SET_MODEL_ID, "session/set_model", buildJsonObject {
+                put("sessionId", sessionId)
+                put("modelId", modelId)
+            }))
+            connection.reply(SET_MODEL_ID, session, fixedModelId = modelId, awaitModelId = modelId)
         }
         val params = buildJsonObject {
             put("sessionId", sessionId)
@@ -226,8 +233,11 @@ internal class AntigravityAcpPilot(
         session: AcpPilotSession? = null,
         cancelling: Boolean = false,
         fixedModelId: String? = null,
+        awaitModelId: String? = null,
         onText: suspend (String) -> Unit = {},
     ): JsonObject {
+        var confirmed = awaitModelId == null
+        var pendingResult: JsonObject? = null
         while (true) {
             currentCoroutineContext().ensureActive()
             val frame = receive()
@@ -241,7 +251,10 @@ internal class AntigravityAcpPilot(
                     val kind = acpServiceFailure(frame.getValue("error").toString()) ?: AcpPilotException.Kind.AGENT_ERROR
                     throw AcpPilotException(kind, code)
                 }
-                return frame["result"] as? JsonObject ?: invalidMessage()
+                val result = frame["result"] as? JsonObject ?: invalidMessage()
+                if (confirmed) return result
+                pendingResult = result
+                continue
             }
 
             val method = frame.string("method") ?: invalidMessage()
@@ -283,6 +296,24 @@ internal class AntigravityAcpPilot(
                         else -> false
                     }
                     if (changed) throw AcpPilotException(AcpPilotException.Kind.MODEL_MISMATCH)
+                }
+                if (!confirmed) {
+                    val confirmedNow = when (update?.string("sessionUpdate")) {
+                        "current_model_update" -> update.string("currentModelId") == awaitModelId
+                        "config_option_update" -> {
+                            val options = update["configOptions"] as? JsonArray ?: invalidMessage()
+                            options.filterIsInstance<JsonObject>().any { option ->
+                                (option.string("category") == "model" || option.string("id") == "model" ||
+                                    (session?.modelOptionId != null && option.string("id") == session.modelOptionId)) &&
+                                    option.string("currentValue") == awaitModelId
+                            }
+                        }
+                        else -> false
+                    }
+                    if (confirmedNow) {
+                        confirmed = true
+                        pendingResult?.let { return it }
+                    }
                 }
                 if (update?.string("sessionUpdate") == "agent_message_chunk" || update?.string("status") == "failed") {
                     acpServiceFailure(update.toString())?.let { throw AcpPilotException(it) }
@@ -413,6 +444,7 @@ private const val PROTOCOL_VERSION = 1
 private const val INITIALIZE_ID = 1
 private const val NEW_SESSION_ID = 2
 private const val PROMPT_ID = 3
+private const val SET_MODEL_ID = 4
 private const val MAX_PROMPT_CHARS = 32_768
 private const val MAX_FRAME_CHARS = 1_048_576
 private const val PROCESS_EXIT_GRACE_MS = 1_000L

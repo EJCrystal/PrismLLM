@@ -116,6 +116,7 @@ class AntigravityAcpPilotTest {
         assertEquals(AcpStopReason.END_TURN, reason)
         assertEquals(listOf("current model"), chunks)
         assertEquals(1, receivedMethods().count { it == "session/prompt" })
+        assertFalse("session/set_model" in receivedMethods())
         assertChildStopped()
     }
 
@@ -132,12 +133,39 @@ class AntigravityAcpPilotTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["catalog-config", "catalog-legacy"])
-    fun neverChangesTheCurrentModelOrPromptsWhenTheTargetDiffers(scenario: String) = runBlocking {
-        val failure = assertFailsWith<AcpPilotException> {
-            pilot(scenario).prompt(FIXTURE_PROMPT, modelId = "gemini-pilot") {}
+    @ValueSource(strings = ["switch-config", "switch-legacy"])
+    fun selectsTheRequestedModelBeforePromptingWhenTheSessionStartsOnAnotherModel(scenario: String) = runBlocking {
+        val chunks = mutableListOf<String>()
+        val reason = pilot(scenario).prompt(FIXTURE_PROMPT, modelId = "gemini-pilot", allowModelSelection = true) { chunks += it }
+
+        assertEquals(AcpStopReason.END_TURN, reason)
+        assertEquals(listOf("switched"), chunks)
+        assertEquals(1, receivedMethods().count { it == "session/set_model" })
+        assertEquals(1, receivedMethods().count { it == "session/prompt" })
+        assertChildStopped()
+    }
+
+    @Test
+    fun failsClosedWithoutPromptingWhenTheAgentRejectsTheModelSelection() = runBlocking {
+        val error = assertFailsWith<AcpPilotException> {
+            pilot("switch-error").prompt(FIXTURE_PROMPT, modelId = "gemini-pilot", allowModelSelection = true) {
+                error("No prompt should have been sent")
+            }
         }
-        assertEquals(AcpPilotException.Kind.MODEL_MISMATCH, failure.kind)
+        assertEquals(AcpPilotException.Kind.AGENT_ERROR, error.kind)
+        assertEquals(-32000, error.rpcCode)
+        assertFalse("session/prompt" in receivedMethods())
+        assertChildStopped()
+    }
+
+    @Test
+    fun failsClosedWithoutPromptingWhenTheSelectionConfirmsAnotherModel() = runBlocking {
+        val error = assertFailsWith<AcpPilotException> {
+            pilot("switch-drift").prompt(FIXTURE_PROMPT, modelId = "gemini-pilot", allowModelSelection = true) {
+                error("No prompt should have been sent")
+            }
+        }
+        assertEquals(AcpPilotException.Kind.MODEL_MISMATCH, error.kind)
         assertFalse("session/prompt" in receivedMethods())
         assertChildStopped()
     }
@@ -372,7 +400,6 @@ class AntigravityAcpPilotTest {
     private fun assertChildStopped() {
         val pid = Files.readString(fixture.resolve("pid")).toLong()
         assertFalse(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "Fake ACP child is still running")
-        assertFalse("session/set_model" in receivedMethods())
         assertFalse("session/set_config_option" in receivedMethods())
     }
 
@@ -436,7 +463,8 @@ private object FakeAcpAgent {
             "reuse" -> 4
             else -> -1
         }
-        val currentModel = if (startup == mismatchStartup || scenario.startsWith("catalog-") || scenario == "unavailable-model")
+        val currentModel = if (startup == mismatchStartup || scenario.startsWith("catalog-") ||
+            scenario.startsWith("switch-") || scenario == "unavailable-model")
             "gemini-other" else "gemini-pilot"
         wire.chunk("before the prompt")
         when {
@@ -489,6 +517,32 @@ private object FakeAcpAgent {
             return
         }
         if (scenario.startsWith("catalog-")) return
+        if (scenario.startsWith("switch-")) {
+            val setModel = wire.request("session/set_model")
+            check(setModel["params"] == json("""{"sessionId":"fixture-session","modelId":"gemini-pilot"}"""))
+            when (scenario) {
+                "switch-error" -> {
+                    wire.write(""""id":${setModel.getValue("id")},"error":{"code":-32000,"message":"model rejected"}""")
+                    return
+                }
+                "switch-drift" -> {
+                    wire.result(setModel.getValue("id"), "{}")
+                    wire.update("""{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"gemini-other"}]}""")
+                    return
+                }
+                else -> {
+                    wire.result(setModel.getValue("id"), "{}")
+                    wire.update("""{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"gemini-pilot"}]}""")
+                }
+            }
+            val prompt = wire.request("session/prompt")
+            check(prompt["params"] == json(
+                """{"sessionId":"fixture-session","prompt":[{"type":"text","text":${JsonPrimitive(FIXTURE_PROMPT)}}]}""",
+            ))
+            wire.chunk("switched")
+            wire.result(prompt.getValue("id"), """{"stopReason":"end_turn"}""")
+            return
+        }
         if (scenario == "blocked-writer") {
             Files.createFile(fixture.resolve("stdin-blocked"))
             return Thread.sleep(Long.MAX_VALUE)

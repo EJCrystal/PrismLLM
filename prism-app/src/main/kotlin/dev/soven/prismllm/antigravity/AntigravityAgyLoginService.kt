@@ -39,9 +39,21 @@ data class AntigravityAgyAccount(
     val sourceAccountId: String? = null,
     val subscriptionTier: String? = null,
     val currentModelId: String? = null,
+    val modelIds: List<String> = emptyList(),
     val authorizedAt: Long,
     val routingEnabled: Boolean = false,
 )
+
+@Serializable
+private data class AgyLoginVerification(
+    val status: String,
+    val modelId: String?,
+    val modelIds: List<String>,
+    val subscriptionTier: String?,
+    val authorizedAt: Long,
+)
+
+private const val AGY_LOGIN_VERIFIED = "AGY_OFFICIAL_LOGIN_VERIFIED"
 
 @Serializable
 data class AntigravityAgyLogin(
@@ -225,7 +237,9 @@ internal class AntigravityAgyLoginService(
             }
             val catalog = inspect(directory)
             val account = AntigravityAgyAccount(session.profileId, session.name, session.sourceAccountId,
-                catalog.officialSubscriptionTier, catalog.currentModelId, System.currentTimeMillis())
+                catalog.officialSubscriptionTier, catalog.currentModelId, catalog.modelIds,
+                System.currentTimeMillis())
+            writeLoginVerification(directory, account)
             synchronized(monitor) {
                 if (terminal(session.snapshot.state)) return
                 val next = accounts.filterNot { it.id == account.id } + account
@@ -259,6 +273,26 @@ internal class AntigravityAgyLoginService(
 
     private fun owned(id: String, owner: String): Session = sessions[id]?.takeIf { it.owner == owner }
         ?: throw notFound("agy_login_not_found", "登录会话不存在或已过期")
+
+    /** 登录后的只读目录检查结果落盘为网关验证报告；不做任何生成调用。 */
+    private fun writeLoginVerification(directory: Path, account: AntigravityAgyAccount) {
+        val reports = directory.resolve("reports")
+        if (!Files.exists(reports, NOFOLLOW_LINKS)) {
+            Files.createDirectories(reports,
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+        }
+        val temporary = Files.createTempFile(reports, ".verification-", ".tmp",
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+        try {
+            Files.writeString(temporary, Json.encodeToString(AgyLoginVerification(
+                AGY_LOGIN_VERIFIED, account.currentModelId, account.modelIds,
+                account.subscriptionTier, account.authorizedAt,
+            )))
+            Files.move(temporary, reports.resolve("verification.json"), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temporary)
+        }
+    }
 
     private fun load() {
         if (loaded) return

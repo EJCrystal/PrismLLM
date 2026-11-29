@@ -233,4 +233,25 @@ describe('agy 账号区准备状态跟踪', () => {
     assert.equal(timers.size, 0)
     assert.ok(calls.every(call => call.method === 'GET'))
   })
+
+  it('账号卡片展示登录确认目录中的可路由模型', async () => {
+    globalThis.fetch = async (url, options = {}) => {
+      const path = String(url), method = options.method || 'GET'
+      calls.push({ path, method })
+      if (path === '/admin/api/antigravity/agy/accounts' && method === 'GET') return response({
+        configured: true,
+        accounts: [{
+          id: 'fixture-account', name: 'swenjie960428@gmail.com', sourceAccountId: null,
+          subscriptionTier: 'PRO', currentModelId: 'gemini-4-neon',
+          modelIds: ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'],
+          authorizedAt: 0, registered: true, enabled: true, routeModels: [], cleanupEligible: false,
+        }],
+      })
+      return response(settings)
+    }
+    await mount()
+    const text = document.body.textContent
+    assert.ok(text.includes('官方档位：PRO · 当前模型：gemini-4-neon'))
+    assert.ok(text.includes('登录确认目录（3 个模型，可通过模型凭据路由接入）：gemini-4-neon、gemini-4-carbon、claude-opus-5-5'))
+  })
 })

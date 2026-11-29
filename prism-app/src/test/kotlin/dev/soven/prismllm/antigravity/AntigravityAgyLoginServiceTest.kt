@@ -8,6 +8,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
@@ -60,8 +62,17 @@ class AntigravityAgyLoginServiceTest {
             val account = service.list().single()
             assertEquals("legacy-account", account.sourceAccountId)
             assertEquals("PRO", account.subscriptionTier)
+            assertEquals(listOf("fixture-model"), account.modelIds)
             assertFalse(account.routingEnabled)
             assertEquals(1, inspections)
+            val report = Json.parseToJsonElement(
+                Files.readString(configuration.stateDir.resolve(account.id).resolve("reports/verification.json")),
+            ).jsonObject
+            assertEquals(JsonPrimitive("AGY_OFFICIAL_LOGIN_VERIFIED"), report["status"])
+            assertEquals(JsonPrimitive("fixture-model"), report["modelId"])
+            assertEquals(JsonPrimitive("PRO"), report["subscriptionTier"])
+            assertEquals(PosixFilePermissions.fromString("rw-------"),
+                Files.getPosixFilePermissions(configuration.stateDir.resolve(account.id).resolve("reports/verification.json")))
             val stored = Files.readString(configuration.stateDir.resolve("accounts.json"))
             listOf("fixture-code", "authorizeUrl", "refresh_token", "access_token").forEach { assertFalse(it in stored) }
         }
