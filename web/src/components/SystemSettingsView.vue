@@ -455,16 +455,14 @@ onMounted(() => { void loadAll() })
         <span>{{ group.rows.length }} 个模块</span>
       </div>
       <div class="system-config-grid">
-        <div
-          v-for="row in group.rows"
-          :key="row.id"
-          class="system-config-setting"
-          role="button"
-          tabindex="0"
-          @click="openRow(row)"
-          @keydown.enter.prevent="openRow(row)"
-          @keydown.space.prevent="openRow(row)"
-        >
+        <div v-for="row in group.rows" :key="row.id" class="system-config-setting">
+          <button
+            type="button"
+            class="system-config-setting-trigger"
+            :disabled="row.loading"
+            :aria-label="`${row.error ? '重新加载' : '编辑'}：${row.title}`"
+            @click="openRow(row)"
+          ></button>
           <div class="system-config-card-head">
             <span class="system-config-icon">
               <Icon :name="row.icon" :size="18" />
@@ -474,15 +472,11 @@ onMounted(() => { void loadAll() })
               <p>{{ row.description }}</p>
             </div>
             <div class="system-config-setting-action">
-              <button
-                v-if="row.error"
-                type="button" class="button ghost mini"
-                @click.stop="row.onRetry" @keydown.stop
-              >重新加载</button>
+              <button v-if="row.error" type="button" class="button ghost mini" @click="row.onRetry">重新加载</button>
               <button
                 v-else
                 type="button" class="button ghost mini" :disabled="row.loading"
-                @click.stop="row.onAction" @keydown.stop
+                @click="row.onAction"
               >
                 <Icon name="edit" :size="13" />
                 编辑
@@ -576,6 +570,7 @@ onMounted(() => { void loadAll() })
 }
 
 .system-config-setting {
+  position: relative;
   display: grid;
   gap: 10px;
   padding: 14px 16px;
@@ -590,9 +585,23 @@ onMounted(() => { void loadAll() })
   border-color: color-mix(in srgb, var(--brand) 22%, var(--glass-line));
 }
 
-.system-config-setting:focus-visible {
+.system-config-setting-trigger {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.system-config-setting-trigger:focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
+}
+
+.system-config-setting-trigger:disabled {
+  cursor: default;
 }
 
 .system-config-card-head {
@@ -704,6 +713,8 @@ onMounted(() => { void loadAll() })
 }
 
 .system-config-setting-action {
+  position: relative;
+  z-index: 1;
   display: flex;
   justify-content: flex-end;
   flex: 0 0 auto;
