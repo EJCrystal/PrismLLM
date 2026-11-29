@@ -70,6 +70,20 @@ mvn --batch-mode --no-transfer-progress -pl prism-app surefire:test -DfailIfNoTe
 
 app 保留的非集成测试和相关集成测试在同一次 Surefire 执行中运行；使用共享 helper 的测试只在同一个测试 JVM 内复用 PostgreSQL 模板容器，按类克隆独立数据库。此复用不跨模块、Maven 执行或 job。
 
+## 迁移不可变检查
+
+CI 的 `Check migration immutability` job 在 PR 和 main push 上比较基线与目标提交：
+`prism-db-migrations/src/main/resources/db/migration` 下已有 `V*.sql` 的修改、删除、
+重命名或复制都会失败；只允许新增符合 Flyway 命名的版本化迁移文件。
+
+本地复现：
+
+```bash
+python3 .github/scripts/check_migration_immutability.py --base origin/main
+```
+
+该 job 只有设为分支保护的 required status check 才会阻止合并。
+
 ## 报告与覆盖核对
 
 CI Summary 展示准备构建、upstream（含 support 契约）、app、扩展阶段的 wall time 与退出码，以及每模块用例、失败、错误、跳过和测试类耗时。无报告时明确显示未执行，不显示为零测试通过。迁移模块无可执行测试，不应伪造 Surefire 成功报告；现有 `prism-*` 报告扫描会覆盖新的支持模块与迁移后的领域测试，无需另设报告分支。
