@@ -1190,6 +1190,108 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun agyAccountModelTestRunsThroughTheOfficialDataPlane() = runBlocking {
+        val directory = java.nio.file.Files.createTempDirectory("prism-agy-model-test-")
+        val loginScript = directory.resolve("login.py")
+        java.nio.file.Files.writeString(loginScript, """
+            import json, os, sys
+            root = sys.argv[sys.argv.index('--state') + 1]
+            os.makedirs(root, mode=0o700, exist_ok=True)
+            print(json.dumps({'event':'authorize', 'authorizeUrl':'https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture.apps.googleusercontent.com&response_type=code&state=fixture&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'}), flush=True)
+            assert json.loads(input())['code'] == 'fixture-code'
+            print(json.dumps({'event':'logged_in'}), flush=True)
+        """.trimIndent())
+        java.nio.file.Files.writeString(directory.resolve("antigravity_acp_pilot.py"), """
+            import json, sys
+            for line in sys.stdin:
+                request = json.loads(line)
+                method = request['method']
+                if method == 'initialize':
+                    result = {'protocolVersion':1}
+                elif method == 'session/new':
+                    result = {'sessionId':'fixture-session', 'models':{'availableModels':[{'modelId':'fixture-model'}], 'currentModelId':'fixture-model'}, '_meta':{'antigravity':{'tier':{'name':'Pro'}}}}
+                elif method == 'session/set_model':
+                    print(json.dumps({'jsonrpc':'2.0', 'method':'session/update', 'params':{'sessionId':'fixture-session', 'update':{'sessionUpdate':'config_option_update', 'configOptions':[{'id':'model', 'currentValue':request['params']['modelId']}]}}}), flush=True)
+                    result = {}
+                elif method == 'session/prompt':
+                    print(json.dumps({'jsonrpc':'2.0', 'method':'session/update', 'params':{'sessionId':'fixture-session', 'update':{'sessionUpdate':'agent_message_chunk', 'content':{'type':'text', 'text':'fixture 测试文本'}}}}), flush=True)
+                    result = {'stopReason':'end_turn'}
+                else:
+                    raise AssertionError('unexpected method ' + method)
+                print(json.dumps({'jsonrpc':'2.0', 'id':request['id'], 'result':result}), flush=True)
+        """.trimIndent())
+        app.close()
+        app = GatewayApplication(
+            config().copy(antigravityAgy = AntigravityAgyConfig(loginScript, directory.resolve("profiles"))),
+            antigravityAgyPreparation = { _, _, _ -> },
+        )
+        try {
+            testApplication {
+                application { app.install(this) }
+                val (cookie, csrf) = client.loginAdmin()
+                app.antigravityAgyRuntime.update(true, "http://127.0.0.1:7897")
+                kotlinx.coroutines.withTimeout(3_000) {
+                    while (app.antigravityAgyRuntime.snapshot().status != "READY") kotlinx.coroutines.delay(5)
+                }
+                val started = client.post("/admin/api/antigravity/agy/logins") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"name":"CLI 测试账号"}""")
+                }
+                assertEquals(HttpStatusCode.Accepted, started.status)
+                val loginId = Json.parseToJsonElement(started.bodyAsText()).jsonObject
+                    .getValue("loginId").jsonPrimitive.content
+                suspend fun awaitState(expected: String) = kotlinx.coroutines.withTimeout(8_000) {
+                    while (true) {
+                        val value = Json.parseToJsonElement(client.get("/admin/api/antigravity/agy/logins/$loginId") {
+                            header(HttpHeaders.Cookie, cookie)
+                        }.bodyAsText()).jsonObject
+                        if (value.getValue("state").jsonPrimitive.content == expected) break
+                        kotlinx.coroutines.delay(15)
+                    }
+                }
+                awaitState("AWAITING_CODE")
+                val submitted = client.post("/admin/api/antigravity/agy/logins/$loginId/code") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"code":"fixture-code"}""")
+                }
+                assertEquals(HttpStatusCode.Accepted, submitted.status)
+                awaitState("AUTHENTICATED")
+                val listing = client.get("/admin/api/antigravity/agy/accounts") { header(HttpHeaders.Cookie, cookie) }
+                val profile = Json.parseToJsonElement(listing.bodyAsText()).jsonObject
+                    .getValue("accounts").jsonArray.single().jsonObject
+                val accountId = profile.getValue("accountId").jsonPrimitive.content
+
+                val tested = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"fixture-model","protocol":"gemini","prompt":"连通性测试"}""")
+                }
+                assertEquals(HttpStatusCode.OK, tested.status, tested.bodyAsText())
+                val payload = Json.parseToJsonElement(tested.bodyAsText()).jsonObject
+                assertEquals(true, payload.getValue("success").jsonPrimitive.boolean)
+                assertEquals("fixture 测试文本", payload.getValue("responseText").jsonPrimitive.content)
+                assertEquals("fixture-model", payload.getValue("model").jsonPrimitive.content)
+
+                val rejected = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"not-in-catalog","protocol":"gemini","prompt":"x"}""")
+                }
+                assertEquals(HttpStatusCode.BadRequest, rejected.status)
+                assertTrue(rejected.bodyAsText().contains("model_not_authorized"))
+            }
+        } finally {
+            app.close()
+        }
+    }
+
+    @Test
     fun agyAdminHttpLoginMigratesLegacyCredentialsWithoutChangingRouteConfiguration() = runBlocking {
         val directory = java.nio.file.Files.createTempDirectory("prism-agy-http-fixture-")
         val loginScript = directory.resolve("login.py")
@@ -1206,8 +1308,18 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
             for line in sys.stdin:
                 request = json.loads(line)
                 method = request['method']
-                assert method in ['initialize', 'session/new']
-                result = {'protocolVersion':1} if method == 'initialize' else {'sessionId':'fixture-session', 'models':{'availableModels':[{'modelId':'fixture-model'}], 'currentModelId':'fixture-model'}, '_meta':{'antigravity':{'tier':{'name':'Pro'}}}}
+                if method == 'initialize':
+                    result = {'protocolVersion':1}
+                elif method == 'session/new':
+                    result = {'sessionId':'fixture-session', 'models':{'availableModels':[{'modelId':'fixture-model'}], 'currentModelId':'fixture-model'}, '_meta':{'antigravity':{'tier':{'name':'Pro'}}}}
+                elif method == 'session/set_model':
+                    print(json.dumps({'jsonrpc':'2.0', 'method':'session/update', 'params':{'sessionId':'fixture-session', 'update':{'sessionUpdate':'config_option_update', 'configOptions':[{'id':'model', 'currentValue':request['params']['modelId']}]}}}), flush=True)
+                    result = {}
+                elif method == 'session/prompt':
+                    print(json.dumps({'jsonrpc':'2.0', 'method':'session/update', 'params':{'sessionId':'fixture-session', 'update':{'sessionUpdate':'agent_message_chunk', 'content':{'type':'text', 'text':'fixture 测试文本'}}}}), flush=True)
+                    result = {'stopReason':'end_turn'}
+                else:
+                    raise AssertionError('unexpected method ' + method)
                 print(json.dumps({'jsonrpc':'2.0', 'id':request['id'], 'result':result}), flush=True)
         """.trimIndent())
         app.close()

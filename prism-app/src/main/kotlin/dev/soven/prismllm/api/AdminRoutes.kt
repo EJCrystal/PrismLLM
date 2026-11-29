@@ -2,6 +2,7 @@ package dev.soven.prismllm.api
 
 import dev.soven.prismllm.channel.domain.ProviderEndpoints
 
+import dev.soven.prismllm.oauth.domain.OAuthAccountAuthMethod
 import dev.soven.prismllm.shared.error.GatewayError
 import dev.soven.prismllm.shared.error.badRequest
 import dev.soven.prismllm.shared.error.notFound
@@ -1642,6 +1643,44 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val prompt = request.prompt?.trim()?.takeIf { it.isNotEmpty() } ?: settings.defaultPrompt
             if (prompt.length > MODEL_TEST_PROMPT_MAX) {
                 throw badRequest("invalid_model_test_prompt", "测试提示词不能超过 $MODEL_TEST_PROMPT_MAX 个字符")
+            }
+            // AGY 账号没有 OAuth token，测试必须走与数据面完全相同的官方 ACP 通道。
+            if (account.authMethod == OAuthAccountAuthMethod.AGY) {
+                val gateway = app.antigravityAgy
+                    ?: throw serviceUnavailable(
+                        "antigravity_agy_disabled",
+                        "官方 agy 已关闭或环境未就绪，不能测试；请先在 Antigravity 官方 agy 授权中开启并完成登录",
+                    )
+                val startedAt = System.currentTimeMillis()
+                val streamed = StringBuilder()
+                val result = try {
+                    gateway.prompt(account, model, prompt) { chunk -> streamed.append(chunk) }
+                    ModelConnectivityTestResult(
+                        success = true,
+                        statusCode = null,
+                        latencyMs = System.currentTimeMillis() - startedAt,
+                        responseText = streamed.toString().trim().ifBlank { null },
+                        errorMessage = null,
+                        usage = null,
+                    )
+                } catch (failure: GatewayError) {
+                    ModelConnectivityTestResult(
+                        success = false,
+                        statusCode = failure.status.value,
+                        latencyMs = System.currentTimeMillis() - startedAt,
+                        responseText = streamed.toString().trim().ifBlank { null },
+                        errorMessage = failure.message,
+                        usage = null,
+                    )
+                }
+                call.markAdminAuditDetails(buildJsonObject {
+                    put("accountId", accountId)
+                    put("model", model)
+                    put("protocol", protocol.value)
+                    put("success", result.success)
+                })
+                call.respond(result.toResponse(model, protocol, account.id, account.name, prompt))
+                return@post
             }
             val proxy = try {
                 account.proxyUrl?.trim()?.takeIf { it.isNotEmpty() }

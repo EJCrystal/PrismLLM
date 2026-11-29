@@ -1173,8 +1173,8 @@ onBeforeUnmount(() => {
               </td>
               <td class="actions-col">
                 <div class="row-actions">
-                  <button v-if="account.authMethod !== 'agy'" type="button" class="button ghost mini" @click="openTest(account)">测试</button>
-                  <span v-else class="badge neutral small">ACP</span>
+                  <button type="button" class="button ghost mini" @click="openTest(account)">测试</button>
+                  <span v-if="account.authMethod === 'agy'" class="badge neutral small">ACP</span>
                   <button
                     type="button"
                     class="icon-button"
