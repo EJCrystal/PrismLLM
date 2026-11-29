@@ -1,0 +1,41 @@
+name: Migration immutability guard
+
+# 该检查必须执行可信代码：pull_request_target 让工作流定义与守卫脚本都取自 base
+# 分支，PR 对两者的改动在合入 main 前不会生效，无法在同一次提交里同时改迁移并弱化检查。
+on:
+  pull_request_target:
+    # edited：PR 切换目标分支但不推新提交时也按新 base 重新检查
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  migration-guard:
+    name: Check migration immutability
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out trusted ref
+        uses: actions/checkout@v4
+        with:
+          # pull_request_target 取 base 提交（可信）；push 取新 main 提交
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Reject modified or deleted migrations
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request_target" ]; then
+            git fetch --no-tags origin "+refs/pull/${PR_NUMBER}/merge:refs/remotes/pull/${PR_NUMBER}/merge"
+            HEAD_SHA="refs/remotes/pull/${PR_NUMBER}/merge"
+          else
+            HEAD_SHA="HEAD"
+          fi
+          python3 .github/scripts/check_migration_immutability.py --base "$BASE_SHA" --head "$HEAD_SHA"

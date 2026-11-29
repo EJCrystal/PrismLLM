@@ -163,6 +163,11 @@ jobs:
           python3 -m py_compile .github/scripts/ci_test_report.py
           python3 .github/scripts/test_ci_test_report.py
 
+      - name: Validate migration immutability guard
+        run: |
+          python3 -m py_compile .github/scripts/check_migration_immutability.py
+          python3 .github/scripts/test_check_migration_immutability.py
+
       - name: Validate fingerprint bank updater
         run: |
           python3 -m py_compile scripts/update_fingerprint_bank.py
