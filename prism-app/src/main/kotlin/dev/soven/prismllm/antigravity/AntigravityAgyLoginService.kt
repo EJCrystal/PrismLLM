@@ -55,6 +55,9 @@ private data class AgyLoginVerification(
 
 private const val AGY_LOGIN_VERIFIED = "AGY_OFFICIAL_LOGIN_VERIFIED"
 
+/** 100 个档案 × 64 个 200 字符模型目录的合法数据规模之上仍有余量；save 与 load 共用同一边界。 */
+private const val ACCOUNTS_FILE_MAX_BYTES = 4_194_304
+
 @Serializable
 data class AntigravityAgyLogin(
     val loginId: String,
@@ -305,7 +308,7 @@ internal class AntigravityAgyLoginService(
         check(Files.getOwner(directory, NOFOLLOW_LINKS).name == System.getProperty("user.name"))
         val path = directory.resolve("accounts.json")
         if (Files.exists(path, NOFOLLOW_LINKS)) {
-            check(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.size(path) <= 262_144)
+            check(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.size(path) <= ACCOUNTS_FILE_MAX_BYTES)
             check(Files.getPosixFilePermissions(path, NOFOLLOW_LINKS) == PosixFilePermissions.fromString("rw-------"))
             check(Files.getOwner(path, NOFOLLOW_LINKS).name == System.getProperty("user.name"))
             val stored = Json.decodeFromString<List<AntigravityAgyAccount>>(Files.readString(path))
@@ -320,7 +323,11 @@ internal class AntigravityAgyLoginService(
         val temporary = Files.createTempFile(config.stateDir, ".accounts-", ".tmp",
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         try {
-            Files.writeString(temporary, Json.encodeToString(value))
+            val payload = Json.encodeToString(value)
+            check(payload.toByteArray(Charsets.UTF_8).size <= ACCOUNTS_FILE_MAX_BYTES) {
+                "agy accounts payload exceeds the readable size limit"
+            }
+            Files.writeString(temporary, payload)
             Files.move(temporary, config.stateDir.resolve("accounts.json"), ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(temporary)

@@ -106,6 +106,22 @@ class AntigravityAgyLoginServiceTest {
     }
 
     @Test
+    fun fullModelCatalogsRoundTripWithinTheAccountsFileLimit() = runBlocking {
+        val configuration = config()
+        val modelIds = List(64) { index -> "gemini-4-family-" + index.toString().padStart(3, '0') + "-" + "x".repeat(140) }
+        val profiles = List(100) { index ->
+            AntigravityAgyAccount(UUID.randomUUID().toString(), "profile-$index", modelIds = modelIds, authorizedAt = 1)
+        }
+        val path = Files.writeString(configuration.stateDir.resolve("accounts.json"), Json.encodeToString(profiles))
+        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"))
+        assertTrue(Files.size(path) > 262_144, "fixture should exceed the legacy 256 KiB limit")
+        AntigravityAgyLoginService(configuration).use { service ->
+            assertEquals(100, service.list().size)
+            assertEquals(modelIds, service.list().first().modelIds)
+        }
+    }
+
+    @Test
     fun cancellationStopsLoginAndDoesNotCreateAnAuthorizedAccount() = runBlocking {
         AntigravityAgyLoginService(config()).use { service ->
             val login = service.start("admin", "cancel fixture", null)
