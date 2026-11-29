@@ -65,7 +65,7 @@ import type { ChannelDisplayModel } from '../utils/channelDisplay'
 import type { ChannelKeyRateLimitDraft } from '../utils/channelKeyRateLimit'
 import type { ChannelKeyEditorDraft } from '../types/channelEditor'
 import { keyStateBadge, keyStateTone } from '../utils/channelKey'
-import { invalidateKeyModels, applyDiscoveredKeyModels, watchKeyCredentials } from '../utils/keyModels'
+import { invalidateKeyModels, applyDiscoveredKeyModels, markKeyModelsStale, watchKeyCredentials } from '../utils/keyModels'
 import {
   buildPricePrompt,
   channelPriceSummaries,
@@ -439,8 +439,10 @@ watchChannelRequestInputs(form, {
   credentialSource: () => undefined,
   settingsSource: () => overrideRevision.value,
   shouldInvalidate: () => !hydratingChannelForm,
-  onInputsChanged: () => {
-    channelKeys.value.forEach(invalidateKeyModels)
+  onInputsChanged: ({ upstreamIdentityChanged }) => {
+    // 只有 baseUrl / 凭据才是换上游，才清空模型授权；
+    // 改协议、鉴权方式或请求配置时上游不变，已授权模型保留，仅作废进行中的读取。
+    channelKeys.value.forEach(upstreamIdentityChanged ? invalidateKeyModels : markKeyModelsStale)
     if (!probeResults.value.length && !probeAddedProtocols.length) return
     probeResults.value = []
     if (probeAddedProtocols.length) form.protocols = removeProbeAddedProtocols(form.protocols, probeAddedProtocols)

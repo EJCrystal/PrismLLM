@@ -34,6 +34,11 @@ export interface ChannelRequestForm {
   requestOverrides?: UpstreamRequestOverrides | null
 }
 
+/** 变化的输入是否换掉了上游本身：baseUrl 或凭据变了，旧的模型授权不再代表当前上游。 */
+export interface ChannelRequestInputsChange {
+  upstreamIdentityChanged: boolean
+}
+
 export function watchChannelRequestInputs(
   form: ChannelRequestForm,
   {
@@ -46,7 +51,7 @@ export function watchChannelRequestInputs(
   }: {
     modelRequests: Pick<RequestTracker, 'invalidate'>
     probeRequests: Pick<RequestTracker, 'invalidate'>
-    onInputsChanged: () => void
+    onInputsChanged: (change: ChannelRequestInputsChange) => void
     credentialSource?: () => unknown
     settingsSource?: () => unknown
     /** 表单回填等非用户修改场景可返回 false，跳过模型授权与探测结果失效。 */
@@ -55,11 +60,13 @@ export function watchChannelRequestInputs(
 ) {
   return watch(
     () => [form.baseUrl, credentialSource(), form.authType, JSON.stringify(form.protocolAuthTypes || {}), settingsSource()],
-    () => {
+    (current, previous) => {
       if (!shouldInvalidate()) return
       modelRequests.invalidate()
       probeRequests.invalidate()
-      onInputsChanged()
+      onInputsChanged({
+        upstreamIdentityChanged: current[0] !== previous[0] || current[1] !== previous[1],
+      })
     },
     { flush: 'sync' },
   )

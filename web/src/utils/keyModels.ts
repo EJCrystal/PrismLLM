@@ -38,6 +38,17 @@ export function invalidateKeyModels(key: ChannelKeyEditorDraft): void {
   key.modelsRequestId += 1
 }
 
+/**
+ * 鉴权方式、协议鉴权或请求配置变化但没有换上游（baseUrl、凭据不变）：
+ * 已授权的模型仍然有效，只作废进行中的读取并清掉过期的失败提示，
+ * 保留模型选择、手动记录与候选列表，避免改协议时静默清空授权导致无法保存。
+ */
+export function markKeyModelsStale(key: ChannelKeyEditorDraft): void {
+  key.modelsRequestId += 1
+  key.modelsLoading = false
+  key.modelsError = ''
+}
+
 export function applyDiscoveredKeyModels(key: ChannelKeyEditorDraft, models: KeyModelOption[]): void {
   key.availableModels = models
   if (key.modelsSourceChanged) {

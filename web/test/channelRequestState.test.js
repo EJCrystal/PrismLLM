@@ -105,6 +105,34 @@ describe('channel request state', () => {
     stop()
   })
 
+  it('改鉴权方式或协议鉴权不算换上游，baseUrl 或凭据变化才算', () => {
+    const form = reactive({
+      baseUrl: 'https://example.com/v1',
+      credential: '',
+      authType: 'bearer',
+      protocolAuthTypes: {},
+    })
+    const changes = []
+    const stop = watchChannelRequestInputs(form, {
+      modelRequests: createRequestTracker(),
+      probeRequests: createRequestTracker(),
+      onInputsChanged: ({ upstreamIdentityChanged }) => { changes.push(upstreamIdentityChanged) },
+    })
+
+    form.protocolAuthTypes.responses = 'anthropic'
+    assert.deepEqual(changes, [false], '修改协议鉴权方式没有换上游，不应清空模型授权')
+
+    form.authType = 'anthropic'
+    assert.deepEqual(changes, [false, false], '修改默认鉴权方式没有换上游，不应清空模型授权')
+
+    form.baseUrl = 'https://other.example.com/v1'
+    assert.deepEqual(changes, [false, false, true], '修改 baseUrl 换了上游，应清空模型授权')
+
+    form.credential = 'sk-replacement'
+    assert.deepEqual(changes, [false, false, true, true], '修改凭据换了上游，应清空模型授权')
+    stop()
+  })
+
   it('修改或清空 UA 后需保存再探测，缺省新配置时仍兼容旧调用', () => {
     const saved = { baseUrl: 'https://example.com/v1', authType: 'bearer', requestOverrides: { userAgent: 'saved-UA' } }
     const inputs = { baseUrl: saved.baseUrl, authType: saved.authType, credential: '' }

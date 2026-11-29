@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { invalidateKeyModels, applyDiscoveredKeyModels, filterKeyModels, watchKeyCredentials } from '../src/utils/keyModels'
+import { invalidateKeyModels, markKeyModelsStale, applyDiscoveredKeyModels, filterKeyModels, watchKeyCredentials } from '../src/utils/keyModels'
 import { ref } from 'vue'
 
 function draft() {
@@ -38,6 +38,18 @@ describe('credential-specific model state', () => {
     applyDiscoveredKeyModels(first, [{ id: 'C', authorized: false }, { id: 'D' }])
     assert.deepEqual(first.models, ['C', 'D'])
     assert.deepEqual(other.models, ['A', 'B'])
+  })
+  it('上游未换时仅标记过期：保留模型授权与手动记录，作废进行中的读取', () => {
+    const key = draft()
+    key.modelsError = '读取失败'
+    markKeyModelsStale(key)
+    assert.deepEqual(key.models, ['A', 'B'])
+    assert.deepEqual(key.manualModels, ['A', 'B'])
+    assert.deepEqual(key.availableModels, [{ id: 'A' }, { id: 'B' }])
+    assert.equal(key.modelsLoading, false)
+    assert.equal(key.modelsError, '')
+    assert.equal(key.modelsRequestId, 3)
+    assert.equal(key.modelsSourceChanged, false)
   })
   it('retains selection and manual entries when refreshing the same credential', () => {
     const key = draft()
