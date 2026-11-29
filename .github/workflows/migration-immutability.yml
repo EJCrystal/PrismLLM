@@ -4,7 +4,8 @@ name: Migration immutability guard
 # 分支，PR 对两者的改动在合入 main 前不会生效，无法在同一次提交里同时改迁移并弱化检查。
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    # edited：PR 切换目标分支但不推新提交时也按新 base 重新检查
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
