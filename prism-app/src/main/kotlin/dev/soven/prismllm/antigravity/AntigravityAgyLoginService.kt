@@ -39,9 +39,24 @@ data class AntigravityAgyAccount(
     val sourceAccountId: String? = null,
     val subscriptionTier: String? = null,
     val currentModelId: String? = null,
+    val modelIds: List<String> = emptyList(),
     val authorizedAt: Long,
     val routingEnabled: Boolean = false,
 )
+
+@Serializable
+private data class AgyLoginVerification(
+    val status: String,
+    val modelId: String?,
+    val modelIds: List<String>,
+    val subscriptionTier: String?,
+    val authorizedAt: Long,
+)
+
+private const val AGY_LOGIN_VERIFIED = "AGY_OFFICIAL_LOGIN_VERIFIED"
+
+/** 100 个档案 × 64 个 200 字符模型目录的合法数据规模之上仍有余量；save 与 load 共用同一边界。 */
+private const val ACCOUNTS_FILE_MAX_BYTES = 4_194_304
 
 @Serializable
 data class AntigravityAgyLogin(
@@ -225,7 +240,9 @@ internal class AntigravityAgyLoginService(
             }
             val catalog = inspect(directory)
             val account = AntigravityAgyAccount(session.profileId, session.name, session.sourceAccountId,
-                catalog.officialSubscriptionTier, catalog.currentModelId, System.currentTimeMillis())
+                catalog.officialSubscriptionTier, catalog.currentModelId, catalog.modelIds,
+                System.currentTimeMillis())
+            writeLoginVerification(directory, account)
             synchronized(monitor) {
                 if (terminal(session.snapshot.state)) return
                 val next = accounts.filterNot { it.id == account.id } + account
@@ -260,6 +277,26 @@ internal class AntigravityAgyLoginService(
     private fun owned(id: String, owner: String): Session = sessions[id]?.takeIf { it.owner == owner }
         ?: throw notFound("agy_login_not_found", "登录会话不存在或已过期")
 
+    /** 登录后的只读目录检查结果落盘为网关验证报告；不做任何生成调用。 */
+    private fun writeLoginVerification(directory: Path, account: AntigravityAgyAccount) {
+        val reports = directory.resolve("reports")
+        if (!Files.exists(reports, NOFOLLOW_LINKS)) {
+            Files.createDirectories(reports,
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+        }
+        val temporary = Files.createTempFile(reports, ".verification-", ".tmp",
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+        try {
+            Files.writeString(temporary, Json.encodeToString(AgyLoginVerification(
+                AGY_LOGIN_VERIFIED, account.currentModelId, account.modelIds,
+                account.subscriptionTier, account.authorizedAt,
+            )))
+            Files.move(temporary, reports.resolve("verification.json"), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temporary)
+        }
+    }
+
     private fun load() {
         if (loaded) return
         val directory = config.stateDir
@@ -271,7 +308,7 @@ internal class AntigravityAgyLoginService(
         check(Files.getOwner(directory, NOFOLLOW_LINKS).name == System.getProperty("user.name"))
         val path = directory.resolve("accounts.json")
         if (Files.exists(path, NOFOLLOW_LINKS)) {
-            check(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.size(path) <= 262_144)
+            check(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.size(path) <= ACCOUNTS_FILE_MAX_BYTES)
             check(Files.getPosixFilePermissions(path, NOFOLLOW_LINKS) == PosixFilePermissions.fromString("rw-------"))
             check(Files.getOwner(path, NOFOLLOW_LINKS).name == System.getProperty("user.name"))
             val stored = Json.decodeFromString<List<AntigravityAgyAccount>>(Files.readString(path))
@@ -286,7 +323,11 @@ internal class AntigravityAgyLoginService(
         val temporary = Files.createTempFile(config.stateDir, ".accounts-", ".tmp",
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         try {
-            Files.writeString(temporary, Json.encodeToString(value))
+            val payload = Json.encodeToString(value)
+            check(payload.toByteArray(Charsets.UTF_8).size <= ACCOUNTS_FILE_MAX_BYTES) {
+                "agy accounts payload exceeds the readable size limit"
+            }
+            Files.writeString(temporary, payload)
             Files.move(temporary, config.stateDir.resolve("accounts.json"), ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(temporary)

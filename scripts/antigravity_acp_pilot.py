@@ -533,6 +533,15 @@ def validate_gateway_state(root, model):
             raise PilotError("Pilot policy changed; refusing gateway execution")
     verify_installed_release(root, pinned_release())
     report = read_private_json(root / "reports/verification.json")
+    if isinstance(report, dict) and report.get("status") == "AGY_OFFICIAL_LOGIN_VERIFIED":
+        models = report.get("modelIds")
+        if (not isinstance(models, list) or len(models) > 64 or
+                not all(isinstance(item, str) and item for item in models) or
+                not isinstance(report.get("modelId"), str) or report["modelId"] not in models or
+                model not in models or report.get("subscriptionTier") != "PRO" or
+                report.get("extraCredits", False) is not False):
+            raise PilotError("Gateway requires the requested model to be part of the verified official login catalog")
+        return
     if (not isinstance(report, dict) or report.get("status") != "REAL_ACP_ACCEPTANCE_PASSED" or
             report.get("modelId") != model or
             any(report.get(field) is not True for field in ("realGenerationVerified", "cancelAcknowledged", "credentialsReused")) or

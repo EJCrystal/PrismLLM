@@ -1429,6 +1429,7 @@ export interface AntigravityAgyAccount {
   sourceAccountId: string | null
   subscriptionTier: string | null
   currentModelId: string | null
+  modelIds?: string[]
   authorizedAt: number
   routingEnabled: boolean
   registered?: boolean

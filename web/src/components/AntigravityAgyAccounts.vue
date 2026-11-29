@@ -82,12 +82,12 @@ onUnmounted(() => { disposed = true; requestVersion++; clearTimeout(timer) })
   <section class="card form-grid" aria-label="Antigravity agy 授权账号">
     <div class="section-heading">
       <div><h3>Antigravity 官方 agy 授权</h3><p class="muted small">独立 CLI 登录档案，不再通过网关自建 OAuth 新增或重新授权。</p></div>
-      <button type="button" class="button" :disabled="loading || !configured || deletingId !== null" @click="$emit('create')">新增 CLI 账号</button>
+      <button type="button" class="button primary" :disabled="loading || !configured || deletingId !== null" @click="$emit('create')">新增 CLI 账号</button>
     </div>
     <p v-if="loading" role="status">正在读取官方 CLI 配置…</p>
-    <p v-else-if="error" class="callout danger" role="alert">{{ error }} <button type="button" class="button" @click="load()">重试</button></p>
-    <p v-else-if="!configured" class="callout warning">官方 agy 尚未开启或运行环境尚未准备完成，不会退回旧 OAuth 登录。<button type="button" class="button" @click="showSettings = true">配置运行环境</button></p>
-    <button v-if="configured" type="button" class="button" @click="showSettings = true">运行环境设置</button>
+    <p v-else-if="error" class="callout danger" role="alert">{{ error }} <button type="button" class="button ghost" @click="load()">重试</button></p>
+    <p v-else-if="!configured" class="callout warning">官方 agy 尚未开启或运行环境尚未准备完成，不会退回旧 OAuth 登录。<button type="button" class="button ghost" @click="showSettings = true">配置运行环境</button></p>
+    <button v-if="configured" type="button" class="button ghost" @click="showSettings = true">运行环境设置</button>
     <p v-if="actionError" class="callout danger" role="alert">{{ actionError }}</p>
     <p v-if="configured && accounts.length" class="muted small">仅未被订阅账号、迁移来源、已保存路由或进行中的登录使用的孤儿档案可清理。清理会永久删除该档案的本地 agy 凭据，并释放一个档案名额。</p>
     <p v-if="!loading && !error && configured && !accounts.length" class="muted small">还没有通过管理台授权的 CLI 账号；新增账号或从旧账号菜单选择“使用 agy 登录迁移”。</p>
@@ -96,7 +96,7 @@ onUnmounted(() => { disposed = true; requestVersion++; clearTimeout(timer) })
       <span class="badge small" :class="account.registered ? 'info' : 'warning'">
         {{ account.registered ? '已登记为订阅路由凭据' : '未登记到普通路由' }}
       </span>
-      <button type="button" class="button" :disabled="deletingId !== null" @click="$emit('reauthorize', account)">重新登录 CLI</button>
+      <button type="button" class="button ghost" :disabled="deletingId !== null" @click="$emit('reauthorize', account)">重新登录 CLI</button>
       <button
         v-if="account.cleanupEligible"
         type="button"
@@ -105,6 +105,7 @@ onUnmounted(() => { disposed = true; requestVersion++; clearTimeout(timer) })
         @click="cleanOrphan(account)"
       >{{ deletingId === account.id ? '正在清理…' : '清理孤儿档案' }}</button>
       <p class="small">官方档位：{{ account.subscriptionTier || '未确认' }} · 当前模型：{{ account.currentModelId || '未确认' }}</p>
+      <p v-if="account.modelIds?.length" class="muted small">登录确认目录（{{ account.modelIds.length }} 个模型，可通过模型凭据路由接入）：{{ account.modelIds.join('、') }}</p>
       <p class="muted small">授权时间：{{ formatTime(account.authorizedAt) }}{{ account.sourceAccountId ? ' · 已关联旧账号记录，未自动核对邮箱同一性' : '' }}</p>
       <p class="muted small">以上为最近一次授权检查结果，不代表实时登录或额度状态。</p>
       <p v-if="account.routeModels?.length" class="small">已加入模型路由：{{ account.routeModels.join('、') }}</p>

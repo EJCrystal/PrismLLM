@@ -84,6 +84,7 @@ data class AgyProfileRegistration(
     val name: String,
     val subscriptionTier: String?,
     val currentModelId: String?,
+    val modelIds: List<String> = emptyList(),
 )
 
 class AgyProfileRegistrationConflictException : RuntimeException("agy profile is already linked to a different account")
@@ -331,6 +332,8 @@ open class OAuthAccountRepository(
         require(registration.subscriptionTier == "PRO") { "仅确认的 Google AI Pro 档位可接入 Antigravity 路由" }
         require(registration.name.isNotBlank() && registration.name.length <= 100)
         registration.currentModelId?.let { require(it.length in 1..200) }
+        require(registration.modelIds.size <= 64 && registration.modelIds.distinct().size == registration.modelIds.size)
+        registration.modelIds.forEach { require(it.length in 1..200) }
         val accountId = registration.sourceAccountId ?: registration.profileId
         val linkedProfile = selectAccounts()
             .where { OAuthAccounts.agyProfileId eq registration.profileId }
@@ -342,9 +345,9 @@ open class OAuthAccountRepository(
             .where { OAuthAccounts.id eq accountId }
             .forUpdate()
             .singleOrNull()
-        val catalog = registration.currentModelId?.let {
-            listOf(OAuthAccountModelCatalogEntry(upstreamModel = it))
-        }.orEmpty()
+        val catalog = (registration.modelIds.ifEmpty {
+            registration.currentModelId?.let(::listOf).orEmpty()
+        }).map { OAuthAccountModelCatalogEntry(upstreamModel = it) }
         if (row == null) {
             require(registration.sourceAccountId == null) { "待迁移的旧 Antigravity 账号不存在" }
             OAuthAccounts.insert {

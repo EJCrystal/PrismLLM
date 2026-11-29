@@ -25,6 +25,7 @@ data class AntigravityAgyAccountView(
     val sourceAccountId: String? = null,
     val subscriptionTier: String? = null,
     val currentModelId: String? = null,
+    val modelIds: List<String> = emptyList(),
     val authorizedAt: Long,
     val registered: Boolean,
     val accountId: String? = null,
@@ -108,6 +109,7 @@ internal fun Route.antigravityAgyAdminRoutes(app: GatewayApplication) {
                 sourceAccountId = profile.sourceAccountId,
                 subscriptionTier = profile.subscriptionTier,
                 currentModelId = profile.currentModelId,
+                modelIds = profile.modelIds,
                 authorizedAt = profile.authorizedAt,
                 registered = account != null,
                 accountId = account?.id,
@@ -186,6 +188,7 @@ internal suspend fun GatewayApplication.registerAgyProfile(profile: AntigravityA
             name = profile.name,
             subscriptionTier = profile.subscriptionTier,
             currentModelId = profile.currentModelId,
+            modelIds = profile.modelIds,
         ),
     )
     if (account.providerChannelPending) {

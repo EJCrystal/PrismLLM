@@ -15,8 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
  * 普通数据面使用的官方 agy ACP 桥接器。
  *
  * 每个 profile 独占一个 ACP turn，凭据始终留在 agy profile 目录；网关不解析、复制或刷新
- * Google token。每次启动官方 agent 都重新核验固定模型和 Pro 档位，验收报告缺失时由
- * gateway-agent 拒绝启动，不允许回退到旧 OAuth 或其他模型。
+ * Google token。每次启动官方 agent 都重新核验会话目录和 Pro 档位；请求模型必须在会话目录内，
+ * 并在生成前经 session/set_model 显式切换到位，不回退旧 OAuth、目录外模型或付费 API。
  */
 internal class AntigravityAgyGateway(
     private val config: AntigravityAgyConfig,
@@ -95,6 +95,7 @@ internal class AntigravityAgyGateway(
                     text = text,
                     modelId = modelId,
                     requiredTier = "PRO",
+                    allowModelSelection = true,
                     onCancelled = onCancelled,
                     onText = onText,
                 )) {

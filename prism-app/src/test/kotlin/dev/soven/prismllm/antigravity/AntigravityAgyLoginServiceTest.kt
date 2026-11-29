@@ -8,6 +8,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
@@ -60,8 +62,17 @@ class AntigravityAgyLoginServiceTest {
             val account = service.list().single()
             assertEquals("legacy-account", account.sourceAccountId)
             assertEquals("PRO", account.subscriptionTier)
+            assertEquals(listOf("fixture-model"), account.modelIds)
             assertFalse(account.routingEnabled)
             assertEquals(1, inspections)
+            val report = Json.parseToJsonElement(
+                Files.readString(configuration.stateDir.resolve(account.id).resolve("reports/verification.json")),
+            ).jsonObject
+            assertEquals(JsonPrimitive("AGY_OFFICIAL_LOGIN_VERIFIED"), report["status"])
+            assertEquals(JsonPrimitive("fixture-model"), report["modelId"])
+            assertEquals(JsonPrimitive("PRO"), report["subscriptionTier"])
+            assertEquals(PosixFilePermissions.fromString("rw-------"),
+                Files.getPosixFilePermissions(configuration.stateDir.resolve(account.id).resolve("reports/verification.json")))
             val stored = Files.readString(configuration.stateDir.resolve("accounts.json"))
             listOf("fixture-code", "authorizeUrl", "refresh_token", "access_token").forEach { assertFalse(it in stored) }
         }
@@ -91,6 +102,22 @@ class AntigravityAgyLoginServiceTest {
             assertEquals("legacy-account", service.list().single().sourceAccountId)
             assertEquals(2, directories.size)
             assertEquals(directories.first(), directories.last())
+        }
+    }
+
+    @Test
+    fun fullModelCatalogsRoundTripWithinTheAccountsFileLimit() = runBlocking {
+        val configuration = config()
+        val modelIds = List(64) { index -> "gemini-4-family-" + index.toString().padStart(3, '0') + "-" + "x".repeat(140) }
+        val profiles = List(100) { index ->
+            AntigravityAgyAccount(UUID.randomUUID().toString(), "profile-$index", modelIds = modelIds, authorizedAt = 1)
+        }
+        val path = Files.writeString(configuration.stateDir.resolve("accounts.json"), Json.encodeToString(profiles))
+        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"))
+        assertTrue(Files.size(path) > 262_144, "fixture should exceed the legacy 256 KiB limit")
+        AntigravityAgyLoginService(configuration).use { service ->
+            assertEquals(100, service.list().size)
+            assertEquals(modelIds, service.list().first().modelIds)
         }
     }
 

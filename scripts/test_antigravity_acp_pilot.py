@@ -582,6 +582,28 @@ class GatewayAgentTest(unittest.TestCase):
                     pilot.private_json(self.verification, dict(self.report, **{field: value}))
                     self.assert_gateway_denied()
 
+    def test_gateway_accepts_verified_login_catalog_for_any_listed_model(self):
+        report = {"status": "AGY_OFFICIAL_LOGIN_VERIFIED", "modelId": "gemini-4-neon",
+                  "modelIds": ["gemini-4-neon", "gemini-4-carbon"], "subscriptionTier": "PRO"}
+        for model in ("gemini-4-neon", "gemini-4-carbon"):
+            with self.subTest(model=model):
+                pilot.private_json(self.verification, report)
+                self.assertEqual(0, self.gateway(model))
+                self.agent.assert_called_once_with(self.root, self.proxy, True, ["acp"],
+                                                   username=None, password=None)
+                self.agent.reset_mock()
+
+    def test_login_catalog_report_fails_closed_without_exact_catalog_match(self):
+        valid = {"status": "AGY_OFFICIAL_LOGIN_VERIFIED", "modelId": "gemini-4-neon",
+                 "modelIds": ["gemini-4-neon", "gemini-4-carbon"], "subscriptionTier": "PRO"}
+        for report in (dict(valid, subscriptionTier="FREE"), dict(valid, modelId="gemini-4-argon"),
+                       dict(valid, modelId=42), dict(valid, modelIds=["gemini-4-neon"]),
+                       dict(valid, modelIds=[]), dict(valid, modelIds="gemini-4-neon"),
+                       dict(valid, modelIds=["gemini-4-neon", 42]), dict(valid, extraCredits=True), {}):
+            with self.subTest(report=report):
+                pilot.private_json(self.verification, report)
+                self.assert_gateway_denied()
+
     def test_invalid_or_ambiguous_json_fails_closed(self):
         for path, valid in ((self.root / "policy.json", pilot.POLICY),
                             (self.root / "release.json", self.receipt), (self.verification, self.report)):
