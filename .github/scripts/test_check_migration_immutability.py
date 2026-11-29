@@ -93,6 +93,26 @@ class MigrationImmutabilityTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("not a versioned", result.stderr)
 
+    def test_unsafe_description_characters_are_rejected(self):
+        for name in ("V81__new migration.sql", "V81__new!.sql"):
+            (self.repo / MIGRATION_DIR / name).write_text("select 2;\n", encoding="utf-8")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("not a versioned", result.stderr)
+
+    def test_safe_description_punctuation_is_allowed(self):
+        for name in ("V81__new-migration.sql", "V81__new.migration.sql"):
+            (self.repo / MIGRATION_DIR / name).write_text("select 2;\n", encoding="utf-8")
+        self.commit()
+
+        result = self.guard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2 new migration(s)", result.stdout)
+
     def test_modified_migration_is_rejected(self):
         (self.repo / EXISTING).write_text("select 1; -- edited\n", encoding="utf-8")
         self.commit()
