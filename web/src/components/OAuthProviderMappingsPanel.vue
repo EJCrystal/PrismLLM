@@ -11,6 +11,7 @@ import type {
   OAuthProviderModelMappingsResponse,
 } from '../types/api'
 import { createLatestRequestGuard } from '../utils/latestRequest'
+import { errorMessage } from '../utils/errorMessage'
 import {
   buildOAuthMappingChanges,
   filterOAuthModels,
@@ -165,10 +166,6 @@ const mappingCandidates = computed(() => {
       }
     })
 })
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 function mappingDraftFor(model: string): OAuthMappingDraft {
   return drafts[model] ?? oauthMappingDraft(baselineByModel.value.get(model))

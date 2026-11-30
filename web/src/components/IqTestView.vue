@@ -11,13 +11,12 @@ import type {
   IqJudgeInfo,
   IqTestRunDetail,
   IqTestRunRequest,
-  IqTestTarget,
+  ModelTestTarget,
   ProtocolId,
 } from '../types/api'
 import {
   formatIqLatency,
   formatIqTime,
-  iqTargetKey,
   iqTimeoutHint,
   iqTimeoutInputError,
   iqVerdictTone,
@@ -26,6 +25,7 @@ import {
   withIqPreviewCsp,
 } from '../utils/iqTest'
 import { isKeyRoutable } from '../utils/channelForm'
+import { modelTestTargetKey } from '../utils/modelTest'
 import CopyButton from './CopyButton.vue'
 import Icon from './Icon.vue'
 import SearchSelect from './SearchSelect.vue'
@@ -71,7 +71,7 @@ const questions = ref<IqQuestion[]>([])
 const showQuestionBank = ref(false)
 const enabledQuestionCount = computed(() => questions.value.filter(question => question.enabled).length)
 const benchmarks = ref<IqBenchmarkDefinition[]>([])
-const targets = ref<IqTestTarget[]>([])
+const targets = ref<ModelTestTarget[]>([])
 const judges = ref<IqJudgeInfo[]>([])
 const judgeFailures = ref<IqJudgeFailure[]>([])
 const selectedBenchmark = ref<IqBenchmarkId>('pelican')
@@ -121,7 +121,7 @@ const benchmark = computed(() =>
   benchmarks.value.find((item) => item.id === selectedBenchmark.value) ?? benchmarks.value[0] ?? null,
 )
 const selectedTarget = computed(() =>
-  scopedTargets.value.find((item) => iqTargetKey(item.channelId, item.model) === selectedTargetKey.value) ?? null,
+  scopedTargets.value.find((item) => modelTestTargetKey(item.channelId, item.model) === selectedTargetKey.value) ?? null,
 )
 const selectedJudge = computed(() =>
   judges.value.find((item) => item.id === selectedJudgeId.value) ?? null,
@@ -144,7 +144,7 @@ const timeoutCustomized = computed(() =>
   effectiveTimeoutMs.value > 0 && effectiveTimeoutMs.value !== (benchmark.value?.effectiveTimeoutMs ?? 0),
 )
 const targetOptions = computed(() => scopedTargets.value.map((target) => ({
-  value: iqTargetKey(target.channelId, target.model),
+  value: modelTestTargetKey(target.channelId, target.model),
   label: target.model,
   hint: `${target.credentials.length} 个可用凭据`,
   group: target.channelEnabled ? target.channelName : `${target.channelName}（已停用）`,
@@ -279,7 +279,7 @@ async function loadAll() {
       : null
     const first = preferred ?? scopedTargets.value[0]
     if (!selectedTargetKey.value && first) {
-      selectedTargetKey.value = iqTargetKey(first.channelId, first.model)
+      selectedTargetKey.value = modelTestTargetKey(first.channelId, first.model)
     }
     syncSelectedTarget()
   } catch (cause) {

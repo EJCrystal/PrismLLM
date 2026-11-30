@@ -2,9 +2,9 @@
 import { computed, useId, watch } from 'vue'
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { useAnchoredPanel } from '../composables/useAnchoredPanel'
+import type { ActionMenuItem } from '../types/actionMenu'
 import Icon from './Icon.vue'
 
-interface ActionMenuItem { id: string; label: string; icon?: string; danger?: boolean; disabled?: boolean; title?: string; group?: string }
 const props = withDefaults(defineProps<{ label: string; items: ActionMenuItem[]; icon?: string; compact?: boolean; disabled?: boolean }>(), { icon: 'more', compact: false, disabled: false })
 const emit = defineEmits<{ select: [id: string] }>()
 const menuId = useId()

@@ -14,6 +14,7 @@ import {
 } from '../utils/modelTest'
 import { oauthProviderLabel, oauthProviderProtocols } from '../utils/oauthAccount'
 import { formatDuration } from '../utils/format'
+import { errorMessage } from '../utils/errorMessage'
 import Modal from './Modal.vue'
 
 const props = defineProps<{
@@ -36,10 +37,6 @@ const form = reactive({
   protocol: protocols.value[0] ?? '',
   prompt: settings.value.defaultPrompt,
 })
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 onMounted(async () => {
   try {

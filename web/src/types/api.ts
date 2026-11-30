@@ -1130,21 +1130,6 @@ export interface IqBenchmarkDefinition {
   effectiveTimeoutMs: number
 }
 
-export interface IqTestTargetCredential {
-  id: string
-  name: string
-  priority: number
-}
-
-export interface IqTestTarget {
-  channelId: string
-  channelName: string
-  channelEnabled: boolean
-  model: string
-  protocols: ProtocolId[]
-  credentials: IqTestTargetCredential[]
-}
-
 export interface IqQuestionInput {
   title: string
   prompt: string

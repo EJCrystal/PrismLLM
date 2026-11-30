@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import {
   formatIqLatency,
-  iqTargetKey,
   iqTimeoutHint,
   iqTimeoutInputError,
   iqVerdictTone,
@@ -18,11 +17,6 @@ if (typeof globalThis.DOMParser === 'undefined') {
 }
 
 describe('iqTest: 智商检测展示', () => {
-  it('用渠道与模型组合出唯一选项 key', () => {
-    assert.notEqual(iqTargetKey('c1', 'm1'), iqTargetKey('c2', 'm1'))
-    assert.notEqual(iqTargetKey('c1', 'm1'), iqTargetKey('c1', 'm2'))
-  })
-
   it('将判定结果映射为徽标色调', () => {
     assert.equal(iqVerdictTone('passed'), 'success')
     assert.equal(iqVerdictTone('failed'), 'danger')

@@ -4,6 +4,7 @@ import { api } from '../api'
 import { notify } from '../toast'
 import { ApiError } from '../types/api'
 import type { AntigravityAgyAccount, Channel, OAuthAccount, OAuthAccountSettingsRequest, OAuthLoginStart, OAuthProviderInfo, OAuthProviderModelMappingsResponse, OAuthModelMappingMode, ModelSuggestionsResponse } from '../types/api'
+import type { ActionMenuItem } from '../types/actionMenu'
 import { createLatestRequestGuard } from '../utils/latestRequest'
 import OAuthMappingInput from './OAuthMappingInput.vue'
 import ActionMenu from './ActionMenu.vue'
@@ -16,6 +17,7 @@ import TablePlaceholder from './TablePlaceholder.vue'
 import AntigravityAgyAccounts from './AntigravityAgyAccounts.vue'
 import AntigravityAgyLogin from './AntigravityAgyLogin.vue'
 import { formatTime } from '../utils/format'
+import { errorMessage } from '../utils/errorMessage'
 import type { OAuthAccountStatusFilter, OAuthMappingDraft } from '../utils/oauthAccount'
 import {
   availableOAuthModels,
@@ -317,10 +319,6 @@ const selectedModelCount = computed(() => new Set(settingsForm.selectedModels).s
 function settingsModelOutsideCatalog(model: string): boolean {
   const catalog = settingsTarget.value?.modelCatalog
   return catalog != null && !catalog.includes(model)
-}
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
 }
 
 function channelSummary(account: OAuthAccount): string {
@@ -919,18 +917,8 @@ async function deleteAccount(account: OAuthAccount) {
   }
 }
 
-interface OAuthAccountActionItem {
-  id: string
-  label: string
-  icon?: string
-  danger?: boolean
-  disabled?: boolean
-  title?: string
-  group?: string
-}
-
 /** 低频与破坏性操作收进更多菜单，行内只保留测试、设置与更多。 */
-function accountActionItems(account: OAuthAccount): OAuthAccountActionItem[] {
+function accountActionItems(account: OAuthAccount): ActionMenuItem[] {
   const busy = busyId.value === account.id
   const agyProfile = agyProfileFor(account)
   return [
