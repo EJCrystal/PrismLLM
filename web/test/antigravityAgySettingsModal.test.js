@@ -169,7 +169,7 @@ describe('agy 管理台按需准备', () => {
       return fetch(url, options)
     }
     const first = timers.values().next().value; timers.clear(); first(); await settle()
-    assert.match(document.querySelector('[role="alert"]').textContent, /无法连接网关/)
+    assert.match(document.querySelector('[role="alert"]').textContent, /未能收到完整的网关响应/)
     assert.equal(timers.size, 1)
     settings = fixture({ enabled: true, status: 'READY' })
     const second = timers.values().next().value; timers.clear(); second(); await settle()

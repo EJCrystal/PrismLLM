@@ -1268,6 +1268,31 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
     })
   }
 
+  it('shows an unknown result and real waiting time when the response is lost', async () => {
+    const fixture = createOAuthAccountsFixture()
+    const target = account(fixture, IDS.quotaError)
+    const originalSettings = api.getModelTestSettings
+    const originalTest = api.testOAuthAccountModel
+    api.getModelTestSettings = async () => ({ defaultPrompt: 'fixture prompt' })
+    api.testOAuthAccountModel = async () => {
+      await delay(25)
+      throw new Error('响应连接中断，服务端可能仍在处理请求')
+    }
+    try {
+      await mount(fixture)
+      buttonNamed(row(target.id), '测试').click()
+      await settle()
+      buttonNamed(dialog(), '开始测试').click()
+      await settle()
+      assert.match(text(dialog()), /测试结果未确认/)
+      assert.match(text(dialog()), /服务端可能仍在处理请求/)
+      assert.doesNotMatch(text(dialog()), /(?:^|\s)0 ms(?:\s|$)/)
+    } finally {
+      api.getModelTestSettings = originalSettings
+      api.testOAuthAccountModel = originalTest
+    }
+  })
+
   for (const { label, accountId, authMethod, model, otherModel, protocol } of [
     { label: 'Antigravity OAuth', accountId: IDS.quotaError, authMethod: 'oauth', model: 'gemini-3-pro', otherModel: 'gemini-3-flash', protocol: 'gemini' },
     { label: 'ChatGPT OAuth', accountId: IDS.chatgptWarning, authMethod: 'oauth', model: 'gpt-5', otherModel: 'gpt-5-mini', protocol: 'responses' },
@@ -1286,11 +1311,15 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
       const calls = []
       const originalSettings = api.getModelTestSettings
       const originalTest = api.testOAuthAccountModel
+      const originalStart = api.startOAuthAccountModelTest
       api.getModelTestSettings = async () => ({ defaultPrompt: 'fixture prompt' })
       api.testOAuthAccountModel = async (id, request) => {
         calls.push([id, request])
         return { success: true, model: request.model, protocol: request.protocol, latencyMs: 1, responseText: 'OK', usage: null }
       }
+      api.startOAuthAccountModelTest = async (id, request, jobId) => ({
+        jobId, status: 'completed', result: await api.testOAuthAccountModel(id, request),
+      })
       try {
         await mount(fixture)
         buttonNamed(row(target.id), '测试').click()
@@ -1316,6 +1345,7 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
       } finally {
         api.getModelTestSettings = originalSettings
         api.testOAuthAccountModel = originalTest
+        api.startOAuthAccountModelTest = originalStart
       }
     })
 
