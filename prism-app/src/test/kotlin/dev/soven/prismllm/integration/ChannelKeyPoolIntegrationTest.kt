@@ -393,6 +393,34 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
             val backupId = createdKeys.first { it.jsonObject["name"]!!.jsonPrimitive.content == "backup" }
                 .jsonObject["id"]!!.jsonPrimitive.content
 
+            val targetsResponse = client.get("/admin/api/model-tests/targets") {
+                header(HttpHeaders.Cookie, "gw_session=" + session.token)
+            }
+            assertEquals(HttpStatusCode.OK, targetsResponse.status)
+            val targets = Json.parseToJsonElement(targetsResponse.bodyAsText()).jsonArray
+                .map { it.jsonObject }
+                .filter { it.getValue("channelId").jsonPrimitive.content == channelId }
+                .associateBy { it.getValue("model").jsonPrimitive.content }
+            assertEquals(setOf("gpt-4o-mini", "deepseek-chat"), targets.keys)
+            for (createdKey in createdKeys) {
+                val credential = createdKey.jsonObject
+                val model = credential.getValue("models").jsonArray.single().jsonPrimitive.content
+                assertEquals(
+                    listOf(credential.getValue("id").jsonPrimitive.content),
+                    targets.getValue(model).getValue("credentials").jsonArray
+                        .map { it.jsonObject.getValue("id").jsonPrimitive.content },
+                )
+            }
+            val rejected = client.post("/admin/api/channels/$channelId/model-test") {
+                header(HttpHeaders.Cookie, "gw_session=" + session.token)
+                header("X-CSRF-Token", session.session.csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"gpt-4o-mini","protocol":"chat_completions","keyId":"$backupId","prompt":"ping"}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, rejected.status)
+            assertTrue(rejected.bodyAsText().contains("model_not_authorized"))
+            assertTrue(fake.requests.isEmpty())
+
             val tested = client.post("/admin/api/channels/$channelId/model-test") {
                 header(HttpHeaders.Cookie, "gw_session=${session.token}")
                 header("X-CSRF-Token", session.session.csrf)

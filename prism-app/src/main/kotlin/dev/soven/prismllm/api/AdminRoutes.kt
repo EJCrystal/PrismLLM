@@ -1622,11 +1622,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             if (model.isEmpty() || model.length > 200) {
                 throw badRequest("invalid_model_test", "模型名长度必须在 1..200 之间")
             }
-            val modelAuthorized = if (account.isAgy) {
-                account.modelCatalog.orEmpty().any { it.upstreamModel == model }
-            } else {
-                account.supports(model)
-            }
+            val modelAuthorized = account.supports(model) && (!account.isAgy || account.modelCatalog != null)
             if (!modelAuthorized) {
                 throw badRequest("model_not_authorized", "账号「${account.name}」未授权模型「$model」")
             }

@@ -793,26 +793,49 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
         testApplication {
             application { app.install(this) }
             val (cookie, csrf) = client.loginAdmin()
-            val account = createOAuthAccount(channel, "model-test@example.com", provider = OAuthProvider.ANTIGRAVITY)
-            val accountId = account.id
+            for (provider in OAuthProvider.entries) {
+                val authorizedModel = if (provider == OAuthProvider.CHATGPT) "gpt-5" else "gemini-3-pro"
+                val unauthorizedModel = if (provider == OAuthProvider.CHATGPT) "gpt-5-mini" else "gemini-3-flash"
+                val protocol = if (provider == OAuthProvider.CHATGPT) "responses" else "gemini"
+                val account = createOAuthAccount(channel, "model-test-$provider@example.com", provider = provider)
+                val accountId = account.id
+                val update = client.put("/admin/api/oauth-accounts/$accountId/models") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"models":["$authorizedModel"]}""")
+                }
+                assertEquals(HttpStatusCode.OK, update.status)
 
-            val update = client.put("/admin/api/oauth-accounts/$accountId/models") {
-                header(HttpHeaders.Cookie, cookie)
-                header("X-CSRF-Token", csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"models":["gemini-3-pro"]}""")
-            }
-            assertEquals(HttpStatusCode.OK, update.status)
+                suspend fun rejectModel(model: String) {
+                    val rejected = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
+                        header(HttpHeaders.Cookie, cookie)
+                        header("X-CSRF-Token", csrf)
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"model":"$model","protocol":"$protocol","prompt":"ping"}""")
+                    }
+                    assertEquals(HttpStatusCode.BadRequest, rejected.status)
+                    assertTrue(rejected.bodyAsText().contains("model_not_authorized"))
+                }
 
-            // 账号只授权了 gemini-3-pro；测试接口必须加载这层限制，不能按“全部模型”放行。
-            val rejected = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
-                header(HttpHeaders.Cookie, cookie)
-                header("X-CSRF-Token", csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"model":"gemini-3-flash","protocol":"gemini","prompt":"ping"}""")
+                rejectModel(unauthorizedModel)
+                app.oauthAccountRepository.saveModelCatalog(accountId, listOf(
+                    OAuthAccountModelCatalogEntry(authorizedModel),
+                    OAuthAccountModelCatalogEntry(unauthorizedModel),
+                ))
+                rejectModel(unauthorizedModel)
+                app.oauthAccountRepository.saveModelCatalog(accountId, listOf(OAuthAccountModelCatalogEntry(unauthorizedModel)))
+                rejectModel(authorizedModel)
+
+                val listed = client.get("/admin/api/oauth-accounts") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, listed.status)
+                val listedAccount = Json.parseToJsonElement(listed.bodyAsText()).jsonArray
+                    .single { it.jsonObject.getValue("id").jsonPrimitive.content == accountId }.jsonObject
+                assertEquals(listOf(authorizedModel), listedAccount.getValue("models").jsonArray.map { it.jsonPrimitive.content })
+                assertEquals(listOf(unauthorizedModel), listedAccount.getValue("modelCatalog").jsonArray.map { it.jsonPrimitive.content })
             }
-            assertEquals(HttpStatusCode.BadRequest, rejected.status)
-            assertTrue(rejected.bodyAsText().contains("model_not_authorized"))
+            assertTrue(fake.requests.isEmpty())
+            assertTrue(fake.tokenRequests.isEmpty())
         }
     }
 
@@ -1269,6 +1292,17 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
                 val routesBeforeTest = app.modelCredentialRouteRepository.list()
                 assertFalse(requireNotNull(app.oauthAccountRepository.findDetailed(accountId)).supports("fixture-model"))
 
+                val unauthorized = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"fixture-model","protocol":"gemini","prompt":"x"}""")
+                }
+                assertEquals(HttpStatusCode.BadRequest, unauthorized.status)
+                assertTrue(unauthorized.bodyAsText().contains("model_not_authorized"))
+
+                val authorizedModels = listOf("fixture-model", "legacy-model", "not-in-catalog")
+                app.oauthAccountRepository.setModels(accountId, authorizedModels)
                 val tested = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
                     header(HttpHeaders.Cookie, cookie)
                     header("X-CSRF-Token", csrf)
@@ -1289,7 +1323,18 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
                 }
                 assertEquals(HttpStatusCode.BadRequest, rejected.status)
                 assertTrue(rejected.bodyAsText().contains("model_not_authorized"))
-                assertEquals(listOf("legacy-model", "not-in-catalog"), app.oauthAccountRepository.findDetailed(accountId)!!.models)
+                assertEquals(authorizedModels, app.oauthAccountRepository.findDetailed(accountId)!!.models)
+                app.oauthAccountRepository.setModels(accountId, emptyList())
+                val unrestricted = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"fixture-model","protocol":"gemini","prompt":"x"}""")
+                }
+                assertEquals(HttpStatusCode.OK, unrestricted.status, unrestricted.bodyAsText())
+                assertEquals(true, Json.parseToJsonElement(unrestricted.bodyAsText()).jsonObject
+                    .getValue("success").jsonPrimitive.boolean)
+                assertTrue(app.oauthAccountRepository.findDetailed(accountId)!!.models.isEmpty())
                 assertEquals(routesBeforeTest, app.modelCredentialRouteRepository.list())
                 assertTrue(fake.requests.isEmpty())
                 assertTrue(fake.tokenRequests.isEmpty())

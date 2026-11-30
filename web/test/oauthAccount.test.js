@@ -457,17 +457,27 @@ describe('oauthAccount: 上游额度展示', () => {
     )
   })
 
-  it('agy 连通性测试使用登录确认目录，不被迁移保留的旧模型授权过滤', () => {
-    const channels = [{ id: 'provider', models: ['legacy-model', 'other-account-model'] }]
-    const account = {
-      authMethod: 'agy', models: ['legacy-model'], channelIds: ['provider'],
-      modelCatalog: ['cli-gemini', 'cli-claude'],
-    }
-    assert.deepEqual(oauthTestModels(account, channels), ['cli-claude', 'cli-gemini'])
-    assert.deepEqual(oauthTestModels({ ...account, models: [] }, channels), ['cli-claude', 'cli-gemini'])
-    assert.deepEqual(oauthTestModels({ ...account, modelCatalog: [] }, channels), [])
-    assert.deepEqual(oauthTestModels({ ...account, modelCatalog: null }, channels), [])
-  })
+  for (const authMethod of ['oauth', 'agy']) {
+    it(authMethod + ' 连通性测试只显示当前账号目录与授权的交集', () => {
+      const channels = [{ id: 'provider', models: ['legacy-model', 'other-account-model'] }]
+      const account = {
+        authMethod, models: ['legacy-model', 'catalog-allowed'], channelIds: ['provider'],
+        modelCatalog: ['catalog-allowed', 'catalog-unauthorized'],
+      }
+      assert.deepEqual(oauthTestModels(account, channels), ['catalog-allowed'])
+      assert.deepEqual(oauthTestModels({ ...account, models: [] }, channels), ['catalog-allowed', 'catalog-unauthorized'])
+      assert.deepEqual(oauthTestModels({ ...account, models: ['legacy-model'] }, channels), [])
+      assert.deepEqual(oauthTestModels({ ...account, modelCatalog: [] }, channels), [])
+      assert.deepEqual(
+        oauthTestModels({ ...account, modelCatalog: null }, channels),
+        authMethod === 'agy' ? [] : ['legacy-model'],
+      )
+      assert.deepEqual(
+        oauthTestModels({ ...account, models: [], modelCatalog: null }, channels),
+        authMethod === 'agy' ? [] : ['legacy-model', 'other-account-model'],
+      )
+    })
+  }
 
   it('项目发现失败只把开通列为可能的处理步骤', () => {
     assert.equal(oauthQuotaErrorHint(null), null)
