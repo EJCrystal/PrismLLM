@@ -397,7 +397,9 @@ const settingRows = computed<SettingRow[]>(() => {
         ? `自动清理${retention.data.cleanupEnabled ? '已开启' : '已关闭'}`
         : '',
       valueTitle: '',
-      meta: retention.data ? '正文记录' + (retention.data.requestBodyLoggingEnabled ? '已开启' : '已关闭') : '',
+      meta: retention.data
+        ? `正文记录${retention.data.requestBodyLoggingEnabled ? '已开启' : '已关闭'} · 保存上限 ${retention.data.requestBodyLogLimitKiB} KiB`
+        : '',
       alert: '',
       tone: retention.data ? (retention.data.cleanupEnabled ? 'success' : 'muted') : undefined,
       onAction: () => { showRetention.value = true },

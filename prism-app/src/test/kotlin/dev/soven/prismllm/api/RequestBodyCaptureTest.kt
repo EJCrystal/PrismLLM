@@ -78,6 +78,21 @@ class RequestBodyCaptureTest {
     }
 
     @Test
+    fun configuredCaptureLimitKeepsTheRequestedPrefix() {
+        val limitBytes = 128 * 1024
+        val capture = RequestBodyCapture(true, limitBytes)
+        val bytes = ByteArray(limitBytes + 12) { 'x'.code.toByte() }
+        capture.begin()
+        capture.append(bytes, bytes.size)
+        capture.complete()
+
+        assertEquals(limitBytes, capture.body?.toByteArray()?.size)
+        assertEquals((limitBytes + 12).toLong(), capture.sizeBytes)
+        assertTrue(capture.sizeExact)
+        assertTrue(capture.truncated)
+    }
+
+    @Test
     fun partialReadKeepsAvailableBytesAndMarksSizeAsALowerBound() {
         val capture = RequestBodyCapture(true)
         capture.begin()

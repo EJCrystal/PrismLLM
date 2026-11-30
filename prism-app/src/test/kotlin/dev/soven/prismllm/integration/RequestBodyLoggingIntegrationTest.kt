@@ -61,8 +61,10 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
                 header(HttpHeaders.Cookie, cookie)
                 header("X-CSRF-Token", csrf)
                 contentType(ContentType.Application.Json)
-                setBody("""{"cleanupEnabled":false,"requestBodyLoggingEnabled":true}""")
+                setBody("""{"cleanupEnabled":false,"requestBodyLoggingEnabled":true,"requestBodyLogLimitKiB":128}""")
             }.status)
+            val retention = admin.get("/admin/api/request-log-retention") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(128, Json.parseToJsonElement(retention.bodyAsText()).jsonObject["requestBodyLogLimitKiB"]!!.jsonPrimitive.content.toInt())
 
             assertEquals(HttpStatusCode.OK, client.sendProxy(key, body).status)
             val log = awaitRequestLog()
@@ -215,7 +217,9 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
             val admin = jsonClient()
             val (cookie, csrf) = admin.loginAdmin()
             val initial = admin.get("/admin/api/request-log-retention") { header(HttpHeaders.Cookie, cookie) }
-            assertFalse(Json.parseToJsonElement(initial.bodyAsText()).jsonObject["requestBodyLoggingEnabled"]!!.jsonPrimitive.boolean)
+            val initialPolicy = Json.parseToJsonElement(initial.bodyAsText()).jsonObject
+            assertFalse(initialPolicy["requestBodyLoggingEnabled"]!!.jsonPrimitive.boolean)
+            assertEquals("64", initialPolicy["requestBodyLogLimitKiB"]!!.jsonPrimitive.content)
             assertEquals(HttpStatusCode.Unauthorized, client.put("/admin/api/request-log-retention") {
                 contentType(ContentType.Application.Json)
                 setBody("""{"cleanupEnabled":false,"requestBodyLoggingEnabled":true}""")
@@ -226,7 +230,13 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
                 setBody("""{"cleanupEnabled":false,"requestBodyLoggingEnabled":true}""")
             }.status)
             assertFalse(app.retentionSettingsRepository.isRequestBodyLoggingEnabled())
-            app.updateLogCleanupEnabled(false, true)
+            assertEquals(HttpStatusCode.OK, admin.put("/admin/api/request-log-retention") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"cleanupEnabled":false,"requestBodyLoggingEnabled":true,"requestBodyLogLimitKiB":128}""")
+            }.status)
+            assertEquals(128 * 1024, app.retentionSettingsRepository.requestBodyLogLimitBytes())
             assertEquals(HttpStatusCode.OK, admin.put("/admin/api/request-log-retention") {
                 header(HttpHeaders.Cookie, cookie)
                 header("X-CSRF-Token", csrf)
@@ -234,6 +244,7 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
                 setBody("""{"cleanupEnabled":false}""")
             }.status)
             assertTrue(app.retentionSettingsRepository.isRequestBodyLoggingEnabled())
+            assertEquals(128 * 1024, app.retentionSettingsRepository.requestBodyLogLimitBytes())
         }
 
         app.close()
@@ -242,6 +253,7 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
             application { app.install(this) }
             startApplication()
             assertTrue(app.retentionSettingsRepository.isRequestBodyLoggingEnabled())
+            assertEquals(128 * 1024, app.retentionSettingsRepository.requestBodyLogLimitBytes())
             assertEquals(true, app.retentionSettingsRepository.loadRequestBodyLoggingEnabled())
         }
     }

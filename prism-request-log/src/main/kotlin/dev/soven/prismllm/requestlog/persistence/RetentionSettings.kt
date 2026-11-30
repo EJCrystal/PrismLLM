@@ -9,6 +9,7 @@ object RetentionSettings : Table("retention_settings") {
     val id = integer("id")
     val cleanupEnabled = bool("cleanup_enabled")
     val requestBodyLoggingEnabled = bool("request_body_logging_enabled").default(false)
+    val requestBodyLogLimitKiB = integer("request_body_log_limit_kib").default(64)
     val updatedAt = long("updated_at")
 
     override val primaryKey = PrimaryKey(id)

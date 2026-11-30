@@ -256,7 +256,10 @@ private suspend fun handleProxyRequest(
         ?.trim()
         ?.take(300)
         ?.takeUnless { it.isEmpty() }
-    val requestBodyCapture = RequestBodyCapture(app.retentionSettingsRepository.isRequestBodyLoggingEnabled())
+    val requestBodyCapture = RequestBodyCapture(
+        app.retentionSettingsRepository.isRequestBodyLoggingEnabled(),
+        app.retentionSettingsRepository.requestBodyLogLimitBytes(),
+    )
 
     val requestId = call.request.headers["X-Request-Id"]
         ?.take(64)
@@ -1194,7 +1197,10 @@ internal suspend fun authenticateClientKey(
     return record
 }
 
-internal class RequestBodyCapture(enabled: Boolean) {
+internal class RequestBodyCapture(
+    enabled: Boolean,
+    private val maxBodyBytes: Int = MAX_LOGGED_REQUEST_BODY_BYTES,
+) {
     private val prefix = if (enabled) java.io.ByteArrayOutputStream() else null
     var sizeBytes: Long? = null
         private set
@@ -1211,7 +1217,10 @@ internal class RequestBodyCapture(enabled: Boolean) {
 
     fun append(bytes: ByteArray, count: Int) {
         sizeBytes = (sizeBytes ?: 0) + count
-        prefix?.write(bytes, 0, minOf(count, MAX_LOGGED_REQUEST_BODY_BYTES - prefix.size()))
+        prefix?.let {
+            val remaining = maxBodyBytes - it.size()
+            if (remaining > 0) it.write(bytes, 0, minOf(count, remaining))
+        }
     }
 
     fun complete() {

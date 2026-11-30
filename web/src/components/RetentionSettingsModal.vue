@@ -15,6 +15,15 @@ const emit = defineEmits<{
 
 const enabled = ref(props.policy.cleanupEnabled)
 const bodyLoggingEnabled = ref(props.policy.requestBodyLoggingEnabled ?? false)
+const bodyLogLimitKiB = ref(props.policy.requestBodyLogLimitKiB ?? 64)
+const bodyLogLimitOptions = [
+  { label: '64 KiB', value: 64 },
+  { label: '128 KiB', value: 128 },
+  { label: '256 KiB', value: 256 },
+  { label: '512 KiB', value: 512 },
+  { label: '1 MiB', value: 1024 },
+  { label: '2 MiB', value: 2048 },
+]
 const saving = ref(false)
 const cleaning = ref(false)
 const lastCleanup = ref<number | null>(null)
@@ -26,6 +35,7 @@ async function save(): Promise<void> {
     await api.updateRetentionPolicy({
       cleanupEnabled: enabled.value,
       requestBodyLoggingEnabled: bodyLoggingEnabled.value,
+      requestBodyLogLimitKiB: bodyLogLimitKiB.value,
     })
     notify('请求日志设置已保存')
     emit('saved')
@@ -62,8 +72,18 @@ async function cleanup(): Promise<void> {
         <span class="switch"></span>
         <span>
           <strong>记录请求正文</strong>
-          <small>默认关闭。开启后，普通模型代理已鉴权并读取到的正文（包括解析失败的内容）会保存到日志详情，最多保留前 64 KiB；Antigravity ACP 等独立接口不采集。</small>
+          <small>默认关闭。开启后，普通模型代理已鉴权并读取到的正文（包括解析失败的内容）会保存到日志详情，最多保留前 {{ bodyLogLimitKiB }} KiB；Antigravity ACP 等独立接口不采集。</small>
         </span>
+      </label>
+
+      <label class="field">
+        <span>请求正文保存上限</span>
+        <select v-model.number="bodyLogLimitKiB" :disabled="saving">
+          <option v-for="option in bodyLogLimitOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <small>仅影响新请求；上限越高，可能占用越多数据库空间。正文不会自动脱敏。</small>
       </label>
 
       <div class="callout warning">

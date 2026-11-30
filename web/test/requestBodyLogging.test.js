@@ -62,7 +62,7 @@ describe('request body logging controls and details', () => {
   })
 
   beforeEach(() => {
-    policy = { cleanupEnabled: false, requestBodyLoggingEnabled: false }
+    policy = { cleanupEnabled: false, requestBodyLoggingEnabled: false, requestBodyLogLimitKiB: 64 }
     saved = []; emitted = []; bodyCalls = []; failSave = false
     bodyResponse = async () => response({ body: 'saved body' })
     toasts.splice(0)
@@ -104,13 +104,18 @@ describe('request body logging controls and details', () => {
     const switches = document.querySelectorAll('form input[type="checkbox"]')
     assert.equal(switches.length, 2)
     assert.equal(switches[0].checked, false)
+    const limit = document.querySelector('#retention-settings-form select')
+    assert.equal(limit.value, '64')
+    limit.value = '2048'
+    limit.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
     assert.match(document.body.textContent, /不会自动脱敏/)
-    assert.match(document.body.textContent, /64 KiB/)
+    assert.match(document.body.textContent, /2048 KiB/)
     assert.match(document.body.textContent, /随请求日志一起清理/)
     switches[0].click()
     await settle()
     await submit()
-    assert.deepEqual(saved, [{ cleanupEnabled: false, requestBodyLoggingEnabled: true }])
+    assert.deepEqual(saved, [{ cleanupEnabled: false, requestBodyLoggingEnabled: true, requestBodyLogLimitKiB: 2048 }])
     assert.deepEqual(emitted, ['saved', 'close'])
   })
 
@@ -128,7 +133,7 @@ describe('request body logging controls and details', () => {
     assert.equal(toasts.at(-1).message, '保存失败测试')
     failSave = false
     await submit()
-    assert.deepEqual(saved.at(-1), { cleanupEnabled: true, requestBodyLoggingEnabled: true })
+    assert.deepEqual(saved.at(-1), { cleanupEnabled: true, requestBodyLoggingEnabled: true, requestBodyLogLimitKiB: 64 })
     assert.deepEqual(emitted, ['saved', 'close'])
   })
 

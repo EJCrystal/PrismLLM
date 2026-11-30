@@ -1123,7 +1123,7 @@ onBeforeUnmount(() => {
               </div>
               <p v-if="!selected.requestBodyCaptured" class="muted small">未记录正文：当时未开启记录、请求体未读取，或属于历史日志。</p>
               <template v-else>
-                <p class="muted small">敏感内容未脱敏。{{ selected.requestBodyTruncated ? '仅保留部分正文（超过 64 KiB 或请求未读完）。' : '已保留完整正文。' }}</p>
+                <p class="muted small">敏感内容未脱敏。{{ selected.requestBodyTruncated ? '仅保留部分正文（达到配置的保存上限或请求未读完）。' : '已保留完整正文。' }}</p>
                 <pre v-if="requestBody !== null" class="detail-code">{{ requestBody || '（空正文）' }}</pre>
                 <button v-else type="button" class="button subtle" :disabled="requestBodyLoading" @click="loadRequestBody">
                   {{ requestBodyLoading ? '读取中…' : requestBodyError ? '重试读取正文' : '查看请求正文' }}
@@ -1142,7 +1142,7 @@ onBeforeUnmount(() => {
 
             <details class="detail-hint muted small">
               <summary>字段与计费说明</summary>
-              <p>输出速率为输出 token / 总耗时；缓存命中为 cached / input。费用按渠道 + 上游模型的单价快照计算，推理 token 已包含在输出 token 中。未提供的可选字段不展示，已记录的 0 值保留；用量未知或未发起请求会明确标注，不做估算。尝试耗时仅比较已记录的上游调用，不代表请求总耗时。请求体大小为实际读取的字节数，未读完时仅为下限。请求正文仅在管理台开启记录后保存，最多 64 KiB；不保存成功响应正文，失败请求的上游错误正文会截断并脱敏后保存。</p>
+              <p>输出速率为输出 token / 总耗时；缓存命中为 cached / input。费用按渠道 + 上游模型的单价快照计算，推理 token 已包含在输出 token 中。未提供的可选字段不展示，已记录的 0 值保留；用量未知或未发起请求会明确标注，不做估算。尝试耗时仅比较已记录的上游调用，不代表请求总耗时。请求体大小为实际读取的字节数，未读完时仅为下限。请求正文仅在管理台开启记录后保存，并按配置的上限截取；不保存成功响应正文，失败请求的上游错误正文会截断并脱敏后保存。</p>
             </details>
           </div>
 

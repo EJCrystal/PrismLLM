@@ -853,11 +853,16 @@ class GatewayApplication(
         }
     }
 
-    suspend fun updateLogCleanupEnabled(enabled: Boolean, requestBodyLoggingEnabled: Boolean? = null) = logRetentionMutex.withLock {
+    suspend fun updateLogCleanupEnabled(
+        enabled: Boolean,
+        requestBodyLoggingEnabled: Boolean? = null,
+        requestBodyLogLimitKiB: Int? = null,
+    ) = logRetentionMutex.withLock {
         withContext(NonCancellable) {
             retentionSettingsRepository.saveSettings(
                 enabled,
                 requestBodyLoggingEnabled ?: retentionSettingsRepository.isRequestBodyLoggingEnabled(),
+                requestBodyLogLimitKiB,
             )
             logRetentionService.setCleanupEnabled(enabled)
             if (enabled) startLogRetentionJobLocked() else stopLogRetentionJobLocked()
