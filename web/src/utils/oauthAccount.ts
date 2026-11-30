@@ -22,6 +22,64 @@ export function oauthProviderLabel(provider: string): string {
   return PROVIDER_LABELS[provider] || provider
 }
 
+export type OAuthPlanTier = 'pro' | 'ultra' | 'plus' | 'team' | 'free' | 'other'
+
+export interface OAuthAccountPlanBadge {
+  label: string
+  tier: OAuthPlanTier
+  title: string
+}
+
+/** 将后端透出的订阅档位文案（如 PRO / plus / Google AI Pro）规范为紧凑徽标展示。 */
+export function oauthAccountPlanBadge(
+  plan: string | null | undefined,
+  provider?: string | null,
+): OAuthAccountPlanBadge | null {
+  const raw = plan?.trim()
+  if (!raw) return null
+  const normalized = raw.toLowerCase().replace(/[\s-]+/g, '_')
+  if (normalized === 'pro' || normalized === 'google_ai_pro' || normalized === 'ai_premium') {
+    return {
+      label: 'Pro',
+      tier: 'pro',
+      title: provider === 'antigravity' ? 'Google AI Pro' : raw === 'PRO' ? 'Pro' : raw,
+    }
+  }
+  if (normalized === 'ultra' || normalized === 'google_ai_ultra') {
+    return {
+      label: 'Ultra',
+      tier: 'ultra',
+      title: provider === 'antigravity' ? 'Google AI Ultra' : raw === 'ULTRA' ? 'Ultra' : raw,
+    }
+  }
+  if (normalized === 'plus' || normalized === 'chatgpt_plus') {
+    return {
+      label: 'Plus',
+      tier: 'plus',
+      title: provider === 'chatgpt' ? 'ChatGPT Plus' : raw,
+    }
+  }
+  if (normalized === 'team' || normalized === 'business' || normalized === 'enterprise' || normalized === 'edu') {
+    return {
+      label: normalized.charAt(0).toUpperCase() + normalized.slice(1),
+      tier: 'team',
+      title: raw,
+    }
+  }
+  if (normalized === 'free') {
+    return {
+      label: 'Free',
+      tier: 'free',
+      title: raw,
+    }
+  }
+  return {
+    label: raw,
+    tier: 'other',
+    title: raw,
+  }
+}
+
 export function oauthAuthStateLabel(state: string): string {
   if (state === 'ACTIVE') return '正常'
   if (state === 'REAUTH_REQUIRED') return '需重新授权'

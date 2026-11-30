@@ -82,8 +82,22 @@ describe('agy 账号区准备状态跟踪', () => {
     button('配置运行环境').click(); await settle()
     button('关闭').click(); await settle()
   }
+  function assertReady(expectedReady) {
+    assert.equal(button('新增 CLI 账号') ?? null, null)
+    if (expectedReady) {
+      assert.ok(document.querySelector('[data-agy-state="ready"]'))
+      assert.equal(document.querySelector('[data-agy-state="unconfigured"]'), null)
+      assert.ok(button('运行环境设置'))
+      assert.equal(button('配置运行环境') ?? null, null)
+    } else {
+      assert.ok(document.querySelector('[data-agy-state="unconfigured"]'))
+      assert.equal(document.querySelector('[data-agy-state="ready"]'), null)
+      assert.ok(button('配置运行环境'))
+      assert.equal(button('运行环境设置') ?? null, null)
+    }
+  }
 
-  it('保存后立即关闭弹窗，后台随后就绪时解锁新增账号且不重复保存', async () => {
+  it('保存后立即关闭弹窗，后台随后就绪时更新就绪状态且不重复保存', async () => {
     await mount()
     button('配置运行环境').click(); await settle()
     const toggle = document.querySelector('input[type="checkbox"]')
@@ -93,7 +107,7 @@ describe('agy 账号区准备状态跟踪', () => {
     assert.equal(document.querySelector('input[type="checkbox"]'), null)
     settings.status = 'READY'; configured = true
     await tick()
-    assert.equal(button('新增 CLI 账号').disabled, false)
+    assertReady(true)
     assert.equal(timers.size, 0)
     assert.equal(calls.filter(call => call.method === 'PUT').length, 1)
   })
@@ -121,7 +135,7 @@ describe('agy 账号区准备状态跟踪', () => {
       } else {
         settings.status = 'READY'; configured = true
         await tick()
-        assert.equal(button('新增 CLI 账号').disabled, false)
+        assertReady(true)
         assert.equal(timers.size, 0)
       }
       assert.equal(calls.filter(call => call.method === 'PUT').length, 1)
@@ -136,7 +150,7 @@ describe('agy 账号区准备状态跟踪', () => {
         await startWatching()
         settings.status = terminal; configured = terminal === 'READY'
         await tick()
-        assert.equal(button('新增 CLI 账号').disabled, !configured)
+        assertReady(configured)
         assert.equal(timers.size, 0)
         assert.ok(calls.every(call => call.method === 'GET'))
       })
@@ -158,7 +172,7 @@ describe('agy 账号区准备状态跟踪', () => {
       assert.match(document.querySelector('[role="alert"]').textContent, /无法连接网关/)
       settings.status = 'READY'; configured = true
       await tick()
-      assert.equal(button('新增 CLI 账号').disabled, false)
+      assertReady(true)
       assert.equal(timers.size, 0)
     })
   }
@@ -166,11 +180,11 @@ describe('agy 账号区准备状态跟踪', () => {
   it('账号列表尚未同步 READY 时继续读取而不提前放行', async () => {
     settings.status = 'READY'
     await mount()
-    assert.equal(button('新增 CLI 账号').disabled, true)
+    assertReady(false)
     await startWatching()
     configured = true
     await tick()
-    assert.equal(button('新增 CLI 账号').disabled, false)
+    assertReady(true)
     assert.equal(timers.size, 0)
   })
 
@@ -181,7 +195,7 @@ describe('agy 账号区准备状态跟踪', () => {
     assert.equal(timers.size, 1)
     settings.status = 'READY'; configured = true
     await tick()
-    assert.equal(button('新增 CLI 账号').disabled, false)
+    assertReady(true)
     assert.equal(timers.size, 0)
   })
 
@@ -217,11 +231,11 @@ describe('agy 账号区准备状态跟踪', () => {
       const callback = timers.values().next().value; timers.clear(); callback(); await settle()
       settings.status = 'READY'; configured = true
       button('配置运行环境').click(); await settle()
-      assert.equal(button('新增 CLI 账号').disabled, false)
+      assertReady(true)
       if (failed) rejectRead(new TypeError('旧读取失败'))
       else resolveRead(response({ configured: false, accounts: [] }))
       await settle()
-      assert.equal(button('新增 CLI 账号').disabled, false)
+      assertReady(true)
       assert.equal(document.querySelector('[role="alert"]'), null)
       assert.equal(timers.size, 0)
     })
@@ -229,29 +243,42 @@ describe('agy 账号区准备状态跟踪', () => {
 
   it('默认关闭不保留后台计时器，不发起任何安装或登录请求', async () => {
     await mount()
-    assert.equal(button('新增 CLI 账号').disabled, true)
+    assertReady(false)
     assert.equal(timers.size, 0)
     assert.ok(calls.every(call => call.method === 'GET'))
   })
 
-  it('账号卡片展示登录确认目录中的可路由模型', async () => {
+  it('仅展示未登记或孤儿 CLI 档案，不重复渲染已登记账号', async () => {
     globalThis.fetch = async (url, options = {}) => {
       const path = String(url), method = options.method || 'GET'
       calls.push({ path, method })
       if (path === '/admin/api/antigravity/agy/accounts' && method === 'GET') return response({
         configured: true,
         accounts: [{
-          id: 'fixture-account', name: 'swenjie960428@gmail.com', sourceAccountId: null,
+          id: 'registered-account', name: 'swenjie960428@gmail.com', sourceAccountId: null,
           subscriptionTier: 'PRO', currentModelId: 'gemini-4-neon',
           modelIds: ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'],
-          authorizedAt: 0, registered: true, enabled: true, routeModels: [], cleanupEligible: false,
+          authorizedAt: 0, registered: true, accountId: 'oauth-1', enabled: true, routeModels: ['gemini-4-neon'], cleanupEligible: false,
+        }, {
+          id: 'orphan-account', name: 'orphan@gmail.com', sourceAccountId: null,
+          subscriptionTier: 'PRO', currentModelId: 'gemini-4-neon',
+          modelIds: ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'],
+          authorizedAt: 0, registered: false, accountId: null, enabled: false, routeModels: [], cleanupEligible: true,
         }],
       })
       return response(settings)
     }
     await mount()
-    const text = document.body.textContent
-    assert.ok(text.includes('官方档位：PRO · 当前模型：gemini-4-neon'))
-    assert.ok(text.includes('登录确认目录（3 个模型，可通过模型凭据路由接入）：gemini-4-neon、gemini-4-carbon、claude-opus-5-5'))
+    assertReady(true)
+    const cards = [...document.querySelectorAll('article')]
+    assert.equal(cards.length, 1)
+    const orphanCard = cards[0]
+    assert.ok(orphanCard.textContent.includes('orphan@gmail.com'))
+    assert.equal(orphanCard.textContent.includes('swenjie960428@gmail.com'), false)
+    assert.equal(orphanCard.querySelector('.subscription-tier-badge.tier-pro').textContent.trim(), 'Pro')
+    assert.ok(orphanCard.textContent.includes('官方档位：PRO · 当前模型：gemini-4-neon'))
+    assert.ok(orphanCard.textContent.includes('登录确认目录（3 个模型）：gemini-4-neon、gemini-4-carbon、claude-opus-5-5'))
+    assert.ok(button('重新登录 CLI'))
+    assert.ok(button('清理孤儿档案'))
   })
 })
