@@ -480,17 +480,20 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             val response = client.post("/admin/api/channels/${channel.id}/probe-protocols") {
                 header(HttpHeaders.Cookie, "gw_session=${session.token}")
                 header("X-CSRF-Token", session.session.csrf)
+                header("X-Request-Id", "protocol-probe-not-audited")
                 contentType(ContentType.Application.Json)
                 setBody("""{"model":"gpt-4o-mini"}""")
             }
             val body = response.bodyAsText()
 
             assertEquals(HttpStatusCode.OK, response.status)
+            assertEquals("protocol-probe-not-audited", response.headers["X-Request-Id"])
             assertTrue(body.contains("\"protocol\":\"chat_completions\""), "BODY=[$body]")
             assertTrue(body.contains("\"protocol\":\"responses\""), "BODY=[$body]")
             assertTrue(body.contains("\"protocol\":\"messages\""), "BODY=[$body]")
             assertTrue(body.contains("\"supported\":true"), "BODY=[$body]")
             assertTrue(body.contains("\"supported\":false"), "BODY=[$body]")
+            assertFalse(app.adminAuditRepository.list(limit = 500).any { it.requestId == "protocol-probe-not-audited" })
         }
     }
 
