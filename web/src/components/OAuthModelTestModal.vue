@@ -113,7 +113,8 @@ async function runTest() {
           <select v-model="form.model" :disabled="testing || models.length === 0">
             <option v-for="model in models" :key="model" :value="model">{{ model }}</option>
           </select>
-          <small v-if="models.length === 0">该账号还没有可测试的模型；请先在账号设置的「模型授权」里同步目录并勾选模型。</small>
+          <small v-if="models.length === 0 && account.authMethod === 'agy'">该账号还没有登录确认的 CLI 模型目录；请重新登录官方 agy 后重试。</small>
+          <small v-else-if="models.length === 0">该账号还没有可测试的模型；请先在账号设置的「模型授权」里同步目录并勾选模型。</small>
         </label>
         <label class="field">
           <span>协议</span>

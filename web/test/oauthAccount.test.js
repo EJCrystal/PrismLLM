@@ -456,6 +456,18 @@ describe('oauthAccount: 上游额度展示', () => {
     )
   })
 
+  it('agy 连通性测试使用登录确认目录，不被迁移保留的旧模型授权过滤', () => {
+    const channels = [{ id: 'provider', models: ['legacy-model', 'other-account-model'] }]
+    const account = {
+      authMethod: 'agy', models: ['legacy-model'], channelIds: ['provider'],
+      modelCatalog: ['cli-gemini', 'cli-claude'],
+    }
+    assert.deepEqual(oauthTestModels(account, channels), ['cli-claude', 'cli-gemini'])
+    assert.deepEqual(oauthTestModels({ ...account, models: [] }, channels), ['cli-claude', 'cli-gemini'])
+    assert.deepEqual(oauthTestModels({ ...account, modelCatalog: [] }, channels), [])
+    assert.deepEqual(oauthTestModels({ ...account, modelCatalog: null }, channels), [])
+  })
+
   it('项目发现失败只把开通列为可能的处理步骤', () => {
     assert.equal(oauthQuotaErrorHint(null), null)
     assert.equal(oauthQuotaErrorHint('quota_read_timeout'), null)

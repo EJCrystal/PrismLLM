@@ -300,11 +300,12 @@ export function oauthAccountModelsView(
   return { names, visible, hidden: names.slice(visible.length), inherited }
 }
 
-/** 连通性测试可选的模型：账号目录（未同步时用端点渠道模型）与账号授权模型的交集。 */
+/** 连通性测试使用账号目录；AGY 不受路由授权限制，其他账号取目录与授权的交集。 */
 export function oauthTestModels(
-  account: Pick<OAuthAccount, 'models' | 'channelIds' | 'modelCatalog'>,
+  account: Pick<OAuthAccount, 'authMethod' | 'models' | 'channelIds' | 'modelCatalog'>,
   channels: Array<{ id: string; models: string[] }>,
 ): string[] {
+  if (account.authMethod === 'agy') return [...(account.modelCatalog ?? [])].sort()
   const available = account.modelCatalog
     ? [...account.modelCatalog].sort()
     : availableOAuthModels(channels, account.channelIds)
