@@ -1694,48 +1694,44 @@ private suspend fun proxyAgyStream(
     }
 }
 
-private suspend fun proxyStream(
+/** 流式与非流式上游调用共用的准备结果：URL、凭据、鉴权、请求头策略、请求体与出口代理。 */
+private data class PreparedUpstreamRequest(
+    val envelope: UpstreamEnvelope,
+    val upstreamUrl: String,
+    val credential: String,
+    val authType: String,
+    val policy: UpstreamRequestPolicy,
+    val body: String,
+    val egressProxy: Proxy?,
+    val callDeadlineNanos: Long,
+)
+
+/**
+ * 上游请求准备：URL、凭据解密、请求头策略、跨协议请求转换、出口代理、
+ * Code Assist project 与模型目录准备，以及调用与准备阶段的预算划分。
+ * 流式与非流式只差 stream 标志；流式跨协议到 Chat 上游时改用非流式请求体换取用量统计。
+ */
+private suspend fun prepareUpstreamRequest(
     app: GatewayApplication,
     call: ApplicationCall,
     requestJson: JsonObject,
     candidate: RouteCandidate,
-    permit: CooldownPermit,
     alias: String,
-    startedAt: Long,
-    attemptStartedNanos: Long,
     timeoutMs: Long,
     state: ProxyState,
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
-    traceparent: String,
-    allowUpstreamErrorFailover: Boolean,
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
-    clientKeyId: String? = null,
-) {
-    if (candidate.oauthAccount?.isAgy == true) {
-        proxyAgyStream(
-            app,
-            call,
-            requestJson,
-            alias,
-            candidate,
-            permit,
-            startedAt,
-            attemptStartedNanos,
-            timeoutMs,
-            state,
-            protocol,
-            traceparent,
-        )
-        return
-    }
+    clientKeyId: String?,
+    stream: Boolean,
+): PreparedUpstreamRequest {
     val envelope = candidate.channel.upstreamEnvelope
     val upstreamUrl = upstreamRequestUrl(
         candidate.channel.baseUrl,
         upstreamProtocol,
         candidate.upstreamModel,
-        stream = true,
+        stream = stream,
         envelope = envelope,
     )
     val credential = decryptCredential(app, candidate)
@@ -1757,11 +1753,11 @@ private suspend fun proxyStream(
             carry = app.reasoningCarryCache.scoped(candidate.channel.id),
         )
     }
-    val streamRequest = withUpstreamStreamFlag(convertedRequest, upstreamProtocol, stream = true)
-    val usageRequest = if (upstreamProtocol == GatewayProtocol.CHAT_COMPLETIONS && protocol != upstreamProtocol) {
-        streamRequest.asChatUpstream(candidate.upstreamModel)
+    val flaggedRequest = withUpstreamStreamFlag(convertedRequest, upstreamProtocol, stream = stream)
+    val usageRequest = if (stream && upstreamProtocol == GatewayProtocol.CHAT_COMPLETIONS && protocol != upstreamProtocol) {
+        flaggedRequest.asChatUpstream(candidate.upstreamModel)
     } else {
-        streamRequest
+        flaggedRequest
     }
     val bodyJson = policy.body(usageRequest, candidate.upstreamModel, app.config.requestBodyLimitBytes)
     // 账号出口：OAuth 账号配置了 proxy_url 时，发现、目录与对话请求都必须走同一个代理。
@@ -1810,6 +1806,58 @@ private suspend fun proxyStream(
     } else {
         bodyJson.toString()
     }
+    return PreparedUpstreamRequest(
+        envelope = envelope,
+        upstreamUrl = upstreamUrl,
+        credential = credential,
+        authType = authType,
+        policy = policy,
+        body = body,
+        egressProxy = egressProxy,
+        callDeadlineNanos = callDeadlineNanos,
+    )
+}
+
+private suspend fun proxyStream(
+    app: GatewayApplication,
+    call: ApplicationCall,
+    requestJson: JsonObject,
+    candidate: RouteCandidate,
+    permit: CooldownPermit,
+    alias: String,
+    startedAt: Long,
+    attemptStartedNanos: Long,
+    timeoutMs: Long,
+    state: ProxyState,
+    protocol: GatewayProtocol,
+    upstreamProtocol: GatewayProtocol,
+    traceparent: String,
+    allowUpstreamErrorFailover: Boolean,
+    globalOverrides: UpstreamRequestOverrides,
+    headerProfiles: List<UpstreamHeaderProfile>,
+    clientKeyId: String? = null,
+) {
+    if (candidate.oauthAccount?.isAgy == true) {
+        proxyAgyStream(
+            app,
+            call,
+            requestJson,
+            alias,
+            candidate,
+            permit,
+            startedAt,
+            attemptStartedNanos,
+            timeoutMs,
+            state,
+            protocol,
+            traceparent,
+        )
+        return
+    }
+    val prepared = prepareUpstreamRequest(
+        app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
+        globalOverrides, headerProfiles, clientKeyId, stream = true,
+    )
     val converter = ProtocolConversion.streamConverter(
         protocol,
         upstreamProtocol,
@@ -1818,28 +1866,28 @@ private suspend fun proxyStream(
     )
 
     try {
-        withTimeout(remainingMs(callDeadlineNanos)) {
-            withUpstreamClient(app, egressProxy) { egressClient ->
+        withTimeout(remainingMs(prepared.callDeadlineNanos)) {
+            withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
-                egressClient.preparePost(upstreamUrl) {
+                egressClient.preparePost(prepared.upstreamUrl) {
                     applyUpstreamAuthentication(
-                        credential = credential,
-                        authType = authType,
+                        credential = prepared.credential,
+                        authType = prepared.authType,
                         protocol = upstreamProtocol,
                         anthropicVersion = call.request.headers["anthropic-version"],
                         anthropicBeta = call.request.headers["anthropic-beta"],
                     )
                     header("traceparent", traceparent)
-                    if (envelope != UpstreamEnvelope.CODE_ASSIST) {
+                    if (prepared.envelope != UpstreamEnvelope.CODE_ASSIST) {
                         header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
                     }
                     header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                    policy.applyHeaders(this)
-                    if (envelope == UpstreamEnvelope.CODE_ASSIST) {
+                    prepared.policy.applyHeaders(this)
+                    if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) {
                         // 客户端身份由全局请求头目录维护，避免把版本号写死在数据面。
                         applyCodeAssistIdentity(app.currentAntigravityUserAgent())
                     }
-                    setBody(TextContent(body, ContentType.Application.Json))
+                    setBody(TextContent(prepared.body, ContentType.Application.Json))
                 }.execute { response ->
                     state.upstreamStatus = response.status.value
                     candidate.oauthAccount?.let { account ->
@@ -1853,7 +1901,7 @@ private suspend fun proxyStream(
                         val rawError = upstreamException(
                             response.status,
                             // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
-                            if (envelope == UpstreamEnvelope.CODE_ASSIST) CodeAssistEnvelope.errorBody(errorText) else errorText,
+                            if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) CodeAssistEnvelope.errorBody(errorText) else errorText,
                             retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
                             upstreamProtocol,
                             allowNativeMessagesError = protocol == upstreamProtocol,
@@ -1867,7 +1915,7 @@ private suspend fun proxyStream(
                         withTimeout(app.config.firstTokenTimeoutMs) {
                             var found: String? = null
                             while (found == null) {
-                                val next = readProtocolLine(upstream, maxLineBytes, envelope) ?: break
+                                val next = readProtocolLine(upstream, maxLineBytes, prepared.envelope) ?: break
                                 prefixLines.add(next)
                                 recordReportedModel(next, state, upstreamProtocol)
                                 if (upstreamProtocol == GatewayProtocol.RESPONSES) {
@@ -1993,7 +2041,7 @@ private suspend fun proxyStream(
                                             while (true) {
                                                 val line = try {
                                                     withTimeout(app.config.idleTimeoutMs) {
-                                                        readProtocolLine(upstream, maxLineBytes, envelope)
+                                                        readProtocolLine(upstream, maxLineBytes, prepared.envelope)
                                                     }
                                                 } catch (e: TimeoutCancellationException) {
                                                     throw GatewayError(
@@ -2112,100 +2160,30 @@ private suspend fun proxyJson(
         proxyAgyJson(app, call, requestJson, alias, candidate, timeoutMs, state, protocol)
         return
     }
-    val envelope = candidate.channel.upstreamEnvelope
-    val upstreamUrl = upstreamRequestUrl(
-        candidate.channel.baseUrl,
-        upstreamProtocol,
-        candidate.upstreamModel,
-        envelope = envelope,
+    val prepared = prepareUpstreamRequest(
+        app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
+        globalOverrides, headerProfiles, clientKeyId, stream = false,
     )
-    val credential = decryptCredential(app, candidate)
-    val authType = candidate.channel.authTypeFor(upstreamProtocol)
-    val policy = UpstreamRequestPolicy(
-        globalOverrides, candidate.channel.requestOverrides, upstreamProtocol, authType,
-        headerProfiles, candidate.channel.baseUrl,
-        systemPrompt = state.systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol),
-        conversation = call.attributes[UPSTREAM_CONVERSATION],
-    )
-    val convertedRequest = if (protocol == upstreamProtocol) {
-        requestJson
-    } else {
-        ProtocolConversion.convertRequest(
-            protocol,
-            upstreamProtocol,
-            requestJson,
-            candidate.upstreamModel,
-            carry = app.reasoningCarryCache.scoped(candidate.channel.id),
-        )
-    }
-    val nonStreamRequest = withUpstreamStreamFlag(convertedRequest, upstreamProtocol, stream = false)
-    val bodyJson = policy.body(nonStreamRequest, candidate.upstreamModel, app.config.requestBodyLimitBytes)
-    // 账号出口：OAuth 账号配置了 proxy_url 时，发现、目录与对话请求都必须走同一个代理。
-    val egressProxy = accountEgressProxy(app, candidate)
-    // 准备阶段（project 发现、目录补拉）与对话请求共用同一份剩余预算：
-    // 发现 + 目录合计最多花掉 min(剩余预算, 20s)，对话阶段只拿剩下的部分。
-    val callDeadlineNanos = System.nanoTime() + timeoutMs * 1_000_000
-    val preparationDeadlineNanos =
-        System.nanoTime() + preparationTimeoutMs(timeoutMs) * 1_000_000
-    val codeAssistContext = if (envelope == UpstreamEnvelope.CODE_ASSIST) {
-        withTimeoutOrNull(remainingMs(preparationDeadlineNanos)) {
-            app.codeAssistProjectResolver.context(candidate.oauthAccount!!, credential, egressProxy?.address() as? InetSocketAddress)
-        }
-    } else {
-        null
-    }
-    val codeAssistProject = codeAssistContext?.project
-    // 进程启动后第一次请求时补一次模型目录，避免重启后家族 id 失去变体映射。
-    // 目录按 project 缓存，不会跨账号串用。
-    val codeAssistCatalog = if (envelope == UpstreamEnvelope.CODE_ASSIST && codeAssistProject != null) {
-        val cached = app.codeAssistModelCatalog.cached(codeAssistProject, codeAssistContext?.tier)
-        cached ?: withTimeoutOrNull(remainingMs(preparationDeadlineNanos)) {
-            catalogOrNull {
-                app.codeAssistModelCatalog.fetchFor(
-                    credential,
-                    codeAssistProject,
-                    listOfNotNull(codeAssistContext?.tier),
-                    egressProxy?.address() as? InetSocketAddress,
-                )
-            }
-        }
-    } else {
-        null
-    }
-    val body = if (envelope == UpstreamEnvelope.CODE_ASSIST) {
-        codeAssistRequestBody(
-            bodyJson,
-            candidate,
-            alias,
-            call,
-            clientKeyId,
-            codeAssistProject,
-            codeAssistCatalog,
-            cloak = state.systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol) == null,
-        )
-    } else {
-        bodyJson.toString()
-    }
     try {
-        withTimeout(remainingMs(callDeadlineNanos)) {
-            withUpstreamClient(app, egressProxy) { egressClient ->
+        withTimeout(remainingMs(prepared.callDeadlineNanos)) {
+            withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
-                val response = egressClient.post(upstreamUrl) {
+                val response = egressClient.post(prepared.upstreamUrl) {
                     applyUpstreamAuthentication(
-                        credential = credential,
-                        authType = authType,
+                        credential = prepared.credential,
+                        authType = prepared.authType,
                         protocol = upstreamProtocol,
                         anthropicVersion = call.request.headers["anthropic-version"],
                         anthropicBeta = call.request.headers["anthropic-beta"],
                     )
                     header("traceparent", traceparent)
                     header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                    policy.applyHeaders(this)
-                    if (envelope == UpstreamEnvelope.CODE_ASSIST) {
+                    prepared.policy.applyHeaders(this)
+                    if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) {
                         // 客户端身份由全局请求头目录维护，避免把版本号写死在数据面。
                         applyCodeAssistIdentity(app.currentAntigravityUserAgent())
                     }
-                    setBody(TextContent(body, ContentType.Application.Json))
+                    setBody(TextContent(prepared.body, ContentType.Application.Json))
                 }
                 state.upstreamStatus = response.status.value
                 candidate.oauthAccount?.let { account ->
@@ -2219,7 +2197,7 @@ private suspend fun proxyJson(
                     val rawError = upstreamException(
                         response.status,
                         // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
-                        if (envelope == UpstreamEnvelope.CODE_ASSIST) CodeAssistEnvelope.errorBody(text) else text,
+                        if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) CodeAssistEnvelope.errorBody(text) else text,
                         retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
                         upstreamProtocol,
                         allowNativeMessagesError = protocol == upstreamProtocol,
@@ -2227,7 +2205,7 @@ private suspend fun proxyJson(
                     throw applyRequestRuleAction(app, candidate, rawError, state)
                 }
                 val rawJson = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
-                val json = if (envelope == UpstreamEnvelope.CODE_ASSIST && rawJson != null) {
+                val json = if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST && rawJson != null) {
                     CodeAssistEnvelope.unwrap(rawJson)
                 } else {
                     rawJson
@@ -2243,7 +2221,7 @@ private suspend fun proxyJson(
                     }
                 }.getOrNull()
                 val clientBody = if (protocol == upstreamProtocol) {
-                    if (envelope == UpstreamEnvelope.CODE_ASSIST) {
+                    if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) {
                         (json ?: throw transportFailure(false)).toString()
                     } else {
                         text

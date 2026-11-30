@@ -26,6 +26,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.andWhere
@@ -581,36 +582,33 @@ class NotificationRepository(
         val signingSecret = applyCredential(update.signingSecret, update.clearSigningSecret, current.signingSecret)
         if (existing == null) {
             NotificationTargetCredentials.insert {
-                it[NotificationTargetCredentials.targetId] = targetId
-                it[NotificationTargetCredentials.urlCiphertext] = url?.ciphertext.orEmpty()
-                it[NotificationTargetCredentials.urlNonce] = url?.nonce.orEmpty()
-                it[NotificationTargetCredentials.urlKeyVersion] = url?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
-                it[NotificationTargetCredentials.bearerTokenCiphertext] = bearerToken?.ciphertext.orEmpty()
-                it[NotificationTargetCredentials.bearerTokenNonce] = bearerToken?.nonce.orEmpty()
-                it[NotificationTargetCredentials.bearerTokenKeyVersion] =
-                    bearerToken?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
-                it[NotificationTargetCredentials.signingSecretCiphertext] = signingSecret?.ciphertext.orEmpty()
-                it[NotificationTargetCredentials.signingSecretNonce] = signingSecret?.nonce.orEmpty()
-                it[NotificationTargetCredentials.signingSecretKeyVersion] =
-                    signingSecret?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
-                it[NotificationTargetCredentials.updatedAt] = now
+                it.setCredentialValues(targetId, url, bearerToken, signingSecret, now)
             }
         } else {
             NotificationTargetCredentials.update({ NotificationTargetCredentials.targetId eq targetId }) {
-                it[NotificationTargetCredentials.urlCiphertext] = url?.ciphertext.orEmpty()
-                it[NotificationTargetCredentials.urlNonce] = url?.nonce.orEmpty()
-                it[NotificationTargetCredentials.urlKeyVersion] = url?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
-                it[NotificationTargetCredentials.bearerTokenCiphertext] = bearerToken?.ciphertext.orEmpty()
-                it[NotificationTargetCredentials.bearerTokenNonce] = bearerToken?.nonce.orEmpty()
-                it[NotificationTargetCredentials.bearerTokenKeyVersion] =
-                    bearerToken?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
-                it[NotificationTargetCredentials.signingSecretCiphertext] = signingSecret?.ciphertext.orEmpty()
-                it[NotificationTargetCredentials.signingSecretNonce] = signingSecret?.nonce.orEmpty()
-                it[NotificationTargetCredentials.signingSecretKeyVersion] =
-                    signingSecret?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
-                it[NotificationTargetCredentials.updatedAt] = now
+                it.setCredentialValues(null, url, bearerToken, signingSecret, now)
             }
         }
+    }
+
+    private fun UpdateBuilder<*>.setCredentialValues(
+        targetId: String?,
+        url: EncryptedCredential?,
+        bearerToken: EncryptedCredential?,
+        signingSecret: EncryptedCredential?,
+        updatedAt: Long,
+    ) {
+        targetId?.let { this[NotificationTargetCredentials.targetId] = it }
+        this[NotificationTargetCredentials.urlCiphertext] = url?.ciphertext.orEmpty()
+        this[NotificationTargetCredentials.urlNonce] = url?.nonce.orEmpty()
+        this[NotificationTargetCredentials.urlKeyVersion] = url?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
+        this[NotificationTargetCredentials.bearerTokenCiphertext] = bearerToken?.ciphertext.orEmpty()
+        this[NotificationTargetCredentials.bearerTokenNonce] = bearerToken?.nonce.orEmpty()
+        this[NotificationTargetCredentials.bearerTokenKeyVersion] = bearerToken?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
+        this[NotificationTargetCredentials.signingSecretCiphertext] = signingSecret?.ciphertext.orEmpty()
+        this[NotificationTargetCredentials.signingSecretNonce] = signingSecret?.nonce.orEmpty()
+        this[NotificationTargetCredentials.signingSecretKeyVersion] = signingSecret?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
+        this[NotificationTargetCredentials.updatedAt] = updatedAt
     }
 
     private fun applyCredential(

@@ -13,11 +13,6 @@ const PREVIEW_CSP = [
   "form-action 'none'",
 ].join('; ')
 
-/** 用不会冲突的键把渠道与模型组合成一个下拉选项。 */
-export function iqTargetKey(channelId: string, model: string): string {
-  return `${channelId}\u0000${model}`
-}
-
 /**
  * 后台完成的检测能否直接替换详情区。
  *

@@ -13,6 +13,7 @@ import TablePlaceholder from './TablePlaceholder.vue'
 import ErrorState from './ErrorState.vue'
 import ClientKeyAccessFields from './ClientKeyAccessFields.vue'
 import { formatTime } from '../utils/format'
+import { errorMessage } from '../utils/errorMessage'
 import { buildClientKeyPayload, concurrencySummary, quotaSummary } from '../utils/clientKeyQuota'
 import { useClientKeyActions } from '../utils/clientKeyActions'
 import { useSecretReveal } from '../utils/secretReveal'
@@ -104,10 +105,6 @@ const filteredKeys = computed(() => {
 const accessConflicts = computed(() => conflictingClientKeyAccessKeys(form.accessPolicy))
 // 白/黑名单模式下没有任何目标时禁止保存，避免“空白名单拒绝全部”的线上误封锁。
 const emptyAccessScopes = computed(() => emptyAccessDimensionLabels(form.accessPolicy))
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 async function load() {
   loading.value = true

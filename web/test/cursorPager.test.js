@@ -1,7 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createCursorPager } from '../src/utils/cursorPager'
-import { filterRequestLogs } from '../src/utils/requestLogSearch'
 
 function deferred() {
   let resolve
@@ -274,8 +273,8 @@ describe('cursorPager: 游标分页并发安全', () => {
     assert.equal(pager.pageSize.value, 100)
     assert.equal(pager.items.value[0].id, 1_000)
     assert.equal(pager.items.value.length, 100)
-    assert.equal(filterRequestLogs(pager.items.value, '500').length, 1)
-    assert.equal(filterRequestLogs(pager.items.value, '404').length, 0)
+    assert.equal(pager.items.value.filter((item) => item.statusCode === 500).length, 1)
+    assert.equal(pager.items.value.some((item) => item.statusCode === 404), false)
   })
 
   it('新首屏为空时旧加载更多响应不能恢复记录或游标', async () => {
