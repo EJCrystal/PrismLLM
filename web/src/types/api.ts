@@ -615,6 +615,7 @@ export interface RetentionPolicy {
   batchSize: number
   cleanupEnabled: boolean
   requestBodyLoggingEnabled: boolean
+  requestBodyLogLimitKiB: number
   cleanupIntervalMs: number
   cutoff: number
 }

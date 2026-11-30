@@ -455,7 +455,7 @@ export const api = {
     return request<UsageReport>(`/usage-report?${params}`, options)
   },
   getRetentionPolicy: () => request<RetentionPolicy>('/request-log-retention'),
-  updateRetentionPolicy: (payload: { cleanupEnabled: boolean; requestBodyLoggingEnabled: boolean }) =>
+  updateRetentionPolicy: (payload: { cleanupEnabled: boolean; requestBodyLoggingEnabled: boolean; requestBodyLogLimitKiB?: number }) =>
     request<RetentionPolicy>('/request-log-retention', { method: 'PUT', body: JSON.stringify(payload) }),
   cleanupRequestLogs: () => request<CleanupResult>('/request-log-retention/cleanup', { method: 'POST' }),
 }

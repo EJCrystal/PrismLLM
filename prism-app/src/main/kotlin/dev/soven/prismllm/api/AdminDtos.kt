@@ -678,6 +678,7 @@ data class RetentionPolicyResponse(
     val batchSize: Int,
     val cleanupEnabled: Boolean,
     val requestBodyLoggingEnabled: Boolean = false,
+    val requestBodyLogLimitKiB: Int = 64,
     val cleanupIntervalMs: Long,
     val cutoff: Long,
 )
@@ -686,6 +687,7 @@ data class RetentionPolicyResponse(
 data class UpdateRetentionPolicyRequest(
     val cleanupEnabled: Boolean,
     val requestBodyLoggingEnabled: Boolean? = null,
+    val requestBodyLogLimitKiB: Int? = null,
 )
 
 @Serializable
@@ -755,11 +757,16 @@ fun UsageTrendPoint.toResponse() = UsageTrendResponse(
     costUsd = costUsd?.stripTrailingZeros()?.toPlainString(),
 )
 
-fun RetentionPolicy.toResponse(now: Long, requestBodyLoggingEnabled: Boolean = false) = RetentionPolicyResponse(
+fun RetentionPolicy.toResponse(
+    now: Long,
+    requestBodyLoggingEnabled: Boolean = false,
+    requestBodyLogLimitKiB: Int = 64,
+) = RetentionPolicyResponse(
     retentionDays = retentionDays,
     batchSize = batchSize,
     cleanupEnabled = cleanupEnabled,
     requestBodyLoggingEnabled = requestBodyLoggingEnabled,
+    requestBodyLogLimitKiB = requestBodyLogLimitKiB,
     cleanupIntervalMs = cleanupIntervalMs,
     cutoff = now - retentionDays * 86_400_000L,
 )

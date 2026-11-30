@@ -2359,6 +2359,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.respond(
                 app.logRetentionService.currentPolicy().toResponse(
                     System.currentTimeMillis(), app.retentionSettingsRepository.isRequestBodyLoggingEnabled(),
+                    app.retentionSettingsRepository.requestBodyLogLimitBytes() / 1024,
                 ),
             )
         }
@@ -2366,10 +2367,18 @@ fun Route.adminRoutes(app: GatewayApplication) {
         put("/request-log-retention") {
             call.requireAdmin(app)
             val request = call.receive<UpdateRetentionPolicyRequest>()
-            app.updateLogCleanupEnabled(request.cleanupEnabled, request.requestBodyLoggingEnabled)
+            request.requestBodyLogLimitKiB?.let {
+                if (it !in 64..2_048) throw badRequest("invalid_request_body_log_limit", "请求正文日志上限必须在 64..2048 KiB 之间")
+            }
+            app.updateLogCleanupEnabled(
+                request.cleanupEnabled,
+                request.requestBodyLoggingEnabled,
+                request.requestBodyLogLimitKiB,
+            )
             call.respond(
                 app.logRetentionService.currentPolicy().toResponse(
                     System.currentTimeMillis(), app.retentionSettingsRepository.isRequestBodyLoggingEnabled(),
+                    app.retentionSettingsRepository.requestBodyLogLimitBytes() / 1024,
                 ),
             )
         }
