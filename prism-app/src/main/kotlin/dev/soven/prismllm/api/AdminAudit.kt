@@ -61,6 +61,7 @@ fun adminAuditPlugin(
     on(ResponseBodyReadyForSend) { call, content ->
         val state = call.attributes.getOrNull(AuditStateKey) ?: return@on
         if (call.attributes.contains(AuditHandledKey)) return@on
+        if (state.action == "channel.probe_protocols") return@on
         val statusCode = call.response.status()?.value
             ?: content.status?.value
             ?: HttpStatusCode.OK.value

@@ -9,7 +9,7 @@ import Modal from './Modal.vue'
 import ErrorState from './ErrorState.vue'
 import { vScrollHint } from '../directives/scrollHint'
 
-const props = defineProps<{ channel: Channel; initialWindow: HealthWindow; concurrentRequests?: number; lastProbeAt?: number }>()
+const props = defineProps<{ channel: Channel; initialWindow: HealthWindow; concurrentRequests?: number }>()
 const emit = defineEmits<{ close: [changed?: boolean]; changed: [] }>()
 const window = ref<HealthWindow>(props.initialWindow)
 const detail = ref<ChannelHealthDetail | null>(null)
@@ -178,9 +178,8 @@ function tryClose() {
         <div class="health-window-tabs" role="group" aria-label="健康度时间范围">
           <button v-for="option in HEALTH_WINDOWS" :key="option.id" type="button" :aria-pressed="window === option.id" :class="{ active: window === option.id }" @click="window = option.id">{{ option.label }}</button>
         </div>
-        <dl v-if="concurrentRequests != null || lastProbeAt != null" class="health-runtime-meta">
+        <dl v-if="concurrentRequests != null" class="health-runtime-meta">
           <div v-if="concurrentRequests != null"><dt>实时在途</dt><dd>{{ concurrentRequests }}</dd></div>
-          <div><dt>协议探测</dt><dd>{{ lastProbeAt ? formatTime(lastProbeAt, { style: 'medium' }) : '暂无记录' }}</dd></div>
         </dl>
         <button type="button" class="button ghost mini health-refresh" :disabled="loading || Boolean(clearing) || manualRefreshing" @click="handleManualRefresh">刷新</button>
       </div>

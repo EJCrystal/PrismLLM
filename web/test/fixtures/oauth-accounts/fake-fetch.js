@@ -37,7 +37,6 @@ export function createOAuthFixtureFetch({ fixture = createOAuthAccountsFixture()
         '/admin/api/model-prices': [],
         '/admin/api/model-default-prices': [],
         '/admin/api/occupancy': { sampledAt: fixture.now, channels: [], clientKeys: [] },
-        '/admin/api/audit-logs?limit=200&action=channel.probe_protocols': [],
         '/admin/api/channel-health?window=24h': {
           window: '24h', from: fixture.now - 86_400_000, to: fixture.now, retentionDays: 7, indexing: false,
           minimumSamples: 5, staleAfterMs: 300_000, warningErrorRate: 0.1, criticalErrorRate: 0.5,

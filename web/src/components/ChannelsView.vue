@@ -4,7 +4,7 @@ import { api } from '../api'
 import { notify } from '../toast'
 import { clearUpstreamModelCache } from '../upstreamModelCache'
 import { ApiError } from '../types/api'
-import type { AdminAuditLog, Channel, ChannelHealthReport, ChannelKeyState, HealthWindow, ModelDefaultPrice, ModelPrice, OAuthAccount, OAuthProviderInfo, ProtocolProbeResult, RuntimeOccupancy, UpstreamRequestOverrides } from '../types/api'
+import type { Channel, ChannelHealthReport, ChannelKeyState, HealthWindow, ModelDefaultPrice, ModelPrice, OAuthAccount, OAuthProviderInfo, ProtocolProbeResult, RuntimeOccupancy, UpstreamRequestOverrides } from '../types/api'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { useMediaQuery } from '../composables/useMediaQuery'
 import CopyButton from './CopyButton.vue'
@@ -39,7 +39,6 @@ import { createLatestRequestGuard, refreshUntilCurrent } from '../utils/latestRe
 import {
   channelDisplayModels,
   channelLandingUrl,
-  recentProbeByChannel as indexRecentProbeByChannel,
 } from '../utils/channelDisplay'
 import type { OAuthAccountStatusFilter } from '../utils/oauthAccount'
 import {
@@ -229,10 +228,6 @@ function channelP95Text(channel: Channel): string {
   const p95 = healthByChannel.value.get(channel.id)?.metrics.p95FirstTokenMs
   return p95 != null ? formatDuration(p95) : '暂无数据'
 }
-function channelProbeText(channel: Channel): string {
-  const probe = recentProbe(channel)
-  return probe ? formatTime(probe.createdAt) : '暂无'
-}
 function channelAutoDisabledCount(channel: Channel): number {
   return (channel.keys ?? []).filter((key) => key.state === 'AUTO_PERMANENT' || key.state === 'AUTO_TEMPORARY').length
 }
@@ -284,7 +279,6 @@ onBeforeUnmount(() => {
   listRevision++
   if (cooldownTimer != null) clearInterval(cooldownTimer)
 })
-const recentProbes = ref<AdminAuditLog[]>([])
 const prices = ref<ModelPrice[]>([])
 const defaultPrices = ref<ModelDefaultPrice[]>([])
 const priceEditor = ref<PriceEditorTarget | null>(null)
@@ -301,10 +295,6 @@ const isFormDirty = computed(() => {
   overrideRevision.value
   return formSnapshot.value !== channelFormSnapshot()
 })
-const recentProbeByChannel = computed(() => {
-  return indexRecentProbeByChannel(recentProbes.value)
-})
-
 function channelFormSnapshot(useEditor = true): string {
   return JSON.stringify({
     form: {
@@ -337,10 +327,6 @@ function keyDirtySnapshot(key: ChannelKeyEditorDraft) {
     egressProxyId: key.egressProxyId,
     ...(key.id && key.credential.trim() ? {} : { manualModels: key.manualModels }),
   }
-}
-
-function recentProbe(channel: Channel): AdminAuditLog | null {
-  return recentProbeByChannel.value.get(channel.id) || null
 }
 
 function onQuotaSaved(channel: Channel) {
@@ -1008,9 +994,6 @@ async function load(): Promise<boolean> {
     prices.value = pricesData ?? []
     defaultPrices.value = defaultPricesData ?? []
     void loadHealth()
-    void api.listAuditLogs({ limit: 200, action: 'channel.probe_protocols' })
-      .then((entries) => { if (request === listRevision) recentProbes.value = entries ?? [] })
-      .catch(() => { if (request === listRevision) recentProbes.value = [] })
   } catch (cause) {
     if (request === listRevision) error.value = errorMessage(cause)
   } finally {
@@ -1280,9 +1263,6 @@ async function probeProtocols(): Promise<void> {
       form.protocols = mergeProbedProtocols(form.protocols, supported)
       probeAddedProtocols = supported.filter((protocol) => !manuallySelected.includes(protocol))
     }
-    void api.listAuditLogs({ limit: 200, action: 'channel.probe_protocols' })
-      .then((entries) => { recentProbes.value = entries ?? [] })
-      .catch(() => { recentProbes.value = [] })
     notify(
       supported.length > 0 ? `探测到：${supported.join(' / ')}` : '未探测到可用协议',
       supported.length > 0 ? 'success' : 'error',
@@ -2029,10 +2009,6 @@ onMounted(() => {
                   <strong>{{ channelP95Text(item.channel) }}</strong>
                 </div>
                 <div class="channel-mobile-detail-item">
-                  <span>最近探测</span>
-                  <strong>{{ channelProbeText(item.channel) }}</strong>
-                </div>
-                <div class="channel-mobile-detail-item">
                   <span>更新时间</span>
                   <strong>{{ formatTime(item.channel.updatedAt) }}</strong>
                 </div>
@@ -2093,7 +2069,7 @@ onMounted(() => {
       @open-health="healthTarget = $event"
     />
 
-    <ChannelHealthModal v-if="healthTarget" :key="healthTarget.id" :channel="healthTarget" :initial-window="healthWindow" :concurrent-requests="occupancy ? channelConcurrent(healthTarget.id) : undefined" :last-probe-at="recentProbe(healthTarget)?.createdAt" @close="onCloseHealthModal" />
+    <ChannelHealthModal v-if="healthTarget" :key="healthTarget.id" :channel="healthTarget" :initial-window="healthWindow" :concurrent-requests="occupancy ? channelConcurrent(healthTarget.id) : undefined" @close="onCloseHealthModal" />
     <ChannelQuotaModal v-if="quotaTarget" :key="quotaTarget.id" :channel="quotaTarget" @close="quotaTarget = null" @saved="onQuotaSaved" />
     <ChannelTestDrawer
       v-if="testTarget"
