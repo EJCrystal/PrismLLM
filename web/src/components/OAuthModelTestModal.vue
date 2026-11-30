@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
 import type { ChannelModelTestResult, OAuthAccount } from '../types/api'
+import { ApiError } from '../types/api'
+import { runOAuthModelTest } from '../utils/oauthModelTest'
 import {
   buildModelTestRequest,
   formatModelTestUsage,
@@ -30,6 +32,8 @@ const settings = ref(normalizeModelTestSettings(null))
 const loadingSettings = ref(true)
 const testing = ref(false)
 const result = ref<ChannelModelTestResult | null>(null)
+const resultUnknown = ref(false)
+let testController: AbortController | null = null
 const usageText = computed(() => formatModelTestUsage(result.value?.usage))
 const errorView = computed(() => modelTestErrorView(result.value))
 const form = reactive({
@@ -54,6 +58,7 @@ function resetPrompt() {
 }
 
 async function runTest() {
+  if (testing.value) return
   const prompt = form.prompt.trim()
   if (!prompt) {
     notify('请输入测试提示词', 'error')
@@ -65,13 +70,20 @@ async function runTest() {
   }
   testing.value = true
   result.value = null
+  resultUnknown.value = false
+  const startedAt = performance.now()
+  const controller = new AbortController()
+  testController = controller
   try {
-    result.value = await api.testOAuthAccountModel(
+    result.value = await runOAuthModelTest(
       props.account.id,
       buildModelTestRequest({ model: form.model, protocol: form.protocol, prompt }),
+      { background: props.account.authMethod === 'agy', signal: controller.signal },
     )
     notify(result.value.success ? '模型连通性测试成功' : '模型连通性测试失败', result.value.success ? 'success' : 'error')
   } catch (cause) {
+    if (controller.signal.aborted) return
+    resultUnknown.value = !(cause instanceof ApiError && cause.status >= 400)
     result.value = {
       success: false,
       model: form.model,
@@ -79,7 +91,7 @@ async function runTest() {
       keyId: null,
       keyName: props.account.name,
       statusCode: null,
-      latencyMs: 0,
+      latencyMs: Math.round(performance.now() - startedAt),
       prompt,
       reasoningEffort: null,
       responseText: null,
@@ -88,9 +100,12 @@ async function runTest() {
     }
     notify(errorMessage(cause), 'error')
   } finally {
+    if (testController === controller) testController = null
     testing.value = false
   }
 }
+
+onBeforeUnmount(() => testController?.abort())
 </script>
 
 <template>
@@ -141,7 +156,7 @@ async function runTest() {
 
       <div v-if="result" class="callout model-test-result" :class="modelTestResultTone(result)">
         <div class="model-test-result-head">
-          <strong>{{ modelTestResultTitle(result) }}</strong>
+          <strong>{{ resultUnknown ? '测试结果未确认' : modelTestResultTitle(result) }}</strong>
           <span v-if="result.statusCode" class="badge" :class="modelTestResultTone(result)">HTTP {{ result.statusCode }}</span>
           <span class="muted small">{{ formatDuration(result.latencyMs) }}</span>
         </div>

@@ -169,7 +169,7 @@ describe('agy 账号区准备状态跟踪', () => {
         return fetch(url, options)
       }
       await tick()
-      assert.match(document.querySelector('[role="alert"]').textContent, /无法连接网关/)
+      assert.match(document.querySelector('[role="alert"]').textContent, /未能收到完整的网关响应/)
       settings.status = 'READY'; configured = true
       await tick()
       assertReady(true)

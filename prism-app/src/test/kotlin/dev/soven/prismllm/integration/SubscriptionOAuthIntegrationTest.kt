@@ -1225,7 +1225,8 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
             print(json.dumps({'event':'logged_in'}), flush=True)
         """.trimIndent())
         java.nio.file.Files.writeString(directory.resolve("antigravity_acp_pilot.py"), """
-            import json, sys
+            import json, sys, time
+            from pathlib import Path
             for line in sys.stdin:
                 request = json.loads(line)
                 method = request['method']
@@ -1237,6 +1238,11 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
                     print(json.dumps({'jsonrpc':'2.0', 'method':'session/update', 'params':{'sessionId':'fixture-session', 'update':{'sessionUpdate':'config_option_update', 'configOptions':[{'id':'model', 'currentValue':request['params']['modelId']}]}}}), flush=True)
                     result = {}
                 elif method == 'session/prompt':
+                    with Path(__file__).with_name('model-test-calls').open('a') as calls:
+                        calls.write('prompt\n')
+                    if any('后台测试' in part.get('text', '') for part in request['params']['prompt']):
+                        while not Path(__file__).with_name('release-model-test').exists():
+                            time.sleep(0.01)
                     print(json.dumps({'jsonrpc':'2.0', 'method':'session/update', 'params':{'sessionId':'fixture-session', 'update':{'sessionUpdate':'agent_message_chunk', 'content':{'type':'text', 'text':'fixture 测试文本'}}}}), flush=True)
                     result = {'stopReason':'end_turn'}
                 else:
@@ -1314,6 +1320,47 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals(true, payload.getValue("success").jsonPrimitive.boolean)
                 assertEquals("fixture 测试文本", payload.getValue("responseText").jsonPrimitive.content)
                 assertEquals("fixture-model", payload.getValue("model").jsonPrimitive.content)
+
+                val jobId = UUID.randomUUID().toString()
+                suspend fun submitBackground(prompt: String = "后台测试", testId: String = jobId) =
+                    client.post("/admin/api/oauth-accounts/$accountId/model-test") {
+                        header(HttpHeaders.Cookie, cookie)
+                        header("X-CSRF-Token", csrf)
+                        header("Prefer", "respond-async")
+                        header("X-Model-Test-Id", testId)
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"model":"fixture-model","protocol":"gemini","prompt":"$prompt"}""")
+                    }
+                val accepted = kotlinx.coroutines.withTimeout(3_000) { submitBackground() }
+                assertEquals(HttpStatusCode.Accepted, accepted.status, accepted.bodyAsText())
+                assertEquals("respond-async", accepted.headers["Preference-Applied"])
+                assertEquals("no-store", accepted.headers["Cache-Control"])
+                assertEquals("running", Json.parseToJsonElement(accepted.bodyAsText()).jsonObject.getValue("status").jsonPrimitive.content)
+                val repeated = submitBackground()
+                assertEquals(HttpStatusCode.Accepted, repeated.status)
+                assertEquals(HttpStatusCode.Conflict, submitBackground("changed prompt").status)
+                assertEquals(HttpStatusCode.BadRequest, submitBackground(testId = "invalid-id").status)
+                val jobPath = "/admin/api/oauth-accounts/$accountId/model-tests/$jobId"
+                assertEquals(HttpStatusCode.Unauthorized, client.get(jobPath).status)
+                assertEquals(HttpStatusCode.NotFound, client.get("/admin/api/oauth-accounts/other/model-tests/$jobId") {
+                    header(HttpHeaders.Cookie, cookie)
+                }.status)
+                java.nio.file.Files.writeString(directory.resolve("release-model-test"), "release")
+                val completed = kotlinx.coroutines.withTimeout(8_000) {
+                    var snapshot: JsonObject
+                    do {
+                        kotlinx.coroutines.delay(15)
+                        val response = client.get(jobPath) { header(HttpHeaders.Cookie, cookie) }
+                        assertEquals(HttpStatusCode.OK, response.status)
+                        snapshot = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+                    } while (snapshot.getValue("status").jsonPrimitive.content == "running")
+                    snapshot
+                }
+                assertEquals("completed", completed.getValue("status").jsonPrimitive.content)
+                assertEquals(true, completed.getValue("result").jsonObject.getValue("success").jsonPrimitive.boolean)
+                assertEquals("fixture 测试文本", completed.getValue("result").jsonObject.getValue("responseText").jsonPrimitive.content)
+                assertEquals(HttpStatusCode.Accepted, submitBackground().status)
+                assertEquals(2, java.nio.file.Files.readAllLines(directory.resolve("model-test-calls")).size)
 
                 val rejected = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
                     header(HttpHeaders.Cookie, cookie)
