@@ -1904,6 +1904,7 @@ onMounted(() => {
               <span class="channel-mobile-updated">{{ item.updatedAt ? formatRelativeTime(item.updatedAt, relativeNow) : '未置备' }}</span>
             </div>
             <ChannelModelPreview v-if="item.channel?.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-mobile-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
+            <span v-else-if="item.channel" class="badge warning" title="仅展示启用账号实际支持的授权模型；请检查账号启用状态、授权范围和模型目录。">{{ subscriptionModelEmptyLabel(item.accounts) }}</span>
 
             <div class="channel-mobile-actions">
               <button
