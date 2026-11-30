@@ -28,14 +28,26 @@ describe('AGY model test result delivery', () => {
     const calls = mockRequests(test, (call) => {
       if (call.method === 'POST') {
         jobId = call.headers.get('X-Model-Test-Id')
-        assert.equal(call.headers.get('Prefer'), 'respond-async')
-        assert.deepEqual(JSON.parse(call.body), payload)
         return respond({ jobId, status: 'running' }, 202)
       }
       assert.equal(call.url, '/admin/api/oauth-accounts/account%2Fone/model-tests/' + jobId)
       return respond({ jobId, status: 'completed', result })
     })
     assert.deepEqual(await runOAuthModelTest('account/one', payload, { background: true }), result)
+    assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
+    assert.equal(calls[0].headers.get('Prefer'), 'respond-async')
+    assert.deepEqual(JSON.parse(calls[0].body), payload)
+  })
+
+  it('a polling HTTP error means the result is unknown, not that the test failed', async (test) => {
+    const calls = mockRequests(test, (call) => call.method === 'POST'
+      ? respond({ jobId: call.headers.get('X-Model-Test-Id'), status: 'running' }, 202)
+      : respond({ error: { message: '暂时不可用' } }, 503))
+    await assert.rejects(runOAuthModelTest('account', payload, { background: true }), error => {
+      assert.equal(error instanceof ApiError, false)
+      assert.match(error.message, /测试结果查询失败（HTTP 503）.*执行结果未确认.*请勿重复提交/)
+      return true
+    })
     assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
   })
 

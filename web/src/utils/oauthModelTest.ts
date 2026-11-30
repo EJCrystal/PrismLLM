@@ -60,6 +60,10 @@ export async function runOAuthModelTest(
           if (!job && ++missingPolls <= 6) continue
           throw new Error('测试结果不存在、已过期或服务已重启；执行结果未确认，请勿重复提交')
         }
+        // 提交已成功，查询阶段的 HTTP 错误只说明结果暂时取不到，不能宣称为测试失败。
+        if (cause instanceof ApiError) {
+          throw new Error(`测试结果查询失败（HTTP ${cause.status}）：执行结果未确认，请勿重复提交`)
+        }
         throw cause
       }
     }
