@@ -313,6 +313,7 @@ class GatewayApplication(
     private val logger = LoggerFactory.getLogger(GatewayApplication::class.java)
     private val closed = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val oauthModelTestJobs = OAuthModelTestJobs(scope)
 
     internal fun launchBackground(block: suspend CoroutineScope.() -> Unit) {
         scope.launch(block = block)
@@ -951,6 +952,7 @@ class GatewayApplication(
         (notificationSender as? AutoCloseable)?.close()
         runBlocking { channelHealthIndexJob?.cancelAndJoin() }
         oauthQuotaService.close()
+        runBlocking { oauthModelTestJobs.close() }
         antigravityAgyRuntime.close()
         oauthTokenService.close()
         scope.cancel()

@@ -20,6 +20,7 @@ import type {
   ChannelQuotaSnapshot,
   QuotaProvider,
   ChannelModelTestRequest,
+  OAuthModelTestJob,
   ChannelModelTestResult,
   ChannelModelsResponse,
   ChannelKeyDisablePolicyRequest,
@@ -114,7 +115,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     if (csrf) headers.set('X-CSRF-Token', csrf)
   }
 
-  let response
+  let response: Response
+  let text: string
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...options,
@@ -122,13 +124,14 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       headers,
       credentials: 'include',
     })
-  } catch {
-    throw new Error('无法连接网关，请确认服务已启动')
+    text = response.status === 204 ? '' : await response.text()
+  } catch (cause) {
+    if (options.signal?.aborted) throw cause
+    throw new ApiError('未能收到完整的网关响应，请检查网络连接；服务端可能仍在处理请求', 0, 'network_error')
   }
 
   if (response.status === 204) return null as T
 
-  const text = await response.text()
   let data: unknown = null
   let parseFailed = false
   if (text) {
@@ -297,11 +300,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  testOAuthAccountModel: (id: string, payload: ChannelModelTestRequest) =>
+  testOAuthAccountModel: (id: string, payload: ChannelModelTestRequest, options: { signal?: AbortSignal } = {}) =>
     request<ChannelModelTestResult>(`/oauth-accounts/${encodeURIComponent(id)}/model-test`, {
+      ...options,
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  startOAuthAccountModelTest: (id: string, payload: ChannelModelTestRequest, jobId: string, options: { signal?: AbortSignal } = {}) =>
+    request<OAuthModelTestJob>(`/oauth-accounts/${encodeURIComponent(id)}/model-test`, {
+      ...options,
+      method: 'POST',
+      headers: { Prefer: 'respond-async', 'X-Model-Test-Id': jobId },
+      body: JSON.stringify(payload),
+    }),
+  getOAuthAccountModelTest: (id: string, jobId: string, options: { signal?: AbortSignal } = {}) =>
+    request<OAuthModelTestJob>(`/oauth-accounts/${encodeURIComponent(id)}/model-tests/${encodeURIComponent(jobId)}`, options),
   listIqQuestions: async (): Promise<IqQuestion[]> => {
     const questions: IqQuestion[] = []
     for (let offset = 0; ; offset += 200) {

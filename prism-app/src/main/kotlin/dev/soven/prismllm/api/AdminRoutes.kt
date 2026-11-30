@@ -1611,8 +1611,18 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.respond(oauthAccountResponse(app, account))
         }
 
+        get("/oauth-accounts/{id}/model-tests/{jobId}") {
+            val session = call.requireAdmin(app)
+            val accountId = call.requiredParam("id", "缺少账号 id")
+            val jobId = call.requiredParam("jobId", "缺少测试 id")
+            val job = app.oauthModelTestJobs.find(session.username, accountId, jobId)
+                ?: throw notFound("model_test_not_found", "测试结果不存在、已过期或服务已重启；执行结果未确认，请勿自动重试")
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(job)
+        }
+
         post("/oauth-accounts/{id}/model-test") {
-            call.requireAdmin(app)
+            val session = call.requireAdmin(app)
             val accountId = call.requiredParam("id", "缺少账号 id")
             // 必须加载模型授权：find() 的空模型列表表示“全部模型”，会绕开账号级限制。
             val account = app.oauthAccountRepository.findDetailed(accountId)
@@ -1652,35 +1662,64 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         "antigravity_agy_disabled",
                         "官方 agy 已关闭或环境未就绪，不能测试；请先在 Antigravity 官方 agy 授权中开启并完成登录",
                     )
-                val startedAt = System.currentTimeMillis()
-                val streamed = StringBuilder()
-                val result = try {
-                    gateway.prompt(account, model, prompt) { chunk -> streamed.append(chunk) }
-                    ModelConnectivityTestResult(
-                        success = true,
-                        statusCode = null,
-                        latencyMs = System.currentTimeMillis() - startedAt,
-                        responseText = streamed.toString().trim().ifBlank { null },
-                        errorMessage = null,
-                        usage = null,
-                    )
-                } catch (failure: GatewayError) {
-                    ModelConnectivityTestResult(
-                        success = false,
-                        statusCode = failure.status.value,
-                        latencyMs = System.currentTimeMillis() - startedAt,
-                        responseText = streamed.toString().trim().ifBlank { null },
-                        errorMessage = failure.message,
-                        usage = null,
-                    )
+                val execute: suspend () -> ChannelModelTestResponse = {
+                    val startedAt = System.currentTimeMillis()
+                    val streamed = StringBuilder()
+                    val result = try {
+                        val completed = withTimeoutOrNull(45_000) {
+                            gateway.prompt(account, model, prompt) { chunk ->
+                                if (streamed.length < 16_000) streamed.append(chunk.take(16_000 - streamed.length))
+                            }
+                            true
+                        } == true
+                        ModelConnectivityTestResult(
+                            success = completed,
+                            statusCode = null,
+                            latencyMs = System.currentTimeMillis() - startedAt,
+                            responseText = streamed.toString().trim().ifBlank { null },
+                            errorMessage = if (completed) null else "测试超时（45 秒），已停止本次请求，未重试或回退",
+                            usage = null,
+                        )
+                    } catch (failure: GatewayError) {
+                        ModelConnectivityTestResult(
+                            success = false,
+                            statusCode = failure.status.value,
+                            latencyMs = System.currentTimeMillis() - startedAt,
+                            responseText = streamed.toString().trim().ifBlank { null },
+                            errorMessage = failure.message,
+                            usage = null,
+                        )
+                    }
+                    result.toResponse(model, protocol, account.id, account.name, prompt)
                 }
+                if (call.request.headers["Prefer"]?.split(',')?.any { it.trim().equals("respond-async", true) } == true) {
+                    val jobId = call.request.headers["X-Model-Test-Id"].orEmpty()
+                    if (!runCatching { java.util.UUID.fromString(jobId).toString() == jobId }.getOrDefault(false)) {
+                        throw badRequest("invalid_model_test_id", "异步测试必须提供有效的 X-Model-Test-Id UUID")
+                    }
+                    val job = app.oauthModelTestJobs.start(
+                        session.username, accountId, jobId, ChannelModelTestRequest(model, protocol.value, prompt = prompt), execute,
+                    )
+                    call.markAdminAuditDetails(buildJsonObject {
+                        put("accountId", accountId)
+                        put("model", model)
+                        put("protocol", protocol.value)
+                        put("jobId", jobId)
+                        put("status", job.status)
+                    })
+                    call.response.headers.append("Cache-Control", "no-store")
+                    call.response.headers.append("Preference-Applied", "respond-async")
+                    call.respond(HttpStatusCode.Accepted, job)
+                    return@post
+                }
+                val result = execute()
                 call.markAdminAuditDetails(buildJsonObject {
                     put("accountId", accountId)
                     put("model", model)
                     put("protocol", protocol.value)
                     put("success", result.success)
                 })
-                call.respond(result.toResponse(model, protocol, account.id, account.name, prompt))
+                call.respond(result)
                 return@post
             }
             val proxy = try {

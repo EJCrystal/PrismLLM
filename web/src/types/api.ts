@@ -975,6 +975,13 @@ export interface ChannelModelTestRequest {
   reasoningEffort?: string | null
 }
 
+export interface OAuthModelTestJob {
+  jobId: string
+  status: 'running' | 'completed' | 'failed'
+  result?: ChannelModelTestResult | null
+  errorMessage?: string | null
+}
+
 export interface ChannelModelTestUsage {
   inputTokens: number | null
   outputTokens: number | null
