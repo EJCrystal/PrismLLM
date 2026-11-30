@@ -1268,40 +1268,77 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
     })
   }
 
-  it('tests an agy catalog model without changing the migrated routing authorization', async () => {
-    const fixture = createOAuthAccountsFixture()
-    const target = account(fixture, IDS.quotaError)
-    Object.assign(target, { authMethod: 'agy', modelCatalog: ['cli-gemini', 'cli-claude'] })
-    const originalModels = [...target.models]
-    const calls = []
-    const originalSettings = api.getModelTestSettings
-    const originalTest = api.testOAuthAccountModel
-    api.getModelTestSettings = async () => ({ defaultPrompt: 'fixture prompt' })
-    api.testOAuthAccountModel = async (id, request) => {
-      calls.push([id, request])
-      return { success: true, model: request.model, protocol: request.protocol, latencyMs: 1, responseText: 'OK', usage: null }
-    }
-    try {
-      await mount(fixture)
-      buttonNamed(row(target.id), '测试').click()
-      await settle()
-      const select = dialog().querySelector('select')
-      assert.deepEqual([...select.options].map(option => option.value), ['cli-claude', 'cli-gemini'])
-      assert.equal(select.disabled, false)
-      select.value = 'cli-gemini'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-      await settle()
-      buttonNamed(dialog(), '开始测试').click()
-      await settle()
-      assert.deepEqual(calls, [[target.id, { model: 'cli-gemini', protocol: 'gemini', keyId: null, prompt: 'fixture prompt' }]])
-      assert.match(text(dialog()), /连通性正常/)
-      assert.deepEqual(target.models, originalModels)
-      assert.equal(writes().length, 0)
-    } finally {
-      api.getModelTestSettings = originalSettings
-      api.testOAuthAccountModel = originalTest
-    }
-  })
+  for (const { label, accountId, authMethod, model, otherModel, protocol } of [
+    { label: 'Antigravity OAuth', accountId: IDS.quotaError, authMethod: 'oauth', model: 'gemini-3-pro', otherModel: 'gemini-3-flash', protocol: 'gemini' },
+    { label: 'ChatGPT OAuth', accountId: IDS.chatgptWarning, authMethod: 'oauth', model: 'gpt-5', otherModel: 'gpt-5-mini', protocol: 'responses' },
+    { label: 'Antigravity AGY', accountId: IDS.quotaError, authMethod: 'agy', model: 'cli-gemini', otherModel: 'cli-claude', protocol: 'gemini' },
+  ]) {
+    it('only tests authorized catalog models for the current ' + label + ' account', async () => {
+      const fixture = createOAuthAccountsFixture()
+      const target = account(fixture, accountId)
+      Object.assign(target, {
+        authMethod, modelCatalog: [model, otherModel], models: [model, 'not-in-catalog'],
+      })
+      const sibling = fixture.accounts.find(item => item.provider === target.provider && item.id !== target.id)
+      assert.ok(sibling)
+      Object.assign(sibling, { authMethod, modelCatalog: [model, otherModel], models: [otherModel] })
+      const originalModels = [...target.models]
+      const calls = []
+      const originalSettings = api.getModelTestSettings
+      const originalTest = api.testOAuthAccountModel
+      api.getModelTestSettings = async () => ({ defaultPrompt: 'fixture prompt' })
+      api.testOAuthAccountModel = async (id, request) => {
+        calls.push([id, request])
+        return { success: true, model: request.model, protocol: request.protocol, latencyMs: 1, responseText: 'OK', usage: null }
+      }
+      try {
+        await mount(fixture)
+        buttonNamed(row(target.id), '测试').click()
+        await settle()
+        const select = dialog().querySelector('select')
+        assert.deepEqual([...select.options].map(option => option.value), [model])
+        assert.equal(select.disabled, false)
+        select.value = model
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+        await settle()
+        buttonNamed(dialog(), '开始测试').click()
+        await settle()
+        assert.deepEqual(calls, [[target.id, { model, protocol, keyId: null, prompt: 'fixture prompt' }]])
+        assert.match(text(dialog()), /连通性正常/)
+        assert.deepEqual(target.models, originalModels)
+        buttonNamed(dialog(), '关闭').click()
+        await settle()
+        buttonNamed(row(sibling.id), '测试').click()
+        await settle()
+        assert.deepEqual([...dialog().querySelector('select').options].map(option => option.value), [otherModel])
+        assert.equal(dialog().querySelector('select').value, otherModel)
+        assert.equal(writes().length, 0)
+      } finally {
+        api.getModelTestSettings = originalSettings
+        api.testOAuthAccountModel = originalTest
+      }
+    })
+
+    it('disables testing when no authorized model is in the ' + label + ' catalog', async () => {
+      const fixture = createOAuthAccountsFixture()
+      const target = account(fixture, accountId)
+      Object.assign(target, { authMethod, modelCatalog: [model], models: ['legacy-model'] })
+      const originalSettings = api.getModelTestSettings
+      api.getModelTestSettings = async () => ({ defaultPrompt: 'fixture prompt' })
+      try {
+        await mount(fixture)
+        buttonNamed(row(target.id), '测试').click()
+        await settle()
+        assert.equal(dialog().querySelector('select').options.length, 0)
+        assert.equal(buttonNamed(dialog(), '开始测试').disabled, true)
+        assert.match(text(dialog()), /模型授权/)
+        assert.doesNotMatch(text(dialog()), /重新登录官方 agy/)
+        assert.equal(writes().length, 0)
+      } finally {
+        api.getModelTestSettings = originalSettings
+      }
+    })
+  }
 
   for (const catalog of [null, []]) {
     it('directs an agy account with ' + (catalog ? 'an empty' : 'a missing') + ' catalog to official CLI login', async () => {

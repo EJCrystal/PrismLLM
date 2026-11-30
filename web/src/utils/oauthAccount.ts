@@ -358,15 +358,15 @@ export function oauthAccountModelsView(
   return { names, visible, hidden: names.slice(visible.length), inherited }
 }
 
-/** 连通性测试使用账号目录；AGY 不受路由授权限制，其他账号取目录与授权的交集。 */
+/** 连通性测试使用账号目录与授权的交集；AGY 未同步目录时不能测试。 */
 export function oauthTestModels(
   account: Pick<OAuthAccount, 'authMethod' | 'models' | 'channelIds' | 'modelCatalog'>,
   channels: Array<{ id: string; models: string[] }>,
 ): string[] {
-  if (account.authMethod === 'agy') return [...(account.modelCatalog ?? [])].sort()
-  const available = account.modelCatalog
-    ? [...account.modelCatalog].sort()
-    : availableOAuthModels(channels, account.channelIds)
+  const catalog = account.modelCatalog ?? (
+    account.authMethod === 'agy' ? [] : availableOAuthModels(channels, account.channelIds)
+  )
+  const available = [...catalog].sort()
   if (account.models.length === 0) return available
   return available.filter((model) => account.models.includes(model))
 }
