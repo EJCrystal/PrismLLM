@@ -17,6 +17,16 @@ function waitForPoll(signal: AbortSignal): Promise<void> {
   })
 }
 
+// 非安全上下文（例如通过内网 HTTP 地址访问管理台）没有 randomUUID，改用同样可用的 getRandomValues。
+function createModelTestId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 const INDETERMINATE_SUBMIT_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524])
 
 // 反向代理/边缘网关生成的状态码，不能证明网关没有创建任务；本服务返回的结构化错误码才代表明确拒绝。
@@ -38,7 +48,7 @@ export async function runOAuthModelTest(
   signal?.addEventListener('abort', onAbort, { once: true })
   if (signal?.aborted) onAbort()
   const deadline = setTimeout(() => controller.abort(), 60_000)
-  const jobId = crypto.randomUUID()
+  const jobId = createModelTestId()
   const options = { signal: controller.signal }
   try {
     controller.signal.throwIfAborted()

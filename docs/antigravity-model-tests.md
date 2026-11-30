@@ -5,7 +5,7 @@
 ## 异步接口
 
 - 提交：POST /admin/api/oauth-accounts/{accountId}/model-test，正文仍为原模型测试请求。
-- 请求头：Prefer: respond-async；X-Model-Test-Id 为本次用户操作生成的 UUID。提交仍要求管理员会话和 CSRF。
+- 请求头：Prefer: respond-async；X-Model-Test-Id 为本次用户操作生成的 UUID（非安全上下文用 getRandomValues 生成）。提交仍要求管理员会话和 CSRF。
 - 返回：202 和 jobId、status；Preference-Applied: respond-async。status 为 running、completed 或 failed。
 - 查询：GET /admin/api/oauth-accounts/{accountId}/model-tests/{jobId}。仅提交者可读取相同账号下的任务；响应禁止缓存。
 - 完成：completed 响应的 result 为原 ChannelModelTestResponse；模型执行失败仍通过 result.success 表达，不与查询失败混淆。

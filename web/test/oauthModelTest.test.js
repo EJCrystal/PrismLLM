@@ -87,6 +87,31 @@ describe('AGY model test result delivery', () => {
     assert.equal(calls.length, 1)
   })
 
+  it('generates a UUID job id where crypto.randomUUID is unavailable', async (test) => {
+    const originalCrypto = globalThis.crypto
+    Object.defineProperty(globalThis, 'crypto', {
+      value: {
+        getRandomValues: (array) => {
+          for (let i = 0; i < array.length; i += 1) array[i] = (i * 37 + 11) & 0xff
+          return array
+        },
+      },
+      configurable: true,
+    })
+    test.after(() => Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true }))
+    let jobId
+    const calls = mockRequests(test, (call) => {
+      if (call.method === 'POST') {
+        jobId = call.headers.get('X-Model-Test-Id')
+        return respond({ jobId, status: 'running' }, 202)
+      }
+      return respond({ jobId, status: 'completed', result })
+    })
+    assert.deepEqual(await runOAuthModelTest('account', payload, { background: true }), result)
+    assert.match(jobId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
+  })
+
   it('a dropped polling connection only repeats the read', async (test) => {
     let jobId
     let reads = 0
