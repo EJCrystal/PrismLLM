@@ -7,6 +7,7 @@ import dev.soven.prismllm.channel.persistence.ChannelRepository
 import dev.soven.prismllm.oauth.domain.OAuthAccountModelCatalogEntry
 import dev.soven.prismllm.oauth.domain.OAuthAccountRecord
 import dev.soven.prismllm.oauth.persistence.OAuthAccountRepository
+import dev.soven.prismllm.proxy.codeassist.AntigravityModels
 import dev.soven.prismllm.shared.domain.OAuthProvider
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
@@ -202,8 +203,10 @@ class ProviderChannelProvisioner(
         val oldDefaults = automaticDefaults(accounts.listProviderInTransaction(current.provider))
         if (!accounts.saveModelCatalogInTransaction(accountId, catalog)) return@inTransaction false
         val saved = requireNotNull(accounts.findDetailedInTransaction(accountId))
-        // 无条件读当前授权；空列表继续表示全部，显式授权落空仍保留原有哨兵语义。
-        accounts.removeModelsOutsideCatalogInTransaction(accountId, saved.modelCatalog.orEmpty().map { it.upstreamModel })
+        if (!saved.isAgy) {
+            // 无条件读当前授权；空列表继续表示全部，显式授权落空仍保留原有哨兵语义。
+            accounts.removeModelsOutsideCatalogInTransaction(accountId, saved.modelCatalog.orEmpty().map { it.upstreamModel })
+        }
         val providerAccounts = accounts.listProviderInTransaction(current.provider)
         saveUnion(channel, providerAccounts, oldDefaults)
         true
@@ -299,6 +302,7 @@ class ProviderChannelProvisioner(
         providerAccounts: List<OAuthAccountRecord>,
         previousDefaults: Map<String, String?>? = null,
     ): ChannelRecord {
+        providerAccounts.filter { it.isAgy }.forEach { reconcileAgyModelAuthorizations(it.id) }
         val defaults = automaticDefaults(providerAccounts)
         val active = defaults.keys.toMutableSet()
         if (providerAccounts.any { it.modelCatalog == null }) {
@@ -322,6 +326,24 @@ class ProviderChannelProvisioner(
         }
         // 全部已知且并集为空也提交：auto 删除，manual 休眠保留。
         return channels.saveModelMappingsInTransaction(channel.id, desired.sortedBy { it.upstreamModel }, defaultsChanged)
+    }
+
+    private fun reconcileAgyModelAuthorizations(accountId: String) {
+        val current = accounts.findDetailedInTransaction(accountId, lock = true) ?: return
+        if (!current.isAgy) return
+        val catalog = current.modelCatalog?.map { it.upstreamModel }?.toSet() ?: return
+        val migrated = current.models.map { model ->
+            if (model in catalog) {
+                model
+            } else {
+                val replacement = when (model) {
+                    "gemini-4-hydrogen-sonar" -> "gemini-4-hydrogen"
+                    else -> AntigravityModels.splitId(model).first
+                }
+                replacement.takeIf { it in catalog } ?: model
+            }
+        }.distinct()
+        if (migrated != current.models) accounts.setModelsInTransaction(accountId, migrated)
     }
 
     private fun automaticDefaults(providerAccounts: List<OAuthAccountRecord>): Map<String, String?> {

@@ -8,6 +8,7 @@ import dev.soven.prismllm.channel.persistence.ChannelModels
 import dev.soven.prismllm.channel.persistence.Channels
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.oauth.domain.OAuthAccountModelCatalogEntry
+import dev.soven.prismllm.oauth.ProviderChannelProvisioner
 import dev.soven.prismllm.oauth.persistence.AgyProfileRegistration
 import dev.soven.prismllm.oauth.persistence.NewOAuthAccount
 import dev.soven.prismllm.oauth.persistence.OAuthAccountRepository
@@ -86,6 +87,100 @@ class ProviderModelAvailabilityTest {
         assertEquals("admin name", reauthorized.name)
         assertEquals("http://proxy.example.invalid:8080", reauthorized.proxyUrl)
         assertEquals(3_000, reauthorized.authorizedAt)
+    }
+
+    @Test
+    fun agyCatalogUnionCarriesOnlyExistingAuthorizationsToAvailableModelIds() = runBlocking {
+        val channel = channel(
+            mappings = listOf(
+                ChannelModelRecord("gemini-4-hydrogen-high", "gemini-4-hydrogen", "manual"),
+                ChannelModelRecord("claude-sonnet-5-5-high", "claude-sonnet-5-5", "manual"),
+                ChannelModelRecord("claude-opus-5-5"),
+            ),
+            provider = OAuthProvider.ANTIGRAVITY,
+        )
+        val legacy = account(channel.id, models = listOf(
+            "gemini-4-hydrogen-high", "gemini-4-hydrogen-sonar", "claude-sonnet-5-5-high", "retired-model-high",
+        ), provider = OAuthProvider.ANTIGRAVITY)
+        val savedRoute = routes.find("gemini-4-hydrogen")!!
+        val registration = AgyProfileRegistration(
+            profileId = UUID.randomUUID().toString(), sourceAccountId = legacy.id, name = "agy",
+            subscriptionTier = "PRO", currentModelId = "gemini-4-hydrogen",
+            modelIds = listOf("gemini-4-hydrogen", "claude-sonnet-5-5", "claude-opus-5-5"),
+        )
+        accounts.registerAgyProfile(registration)
+        val provisioner = ProviderChannelProvisioner(channels, accounts)
+
+        provisioner.syncModelUnion(OAuthProvider.ANTIGRAVITY)
+
+        val repaired = accounts.findDetailed(legacy.id)!!
+        assertEquals(setOf("gemini-4-hydrogen", "claude-sonnet-5-5", "retired-model-high"), repaired.models.toSet())
+        assertTrue(repaired.supports("gemini-4-hydrogen"))
+        assertTrue(repaired.supports("claude-sonnet-5-5"))
+        assertFalse(repaired.supports("claude-opus-5-5"))
+        assertEquals(savedRoute, routes.find("gemini-4-hydrogen"))
+        assertEquals(listOf(legacy.id), catalog.resolve("gemini-4-hydrogen", GatewayProtocol.CHAT_COMPLETIONS).candidates.map { it.credential.id })
+        assertTrue(catalog.resolve("claude-opus-5-5", GatewayProtocol.CHAT_COMPLETIONS).candidates.isEmpty())
+        val mappings = channels.find(channel.id)!!.modelMappings
+        assertEquals("manual", mappings.single { it.upstreamModel == "gemini-4-hydrogen-high" }.mappingSource)
+        assertFalse(mappings.single { it.upstreamModel == "gemini-4-hydrogen-high" }.catalogActive)
+
+        accounts.registerAgyProfile(registration.copy(modelIds = registration.modelIds + "gemini-4-neon"))
+        provisioner.syncModelUnion(OAuthProvider.ANTIGRAVITY)
+        val reauthorized = accounts.findDetailed(legacy.id)!!
+        assertEquals(repaired.models, reauthorized.models)
+        assertFalse(reauthorized.supports("gemini-4-neon"))
+        provisioner.reconcile()
+        assertEquals(reauthorized.updatedAt, accounts.findDetailed(legacy.id)!!.updatedAt)
+    }
+
+    @Test
+    fun startupRepairsAgyIdsWithoutChangingOtherAuthorizationSemantics() = runBlocking {
+        val channel = channel(listOf(ChannelModelRecord("gemini-3.8-flash")), provider = OAuthProvider.ANTIGRAVITY)
+        suspend fun registered(models: List<String>, catalog: List<String>) =
+            account(channel.id, models, OAuthProvider.ANTIGRAVITY).let { legacy ->
+                accounts.registerAgyProfile(AgyProfileRegistration(
+                    profileId = UUID.randomUUID().toString(), sourceAccountId = legacy.id, name = "agy",
+                    subscriptionTier = "PRO", currentModelId = catalog.firstOrNull(), modelIds = catalog,
+                ))
+            }
+        val repaired = registered(listOf("gemini-3.8-flash-high"), listOf("gemini-3.8-flash", "claude-opus-5-5"))
+        val exact = registered(listOf("gemini-3.8-flash-high"), listOf("gemini-3.8-flash", "gemini-3.8-flash-high"))
+        val unmatched = registered(listOf("unrecognized-high"), listOf("gemini-3.8-flash"))
+        val noCatalog = registered(listOf("gemini-3.8-flash-high"), emptyList())
+        val unrestricted = registered(emptyList(), listOf("gemini-3.8-flash"))
+        val explicitEmpty = registered(listOf("(no models available)"), listOf("gemini-3.8-flash"))
+        val oauth = account(channel.id, listOf("gemini-3.8-flash-high"), OAuthProvider.ANTIGRAVITY)
+        accounts.saveModelCatalog(oauth.id, listOf(OAuthAccountModelCatalogEntry("gemini-3.8-flash")))
+
+        ProviderChannelProvisioner(channels, accounts).reconcile()
+
+        assertEquals(listOf("gemini-3.8-flash"), accounts.findDetailed(repaired.id)!!.models)
+        assertFalse(accounts.findDetailed(repaired.id)!!.supports("claude-opus-5-5"))
+        for (unchanged in listOf(exact, unmatched, noCatalog, unrestricted, explicitEmpty, oauth)) {
+            assertEquals(unchanged.models, accounts.findDetailed(unchanged.id)!!.models, unchanged.id)
+        }
+        assertFalse(accounts.findDetailed(unmatched.id)!!.supports("gemini-3.8-flash"))
+        assertFalse(accounts.findDetailed(explicitEmpty.id)!!.supports("gemini-3.8-flash"))
+    }
+
+    @Test
+    fun agyCatalogRefreshRepairsAliasesWithoutLosingUnknownRestrictions() = runBlocking {
+        val channel = channel(listOf(ChannelModelRecord("gemini-3.8-flash-high")), provider = OAuthProvider.ANTIGRAVITY)
+        val legacy = account(channel.id, listOf("gemini-3.8-flash-high", "unknown-model"), OAuthProvider.ANTIGRAVITY)
+        accounts.registerAgyProfile(AgyProfileRegistration(
+            profileId = UUID.randomUUID().toString(), sourceAccountId = legacy.id, name = "agy",
+            subscriptionTier = "PRO", currentModelId = "gemini-3.8-flash-high",
+        ))
+
+        ProviderChannelProvisioner(channels, accounts).syncModelCatalog(legacy.id, listOf(
+            OAuthAccountModelCatalogEntry("gemini-3.8-flash"),
+            OAuthAccountModelCatalogEntry("claude-opus-5-5"),
+        ))
+
+        val repaired = accounts.findDetailed(legacy.id)!!
+        assertEquals(setOf("gemini-3.8-flash", "unknown-model"), repaired.models.toSet())
+        assertFalse(repaired.supports("claude-opus-5-5"))
     }
 
     @BeforeAll
