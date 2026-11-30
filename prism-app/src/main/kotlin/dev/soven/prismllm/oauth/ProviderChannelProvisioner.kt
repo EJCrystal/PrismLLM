@@ -302,10 +302,12 @@ class ProviderChannelProvisioner(
         providerAccounts: List<OAuthAccountRecord>,
         previousDefaults: Map<String, String?>? = null,
     ): ChannelRecord {
-        providerAccounts.filter { it.isAgy }.forEach { reconcileAgyModelAuthorizations(it.id) }
-        val defaults = automaticDefaults(providerAccounts)
+        val reconciledAccounts = providerAccounts.mapNotNull {
+            if (it.isAgy) reconcileAgyModelAuthorizations(it.id) else it
+        }
+        val defaults = automaticDefaults(reconciledAccounts)
         val active = defaults.keys.toMutableSet()
-        if (providerAccounts.any { it.modelCatalog == null }) {
+        if (reconciledAccounts.any { it.modelCatalog == null }) {
             // 未知目录仅保留旧 active，不把人工休眠行当作未知账号的可调用模型。
             active += channel.models
         }
@@ -328,10 +330,10 @@ class ProviderChannelProvisioner(
         return channels.saveModelMappingsInTransaction(channel.id, desired.sortedBy { it.upstreamModel }, defaultsChanged)
     }
 
-    private fun reconcileAgyModelAuthorizations(accountId: String) {
-        val current = accounts.findDetailedInTransaction(accountId, lock = true) ?: return
-        if (!current.isAgy) return
-        val catalog = current.modelCatalog?.map { it.upstreamModel }?.toSet() ?: return
+    private fun reconcileAgyModelAuthorizations(accountId: String): OAuthAccountRecord? {
+        val current = accounts.findDetailedInTransaction(accountId, lock = true) ?: return null
+        if (!current.isAgy) return current
+        val catalog = current.modelCatalog?.map { it.upstreamModel }?.toSet() ?: return current
         val migrated = current.models.map { model ->
             if (model in catalog) {
                 model
@@ -343,7 +345,7 @@ class ProviderChannelProvisioner(
                 replacement.takeIf { it in catalog } ?: model
             }
         }.distinct()
-        if (migrated != current.models) accounts.setModelsInTransaction(accountId, migrated)
+        return if (migrated != current.models) accounts.setModelsInTransaction(accountId, migrated) else current
     }
 
     private fun automaticDefaults(providerAccounts: List<OAuthAccountRecord>): Map<String, String?> {

@@ -183,6 +183,49 @@ class ProviderModelAvailabilityTest {
         assertFalse(repaired.supports("claude-opus-5-5"))
     }
 
+    @Test
+    fun agyReconciliationUsesCurrentLockedAuthorizationAndCatalog() = runBlocking {
+        val channel = channel(listOf(ChannelModelRecord("gemini-3.8-flash-high")), provider = OAuthProvider.ANTIGRAVITY)
+        val legacy = account(channel.id, listOf("gemini-3.8-flash-high"), OAuthProvider.ANTIGRAVITY)
+        accounts.registerAgyProfile(AgyProfileRegistration(
+            profileId = UUID.randomUUID().toString(), sourceAccountId = legacy.id, name = "agy",
+            subscriptionTier = "PRO", currentModelId = "gemini-3.8-flash",
+        ))
+        val paused = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val armed = AtomicBoolean(true)
+        val interceptor = object : GlobalStatementInterceptor {
+            override fun beforeExecution(transaction: Transaction, context: StatementContext) {
+                val sql = context.sql(transaction).trimStart()
+                if (sql.startsWith("SELECT", ignoreCase = true) &&
+                    sql.contains("oauth_accounts", ignoreCase = true) && sql.contains("FOR UPDATE", ignoreCase = true) &&
+                    armed.compareAndSet(true, false)
+                ) {
+                    paused.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+            }
+        }
+        JdbcTransaction.globalInterceptors.add(interceptor)
+        try {
+            coroutineScope {
+                val pending = async(Dispatchers.IO) { ProviderChannelProvisioner(channels, accounts).reconcile() }
+                assertTrue(paused.await(10, TimeUnit.SECONDS))
+                suspendTransaction(factory.database) {
+                    accounts.setModelsInTransaction(legacy.id, listOf("claude-sonnet-5-5-high"))
+                    accounts.saveModelCatalogInTransaction(legacy.id, listOf(OAuthAccountModelCatalogEntry("claude-sonnet-5-5")))
+                }
+                release.countDown()
+                pending.await()
+            }
+        } finally {
+            release.countDown()
+            JdbcTransaction.globalInterceptors.remove(interceptor)
+        }
+        assertEquals(listOf("claude-sonnet-5-5"), accounts.findDetailed(legacy.id)!!.models)
+        assertEquals(listOf("claude-sonnet-5-5"), channels.find(channel.id)!!.models)
+    }
+
     @BeforeAll
     fun start() {
         val postgres = SharedPostgres.container
