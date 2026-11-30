@@ -1265,6 +1265,10 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
                     .getValue("accounts").jsonArray.single().jsonObject
                 val accountId = profile.getValue("accountId").jsonPrimitive.content
 
+                app.oauthAccountRepository.setModels(accountId, listOf("legacy-model", "not-in-catalog"))
+                val routesBeforeTest = app.modelCredentialRouteRepository.list()
+                assertFalse(requireNotNull(app.oauthAccountRepository.findDetailed(accountId)).supports("fixture-model"))
+
                 val tested = client.post("/admin/api/oauth-accounts/$accountId/model-test") {
                     header(HttpHeaders.Cookie, cookie)
                     header("X-CSRF-Token", csrf)
@@ -1285,6 +1289,10 @@ class SubscriptionOAuthIntegrationTest : GatewayIntegrationTestBase() {
                 }
                 assertEquals(HttpStatusCode.BadRequest, rejected.status)
                 assertTrue(rejected.bodyAsText().contains("model_not_authorized"))
+                assertEquals(listOf("legacy-model", "not-in-catalog"), app.oauthAccountRepository.findDetailed(accountId)!!.models)
+                assertEquals(routesBeforeTest, app.modelCredentialRouteRepository.list())
+                assertTrue(fake.requests.isEmpty())
+                assertTrue(fake.tokenRequests.isEmpty())
             }
         } finally {
             app.close()
