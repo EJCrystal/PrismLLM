@@ -109,7 +109,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="form-grid" aria-label="Antigravity 官方 CLI 登录">
     <div class="callout info">
-      <strong>{{ sourceAccountId ? '用官方 agy 重新登录旧账号' : '通过官方 agy 登录' }}</strong>
+      <strong>{{ sourceAccountId ? '用官方 agy 重新登录旧账号' : accountId ? '重新登录官方 agy 档案' : '通过官方 agy 登录' }}</strong>
       <p>授权链接由官方 CLI 生成，验证码只转交给 CLI；网关不换取、导入或保存 Google token。</p>
       <p v-if="sourceAccountId">请选择原来持有订阅的 Google 账号。登录成功后会清除旧 OAuth token，并保留原账号 ID、渠道关联和模型路由顺序；系统无法自动核对邮箱是否相同。</p>
       <p>登录完成后会登记为订阅路由凭据。新账号还要在模型凭据路由中手动加入；只使用 Pro 订阅额度，不启用额外 credits、API Key 或付费回退。使用官方 CLI 也不保证账号不会受限。</p>

@@ -2626,6 +2626,71 @@ input[type="password"]::-ms-clear,
 .oauth-accounts-table th.actions-col { background: var(--surface-head); }
 .oauth-accounts-table tbody tr:hover > td.actions-col { background: color-mix(in srgb, var(--brand) 7%, var(--surface-solid)); }
 
+.agy-runtime-panel { display: grid; gap: 10px; }
+.agy-runtime-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--glass-line);
+  border-radius: 12px;
+  background: var(--glass-field);
+}
+.agy-runtime-bar.is-warning {
+  border-color: color-mix(in srgb, var(--warning-fill) 34%, var(--glass-line));
+  background: var(--warning-soft);
+}
+.agy-runtime-bar.is-danger {
+  border-color: color-mix(in srgb, var(--danger-fill) 34%, var(--glass-line));
+  background: var(--danger-soft);
+}
+.agy-runtime-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.agy-runtime-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.agy-orphan-list { display: grid; gap: 8px; }
+.agy-orphan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 12px;
+}
+.agy-orphan-item { display: grid; gap: 4px; color: var(--ink); }
+.agy-orphan-item p { margin: 0; }
+.agy-orphan-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.agy-orphan-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.agy-orphan-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 @container oauth-accounts (max-width: 1100px) {
   .oauth-quota-groups { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2962,6 +3027,89 @@ input[type="password"]::-ms-clear,
 .badge.danger {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.subscription-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.015em;
+  white-space: nowrap;
+}
+
+.subscription-tier-badge.tier-pro {
+  border-color: rgba(98, 134, 245, 0.48);
+  background:
+    radial-gradient(74% 62% at 50% 106%, rgba(169, 179, 255, 0.92) 0%, rgba(103, 134, 255, 0.56) 40%, rgba(28, 49, 114, 0.28) 70%, transparent 100%),
+    linear-gradient(180deg, #131c33 0%, #0b101d 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(9, 14, 28, 0.65);
+  box-shadow:
+    inset 0 -4px 8px rgba(124, 152, 255, 0.28),
+    inset 0 1px 0 rgba(196, 212, 255, 0.2),
+    0 1px 3px rgba(12, 18, 34, 0.24);
+}
+
+[data-theme="dark"] .subscription-tier-badge.tier-pro {
+  box-shadow:
+    inset 0 -4px 9px rgba(134, 160, 255, 0.34),
+    inset 0 1px 0 rgba(196, 212, 255, 0.24),
+    0 0 8px rgba(79, 124, 255, 0.3);
+}
+
+.subscription-tier-badge.tier-ultra {
+  border-color: rgba(168, 126, 255, 0.5);
+  background:
+    radial-gradient(74% 62% at 50% 106%, rgba(236, 198, 255, 0.88) 0%, rgba(154, 108, 255, 0.54) 40%, rgba(56, 30, 110, 0.28) 70%, transparent 100%),
+    linear-gradient(180deg, #1b1430 0%, #100b1d 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(14, 9, 26, 0.65);
+  box-shadow:
+    inset 0 -4px 8px rgba(178, 136, 255, 0.28),
+    inset 0 1px 0 rgba(232, 210, 255, 0.22),
+    0 1px 3px rgba(18, 12, 32, 0.24);
+}
+
+.subscription-tier-badge.tier-plus {
+  border-color: rgba(66, 178, 216, 0.46);
+  background:
+    radial-gradient(74% 62% at 50% 106%, rgba(136, 232, 255, 0.84) 0%, rgba(56, 164, 212, 0.5) 40%, rgba(16, 54, 78, 0.26) 70%, transparent 100%),
+    linear-gradient(180deg, #10212d 0%, #09131c 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(7, 16, 24, 0.65);
+  box-shadow:
+    inset 0 -4px 8px rgba(84, 196, 232, 0.26),
+    inset 0 1px 0 rgba(190, 238, 255, 0.2),
+    0 1px 3px rgba(10, 20, 28, 0.22);
+}
+
+.subscription-tier-badge.tier-team {
+  border-color: rgba(124, 136, 224, 0.44);
+  background:
+    radial-gradient(74% 62% at 50% 106%, rgba(176, 188, 255, 0.78) 0%, rgba(106, 120, 214, 0.46) 40%, rgba(30, 38, 86, 0.24) 70%, transparent 100%),
+    linear-gradient(180deg, #161a30 0%, #0d101f 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(10, 12, 26, 0.65);
+  box-shadow:
+    inset 0 -4px 8px rgba(130, 144, 240, 0.24),
+    inset 0 1px 0 rgba(210, 218, 255, 0.18),
+    0 1px 3px rgba(12, 16, 30, 0.2);
+}
+
+.subscription-tier-badge.tier-free,
+.subscription-tier-badge.tier-other {
+  border-color: var(--glass-line);
+  background: var(--glass-field);
+  color: var(--muted);
+  font-weight: 650;
+  box-shadow: none;
+  text-shadow: none;
 }
 
 .upstream-model-line {

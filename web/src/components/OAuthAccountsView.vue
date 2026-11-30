@@ -35,6 +35,7 @@ import {
   oauthAccountModelsView,
   oauthAccountMatchesFilter,
   oauthAccountMatchesStatus,
+  oauthAccountPlanBadge,
   oauthCanSyncCatalog,
   oauthAuthStateBadge,
   oauthAuthStateLabel,
@@ -93,6 +94,28 @@ const loginSession = ref<OAuthLoginStart | null>(null)
 const callbackUrl = ref('')
 const agyAccountsRevision = ref(0)
 const agyReauthTarget = ref<AntigravityAgyAccount | null>(null)
+const agyConfigured = ref(false)
+const agyProfiles = ref<AntigravityAgyAccount[]>([])
+const agyProfileByAccountId = computed(() => {
+  const map = new Map<string, AntigravityAgyAccount>()
+  for (const profile of agyProfiles.value) {
+    if (profile.accountId) map.set(profile.accountId, profile)
+  }
+  return map
+})
+
+function agyProfileFor(account: OAuthAccount): AntigravityAgyAccount | null {
+  return account.authMethod === 'agy' ? (agyProfileByAccountId.value.get(account.id) ?? null) : null
+}
+
+function accountPlanBadge(account: OAuthAccount) {
+  return oauthAccountPlanBadge(account.accountPlan, account.provider)
+}
+
+function onAgyStateChange(state: { configured: boolean; loading: boolean; accounts: AntigravityAgyAccount[] }) {
+  agyConfigured.value = state.configured
+  agyProfiles.value = state.accounts
+}
 /** 会话按发起时的提供方生成；切换提供方或重开弹窗后旧请求不得写回界面。 */
 let loginGeneration = 0
 const reauthTarget = ref<OAuthAccount | null>(null)
@@ -510,6 +533,8 @@ function openImport(providerOverride?: string) {
 
 function closeImport() {
   showImport.value = false
+  agyReauthTarget.value = null
+  reauthTarget.value = null
   resetLoginSession()
   if (props.createOnly) emit('close')
 }
@@ -611,13 +636,16 @@ function openAgyReauth(account: AntigravityAgyAccount) {
 }
 
 async function onAgyAuthenticated() {
-  const migrated = agyReauthTarget.value != null
+  const migrated = reauthTarget.value != null
+  const reauthed = agyReauthTarget.value != null
   agyAccountsRevision.value++
   closeImport()
   if (!props.createOnly) await load()
   notify(migrated
     ? '官方 agy 登录成功；旧 OAuth token 已清除，原账号路由身份和顺序已保留'
-    : '官方 agy 登录成功并登记；新账号需在模型凭据路由中手动加入')
+    : reauthed
+      ? '官方 agy 登录成功；CLI 凭据与模型目录已更新'
+      : '官方 agy 登录成功并登记；新账号需在模型凭据路由中手动加入')
   emit('changed')
 }
 
@@ -904,6 +932,7 @@ interface OAuthAccountActionItem {
 /** 低频与破坏性操作收进更多菜单，行内只保留测试、设置与更多。 */
 function accountActionItems(account: OAuthAccount): OAuthAccountActionItem[] {
   const busy = busyId.value === account.id
+  const agyProfile = agyProfileFor(account)
   return [
     ...(account.authMethod === 'agy' ? [] : [{
       id: 'refresh-token', label: '刷新 token', icon: 'refresh', group: '日常运维', disabled: busy,
@@ -914,7 +943,20 @@ function accountActionItems(account: OAuthAccount): OAuthAccountActionItem[] {
       ? [{ id: 'clear-cooldown', label: '解除冷却', icon: 'check', group: '日常运维', disabled: busy }]
       : []),
     { id: 'policy', label: '调度策略', icon: 'bolt', group: '配置管理' },
-    ...(account.authMethod === 'agy' ? [] : [{ id: 'reauth', label: account.provider === 'antigravity' ? '使用 agy 登录迁移' : '重新授权', icon: 'lock', group: '配置管理' }]),
+    ...(account.authMethod === 'agy'
+      ? [{
+        id: 'reauth-agy',
+        label: '重新登录 CLI',
+        icon: 'lock',
+        group: '配置管理',
+        disabled: busy || !agyConfigured.value || !agyProfile,
+        title: !agyConfigured.value
+          ? '官方 agy 运行环境尚未就绪'
+          : !agyProfile
+            ? '未找到关联的 CLI 授权档案'
+            : '通过官方 agy 重新登录并更新凭据与模型目录',
+      }]
+      : [{ id: 'reauth', label: account.provider === 'antigravity' ? '使用 agy 登录迁移' : '重新授权', icon: 'lock', group: '配置管理' }]),
     { id: 'delete', label: '删除账号', icon: 'trash', group: '危险操作', danger: true, disabled: busy },
   ]
 }
@@ -924,7 +966,10 @@ function accountAction(id: string, account: OAuthAccount) {
   else if (id === 'refresh-quota') void refreshQuota(account)
   else if (id === 'policy') openPolicy(account)
   else if (id === 'reauth') openReauth(account)
-  else if (id === 'clear-cooldown') void clearCooldown(account)
+  else if (id === 'reauth-agy') {
+    const profile = agyProfileFor(account)
+    if (profile) openAgyReauth(profile)
+  } else if (id === 'clear-cooldown') void clearCooldown(account)
   else if (id === 'delete') void deleteAccount(account)
 }
 
@@ -972,8 +1017,8 @@ onBeforeUnmount(() => {
     <AntigravityAgyAccounts
       v-if="!fixedProvider || fixedProvider === 'antigravity'"
       :key="agyAccountsRevision"
-      @create="openImport('antigravity')"
       @reauthorize="openAgyReauth"
+      @state-change="onAgyStateChange"
     />
     <div class="stat-row four oauth-account-stats" aria-label="订阅账号状态筛选">
       <button type="button" class="stat-card" :class="{ 'is-selected': statusFilter === 'all' }" :aria-pressed="statusFilter === 'all'" @click="toggleStatusFilter('all')">
@@ -1055,8 +1100,17 @@ onBeforeUnmount(() => {
                 <div v-if="account.accountEmail && account.accountEmail !== account.name" class="oauth-account-name small muted" :title="account.name">{{ account.name }}</div>
                 <div class="oauth-account-meta">
                   <span class="badge neutral small">{{ oauthProviderLabel(account.provider) }}</span>
-                  <span v-if="account.authMethod === 'agy'" class="badge info small">官方 agy ACP</span>
-                  <span v-if="account.accountPlan" class="small muted">{{ account.accountPlan }}</span>
+                  <span
+                    v-if="account.authMethod === 'agy'"
+                    class="badge info small"
+                    :title="agyProfileFor(account)?.currentModelId ? `当前模型：${agyProfileFor(account)!.currentModelId}` : undefined"
+                  >官方 agy ACP</span>
+                  <span
+                    v-if="accountPlanBadge(account)"
+                    class="subscription-tier-badge"
+                    :class="`tier-${accountPlanBadge(account)!.tier}`"
+                    :title="accountPlanBadge(account)!.title"
+                  >{{ accountPlanBadge(account)!.label }}</span>
                 </div>
                 <div class="oauth-account-channels small muted" :title="channelSummary(account)">渠道：{{ channelSummary(account) }}</div>
                 <div
@@ -1117,6 +1171,12 @@ onBeforeUnmount(() => {
                 >
                   {{ account.lastRefreshError }}
                 </div>
+                <div
+                  v-if="account.authMethod === 'agy' && agyProfileFor(account)?.routeModels?.length && !account.enabled"
+                  class="oauth-refresh-error small text-warning"
+                >
+                  已在模型路由中，当前停用
+                </div>
               </td>
               <td class="oauth-quota-cell">
                 <div v-if="account.authMethod === 'agy'" class="muted small">额度由官方 agy 会话管理；后台不读取或轮询额度</div>
@@ -1151,7 +1211,7 @@ onBeforeUnmount(() => {
                 <div v-if="oauthQuotaCreditsLabel(account.quota)" class="oauth-quota-notice small muted">{{ oauthQuotaCreditsLabel(account.quota) }}</div>
                 <div v-if="account.quota?.error" class="oauth-quota-notice small text-danger">{{ oauthQuotaErrorLabel(account.quota.error) }}</div>
                 <div v-if="oauthQuotaErrorHint(account.quota?.error)" class="oauth-quota-notice small muted">{{ oauthQuotaErrorHint(account.quota?.error) }}</div>
-                <span v-if="!accountQuotaView(account).visible.length && !account.quota?.error" class="muted small">暂无读数</span>
+                <span v-if="account.authMethod !== 'agy' && !accountQuotaView(account).visible.length && !account.quota?.error" class="muted small">暂无读数</span>
               </td>
               <td class="oauth-schedule-cell" :title="oauthPolicySummary(account.policy)">
                 <div class="small oauth-schedule-line">{{ account.policy.windowLimit == null ? '不限窗口' : `${account.policy.windowLimit} 次 / ${formatWindowSeconds(account.policy.windowSeconds)}` }}</div>
@@ -1199,7 +1259,7 @@ onBeforeUnmount(() => {
 
   </section>
 
-    <Modal v-if="showImport" :title="reauthTarget ? '重新授权订阅账号' : '新建订阅账号'" wide @close="closeImport">
+    <Modal v-if="showImport" :title="agyReauthTarget ? '重新登录官方 CLI' : reauthTarget ? '重新授权订阅账号' : '新建订阅账号'" wide @close="closeImport">
       <form class="form-grid" @submit.prevent="completeLogin">
         <p v-if="createOnly && loading" class="muted small" role="status">正在读取订阅提供方…</p>
         <ErrorState v-if="createOnly && error" :message="error" :busy="loading" @retry="load" />
@@ -1210,7 +1270,7 @@ onBeforeUnmount(() => {
 
         <label class="field">
           <span>提供方</span>
-          <select v-model="importForm.provider" :disabled="reauthTarget != null || !!fixedProvider">
+          <select v-model="importForm.provider" :disabled="reauthTarget != null || agyReauthTarget != null || !!fixedProvider">
             <option v-for="provider in providers" :key="provider.id" :value="provider.id" :disabled="provider.id !== 'antigravity' && !provider.configured">
               {{ provider.label }}{{ provider.id === 'antigravity' ? '（官方 agy）' : provider.configured ? '' : '（未配置）' }}
             </option>

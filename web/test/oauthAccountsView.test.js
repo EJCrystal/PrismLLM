@@ -1968,4 +1968,95 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
     await settle()
     assertRows([IDS.disabledReauth, IDS.reauth])
   })
+
+  it('unifies registered agy accounts into the table with Pro badge and CLI relogin menu action', async () => {
+    const fixture = createOAuthAccountsFixture()
+    const target = account(fixture, IDS.groupedHealthy)
+    Object.assign(target, {
+      authMethod: 'agy',
+      accountPlan: 'PRO',
+      enabled: false,
+      modelCatalog: ['gemini-4-neon'],
+      quota: null,
+    })
+    fixture.agyAccounts = {
+      configured: true,
+      accounts: [{
+        id: 'profile-agy-1',
+        name: target.name,
+        sourceAccountId: null,
+        subscriptionTier: 'PRO',
+        currentModelId: 'gemini-4-neon',
+        modelIds: ['gemini-4-neon'],
+        authorizedAt: FIXTURE_NOW,
+        registered: true,
+        accountId: target.id,
+        enabled: false,
+        routeModels: ['gemini-4-neon'],
+        routingEnabled: false,
+        cleanupEligible: false,
+      }],
+    }
+    const calls = []
+    const login = {
+      loginId: 'fixture-agy-relogin',
+      state: 'AWAITING_CODE',
+      expiresAt: FIXTURE_NOW + 600_000,
+      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?fixture=relogin',
+    }
+    api.startAntigravityAgyLogin = async payload => { calls.push(['start', payload]); return login }
+    api.submitAntigravityAgyCode = async (id, code) => {
+      calls.push(['code', id, code])
+      return { ...login, state: 'AUTHENTICATED', authorizeUrl: null, account: fixture.agyAccounts.accounts[0] }
+    }
+
+    await mount(fixture)
+    const section = host.querySelector('section[aria-label="Antigravity agy 授权账号"]')
+    assert.ok(section)
+    assert.equal(section.querySelectorAll('article').length, 0)
+    assert.equal(text(section).includes(target.name), false)
+
+    const agyRow = row(target.id)
+    assert.equal(text(agyRow.querySelector('.subscription-tier-badge.tier-pro')), 'Pro')
+    assert.equal(agyRow.querySelector('.subscription-tier-badge.tier-pro').getAttribute('title'), 'Google AI Pro')
+    assert.match(text(agyRow.querySelector('.oauth-quota-cell')), /额度由官方 agy 会话管理/)
+    assert.doesNotMatch(text(agyRow.querySelector('.oauth-quota-cell')), /暂无读数/)
+    assert.match(text(agyRow), /已在模型路由中，当前停用/)
+
+    const panel = await openMenu(target.id)
+    assert.deepEqual([...panel.querySelectorAll('[role="menuitem"]')].map(text), ['调度策略', '重新登录 CLI', '删除账号'])
+    buttonNamed(panel, '重新登录 CLI').click()
+    await settle()
+
+    assert.equal(text(dialog().querySelector('h2')), '重新登录官方 CLI')
+    assert.equal(dialog().querySelector('select').disabled, true)
+    assert.match(text(dialog()), /重新登录官方 agy 档案/)
+    buttonNamed(dialog(), '启动官方 agy 登录').click()
+    await settle()
+    assert.equal(calls[0][1].accountId, 'profile-agy-1')
+    assert.equal(calls[0][1].sourceAccountId ?? null, null)
+
+    await input(field('官方页面验证码'), '4/fixture-relogin-code')
+    buttonNamed(dialog(), '提交给官方 CLI').click()
+    await settle()
+    assert.deepEqual(calls[1], ['code', 'fixture-agy-relogin', '4/fixture-relogin-code'])
+    assert.equal(dialog(), null)
+    assert.match(text(host.querySelector('.toast-stack')), /CLI 凭据与模型目录已更新/)
+  })
+
+  it('renders ChatGPT Plus and Free plans as normalized tier badges', async () => {
+    const fixture = createOAuthAccountsFixture()
+    account(fixture, IDS.chatgptWarning).accountPlan = 'plus'
+    account(fixture, IDS.reauth).accountPlan = 'free'
+    await mount(fixture)
+
+    const plusBadge = row(IDS.chatgptWarning).querySelector('.subscription-tier-badge.tier-plus')
+    assert.ok(plusBadge)
+    assert.equal(text(plusBadge), 'Plus')
+    assert.equal(plusBadge.getAttribute('title'), 'ChatGPT Plus')
+
+    const freeBadge = row(IDS.reauth).querySelector('.subscription-tier-badge.tier-free')
+    assert.ok(freeBadge)
+    assert.equal(text(freeBadge), 'Free')
+  })
 })

@@ -21,6 +21,7 @@ import {
   oauthAccountStatus,
   oauthAccountMatchesFilter,
   oauthAccountMatchesStatus,
+  oauthAccountPlanBadge,
   oauthAuthStateBadge,
   oauthAuthStateLabel,
   oauthLoginCallbackError,
@@ -512,5 +513,18 @@ describe('oauthAccount: 上游额度展示', () => {
       ),
       /额度用尽/,
     )
+  })
+
+  it('将订阅档位规范为官方风格徽标', () => {
+    assert.deepEqual(oauthAccountPlanBadge('PRO', 'antigravity'), { label: 'Pro', tier: 'pro', title: 'Google AI Pro' })
+    assert.deepEqual(oauthAccountPlanBadge('Google AI Pro', 'antigravity'), { label: 'Pro', tier: 'pro', title: 'Google AI Pro' })
+    assert.deepEqual(oauthAccountPlanBadge('PRO'), { label: 'Pro', tier: 'pro', title: 'Pro' })
+    assert.deepEqual(oauthAccountPlanBadge('ULTRA', 'antigravity'), { label: 'Ultra', tier: 'ultra', title: 'Google AI Ultra' })
+    assert.deepEqual(oauthAccountPlanBadge('plus', 'chatgpt'), { label: 'Plus', tier: 'plus', title: 'ChatGPT Plus' })
+    assert.deepEqual(oauthAccountPlanBadge('team', 'chatgpt'), { label: 'Team', tier: 'team', title: 'team' })
+    assert.deepEqual(oauthAccountPlanBadge('free', 'chatgpt'), { label: 'Free', tier: 'free', title: 'free' })
+    assert.deepEqual(oauthAccountPlanBadge('Enterprise Custom'), { label: 'Enterprise Custom', tier: 'other', title: 'Enterprise Custom' })
+    assert.equal(oauthAccountPlanBadge(null), null)
+    assert.equal(oauthAccountPlanBadge('   '), null)
   })
 })
