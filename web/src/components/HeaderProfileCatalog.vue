@@ -4,6 +4,7 @@ import { api } from '../api'
 import { notify } from '../toast'
 import type { UpstreamHeaderCatalog, UpstreamHeaderProfile, UpstreamRequestSettings } from '../types/api'
 import { formatTime } from '../utils/format'
+import { errorMessage } from '../utils/errorMessage'
 
 const props = withDefaults(defineProps<{
   catalog: UpstreamHeaderCatalog
@@ -25,10 +26,6 @@ const intervalLabel = computed(() => {
 
 function history(profile: UpstreamHeaderProfile): UpstreamHeaderProfile[] {
   return props.catalog.history?.[profile.id] || []
-}
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
 }
 
 async function refresh() {

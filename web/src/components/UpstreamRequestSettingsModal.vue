@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
 import type { UpstreamRequestOverrides, UpstreamRequestSettings } from '../types/api'
+import { errorMessage } from '../utils/errorMessage'
 import Modal from './Modal.vue'
 import RequestOverridesEditor from './RequestOverridesEditor.vue'
 import HeaderProfileCatalog from './HeaderProfileCatalog.vue'
@@ -20,10 +21,6 @@ const editor = ref<RequestOverridesEditorExpose | null>(null)
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 async function load() {
   loading.value = true

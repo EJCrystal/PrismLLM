@@ -4,6 +4,7 @@ import { api } from '../api'
 import { notify } from '../toast'
 import type { WebSearchSettings } from '../types/api'
 import { baseUrlAfterProviderChange, baseUrlForSave, isLoopbackUrl } from '../utils/webSearchSettings'
+import { errorMessage } from '../utils/errorMessage'
 import Modal from './Modal.vue'
 
 const emit = defineEmits<{
@@ -51,10 +52,6 @@ const keyPlaceholder = computed(() => {
 function onProviderChange() {
   form.baseUrl = baseUrlAfterProviderChange(form.baseUrl, inheritedBaseUrl.value)
   inheritedBaseUrl.value = ''
-}
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
 }
 
 async function load() {

@@ -14,6 +14,7 @@ import {
 } from '../utils/fingerprint'
 import { formatIqLatency, formatIqTime } from '../utils/iqTest'
 import { modelTestProtocolLabel, modelTestTargetKey } from '../utils/modelTest'
+import { errorMessage } from '../utils/errorMessage'
 import Icon from './Icon.vue'
 import TestWorkbench from './TestWorkbench.vue'
 import TestEmptyState from './TestEmptyState.vue'
@@ -100,10 +101,6 @@ const usageText = computed(() => {
   if (usage.totalTokens != null) parts.push(`合计 ${usage.totalTokens.toLocaleString()}`)
   return parts.length ? parts.join(' · ') : '上游未返回用量'
 })
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 function syncSelectedTarget() {
   const target = selectedTarget.value

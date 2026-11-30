@@ -2,6 +2,7 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import type { UpstreamHeaderProfile, UpstreamRequestOverrides } from '../types/api'
+import { errorMessage } from '../utils/errorMessage'
 import {
   buildRequestOverrides,
   createRequestOverrideDrafts,
@@ -93,10 +94,6 @@ function getValue(): UpstreamRequestOverrides {
 
 function getSnapshot(): string {
   return requestOverrideDraftSnapshot(drafts, props.global || inheritGlobal.value)
-}
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
 }
 
 defineExpose({ getValue, getSnapshot })

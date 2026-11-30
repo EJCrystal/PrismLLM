@@ -5,6 +5,7 @@ import { notify } from '../toast'
 import { ApiError } from '../types/api'
 import type { ChannelEgressSettings } from '../types/api'
 import { parseChannelProxyHostEntries } from '../utils/channelEgress'
+import { errorMessage } from '../utils/errorMessage'
 import Modal from './Modal.vue'
 
 const emit = defineEmits<{
@@ -16,10 +17,6 @@ const current = ref<ChannelEgressSettings | null>(null)
 const loading = ref(true)
 const saving = ref(false)
 const hostsText = ref('')
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 async function load() {
   loading.value = true

@@ -4,6 +4,7 @@ import { api } from '../api'
 import { notify } from '../toast'
 import type { Channel, ChannelModelTestResult, ModelTestTarget, ProtocolId } from '../types/api'
 import { formatDuration } from '../utils/format'
+import { errorMessage } from '../utils/errorMessage'
 import {
   buildModelTestRequest,
   formatModelTestUsage,
@@ -54,10 +55,6 @@ const canRun = computed(() => {
   if (running.value || loading.value || !prompt.value.trim()) return false
   return batch.value ? models.value.length > 0 : !!selectedTarget.value && !!selectedProtocol.value
 })
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 function resultError(result: ChannelModelTestResult | null) {
   return modelTestErrorView(result)

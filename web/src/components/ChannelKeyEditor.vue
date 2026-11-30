@@ -5,6 +5,7 @@ import { filterKeyModels } from '../utils/keyModels'
 import { parseManualModelIds } from '../utils/channelForm'
 import { channelKeyRateLimitSummary } from '../utils/channelKeyRateLimit'
 import { formatTime } from '../utils/format'
+import { errorMessage } from '../utils/errorMessage'
 import { keyStateBadge, keyStateTone } from '../utils/channelKey'
 import type { ChannelKeyEditorDraft, KeyModelOption } from '../types/channelEditor'
 import type { ChannelEgressProxy } from '../types/api'
@@ -41,10 +42,6 @@ const modelOptions = computed<KeyModelOption[]>(() => {
 })
 
 const visibleModels = computed(() => filterKeyModels(modelOptions.value, modelSearch.value))
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 function toggleState(): void {
   props.channelKey.state = props.channelKey.state === 'ACTIVE' ? 'MANUAL_DISABLED' : 'ACTIVE'

@@ -10,6 +10,7 @@ import TablePlaceholder from './TablePlaceholder.vue'
 import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
 import { formatNumber, formatTokensCompact, formatDuration } from '../utils/format'
+import { errorMessage } from '../utils/errorMessage'
 import {
   usageDeltaTone,
   USAGE_REPORT_PRESETS,
@@ -452,10 +453,6 @@ function onRangeChange() {
   const message = validateUsageReportRange(from, to)
   rangeError.value = message
   if (!message) load()
-}
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
 }
 
 async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRange | null } = {}): Promise<void> {

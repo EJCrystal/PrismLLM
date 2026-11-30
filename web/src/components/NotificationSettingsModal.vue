@@ -8,6 +8,7 @@ import type {
   NotificationTargetResponse,
 } from '../types/api'
 import { formatTime } from '../utils/format'
+import { errorMessage } from '../utils/errorMessage'
 import {
   notificationDeliveryFinished,
   notificationDeliveryStatusLabel,
@@ -71,10 +72,6 @@ let pollTimer: number | null = null
 let testDeadline: number | null = null
 let disposed = false
 const lifetimeController = new AbortController()
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error && cause.message ? cause.message : String(cause)
-}
 
 async function loadSettings(): Promise<void> {
   settingsLoading.value = true

@@ -41,7 +41,6 @@ import type {
   IqTestRunRequest,
   IqTestManualVerdictRequest,
   IqTestRunSummary,
-  IqTestTarget,
   KeyAutoDisableSettingsRequest,
   KeyAutoDisableSettingsResponse,
   LoginRequest,
@@ -318,7 +317,7 @@ export const api = {
   deleteIqQuestion: (id: number) => request<void>('/iq-tests/questions/' + id, { method: 'DELETE' }),
   listIqBenchmarks: () => request<IqBenchmarkDefinition[]>('/iq-tests/benchmarks'),
   listIqJudges: () => request<IqJudgesResponse>('/iq-tests/judges'),
-  listIqTargets: () => requestList<IqTestTarget>('/iq-tests/targets'),
+  listIqTargets: () => requestList<ModelTestTarget>('/iq-tests/targets'),
   listIqRuns: (limit = 50) => requestList<IqTestRunSummary>(`/iq-tests?limit=${limit}`),
   getIqRun: (id: number) => request<IqTestRunDetail>(`/iq-tests/${id}`),
   runIqTest: (payload: IqTestRunRequest) =>
