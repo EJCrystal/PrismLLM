@@ -64,6 +64,29 @@ describe('AGY model test result delivery', () => {
     assert.equal(calls.filter(call => call.method === 'POST').length, 1)
   })
 
+  it('a gateway error during submit recovers through read-only polling', async (test) => {
+    let jobId
+    const calls = mockRequests(test, (call) => {
+      if (call.method === 'POST') {
+        jobId = call.headers.get('X-Model-Test-Id')
+        return new Response('<html>Bad Gateway</html>', { status: 502 })
+      }
+      return respond({ jobId, status: 'completed', result })
+    })
+    assert.deepEqual(await runOAuthModelTest('account', payload, { background: true }), result)
+    assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
+  })
+
+  it('a structured submit rejection is not treated as recoverable', async (test) => {
+    const calls = mockRequests(test, () => respond({ error: { code: 'model_test_capacity', message: '暂存测试任务已满' } }, 503))
+    await assert.rejects(runOAuthModelTest('account', payload, { background: true }), error => {
+      assert.ok(error instanceof ApiError)
+      assert.equal(error.code, 'model_test_capacity')
+      return true
+    })
+    assert.equal(calls.length, 1)
+  })
+
   it('a dropped polling connection only repeats the read', async (test) => {
     let jobId
     let reads = 0

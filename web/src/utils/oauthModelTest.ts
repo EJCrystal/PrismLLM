@@ -17,6 +17,16 @@ function waitForPoll(signal: AbortSignal): Promise<void> {
   })
 }
 
+const INDETERMINATE_SUBMIT_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524])
+
+// 反向代理/边缘网关生成的状态码，不能证明网关没有创建任务；本服务返回的结构化错误码才代表明确拒绝。
+function isIndeterminateSubmitFailure(cause: unknown): boolean {
+  if (!(cause instanceof ApiError)) return false
+  if (cause.code === 'network_error') return true
+  if (cause.code != null) return false
+  return INDETERMINATE_SUBMIT_STATUSES.has(cause.status)
+}
+
 export async function runOAuthModelTest(
   accountId: string,
   payload: ChannelModelTestRequest,
@@ -36,7 +46,7 @@ export async function runOAuthModelTest(
     try {
       job = await api.startOAuthAccountModelTest(accountId, payload, jobId, options)
     } catch (cause) {
-      if (!(cause instanceof ApiError && cause.code === 'network_error')) throw cause
+      if (!isIndeterminateSubmitFailure(cause)) throw cause
     }
     let missingPolls = 0
     while (true) {
