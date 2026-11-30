@@ -46,6 +46,7 @@ import {
   buildProviderListItems,
   providerMatchesFilters,
   providerModelFilterOptions,
+  subscriptionModelEmptyLabel,
   summarizeSubscriptionAlerts,
   type ProviderKindFilter,
   type ProviderListItem,
@@ -1698,7 +1699,7 @@ onMounted(() => {
                 <td>
                   <template v-if="item.channel">
                     <ChannelModelPreview v-if="item.channel.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
-                    <div v-else class="channel-row-lead"><span class="badge warning">未同步模型</span></div>
+                    <div v-else class="channel-row-lead"><span class="badge warning" title="仅展示启用账号实际支持的授权模型；请检查账号启用状态、授权范围和模型目录。">{{ subscriptionModelEmptyLabel(item.accounts) }}</span></div>
                     <button
                       v-if="priceSummary(item.channel).count > 0"
                       type="button"
@@ -1903,6 +1904,7 @@ onMounted(() => {
               <span class="channel-mobile-updated">{{ item.updatedAt ? formatRelativeTime(item.updatedAt, relativeNow) : '未置备' }}</span>
             </div>
             <ChannelModelPreview v-if="item.channel?.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-mobile-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
+            <span v-else-if="item.channel" class="badge warning" title="仅展示启用账号实际支持的授权模型；请检查账号启用状态、授权范围和模型目录。">{{ subscriptionModelEmptyLabel(item.accounts) }}</span>
 
             <div class="channel-mobile-actions">
               <button

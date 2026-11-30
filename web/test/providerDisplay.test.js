@@ -7,10 +7,30 @@ import {
   providerDisplayName,
   providerMatchesFilters,
   providerModelFilterOptions,
+  subscriptionModelEmptyLabel,
   summarizeSubscriptionAlerts,
 } from '../src/utils/providerDisplay'
 
 const NOW = 1_760_000_000_000
+
+describe('subscription model empty state', () => {
+  it('distinguishes missing accounts disabled accounts and missing catalogs from unmatched authorization', () => {
+    assert.equal(subscriptionModelEmptyLabel([]), '尚未接入订阅账号')
+    assert.equal(subscriptionModelEmptyLabel([makeAccount({ enabled: false, modelCatalog: ['gemini-4-hydrogen'] })]), '无启用账号')
+    assert.equal(subscriptionModelEmptyLabel([makeAccount({ modelCatalog: null })]), '尚未同步模型目录')
+    assert.equal(subscriptionModelEmptyLabel([
+      makeAccount({ enabled: false, modelCatalog: ['gemini-4-hydrogen'] }),
+      makeAccount({ modelCatalog: null }),
+    ]), '尚未同步模型目录')
+    for (const modelCatalog of [[], ['gemini-4-hydrogen']]) {
+      assert.equal(subscriptionModelEmptyLabel([makeAccount({ models: ['gemini-4-hydrogen-high'], modelCatalog })]), '无匹配的授权模型')
+    }
+    assert.equal(subscriptionModelEmptyLabel([
+      makeAccount({ modelCatalog: null }),
+      makeAccount({ modelCatalog: ['gemini-4-hydrogen'] }),
+    ]), '无匹配的授权模型')
+  })
+})
 
 function makeChannel(overrides = {}) {
   return {

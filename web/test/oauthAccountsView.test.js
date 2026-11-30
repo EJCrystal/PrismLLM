@@ -395,6 +395,28 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
     }
   }
 
+  it('shows the subscription empty-model reason on both the desktop row and the mobile provider card', async () => {
+    const fixture = createOAuthAccountsFixture()
+    fixture.channels.find(channel => channel.provider === 'antigravity').enabledModels = []
+    await mount(fixture, { providerList: true })
+    const item = buildProviderListItems(fixture.channels, fixture.providers, fixture.accounts, fixture.now).find(entry => entry.providerId === 'antigravity')
+    assert.equal(item.channel.models.length, 0)
+    assert.match(text(host.querySelector('tr[data-provider-id="antigravity"]')), /无匹配的授权模型/)
+    const mobile = [...host.querySelectorAll('.channel-mobile-card')].find(card => card.querySelector('.channel-mobile-name')?.getAttribute('title') === item.displayName)
+    assert.ok(mobile, 'Expected the mobile subscription card')
+    assert.match(text(mobile), /无匹配的授权模型/)
+  })
+
+  it('does not claim an empty-model reason for an unprovisioned mobile provider card', async () => {
+    const fixture = createOAuthAccountsFixture()
+    fixture.channels = fixture.channels.filter(channel => channel.provider !== 'antigravity')
+    await mount(fixture, { providerList: true })
+    const item = buildProviderListItems(fixture.channels, fixture.providers, fixture.accounts, fixture.now).find(entry => entry.providerId === 'antigravity')
+    const mobile = [...host.querySelectorAll('.channel-mobile-card')].find(card => card.querySelector('.channel-mobile-name')?.getAttribute('title') === item.displayName)
+    assert.ok(mobile, 'Expected the mobile subscription card')
+    assert.doesNotMatch(text(mobile), /尚未接入订阅账号|无启用账号|尚未同步模型目录|无匹配的授权模型/)
+  })
+
   it('does not reopen standalone creation when cancelled before the initial load finishes', async () => {
     let closed = 0
     const { releaseLoad } = await mount(createOAuthAccountsFixture(), { createOnly: true, deferLoad: true, onClose: () => closed++ })

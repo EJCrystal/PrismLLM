@@ -122,6 +122,14 @@ export function summarizeSubscriptionAlerts(
   }
 }
 
+export function subscriptionModelEmptyLabel(accounts: readonly OAuthAccount[]): string {
+  if (!accounts.length) return '尚未接入订阅账号'
+  const enabled = accounts.filter((account) => account.enabled)
+  if (!enabled.length) return '无启用账号'
+  if (enabled.every((account) => account.modelCatalog == null)) return '尚未同步模型目录'
+  return '无匹配的授权模型'
+}
+
 function defaultSubscriptionTitle(provider: OAuthProviderInfo): string {
   if (provider.id === 'chatgpt') return 'OpenAI 订阅'
   if (provider.id === 'antigravity') return 'Google Antigravity'
