@@ -296,6 +296,8 @@ async function loadHealth() {
       healthReport.value = result
       healthDisplayReport.value = result
       healthError.value = ''
+      // 关闭自动刷新时没有秒级计时器；报告加载后校准时钟，避免冷却倒计时停留在页面打开时刻。
+      cooldownNow.value = Date.now()
       syncCooldownTimer()
     }
   } catch (cause) {
@@ -1032,6 +1034,8 @@ async function load(): Promise<boolean> {
     applyOAuthSnapshot(oauthProvidersResult, oauthAccountsResult)
     prices.value = pricesData ?? []
     defaultPrices.value = defaultPricesData ?? []
+    // 关闭自动刷新时相对时间不会自动推进；数据加载后校准，避免“x 分钟前”停留在旧时钟。
+    relativeNow.value = Date.now()
     void loadHealth()
   } catch (cause) {
     if (request === listRevision) error.value = errorMessage(cause)
@@ -1045,6 +1049,8 @@ async function refresh(): Promise<void> {
   if (loading.value) return
   refreshing.value = true
   try {
+    // 手动刷新也同步实时占用；关闭自动刷新后占用轮询不会运行。
+    void loadOccupancy()
     await load()
   } finally {
     refreshing.value = false

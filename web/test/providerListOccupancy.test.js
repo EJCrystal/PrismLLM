@@ -146,6 +146,42 @@ describe('提供商列表实时在途与近期路由排序', () => {
     assert.equal(state.channelOccupancyLabel(channel.id), '在途 3')
   })
 
+  it('手动刷新会重新读取实时占用并校准相对时间', async () => {
+    const state = await setup()
+    const saved = {
+      listChannels: api.listChannels,
+      listModelPrices: api.listModelPrices,
+      listModelDefaultPrices: api.listModelDefaultPrices,
+      listOAuthProviders: api.listOAuthProviders,
+      listOAuthAccounts: api.listOAuthAccounts,
+      getChannelHealth: api.getChannelHealth,
+    }
+    const channels = state.channels.value
+    try {
+      api.listChannels = async () => channels
+      api.listModelPrices = async () => []
+      api.listModelDefaultPrices = async () => []
+      api.listOAuthProviders = async () => createMockOAuthProviders()
+      api.listOAuthAccounts = async () => []
+      api.getChannelHealth = async () => ({ window: '24h', channels: [] })
+      let occupancyReads = 0
+      api.getOccupancy = async () => {
+        occupancyReads += 1
+        return snapshot({ 'custom-z': 9 })
+      }
+      state.loading.value = false
+      state.relativeNow.value = 1
+      await state.refresh()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert.equal(occupancyReads, 1)
+      assert.ok(state.relativeNow.value > 1)
+      assert.equal(state.channelConcurrent('custom-z'), 9)
+      assert.equal(displayedKeys(state)[0], 'custom-z')
+    } finally {
+      Object.assign(api, saved)
+    }
+  })
+
   it('只有等待请求时，桌面列表和手机卡片也显示等待数', async () => {
     const html = await renderToString(createSSRApp({
       ...component,

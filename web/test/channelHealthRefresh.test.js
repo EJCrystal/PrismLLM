@@ -75,6 +75,16 @@ describe('channel health refresh isolation', () => {
     }
   })
 
+  it('关闭自动刷新时手动刷新健康度仍校准冷却时钟但不启动计时器', async () => {
+    const state = await setup()
+    state.cooldownNow.value = 1
+    api.getChannelHealth = async () => report
+    const startedAt = Date.now()
+    await state.loadHealth()
+    assert.ok(state.cooldownNow.value >= startedAt)
+    assert.equal(state.cooldownTimer, null)
+  })
+
   it('does not reuse a display snapshot from a different health window', async () => {
     const state = await setup()
     state.healthDisplayReport.value = { ...report, window: '7d' }
