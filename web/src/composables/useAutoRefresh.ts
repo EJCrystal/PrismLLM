@@ -7,7 +7,7 @@ export interface AutoRefreshOptions {
 
 /** The owning Vue scope clears the timer when the interval changes or the view is left. */
 export function useAutoRefresh(
-  intervalMs: Ref<number>,
+  intervalMs: Readonly<Ref<number>>,
   refresh: () => void,
   isBusy: () => boolean,
   options: AutoRefreshOptions = {},

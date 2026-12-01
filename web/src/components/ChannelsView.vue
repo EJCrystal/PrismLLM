@@ -155,6 +155,8 @@ function readAutoRefreshInterval(): number {
   }
 }
 const autoRefreshInterval = ref(readAutoRefreshInterval())
+const automaticRefreshEnabled = computed(() => autoRefreshInterval.value > 0)
+const activeRelativeRefreshMs = computed(() => automaticRefreshEnabled.value ? relativeRefreshMs.value : 0)
 const refreshing = ref(false)
 const { anchor: refreshMenuAnchor, panelStyle: refreshMenuStyle, place: placeRefreshMenu } = useAnchoredPanel(220, 300)
 function setAutoRefreshInterval(interval: number): void {
@@ -176,6 +178,7 @@ let listRevision = 0
 let listDisposed = false
 const healthWindow: HealthWindow = '24h'
 const healthRefreshMs = ref(30_000)
+const activeHealthRefreshMs = computed(() => automaticRefreshEnabled.value ? healthRefreshMs.value : 0)
 const healthReport = ref<ChannelHealthReport | null>(null)
 const healthDisplayReport = ref<ChannelHealthReport | null>(null)
 const healthTarget = ref<Channel | null>(null)
@@ -188,6 +191,7 @@ const healthDisplayByChannel = computed(() => new Map(healthDisplayReport.value?
 // 实时占用来自单实例内存计数，独立轮询，避免为了几秒级的在途数反复拉取渠道配置。
 const occupancy = ref<RuntimeOccupancy | null>(null)
 const occupancyRefreshMs = ref(5_000)
+const activeOccupancyRefreshMs = computed(() => automaticRefreshEnabled.value ? occupancyRefreshMs.value : 0)
 let occupancyRevision = 0
 const occupancyByChannel = computed(() => new Map((occupancy.value?.channels ?? []).map((row) => [row.channelId, row])))
 function channelConcurrent(channelId: string): number {
@@ -227,7 +231,8 @@ const cooldownNow = ref(Date.now())
 let cooldownTimer: ReturnType<typeof setInterval> | null = null
 let cooldownRefreshAt = 0
 function syncCooldownTimer() {
-  const cooling = healthReport.value?.channels.some(row => (row.coolingCandidates ?? 0) > 0) ?? false
+  const cooling = automaticRefreshEnabled.value
+    && (healthReport.value?.channels.some(row => (row.coolingCandidates ?? 0) > 0) ?? false)
   if (cooling && cooldownTimer == null) {
     cooldownTimer = setInterval(() => {
       const now = Date.now()
@@ -248,6 +253,7 @@ function syncCooldownTimer() {
     cooldownTimer = null
   }
 }
+watch(automaticRefreshEnabled, () => syncCooldownTimer())
 function channelCooldownText(channel: Channel): string {
   return cooldownSummaryText(healthByChannel.value.get(channel.id), cooldownNow.value)
 }
@@ -1546,10 +1552,10 @@ const autoRefreshPaused = computed(() => Boolean(
   || channelUpdateSavingIds.value.length,
 ))
 useAutoRefresh(autoRefreshInterval, () => { void refresh() }, () => loading.value || autoRefreshPaused.value || document.hidden, { refreshOnVisible: true })
-useAutoRefresh(healthRefreshMs, () => { void loadHealth() }, () => loading.value || healthLoading.value || document.hidden, { refreshOnVisible: true })
-useAutoRefresh(occupancyRefreshMs, () => { void loadOccupancy() }, () => document.hidden, { refreshOnVisible: true })
-useAutoRefresh(relativeRefreshMs, () => { relativeNow.value = Date.now() }, () => document.hidden, { refreshOnVisible: true })
-useAutoRefresh(relativeRefreshMs, () => { void refreshOAuthSnapshot() }, () => loading.value || document.hidden, { refreshOnVisible: true })
+useAutoRefresh(activeHealthRefreshMs, () => { void loadHealth() }, () => loading.value || healthLoading.value || document.hidden, { refreshOnVisible: true })
+useAutoRefresh(activeOccupancyRefreshMs, () => { void loadOccupancy() }, () => document.hidden, { refreshOnVisible: true })
+useAutoRefresh(activeRelativeRefreshMs, () => { relativeNow.value = Date.now() }, () => document.hidden, { refreshOnVisible: true })
+useAutoRefresh(activeRelativeRefreshMs, () => { void refreshOAuthSnapshot() }, () => loading.value || document.hidden, { refreshOnVisible: true })
 onMounted(() => {
   void load()
   void loadOccupancy()

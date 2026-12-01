@@ -2,7 +2,7 @@ import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:t
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { createSSRApp } from 'vue'
+import { createSSRApp, nextTick } from 'vue'
 import { renderToString } from '@vue/server-renderer'
 
 describe('channel health refresh isolation', () => {
@@ -46,6 +46,8 @@ describe('channel health refresh isolation', () => {
   it('retains display history but clears live cooldowns and stops the timer on a failed refresh', async () => {
     const state = await setup()
     try {
+      state.autoRefreshInterval.value = 30_000
+      await nextTick()
       api.getChannelHealth = async () => report
       await state.loadHealth()
       assert.equal(state.healthByChannel.value.get('test').coolingCandidates, 1)
