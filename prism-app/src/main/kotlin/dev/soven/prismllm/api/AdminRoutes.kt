@@ -2686,6 +2686,7 @@ private fun validateChannel(request: ChannelRequest, credentialRequired: Boolean
     validateProtocolAuthTypes(request.protocolAuthTypes)
     request.requestOverrides?.let(::validateUpstreamRequestOverrides)
     request.quota?.let(::validateQuotaSettings)
+    request.keys?.forEach { it.quota?.let(::validateQuotaSettings) }
     if (request.priority != null && request.priority !in 1..1000) {
         throw badRequest("invalid_channel", "渠道优先级必须在 1..1000 之间")
     }
@@ -2759,6 +2760,9 @@ private fun normalizeNewKeys(
             models = key.models,
             rateLimit = key.rateLimit ?: ChannelKeyRateLimitPolicy(),
             egressProxyId = key.egressProxyId,
+            quota = key.quota,
+            quotaCredential = key.quotaCredential,
+            clearQuotaCredential = key.clearQuotaCredential,
         )
     }
 }
@@ -2798,6 +2802,9 @@ private fun normalizeUpdatedKeys(
                 stateVersion = key.stateVersion,
                 egressProxyId = key.egressProxyId,
                 clearEgressProxy = key.clearEgressProxy,
+                quota = key.quota,
+                quotaCredential = key.quotaCredential,
+                clearQuotaCredential = key.clearQuotaCredential,
             )
         }
     }
@@ -2843,6 +2850,9 @@ private data class NormalizedKey(
     val stateVersion: Long?,
     val egressProxyId: String?,
     val clearEgressProxy: Boolean,
+    val quota: ChannelQuotaSettings?,
+    val quotaCredential: dev.soven.prismllm.shared.crypto.EncryptedCredential?,
+    val clearQuotaCredential: Boolean,
 )
 
 private fun normalizeKeys(
@@ -2895,6 +2905,9 @@ private fun normalizeKeys(
             stateVersion = key.stateVersion,
             egressProxyId = key.egressProxyId,
             clearEgressProxy = key.clearEgressProxy,
+            quota = key.quota?.toSettings(),
+            quotaCredential = key.quota?.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt),
+            clearQuotaCredential = key.quota?.clearCredential == true,
         )
     }
 }

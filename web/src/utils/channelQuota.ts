@@ -1,6 +1,62 @@
 import type { ChannelQuotaSettings, ChannelQuotaSettingsRequest, ChannelQuotaSnapshot } from '../types/api'
 import { currencySymbol } from './format'
 
+export interface ChannelQuotaDraft {
+  providerId: string
+  newApiMode: 'system' | 'token'
+  credentialSource: NonNullable<ChannelQuotaSettings['credentialSource']>
+  userId: string
+  credential: string
+  clearCredential: boolean
+  configText: string
+  savedProviderId: string
+  savedCredentialSet: boolean
+  initialSignature: string
+}
+
+export function quotaDraftSignature(draft: ChannelQuotaDraft): string {
+  const { providerId, newApiMode, credentialSource, userId, credential, clearCredential, configText } = draft
+  return JSON.stringify({ providerId, newApiMode, credentialSource, userId, credential, clearCredential, configText })
+}
+
+export function createQuotaDraft(quota?: ChannelQuotaSettings | null): ChannelQuotaDraft {
+  const config = { ...(quota?.config || {}) }
+  if (quota?.providerId === 'new-api') {
+    delete config.authMode
+    delete config.userId
+  }
+  const draft: ChannelQuotaDraft = {
+    providerId: quota?.providerId || '',
+    newApiMode: quota?.providerId === 'new-api' && quota.config?.authMode !== 'system' ? 'token' : 'system',
+    credentialSource: quota?.credentialSource ?? 'CHANNEL_KEY',
+    userId: String(quota?.config?.userId || ''),
+    credential: '',
+    clearCredential: false,
+    configText: JSON.stringify(config, null, 2),
+    savedProviderId: quota?.providerId || '',
+    savedCredentialSet: Boolean(quota?.credentialSet),
+    initialSignature: '',
+  }
+  draft.initialSignature = quotaDraftSignature(draft)
+  return draft
+}
+
+export function buildQuotaDraftSettings(draft: ChannelQuotaDraft): ChannelQuotaSettingsRequest {
+  if (draft.providerId === 'new-api') return buildNewApiQuotaSettings(draft.configText, {
+    mode: draft.newApiMode, userId: draft.userId, credential: draft.credential, clearCredential: draft.clearCredential,
+  })
+  return buildProviderQuotaSettings(draft.providerId, draft.configText, draft)
+}
+
+export function validateQuotaDraft(draft: ChannelQuotaDraft): ChannelQuotaSettingsRequest {
+  const settings = buildQuotaDraftSettings(draft)
+  const credentialSet = draft.providerId === draft.savedProviderId && draft.savedCredentialSet
+  if (settings.credentialSource === 'DEDICATED' && !credentialSet && !settings.credential && !settings.clearCredential) {
+    throw new Error(draft.providerId === 'new-api' ? '请填写系统访问令牌' : '请填写专用查询凭据')
+  }
+  return settings
+}
+
 export function buildQuotaSettings(providerId: string, configText: string): ChannelQuotaSettings {
   if (!providerId) return { providerId: '', config: {} }
   let config: unknown

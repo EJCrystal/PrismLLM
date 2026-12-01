@@ -1,5 +1,6 @@
 import type { Channel, ChannelEgressProxy, ChannelEgressProxyRequest, ChannelKeyState, ChannelRequest } from '../types/api'
 import { buildChannelKeyRateLimitPayload } from './channelKeyRateLimit'
+import { quotaDraftSignature, validateQuotaDraft, type ChannelQuotaDraft } from './channelQuota'
 
 /**
  * 将渠道编辑表单转换为管理 API 请求体。
@@ -80,6 +81,7 @@ export interface ChannelKeyDraft {
   models?: string[] | null
   rateLimit?: unknown
   egressProxyId?: string | null
+  quota?: ChannelQuotaDraft
 }
 
 export interface OriginalModelMapping {
@@ -166,6 +168,8 @@ export function buildChannelPayload(
           : Number(key.priority) || 1,
         models: [...new Set((key.models || []).map((model) => String(model).trim()).filter(Boolean))],
         rateLimit: buildChannelKeyRateLimitPayload(key.rateLimit),
+        ...(key.quota && quotaDraftSignature(key.quota) !== key.quota.initialSignature
+          ? { quota: validateQuotaDraft(key.quota) } : {}),
         ...(key.egressProxyId !== undefined ? { egressProxyId: key.egressProxyId || null, clearEgressProxy: !key.egressProxyId } : {}),
       }
     })

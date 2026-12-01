@@ -4,6 +4,7 @@ import dev.soven.prismllm.channel.domain.ChannelQuotaSettings
 import dev.soven.prismllm.channel.domain.ChannelQuotaCredentialSource
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
+import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import io.ktor.client.request.header
@@ -30,6 +31,7 @@ import java.math.BigDecimal
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -47,6 +49,225 @@ import kotlin.test.assertTrue
 @Tag("shard-1")
 @Tag("channel")
 class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
+
+    @Test
+    fun channelCreationPersistsIndependentKeyQuotaAndEncryptedCredentials() = runBlocking {
+        val session = app.sessions.create("admin")
+        testApplication {
+            application { app.install(this) }
+            val created = client.post("/admin/api/channels") {
+                header(HttpHeaders.Cookie, "gw_session=" + session.token)
+                header("X-CSRF-Token", session.session.csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{
+                    "name":"key-quota-created","baseUrl":"https://upstream.example/v1","models":["m1"],
+                    "keys":[
+                        {"name":"account-a","credential":"model-a","models":["m1"],"quota":{"providerId":"new-api","credentialSource":"DEDICATED","config":{"authMode":"system","userId":"101"},"credential":"  query-a  "}},
+                        {"name":"account-b","credential":"model-b","models":["m1"],"quota":{"providerId":"custom-provider","credentialSource":"DEDICATED","config":{"account":"202"},"credential":"query-b"}},
+                        {"name":"token","credential":"model-token","models":["m1"],"quota":{"providerId":"new-api","config":{"authMode":"token"}}},
+                        {"name":"unconfigured","credential":"model-unconfigured","models":["m1"],"quota":null}
+                    ]
+                }""")
+            }
+            val text = created.bodyAsText()
+            assertEquals(HttpStatusCode.Created, created.status, text)
+            for (secret in listOf("query-a", "query-b", "model-a", "model-b", "model-token", "model-unconfigured")) {
+                assertFalse(text.contains(secret))
+            }
+            assertFalse(text.contains("ciphertext"))
+            assertFalse(text.contains("nonce"))
+            val response = Json.parseToJsonElement(text).jsonObject
+            val stored = app.channelRepository.find(response["id"]!!.jsonPrimitive.content)!!
+            val keys = stored.keys.associateBy { it.name }
+            val accountA = keys.getValue("account-a")
+            val accountB = keys.getValue("account-b")
+            assertEquals("101", accountA.quota!!.config["userId"]!!.jsonPrimitive.content)
+            assertEquals("custom-provider", accountB.quota!!.providerId)
+            assertEquals("202", accountB.quota!!.config["account"]!!.jsonPrimitive.content)
+            for ((name, secret) in mapOf("account-a" to "query-a", "account-b" to "query-b")) {
+                val credential = assertNotNull(keys.getValue(name).quotaCredential)
+                assertNotEquals(secret, credential.ciphertext)
+                assertEquals(secret, app.credentialCipher.decrypt(credential.ciphertext, credential.nonce))
+                val returnedKey = response["keys"]!!.jsonArray.single { it.jsonObject["name"]!!.jsonPrimitive.content == name }.jsonObject
+                assertTrue(returnedKey["quota"]!!.jsonObject["credentialSet"]!!.jsonPrimitive.boolean)
+            }
+            assertEquals("model-a", app.credentialCipher.decrypt(accountA.credentialCiphertext, accountA.credentialNonce))
+            assertEquals(ChannelQuotaCredentialSource.CHANNEL_KEY, keys.getValue("token").quota!!.credentialSource)
+            assertEquals("token", keys.getValue("token").quota!!.config["authMode"]!!.jsonPrimitive.content)
+            assertNull(keys.getValue("token").quotaCredential)
+            assertNull(keys.getValue("unconfigured").quota)
+            assertEquals("", stored.quota.providerId)
+            assertNull(stored.quotaCredential)
+            assertEquals(3, scalarInt("select count(*) from channel_key_quota_settings"))
+        }
+    }
+
+    @Test
+    fun channelUpdatesPreserveKeyQuotaAndApplyCredentialChangesWithoutCrossAccountFallback() = runBlocking {
+        val settings = ChannelQuotaSettings("new-api", credentialSource = ChannelQuotaCredentialSource.DEDICATED)
+        val queryA = app.credentialCipher.encrypt("query-a")
+        val queryB = app.credentialCipher.encrypt("query-b")
+        val channel = app.channelRepository.create(
+            name = "key-quota-updated", baseUrl = fake.baseUrl + "/ok/v1", authType = "bearer", enabled = true,
+            keys = listOf(
+                NewChannelKey("account-a", app.credentialCipher.encrypt("model-a"), models = listOf("m1"), quota = settings, quotaCredential = queryA),
+                NewChannelKey("account-b", app.credentialCipher.encrypt("model-b"), models = listOf("m1"), quota = settings, quotaCredential = queryB),
+            ), modelMappings = mappingsOf("m1"), quota = settings, quotaCredential = app.credentialCipher.encrypt("legacy-query"),
+        )
+        val first = channel.keys.single { it.name == "account-a" }
+        val second = channel.keys.single { it.name == "account-b" }
+        val session = app.sessions.create("admin")
+        testApplication {
+            application { app.install(this) }
+            val path = "/admin/api/channels/" + channel.id
+            suspend fun update(quota: String? = null, extraKey: String = "") = client.put(path) {
+                header(HttpHeaders.Cookie, "gw_session=" + session.token)
+                header("X-CSRF-Token", session.session.csrf)
+                contentType(ContentType.Application.Json)
+                val quotaField = quota?.let { ""","quota":$it""" }.orEmpty()
+                setBody("""{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","keys":[{"id":"${first.id}","name":"account-a","models":["m1"]$quotaField},{"id":"${second.id}","name":"account-b","models":["m1"]}$extraKey]}""")
+            }
+            for (quota in listOf(
+                null,
+                "null",
+                """{"providerId":"new-api","credentialSource":"DEDICATED"}""",
+                """{"providerId":"new-api","credentialSource":"DEDICATED","credential":""}""",
+                """{"providerId":"new-api","credentialSource":"DEDICATED","credential":"   "}""",
+            )) {
+                val response = update(quota)
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                val saved = app.channelRepository.find(channel.id)!!
+                assertEquals(settings, saved.keys.single { it.id == first.id }.quota)
+                assertEquals(queryA, saved.keys.single { it.id == first.id }.quotaCredential)
+                assertEquals(queryB, saved.keys.single { it.id == second.id }.quotaCredential)
+            }
+            val rotated = update("""{"providerId":"new-api","credentialSource":"DEDICATED","credential":"  rotated-query  "}""")
+            assertEquals(HttpStatusCode.OK, rotated.status)
+            assertFalse(rotated.bodyAsText().contains("rotated-query"))
+            val credential = app.channelRepository.find(channel.id)!!.keys.single { it.id == first.id }.quotaCredential!!
+            assertEquals("rotated-query", app.credentialCipher.decrypt(credential.ciphertext, credential.nonce))
+            assertEquals(HttpStatusCode.OK, update("""{"providerId":"new-api","clearCredential":true}""").status)
+            assertNull(app.channelRepository.find(channel.id)!!.keys.single { it.id == first.id }.quotaCredential)
+            assertEquals(HttpStatusCode.OK, update("""{"providerId":"new-api","credentialSource":"DEDICATED","credential":"restored-query"}""").status)
+            assertEquals(HttpStatusCode.OK, update("""{"providerId":"another-provider","credentialSource":"DEDICATED","credential":" "}""").status)
+            assertNull(app.channelRepository.find(channel.id)!!.keys.single { it.id == first.id }.quotaCredential)
+            assertEquals(HttpStatusCode.OK, update("""{"providerId":"third-provider","credentialSource":"DEDICATED","credential":"third-query"}""").status)
+            val replacement = app.channelRepository.find(channel.id)!!.keys.single { it.id == first.id }.quotaCredential!!
+            assertEquals("third-query", app.credentialCipher.decrypt(replacement.ciphertext, replacement.nonce))
+            val independent = client.put("$path/keys/${first.id}/quota-settings") {
+                header(HttpHeaders.Cookie, "gw_session=" + session.token)
+                header("X-CSRF-Token", session.session.csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"providerId":"fourth-provider","credentialSource":"DEDICATED"}""")
+            }
+            assertEquals(HttpStatusCode.OK, independent.status)
+            assertNull(app.channelRepository.find(channel.id)!!.keys.single { it.id == first.id }.quotaCredential)
+            assertEquals(HttpStatusCode.OK, update("""{"providerId":"fourth-provider","credentialSource":"DEDICATED","credential":"disabled-query"}""").status)
+            val disabled = update(
+                """{"providerId":""}""",
+                """,{"name":"new-account","credential":"model-new","models":["m1"],"quota":{"providerId":"new-api","config":{"authMode":"token"}}}""",
+            )
+            assertEquals(HttpStatusCode.OK, disabled.status, disabled.bodyAsText())
+            val saved = app.channelRepository.find(channel.id)!!
+            assertEquals("", saved.keys.single { it.id == first.id }.quota!!.providerId)
+            assertNull(saved.keys.single { it.id == first.id }.quotaCredential)
+            assertEquals(settings, saved.keys.single { it.id == second.id }.quota)
+            assertEquals(queryB, saved.keys.single { it.id == second.id }.quotaCredential)
+            assertEquals("new-api", saved.keys.single { it.name == "new-account" }.quota!!.providerId)
+            assertEquals(channel.quota, saved.quota)
+            assertEquals(channel.quotaCredential, saved.quotaCredential)
+            val queried = client.post("$path/keys/${first.id}/quota") {
+                header(HttpHeaders.Cookie, "gw_session=" + session.token)
+                header("X-CSRF-Token", session.session.csrf)
+            }
+            assertEquals("DISABLED", Json.parseToJsonElement(queried.bodyAsText()).jsonObject["status"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun channelCreateAndUpdateValidateEveryKeyQuotaBeforeChangingStoredAccounts() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "key-quota-validation", baseUrl = fake.baseUrl + "/ok/v1", authType = "bearer", enabled = true,
+            keys = listOf(
+                NewChannelKey("account-a", app.credentialCipher.encrypt("model-a"), models = listOf("m1")),
+                NewChannelKey("account-b", app.credentialCipher.encrypt("model-b"), models = listOf("m1")),
+            ), modelMappings = mappingsOf("m1"),
+        )
+        val session = app.sessions.create("admin")
+        testApplication {
+            application { app.install(this) }
+            val invalidSettings = listOf(
+                """{"providerId":"INVALID ID"}""",
+                """{"providerId":"test","config":[]}""",
+                """{"providerId":"test","credential":"secret","clearCredential":true}""",
+                """{"providerId":"test","credential":"bad\r\nheader"}""",
+                """{"providerId":"test","credential":"${"x".repeat(4097)}"}""",
+                """{"providerId":"test","config":{"large":"${"x".repeat(8193)}"}}""",
+            )
+            for (quota in invalidSettings) {
+                val created = client.post("/admin/api/channels") {
+                    header(HttpHeaders.Cookie, "gw_session=" + session.token)
+                    header("X-CSRF-Token", session.session.csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"name":"invalid-new","baseUrl":"${channel.baseUrl}","models":["m1"],"keys":[{"name":"valid","credential":"model-valid","models":["m1"],"quota":{"providerId":"test"}},{"name":"invalid","credential":"model-invalid","models":["m1"],"quota":$quota}]}""")
+                }
+                assertEquals(HttpStatusCode.BadRequest, created.status, created.bodyAsText())
+                assertNull(app.channelRepository.findByName("invalid-new"))
+                val updated = client.put("/admin/api/channels/${channel.id}") {
+                    header(HttpHeaders.Cookie, "gw_session=" + session.token)
+                    header("X-CSRF-Token", session.session.csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"name":"changed","baseUrl":"${channel.baseUrl}","keys":[{"id":"${channel.keys.first().id}","name":"account-a","models":["m1"],"quota":{"providerId":"test"}},{"id":"${channel.keys.last().id}","name":"account-b","models":["m1"],"quota":$quota}]}""")
+                }
+                assertEquals(HttpStatusCode.BadRequest, updated.status, updated.bodyAsText())
+                assertEquals(channel, app.channelRepository.find(channel.id))
+                assertEquals(0, scalarInt("select count(*) from channel_key_quota_settings"))
+            }
+        }
+    }
+
+    @Test
+    fun channelKeyQuotaWritesRollbackWithTheEntireCreateOrUpdateTransaction() = runBlocking {
+        val settings = ChannelQuotaSettings("new-api", credentialSource = ChannelQuotaCredentialSource.DEDICATED)
+        val first = NewChannelKey(
+            "account-a", app.credentialCipher.encrypt("model-a"), models = listOf("m1"),
+            quota = settings, quotaCredential = app.credentialCipher.encrypt("query-a"),
+        )
+        val second = NewChannelKey(
+            "account-b", app.credentialCipher.encrypt("model-b"), models = listOf("m1"),
+            quota = settings, quotaCredential = app.credentialCipher.encrypt("query-b"), clearQuotaCredential = true,
+        )
+        assertFailsWith<IllegalArgumentException> {
+            app.channelRepository.create(
+                name = "rolled-back", baseUrl = fake.baseUrl + "/ok/v1", authType = "bearer", enabled = true,
+                keys = listOf(first, second), modelMappings = mappingsOf("m1"),
+            )
+        }
+        assertEquals(0, scalarInt("select count(*) from channels"))
+        assertEquals(0, scalarInt("select count(*) from channel_keys"))
+        assertEquals(0, scalarInt("select count(*) from channel_models"))
+        assertEquals(0, scalarInt("select count(*) from channel_key_quota_settings"))
+
+        val channel = app.channelRepository.create(
+            name = "preserved", baseUrl = fake.baseUrl + "/ok/v1", authType = "bearer", enabled = true,
+            keys = listOf(first, second.copy(clearQuotaCredential = false)), modelMappings = mappingsOf("m1"),
+        )
+        assertFailsWith<ChannelKeyStateChangedException> {
+            app.channelRepository.update(
+                id = channel.id, name = "must-not-persist", baseUrl = channel.baseUrl, authType = null, enabled = false,
+                keys = channel.keys.mapIndexed { index, key ->
+                    ChannelKeyUpdate(
+                        id = key.id, name = key.name, models = key.models,
+                        stateVersion = key.stateVersion + index,
+                        quota = settings.copy(providerId = "another-provider"),
+                        quotaCredential = app.credentialCipher.encrypt("must-not-persist"),
+                    )
+                },
+            )
+        }
+        assertEquals(channel, app.channelRepository.find(channel.id))
+        assertEquals(2, scalarInt("select count(*) from channel_key_quota_settings"))
+    }
 
     @Test
     fun channelKeyQuotaAccountsAreIndependentEncryptedAndPreservedByKeyEdits() = runBlocking {

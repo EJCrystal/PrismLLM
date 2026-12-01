@@ -4,6 +4,15 @@ import { installOAuthFixtureFetch } from './fake-fetch.js'
 const mock = installOAuthFixtureFetch(window)
 const params = new URLSearchParams(window.location.search)
 const scenario = params.get('scenario')
+if (scenario === 'quota-create') {
+  const fixtureFetch = window.fetch
+  window.fetch = async (input, init) => {
+    if (String(input) === '/admin/api/quota-providers' && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify([{ id: 'new-api', displayName: 'New API' }, { id: 'sub2api', displayName: 'Sub2API' }]), { headers: { 'Content-Type': 'application/json' } })
+    }
+    return fixtureFetch(input, init)
+  }
+}
 if (scenario === 'bounded-queue') {
   const channel = mock.fixture.channels.find(channel => channel.kind === 'custom')!
   Object.assign(mock.fixture, {

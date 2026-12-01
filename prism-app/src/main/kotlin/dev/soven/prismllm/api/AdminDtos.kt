@@ -145,6 +145,7 @@ data class ChannelKeyRequest(
     val stateVersion: Long? = null,
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,
+    val quota: ChannelQuotaSettingsRequest? = null,
 )
 
 @Serializable

@@ -323,6 +323,7 @@ export interface ChannelKeyRequest {
   stateVersion?: number
   egressProxyId?: string | null
   clearEgressProxy?: boolean
+  quota?: ChannelQuotaSettingsRequest | null
 }
 
 export interface ChannelModelMappingRequest {

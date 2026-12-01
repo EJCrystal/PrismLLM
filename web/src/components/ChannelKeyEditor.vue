@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import SecretInput from './SecretInput.vue'
+import ChannelQuotaFields from './ChannelQuotaFields.vue'
 import { filterKeyModels } from '../utils/keyModels'
 import { parseManualModelIds } from '../utils/channelForm'
 import { channelKeyRateLimitSummary } from '../utils/channelKeyRateLimit'
@@ -8,18 +9,22 @@ import { formatTime } from '../utils/format'
 import { errorMessage } from '../utils/errorMessage'
 import { keyStateBadge, keyStateTone } from '../utils/channelKey'
 import type { ChannelKeyEditorDraft, KeyModelOption } from '../types/channelEditor'
-import type { ChannelEgressProxy } from '../types/api'
+import type { ChannelEgressProxy, QuotaProvider } from '../types/api'
 
 const props = defineProps<{
   channelKey: ChannelKeyEditorDraft
   concurrent: number
   egressProxies?: ChannelEgressProxy[]
+  quotaProviders?: QuotaProvider[]
+  quotaProvidersLoading?: boolean
+  quotaProvidersError?: string
 }>()
 
 const emit = defineEmits<{
   (event: 'remove'): void
   (event: 'edit-rate-limit'): void
   (event: 'load-models'): void
+  (event: 'reload-quota-providers'): void
 }>()
 
 const modelSearch = ref('')
@@ -156,6 +161,19 @@ function addManualModels(): void {
       </button>
     </div>
 
+    <details v-if="channelKey.quota" class="channel-key-quota" :open="Boolean(channelKey.quota.providerId)">
+      <summary>上游额度查询（可选）<span v-if="channelKey.quota.providerId" class="badge success">已配置</span></summary>
+      <p class="muted small">随供应商一起保存，仅查询此密钥所属账户。保存后可从供应商菜单查询额度；同一账户的多个密钥余额请勿相加。</p>
+      <ChannelQuotaFields
+        :draft="channelKey.quota"
+        :providers="quotaProviders || []"
+        :loading="quotaProvidersLoading"
+        :load-error="quotaProvidersError"
+        :credential-id="'quota-query-credential-' + channelKey.localId"
+        @reload="emit('reload-quota-providers')"
+      />
+    </details>
+
     <div class="channel-key-models">
       <div class="channel-key-models-head">
         <div>
@@ -256,6 +274,10 @@ function addManualModels(): void {
 </template>
 
 <style scoped>
+.channel-key-quota { min-width: 0; border-top: 1px solid var(--glass-line); padding-top: 16px; }
+.channel-key-quota > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.channel-key-quota > summary .badge { margin-left: 8px; }
+.channel-key-quota > p { margin: 12px 0; overflow-wrap: anywhere; }
 .channel-key-editor {
   display: grid;
   gap: 14px;
