@@ -364,6 +364,24 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertIn("COPY pom.xml ./", build_stage)
         self.assertIn("-DskipTests -pl prism-app -am package", build_stage)
 
+    def test_docker_build_downloads_dependencies_before_copying_sources(self):
+        # The POM-only layer keeps the GHA layer cache valid across source changes;
+        # without it every build re-resolves all dependencies from Maven Central.
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        build_stage = dockerfile.split("FROM maven:", 1)[1].split("\nFROM ", 1)[0]
+        pom_copies = re.findall(r"^COPY (prism-[\w-]+)/pom\.xml \./(prism-[\w-]+)/$", build_stage, re.M)
+        self.assertEqual(pom_copies, [(module, module) for module in reactor_modules()])
+        offline = build_stage.index("dependency:go-offline")
+        for module in reactor_modules():
+            with self.subTest(module=module):
+                # Sources must land only after the dependency layer is built.
+                self.assertLess(
+                    build_stage.index(f"COPY {module}/pom.xml ./{module}/"),
+                    build_stage.index(f"COPY {module} ./{module}"),
+                )
+                self.assertLess(build_stage.index(f"COPY {module}/pom.xml ./{module}/"), offline)
+        self.assertLess(offline, build_stage.index("-DskipTests -pl prism-app -am package"))
+
     def test_ci_execution_changes_trigger_backend_and_full_regression(self):
         for header in ("            backend:", "            build:"):
             block = yaml_block(self.filters, header)

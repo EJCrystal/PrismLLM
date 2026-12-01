@@ -111,24 +111,60 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("ref: ${{ env.SOURCE_SHA }}", checkout)
         self.assertIn("persist-credentials: false", checkout)
         actions = re.findall(r"^        uses: (.+)$", self.workflow, re.M)
-        self.assertEqual(len(actions), 4)
+        self.assertEqual(len(actions), 5)
         for action in actions:
             self.assertRegex(action, r"^[\w/-]+@[0-9a-f]{40}$")
-        for name in ("Check out verified source", "Set up Docker Buildx", "Log in to GHCR", "Build and push image"):
+        for name in (
+            "Check out verified source",
+            "Set up Docker Buildx",
+            "Log in to GHCR",
+            "Build and push image",
+            "Retry build and push image",
+        ):
             step = yaml_block(self.workflow, f"      - name: {name}")
             self.assertIn("if: steps.source.outputs.publish == 'true'", step)
+        for name in ("Build and push image", "Retry build and push image"):
+            build = yaml_block(self.workflow, f"      - name: {name}")
+            self.assertIn("context: .", build)
+            self.assertIn("push: true", build)
+            self.assertIn("${{ steps.source.outputs.image }}:sha-${{ env.SOURCE_SHA }}", build)
+            self.assertNotIn("${{ steps.source.outputs.image }}:main", build)
         build = yaml_block(self.workflow, "      - name: Build and push image")
         self.assertIn("id: build", build)
-        self.assertIn("context: .", build)
-        self.assertIn("push: true", build)
-        self.assertIn("${{ steps.source.outputs.image }}:sha-${{ env.SOURCE_SHA }}", build)
-        self.assertNotIn("${{ steps.source.outputs.image }}:main", build)
+
+    def test_failed_build_is_retried_once_and_only_fails_when_both_attempts_fail(self):
+        build = yaml_block(self.workflow, "      - name: Build and push image")
+        retry = yaml_block(self.workflow, "      - name: Retry build and push image")
+        failure = yaml_block(self.workflow, "      - name: Fail when the image was not published")
+        # A transient upstream failure must not abort the job before the retry runs.
+        self.assertIn("continue-on-error: true", build)
+        self.assertIn("id: build", build)
+        self.assertIn("id: build_retry", retry)
+        self.assertIn("steps.build.outcome == 'failure'", retry)
+        self.assertIn("steps.build.outcome == 'failure' &&", failure)
+        self.assertIn("steps.build_retry.outcome == 'failure'", failure)
+        self.assertIn("exit 1", failure)
+        self.assertLess(
+            self.workflow.index("      - name: Build and push image"),
+            self.workflow.index("      - name: Retry build and push image"),
+        )
+        self.assertLess(
+            self.workflow.index("      - name: Fail when the image was not published"),
+            self.workflow.index("      - name: Promote current source to main"),
+        )
 
     def test_main_tag_is_promoted_by_digest_after_rechecking_source(self):
         promotion = yaml_block(self.workflow, "      - name: Promote current source to main")
-        self.assertIn("if: steps.source.outputs.publish == 'true'", promotion)
+        self.assertIn("steps.source.outputs.publish == 'true'", promotion)
+        self.assertIn(
+            "steps.build.outcome == 'success' || steps.build_retry.outcome == 'success'", promotion
+        )
         self.assertIn("IMAGE: ${{ steps.source.outputs.image }}", promotion)
-        self.assertIn("DIGEST: ${{ steps.build.outputs.digest }}", promotion)
+        self.assertIn(
+            "DIGEST: ${{ steps.build.outcome == 'success' && steps.build.outputs.digest "
+            "|| steps.build_retry.outputs.digest }}",
+            promotion,
+        )
         self.assertLess(
             self.workflow.index("      - name: Build and push image"),
             self.workflow.index("      - name: Promote current source to main"),
