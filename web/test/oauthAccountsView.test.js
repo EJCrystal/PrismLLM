@@ -21,6 +21,8 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 dom.window.scrollTo = () => {}
 dom.window.HTMLElement.prototype.scrollIntoView = () => {}
 const originalFetch = globalThis.fetch
+const originalLocalStorage = globalThis.localStorage
+globalThis.localStorage = window.localStorage
 const originalDateNow = Date.now
 const originalConfirm = window.confirm
 Date.now = () => FIXTURE_NOW
@@ -276,6 +278,7 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
   })
 
   beforeEach(() => {
+    localStorage.clear()
     window.confirm = () => { throw new Error('Unexpected confirmation in this test') }
   })
 
@@ -310,8 +313,147 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
     await server?.close()
     dom.window.close()
     globalThis.fetch = originalFetch
+    if (originalLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalLocalStorage
     Date.now = originalDateNow
   })
+
+  async function providerRefreshMenu() {
+    host.querySelector('button[aria-label="提供商刷新选项"]').click()
+    await settle()
+    const panel = document.querySelector('[role="menu"][aria-label="提供商刷新选项"]')
+    assert.ok(panel)
+    return panel
+  }
+
+  it('offers the log-style refresh menu, remembers the interval and refreshes without replacing provider rows', async () => {
+    await mount(createOAuthAccountsFixture(), { providerList: true })
+    let panel = await providerRefreshMenu()
+    assert.deepEqual([...panel.querySelectorAll('button')].map(text), ['立即刷新', '关闭', '每 5 秒', '每 10 秒', '每 30 秒'])
+    assert.equal(panel.querySelector('.is-selected').textContent.trim(), '关闭')
+    buttonNamed(panel, '每 10 秒').click()
+    await settle()
+    assert.equal(localStorage.getItem('prism-llm.channels.autoRefreshIntervalMs'), '10000')
+    assert.match(text(host.querySelector('button[aria-label="提供商刷新选项"]')), /10s/)
+    const filter = host.querySelector('input[aria-label="按提供商或订阅账号名称筛选"]')
+    await input(filter, 'ChatGPT')
+    const previousRow = host.querySelector('tr[data-provider-id="chatgpt"]')
+    const previousCard = host.querySelector('.channel-mobile-card')
+    const reads = () => mock.requests.filter(request => request.path === '/admin/api/channels').length
+    const initialReads = reads()
+    const release = gateFetch(url => url === '/admin/api/channels')
+    panel = await providerRefreshMenu()
+    buttonNamed(panel, '立即刷新').click()
+    await settle()
+    assert.equal(reads(), initialReads + 1)
+    assert.equal(host.querySelector('tr[data-provider-id="chatgpt"]'), previousRow)
+    assert.equal(host.querySelector('.channel-mobile-card'), previousCard)
+    assert.equal(host.querySelector('.loading-state'), null)
+    assert.equal(filter.value, 'ChatGPT')
+    panel = await providerRefreshMenu()
+    assert.equal(buttonNamed(panel, '立即刷新').disabled, true)
+    release()
+    await settle()
+    buttonNamed(panel, '关闭').click()
+    await settle()
+    assert.equal(localStorage.getItem('prism-llm.channels.autoRefreshIntervalMs'), '0')
+    assert.equal(host.querySelector('.logs-refresh-interval'), null)
+  })
+
+  it('keeps provider rows and filters when a refresh fails, then recovers on retry', async () => {
+    await mount(createOAuthAccountsFixture(), { providerList: true })
+    const filter = host.querySelector('input[aria-label="按提供商或订阅账号名称筛选"]')
+    await input(filter, 'ChatGPT')
+    const previousRow = host.querySelector('tr[data-provider-id="chatgpt"]')
+    globalThis.fetch = window.fetch = async (...args) => {
+      const response = await mock.fetch(...args)
+      return args[0] === '/admin/api/channels'
+        ? Response.json({ error: { code: 'fixture_refresh_failed', message: '合成提供商刷新失败' } }, { status: 500 })
+        : response
+    }
+    buttonNamed(await providerRefreshMenu(), '立即刷新').click()
+    await settle()
+    assert.match(text(host), /合成提供商刷新失败/)
+    assert.equal(host.querySelector('tr[data-provider-id="chatgpt"]'), previousRow)
+    assert.equal(filter.value, 'ChatGPT')
+    assert.equal(host.querySelector('button[aria-label="提供商刷新选项"]').getAttribute('aria-busy'), 'false')
+    globalThis.fetch = window.fetch = mock.fetch
+    buttonNamed(await providerRefreshMenu(), '立即刷新').click()
+    await settle()
+    assert.doesNotMatch(text(host), /合成提供商刷新失败/)
+    assert.ok(host.querySelector('tr[data-provider-id="chatgpt"]'))
+  })
+
+  it('allows refresh selection when browser storage is unavailable', async context => {
+    globalThis.localStorage = {
+      getItem() { throw new Error('Storage unavailable') },
+      setItem() { throw new Error('Storage unavailable') },
+    }
+    context.after(() => { globalThis.localStorage = window.localStorage })
+    await mount(createOAuthAccountsFixture(), { providerList: true })
+    const panel = await providerRefreshMenu()
+    assert.equal(panel.querySelector('.is-selected').textContent.trim(), '关闭')
+    buttonNamed(panel, '每 30 秒').click()
+    await settle()
+    assert.equal(host.querySelector('.logs-refresh-interval').textContent, '30s')
+  })
+
+  it('polls only while idle and visible, pauses for editing, and stops when disabled or unmounted', async context => {
+    context.mock.timers.enable({ apis: ['setInterval'] })
+    await mount(createOAuthAccountsFixture(), { providerList: true })
+    buttonNamed(await providerRefreshMenu(), '每 5 秒').click()
+    await settle()
+    const reads = () => mock.requests.filter(request => request.path === '/admin/api/channels').length
+    const initialReads = reads()
+    const release = gateFetch(url => url === '/admin/api/channels')
+    context.mock.timers.tick(5_000)
+    await settle()
+    assert.equal(reads(), initialReads + 1)
+    context.mock.timers.tick(10_000)
+    await settle()
+    assert.equal(reads(), initialReads + 1, 'in-flight refreshes do not overlap')
+    release()
+    await settle()
+    buttonNamed(host, '接入提供商').click()
+    await settle()
+    assert.match(text(host), /查看或编辑时暂停自动刷新/)
+    context.mock.timers.tick(5_000)
+    await settle()
+    assert.equal(reads(), initialReads + 1)
+    buttonNamed(dialog(), '取消').click()
+    await settle()
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    context.after(() => { delete document.hidden })
+    context.mock.timers.tick(5_000)
+    await settle()
+    assert.equal(reads(), initialReads + 1, 'hidden views do not reload the provider list')
+    delete document.hidden
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    assert.equal(reads(), initialReads + 2, 'returning to the foreground refreshes immediately')
+    buttonNamed(await providerRefreshMenu(), '关闭').click()
+    await settle()
+    context.mock.timers.tick(5_000)
+    await settle()
+    assert.equal(reads(), initialReads + 2)
+    buttonNamed(await providerRefreshMenu(), '每 5 秒').click()
+    await settle()
+    app.unmount()
+    app = null
+    context.mock.timers.tick(10_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    assert.equal(reads(), initialReads + 2, 'leaving the view clears its interval and visibility listener')
+  })
+
+  for (const saved of ['5000', '10000', '30000', '1234', 'invalid']) {
+    it('restores only supported saved provider refresh intervals: ' + saved, async () => {
+      localStorage.setItem('prism-llm.channels.autoRefreshIntervalMs', saved)
+      await mount(createOAuthAccountsFixture(), { providerList: true })
+      const expected = ['5000', '10000', '30000'].includes(saved) ? Number(saved) / 1000 + 's' : null
+      assert.equal(host.querySelector('.logs-refresh-interval')?.textContent ?? null, expected)
+    })
+  }
 
   for (const providerId of ['chatgpt', 'antigravity']) {
     for (const scenario of [
