@@ -30,6 +30,7 @@ import dev.soven.prismllm.admin.domain.SystemPromptSettingsRecord
 import dev.soven.prismllm.admin.domain.systemPromptSettingsError
 import dev.soven.prismllm.domain.effective
 import dev.soven.prismllm.proxy.validateUpstreamRequestOverrides
+import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.pricing.domain.BILLING_CURRENCY
 import dev.soven.prismllm.pricing.domain.ModelPriceTier
 import dev.soven.prismllm.oauth.domain.OAuthAccountModelCatalogEntry
@@ -2332,15 +2333,20 @@ fun Route.adminRoutes(app: GatewayApplication) {
         get("/occupancy") {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
-            val channels = app.upstreamOccupancy.snapshot().entries
-                .groupBy({ it.key.channelId }, { it.key.keyId to it.value })
-                .map { (channelId, keys) ->
+            val active = app.upstreamOccupancy.snapshot()
+            val waiting = app.channelKeyRateLimiter.queueSnapshot().associate {
+                UpstreamOccupancy.Slot(it.channelId, it.keyId) to it.waitingRequests
+            }
+            val channels = (active.keys + waiting.keys)
+                .groupBy { it.channelId }
+                .map { (channelId, slots) ->
                     ChannelOccupancyResponse(
                         channelId = channelId,
-                        concurrentRequests = keys.sumOf { it.second },
-                        keys = keys
-                            .sortedBy { it.first }
-                            .map { (keyId, count) -> ChannelKeyOccupancyResponse(keyId, count) },
+                        concurrentRequests = slots.sumOf { active[it] ?: 0 },
+                        waitingRequests = slots.sumOf { waiting[it] ?: 0 },
+                        keys = slots.sortedBy { it.keyId }.map {
+                            ChannelKeyOccupancyResponse(it.keyId, active[it] ?: 0, waiting[it] ?: 0)
+                        },
                     )
                 }
                 .sortedBy { it.channelId }

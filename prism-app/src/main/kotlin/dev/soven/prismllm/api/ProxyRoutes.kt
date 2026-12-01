@@ -73,6 +73,7 @@ import dev.soven.prismllm.proxy.trackResponse
 import dev.soven.prismllm.resilience.CandidateCooldown
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitReason
+import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimiter
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.resilience.CooldownPermit
 import dev.soven.prismllm.resilience.FailureKind
@@ -399,8 +400,10 @@ private suspend fun handleProxyRequest(
         var rateLimitReason: ChannelKeyRateLimitReason? = null
         var oauthRateLimitReason: OAuthAccountDenyReason? = null
         val rateLimitedCandidates = mutableSetOf<RouteCandidate>()
+        val concurrencyLimitedCandidates = mutableSetOf<RouteCandidate>()
         fun rememberRateLimitDenial(candidate: RouteCandidate, decision: ChannelKeyRateLimitDecision.Denied) {
             rateLimitedCandidates += candidate
+            if (decision.reason == ChannelKeyRateLimitReason.CONCURRENCY) concurrencyLimitedCandidates += candidate
             val current = rateLimitRetryAfterMs
             if (current == null || decision.retryAfterMs < current) {
                 rateLimitRetryAfterMs = decision.retryAfterMs
@@ -747,7 +750,11 @@ private suspend fun handleProxyRequest(
             }
         }
 
-        suspend fun admitAndAttempt(candidate: RouteCandidate, failOpen: Boolean): GatewayError? =
+        suspend fun admitAndAttempt(
+            candidate: RouteCandidate,
+            failOpen: Boolean,
+            queueTicket: ChannelKeyRateLimiter.QueueTicket? = null,
+        ): GatewayError? =
             CandidateAttemptResources(
                 releaseCooldown = app.candidateCooldown::release,
                 releaseRateLimit = app.channelKeyRateLimiter::release,
@@ -761,6 +768,8 @@ private suspend fun handleProxyRequest(
                 },
             ).use { resources ->
                 currentCoroutineContext().ensureActive()
+                rateLimitedCandidates -= candidate
+                concurrencyLimitedCandidates -= candidate
                 val permit = resources.acquireCooldown {
                     if (failOpen) {
                         app.candidateCooldown.forceAcquire(candidate.channel.id, candidate.credential.id, candidate.upstreamModel)
@@ -778,7 +787,7 @@ private suspend fun handleProxyRequest(
                     )
                 }
                 val rateDecision = resources.acquireRateLimit {
-                    candidate.channelKey?.let { app.channelKeyRateLimiter.acquire(it) }
+                    candidate.channelKey?.let { app.channelKeyRateLimiter.acquire(it, queueTicket) }
                         ?: ChannelKeyRateLimitDecision.Allowed(null)
                 }
                 if (rateDecision is ChannelKeyRateLimitDecision.Denied) {
@@ -799,6 +808,16 @@ private suspend fun handleProxyRequest(
                     rememberRateLimitDenial(candidate, oauthDecision)
                     return@use GatewayError(
                         HttpStatusCode.BadGateway, "no_candidate", "账号准入被限流，请尝试其他候选", "api_error",
+                        retryable = true,
+                    )
+                }
+                if (queueTicket != null && app.modelCatalog.resolve(alias, protocol, scope = accessScope).candidates.none {
+                        it.channel.id == candidate.channel.id && it.channelKey?.id == candidate.channelKey?.id &&
+                            it.upstreamModel == candidate.upstreamModel
+                    }
+                ) {
+                    return@use GatewayError(
+                        HttpStatusCode.BadGateway, "no_candidate", "排队期间候选已不可用，请尝试其他候选", "api_error",
                         retryable = true,
                     )
                 }
@@ -833,6 +852,49 @@ private suspend fun handleProxyRequest(
             if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
             retryFrom = candidate.channel.name
             retryReason = error.code
+        }
+        if (lastError == null && concurrencyLimitedCandidates.isNotEmpty() && upstreamAttempts < app.config.maxAttempts) {
+            val queueDeadlineNanos = minOf(
+                deadlineNanos,
+                System.nanoTime() + ChannelKeyRateLimiter.MAX_QUEUE_WAIT_MS * 1_000_000,
+            )
+            val queueTicket = candidates.asSequence()
+                .filter { it in concurrencyLimitedCandidates }
+                .mapNotNull { it.channelKey }
+                .firstNotNullOfOrNull { app.channelKeyRateLimiter.enqueue(it) }
+            if (queueTicket != null) {
+                var queueTimedOut = false
+                try {
+                    while (concurrencyLimitedCandidates.isNotEmpty()) {
+                        if (System.nanoTime() >= queueDeadlineNanos) {
+                            queueTimedOut = true
+                            break
+                        }
+                        val revision = queueTicket.revision
+                        for (candidate in candidates.filter { it in concurrencyLimitedCandidates }) {
+                            val error = admitAndAttempt(candidate, failOpen = candidate in blockedSet, queueTicket = queueTicket)
+                            if (error == null) return
+                            if (state.committed || call.response.isCommitted) throw error
+                            if (error.code == "no_candidate") continue
+                            lastError = error
+                            if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
+                            retryFrom = candidate.channel.name
+                            retryReason = error.code
+                        }
+                        if (lastError != null || concurrencyLimitedCandidates.isEmpty() || !app.channelKeyRateLimiter.isQueued(queueTicket)) break
+                        val remainingWaitMs = (queueDeadlineNanos - System.nanoTime()) / 1_000_000
+                        if (remainingWaitMs <= 0 || !queueTicket.awaitChange(revision, remainingWaitMs)) {
+                            queueTimedOut = true
+                            break
+                        }
+                    }
+                } finally {
+                    app.channelKeyRateLimiter.removeFromQueue(queueTicket)
+                }
+                if (lastError == null && queueTimedOut && queueDeadlineNanos == deadlineNanos) {
+                    throw GatewayError(HttpStatusCode.GatewayTimeout, "upstream_timeout", "请求总耗时已达上限", "timeout_error")
+                }
+            }
         }
         if (
             lastError == null &&

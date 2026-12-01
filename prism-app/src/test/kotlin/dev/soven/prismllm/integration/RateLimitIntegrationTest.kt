@@ -189,7 +189,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
 
     @Tag("channel-key-rate-limit")
     @Test
-    fun `channel key concurrency fails over to backup and returns 429 when both keys are busy`() = runBlocking {
+    fun `channel key concurrency fails over before queueing and resumes when capacity is released`() = runBlocking {
         rebuildApp(config(totalTimeoutMs = 20_000))
         val channel = app.channelRepository.create(
             name = "concurrency-end-to-end",
@@ -238,18 +238,26 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                         fake.requests.any { it.authorization == "Bearer backup-secret" }
                     }
 
-                    val rejected = send()
-                    assertEquals(HttpStatusCode.TooManyRequests, rejected.status)
-                    assertTrue(rejected.bodyAsText().contains("upstream_key_rate_limit_exceeded"))
-                    assertTrue(rejected.headers[HttpHeaders.RetryAfter]?.toLongOrNull()?.let { it >= 1 } == true)
-
-                    releaseHeldRequests.complete(Unit)
-                    val firstResponse = first.await()
-                    val secondResponse = second.await()
-                    assertEquals(HttpStatusCode.OK, firstResponse.status)
-                    assertEquals(HttpStatusCode.OK, secondResponse.status)
-                    assertTrue(firstResponse.bodyAsText().contains("[DONE]"))
-                    assertTrue(secondResponse.bodyAsText().contains("[DONE]"))
+                    assertTrue(app.channelKeyRateLimiter.queueSnapshot().isEmpty())
+                    val queued = async { send() }
+                    try {
+                        awaitCondition("third request joins the primary queue") {
+                            app.channelKeyRateLimiter.queueSnapshot().singleOrNull()?.waitingRequests == 1
+                        }
+                        assertFalse(queued.isCompleted)
+                        assertEquals(2, fake.requests.size)
+                        releaseHeldRequests.complete(Unit)
+                        withTimeout(5_000) {
+                            listOf(first, second, queued).forEach { request ->
+                                val response = request.await()
+                                assertEquals(HttpStatusCode.OK, response.status)
+                                assertTrue(response.bodyAsText().contains("[DONE]"))
+                            }
+                        }
+                        assertTrue(app.channelKeyRateLimiter.queueSnapshot().isEmpty())
+                    } finally {
+                        queued.cancel()
+                    }
                 } finally {
                     releaseHeldRequests.complete(Unit)
                     second.cancel()
@@ -265,15 +273,13 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
             val successfulLogs = logs.filter { it.statusCode == HttpStatusCode.OK.value }
             assertEquals(setOf("primary", "backup"), successfulLogs.map { it.channelKeyName }.toSet())
             assertTrue(successfulLogs.all { it.upstreamAttempts == 1 })
-            val rejectedLog = logs.single { it.statusCode == HttpStatusCode.TooManyRequests.value }
-            assertEquals("upstream_key_rate_limit_exceeded", rejectedLog.errorCode)
-            assertEquals(0, rejectedLog.upstreamAttempts)
+            assertEquals(3, successfulLogs.size)
             assertTrue(
                 app.metrics.scrape().contains(
-                    """gateway_upstream_key_rate_limit_skips_total{channel="concurrency-end-to-end",reason="concurrency"} 3.0""",
+                    """gateway_upstream_key_rate_limit_skips_total{channel="concurrency-end-to-end",reason="concurrency"}""",
                 ),
             )
-            assertEquals(2, fake.requests.size)
+            assertEquals(3, fake.requests.size)
             assertEquals(0, scalarInt("select count(*) from channel_key_health"))
         }
     }
