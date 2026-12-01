@@ -5,6 +5,8 @@ import { api } from '../api'
 import { notify } from '../toast'
 import { clearUpstreamModelCache } from '../upstreamModelCache'
 import { ApiError } from '../types/api'
+import type { ChannelQuotaSettings, QuotaProvider } from '../types/api'
+import { createQuotaDraft, quotaDraftSignature, validateQuotaDraft } from '../utils/channelQuota'
 import type { Channel, ChannelHealthReport, ChannelKeyState, HealthWindow, ModelDefaultPrice, ModelPrice, OAuthAccount, OAuthProviderInfo, ProtocolProbeResult, RuntimeOccupancy, UpstreamRequestOverrides } from '../types/api'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { useAnchoredPanel } from '../composables/useAnchoredPanel'
@@ -84,6 +86,7 @@ interface RequestOverridesEditorExpose {
 type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'priority' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId'>> & {
   enabled?: boolean
   rateLimit?: unknown
+  quota?: ChannelQuotaSettings | null
 }
 
 interface ChannelFormState extends Omit<ChannelFormDraft, 'requestOverrides' | 'authType' | 'protocolAuthTypes'> {
@@ -330,6 +333,17 @@ const overrideRevision = ref(0)
 const keyDisablePolicyTarget = ref<Channel | null>(null)
 const rateLimitTarget = ref<RateLimitTarget | null>(null)
 const quotaTarget = ref<Channel | null>(null)
+const quotaProviders = ref<QuotaProvider[]>([])
+const quotaProvidersLoading = ref(false)
+const quotaProvidersError = ref('')
+async function loadQuotaProviders() {
+  if (quotaProvidersLoading.value) return
+  quotaProvidersLoading.value = true
+  quotaProvidersError.value = ''
+  try { quotaProviders.value = await api.listQuotaProviders() }
+  catch (cause) { quotaProvidersError.value = errorMessage(cause) }
+  finally { quotaProvidersLoading.value = false }
+}
 const formSnapshot = ref('')
 const isFormDirty = computed(() => {
   if (!showForm.value) return false
@@ -366,6 +380,7 @@ function keyDirtySnapshot(key: ChannelKeyEditorDraft) {
     id: key.id, name: key.name, credential: key.credential, state: key.state, priority: key.priority,
     stateVersion: key.stateVersion, models: key.models, rateLimit: key.rateLimit,
     egressProxyId: key.egressProxyId,
+    quota: key.quota,
     ...(key.id && key.credential.trim() ? {} : { manualModels: key.manualModels }),
   }
 }
@@ -748,6 +763,7 @@ function newKeyDraft(overrides: NewKeyOverrides = {}): ChannelKeyEditorDraft {
     autoDisableUntil: overrides.autoDisableUntil ?? null,
     probeUntil: overrides.probeUntil ?? null,
     rateLimit: normalizeChannelKeyRateLimit(overrides.rateLimit),
+    quota: createQuotaDraft(overrides.quota),
     models: [...(overrides.models || [])],
     availableModels: [],
     manualModels: [...(overrides.models || [])],
@@ -1159,6 +1175,7 @@ async function onDefaultPricesSaved() {
 }
 
 function openCreate() {
+  void loadQuotaProviders()
   channelDraftSession += 1
   editingId.value = null
   activeFormSection.value = 'basic'
@@ -1194,6 +1211,7 @@ function openCreate() {
 }
 
 function openEdit(channel: Channel): void {
+  void loadQuotaProviders()
   channelDraftSession += 1
   editingId.value = channel.id
   activeFormSection.value = 'basic'
@@ -1423,6 +1441,14 @@ async function save(): Promise<void> {
       focusChannelKeyInForm(key)
       notify(`密钥「${name}」限流规则无效：${errorMessage(cause)}`, 'error')
       return
+    }
+    if (key.quota && quotaDraftSignature(key.quota) !== key.quota.initialSignature) {
+      try { validateQuotaDraft(key.quota) }
+      catch (cause) {
+        focusChannelKeyInForm(key)
+        notify('密钥「' + name + '」额度查询配置无效：' + errorMessage(cause), 'error')
+        return
+      }
     }
   }
   if (authorizedModels.value.length === 0) {
@@ -2402,6 +2428,10 @@ onMounted(() => {
                   :channel-key="selectedChannelKey"
                   :egress-proxies="form.egressProxies"
                   :concurrent="channelKeyConcurrent(editingId, selectedChannelKey.id)"
+                  :quota-providers="quotaProviders"
+                  :quota-providers-loading="quotaProvidersLoading"
+                  :quota-providers-error="quotaProvidersError"
+                  @reload-quota-providers="loadQuotaProviders"
                   @remove="removeSelectedKey"
                   @edit-rate-limit="openRateLimitEditor(selectedChannelKey)"
                   @load-models="loadKeyModels(selectedChannelKey)"
@@ -2446,6 +2476,10 @@ onMounted(() => {
                     :channel-key="key"
                     :egress-proxies="form.egressProxies"
                     :concurrent="channelKeyConcurrent(editingId, key.id)"
+                    :quota-providers="quotaProviders"
+                    :quota-providers-loading="quotaProvidersLoading"
+                    :quota-providers-error="quotaProvidersError"
+                    @reload-quota-providers="loadQuotaProviders"
                     @remove="removeKey(index)"
                     @edit-rate-limit="openRateLimitEditor(key)"
                     @load-models="loadKeyModels(key)"

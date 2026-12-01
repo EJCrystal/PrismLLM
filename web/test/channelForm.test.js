@@ -1,6 +1,83 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, parseManualModelIds, removeProbeAddedProtocols } from '../src/utils/channelForm'
+import { createQuotaDraft } from '../src/utils/channelQuota'
+
+describe('供应商表单中的可选上游额度查询', () => {
+  const form = { name: 'provider', baseUrl: 'https://upstream.example/v1', protocols: ['chat_completions'], enabled: true }
+  const payload = keys => buildChannelPayload(form, ['model'], {}, {}, keys)
+
+  it('默认不启用，新旧调用方均不发送额度配置', () => {
+    const result = payload([{ name: 'default', credential: 'model-key', models: ['model'], quota: createQuotaDraft() }])
+    assert.equal('quota' in result.keys[0], false)
+    assert.equal('quota' in result, false)
+    assert.equal('quota' in payload([{ name: 'legacy', credential: 'model-key' }]).keys[0], false)
+  })
+
+  it('创建时将不同密钥的额度配置放进同一个请求，专用令牌不进入 JSON 参数', () => {
+    const first = createQuotaDraft()
+    Object.assign(first, { providerId: 'new-api', userId: ' 00123 ', credential: ' system-secret ', configText: '{"baseUrl":"https://upstream.example"}' })
+    const second = createQuotaDraft()
+    second.providerId = 'sub2api'
+    const result = payload([
+      { name: 'first', credential: 'model-key-1', quota: first },
+      { name: 'second', credential: 'model-key-2', quota: second },
+    ])
+    assert.deepEqual(result.keys[0].quota, {
+      providerId: 'new-api', credentialSource: 'DEDICATED', credential: 'system-secret',
+      config: { baseUrl: 'https://upstream.example', authMode: 'system', userId: '123' },
+    })
+    assert.deepEqual(result.keys[1].quota, { providerId: 'sub2api', credentialSource: 'CHANNEL_KEY', config: {} })
+    assert.equal(result.keys[0].credential, 'model-key-1')
+    assert.equal(JSON.stringify(result.keys[0].quota.config).includes('secret'), false)
+    assert.equal('quota' in result, false)
+  })
+
+  it('编辑不改额度时不重写旧设置，即使旧插件当前不可用', () => {
+    const quota = createQuotaDraft({ providerId: 'unloaded-plugin', config: { custom: true }, credentialSource: 'DEDICATED', credentialSet: true })
+    const result = payload([{ id: 'existing', name: 'saved', quota }])
+    assert.equal('quota' in result.keys[0], false)
+    assert.equal(quota.credential, '')
+  })
+
+  it('修改同插件配置时空白保留原专用令牌，可显式替换、清除或禁用', () => {
+    const quota = createQuotaDraft({ providerId: 'new-api', config: { authMode: 'system', userId: '123' }, credentialSource: 'DEDICATED', credentialSet: true })
+    quota.configText = '{"baseUrl":"https://upstream.example/site"}'
+    const key = { id: 'existing', name: 'saved', quota }
+    assert.equal('credential' in payload([key]).keys[0].quota, false)
+    quota.credential = ' replacement '
+    assert.equal(payload([key]).keys[0].quota.credential, 'replacement')
+    quota.credential = ''
+    quota.clearCredential = true
+    assert.equal(payload([key]).keys[0].quota.clearCredential, true)
+    quota.providerId = ''
+    quota.configText = '{invalid'
+    assert.deepEqual(payload([key]).keys[0].quota, { providerId: '', config: {} })
+  })
+
+  it('新启用或更换插件时不能把其他插件的已保存凭据当作可用令牌', () => {
+    const quota = createQuotaDraft({ providerId: 'sub2api', config: {}, credentialSource: 'DEDICATED', credentialSet: true })
+    Object.assign(quota, { providerId: 'new-api', userId: '123' })
+    assert.throws(() => payload([{ name: 'changed', quota }]), /系统访问令牌/)
+    const fresh = createQuotaDraft()
+    Object.assign(fresh, { providerId: 'sub2api', credentialSource: 'DEDICATED' })
+    assert.throws(() => payload([{ name: 'new', quota: fresh }]), /专用查询凭据/)
+  })
+
+  it('启用额度查询后拒绝无效 JSON、用户 ID 和冲突的凭据操作', () => {
+    const quota = createQuotaDraft()
+    quota.providerId = 'new-api'
+    quota.credential = 'token'
+    const key = { name: 'invalid', quota }
+    assert.throws(() => payload([key]), /用户 ID/)
+    quota.userId = '123'
+    quota.configText = '[]'
+    assert.throws(() => payload([key]), /JSON 对象/)
+    quota.configText = '{}'
+    quota.clearCredential = true
+    assert.throws(() => payload([key]), /同时/)
+  })
+})
 
 describe('channelForm: 脏状态模型映射快照', () => {
   it('忽略空白映射，保留非空原值并按键排序', () => {

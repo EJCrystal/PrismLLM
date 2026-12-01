@@ -51,6 +51,9 @@ data class NewChannelKey(
     val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitPolicy = ChannelKeyRateLimitPolicy(),
     val egressProxyId: String? = null,
+    val quota: ChannelQuotaSettings? = null,
+    val quotaCredential: EncryptedCredential? = null,
+    val clearQuotaCredential: Boolean = false,
 )
 
 /** 更新渠道密钥的输入。credential 与 state 为空时分别保持原凭据和原状态。 */
@@ -66,6 +69,9 @@ data class ChannelKeyUpdate(
     val stateVersion: Long? = null,
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,
+    val quota: ChannelQuotaSettings? = null,
+    val quotaCredential: EncryptedCredential? = null,
+    val clearQuotaCredential: Boolean = false,
 )
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
@@ -248,6 +254,9 @@ class ChannelRepository(
                 models = key.models,
                 rateLimit = key.rateLimit,
                 egressProxyId = key.egressProxyId,
+                quota = key.quota,
+                quotaCredential = key.quotaCredential,
+                clearQuotaCredential = key.clearQuotaCredential,
             )
         }, now)
         Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
@@ -362,12 +371,28 @@ class ChannelRepository(
             ?: return@suspendTransaction null
         ChannelKeys.selectAll().where { (ChannelKeys.id eq keyId) and (ChannelKeys.channelId eq channelId) }
             .forUpdate().singleOrNull() ?: return@suspendTransaction null
-        val previous = ChannelKeyQuotaSettings.selectAll().where { ChannelKeyQuotaSettings.keyId eq keyId }.singleOrNull()
         val now = System.currentTimeMillis()
+        saveKeyQuota(keyId, settings, credential, clearCredential, now)
+        Channels.update({ Channels.id eq channelId }) { it[updatedAt] = now }
+        toRecordWithRelations(channel).copy(updatedAt = now)
+    }
+
+    private fun saveKeyQuota(
+        keyId: String,
+        settings: ChannelQuotaSettings,
+        credential: EncryptedCredential?,
+        clearCredential: Boolean,
+        now: Long,
+    ) {
+        require(credential == null || !clearCredential)
+        val previous = ChannelKeyQuotaSettings.selectAll().where { ChannelKeyQuotaSettings.keyId eq keyId }.singleOrNull()
+        val providerChanged = previous?.let {
+            Json.decodeFromString<ChannelQuotaSettings>(it[ChannelKeyQuotaSettings.settings]).providerId != settings.providerId
+        } == true
         fun UpdateBuilder<*>.setValues() {
             this[ChannelKeyQuotaSettings.settings] = Json.encodeToString(settings)
             this[ChannelKeyQuotaSettings.updatedAt] = now
-            if (credential != null || clearCredential) {
+            if (credential != null || clearCredential || providerChanged) {
                 this[ChannelKeyQuotaSettings.credentialCiphertext] = credential?.ciphertext.orEmpty()
                 this[ChannelKeyQuotaSettings.credentialNonce] = credential?.nonce.orEmpty()
                 this[ChannelKeyQuotaSettings.credentialKeyVersion] = credential?.keyVersion ?: CredentialCipher.CURRENT_KEY_VERSION
@@ -377,8 +402,6 @@ class ChannelRepository(
             it[ChannelKeyQuotaSettings.keyId] = keyId
             it.setValues()
         } else ChannelKeyQuotaSettings.update({ ChannelKeyQuotaSettings.keyId eq keyId }) { it.setValues() }
-        Channels.update({ Channels.id eq channelId }) { it[updatedAt] = now }
-        toRecordWithRelations(channel).copy(updatedAt = now)
     }
 
     private fun saveModels(
@@ -534,6 +557,7 @@ class ChannelRepository(
                 }
             }
             key.rateLimit?.let { saveRateLimit(keyId, it, now) }
+            key.quota?.let { saveKeyQuota(keyId, it, key.quotaCredential, key.clearQuotaCredential, now) }
         }
         (existing.keys - keptIds).forEach { staleId ->
             ChannelKeys.deleteWhere { ChannelKeys.id eq staleId }

@@ -4,12 +4,13 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
+import { createQuotaDraft } from '../src/utils/channelQuota'
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
-for (const key of ['window', 'document', 'navigator', 'Document', 'HTMLElement', 'Element', 'Node', 'SVGElement', 'Event']) {
+for (const key of ['window', 'document', 'navigator', 'Document', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node', 'SVGElement', 'Event']) {
   Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true })
 }
-const { compile, createApp, h, nextTick, ref, ssrContextKey } = await import('vue')
+const { compile, createApp, h, nextTick, reactive, ref, ssrContextKey } = await import('vue')
 const { parse } = await import('@vue/compiler-sfc')
 const { createServer } = await import('vite')
 const vue = (await import('@vitejs/plugin-vue')).default
@@ -35,7 +36,7 @@ const fixture = () => ({
 })
 
 describe('按密钥配置和查询额度的弹窗', () => {
-  let server, modal, app, state, channel, calls, saved, queryStatus
+  let server, modal, keyEditor, app, state, channel, calls, saved, queryStatus
 
   async function component(name, children = {}) {
     const loaded = (await server.ssrLoadModule('/src/components/' + name + '.vue')).default
@@ -54,8 +55,10 @@ describe('按密钥配置和查询额度的弹窗', () => {
     server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' })
     const icon = await component('Icon')
     const secretInput = await component('SecretInput', { Icon: icon })
+    const quotaFields = await component('ChannelQuotaFields', { SecretInput: secretInput })
     const modalBase = { props: ['title'], setup(_, { slots }) { return () => h('section', [slots.default?.(), h('footer', slots.footer?.())]) } }
-    modal = await component('ChannelQuotaModal', { Modal: modalBase, SecretInput: secretInput })
+    modal = await component('ChannelQuotaModal', { Modal: modalBase, ChannelQuotaFields: quotaFields })
+    keyEditor = await component('ChannelKeyEditor', { SecretInput: secretInput, ChannelQuotaFields: quotaFields })
   })
 
   beforeEach(() => {
@@ -98,6 +101,40 @@ describe('按密钥配置和查询额度的弹窗', () => {
     app.mount(root)
     await settle()
   }
+
+  it('创建表单使用同一额度字段组件，切换密钥后分别保留账户及令牌草稿', async () => {
+    const keys = reactive(['first', 'second'].map(localId => ({
+      localId, id: null, name: localId, credential: '', state: 'ACTIVE', models: [], availableModels: [], manualModels: [],
+      rateLimit: { enabled: false }, quota: createQuotaDraft(),
+    })))
+    const selected = ref(0)
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp({ render: () => h(keyEditor, {
+      key: keys[selected.value].localId, channelKey: keys[selected.value], concurrent: 0,
+      quotaProviders: [{ id: 'new-api', displayName: 'New API' }, { id: 'sub2api', displayName: 'Sub2API' }],
+    }) })
+    app.provide(ssrContextKey, { modules: new Set() })
+    app.mount(root)
+    await settle()
+    assert.match(document.querySelector('.channel-key-quota summary').textContent, /上游额度查询（可选）/)
+    assert.equal(document.querySelector('.channel-key-quota').open, false)
+    await input(field('额度查询插件'), 'new-api', 'change')
+    await input(field('New API 用户 ID'), '123')
+    await input(document.querySelector('#quota-query-credential-first'), 'first-system-token')
+    selected.value = 1
+    await settle()
+    assert.equal(field('额度查询插件').value, '')
+    await input(field('额度查询插件'), 'sub2api', 'change')
+    assert.equal(field('查询凭据来源').value, 'CHANNEL_KEY')
+    selected.value = 0
+    await settle()
+    assert.equal(field('额度查询插件').value, 'new-api')
+    assert.equal(field('New API 用户 ID').value, '123')
+    assert.equal(document.querySelector('#quota-query-credential-first').value, 'first-system-token')
+    assert.equal(keys[1].quota.credential, '')
+    assert.equal(calls.length, 0)
+  })
 
   it('即使存在旧渠道配置，也默认选择首个密钥且不展示渠道级选项', async () => {
     await mount()
