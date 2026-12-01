@@ -104,7 +104,40 @@ function readCookie(name: string): string | null {
 
 type RequestOptions = Omit<RequestInit, 'body'> & { body?: BodyInit | null }
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+function waitForRetry(delayMs: number, signal?: AbortSignal | null): Promise<void> {
+  signal?.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      reject(signal?.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, delayMs)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function request<T>(path: string, options: RequestOptions = {}, maxRetries = 0): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase()
+  const retryDelays = maxRetries > 0 && (method === 'GET' || method === 'HEAD') ? [300, 900].slice(0, maxRetries) : []
+  for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted()
+    try {
+      return await requestOnce<T>(path, options)
+    } catch (cause) {
+      const retryDelay = retryDelays[attempt]
+      if (options.signal?.aborted || !(cause instanceof ApiError) || ![0, 502, 503, 504].includes(cause.status) || retryDelay === undefined) {
+        throw cause
+      }
+      await waitForRetry(retryDelay, options.signal)
+    }
+  }
+}
+
+async function requestOnce<T>(path: string, options: RequestOptions): Promise<T> {
   const method = (options.method || 'GET').toUpperCase()
   const headers = new Headers(options.headers || {})
   if (options.body != null && !headers.has('Content-Type')) {
@@ -194,8 +227,8 @@ export const api = {
 
   listChannels: () => requestList<Channel>('/channels'),
   getOccupancy: () => request<RuntimeOccupancy>('/occupancy'),
-  getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthReport>('/channel-health?' + new URLSearchParams({ window }), options),
-  getChannelHealthDetail: (id: string, window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthDetail>(`/channels/${encodeURIComponent(id)}/health?` + new URLSearchParams({ window }), options),
+  getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthReport>('/channel-health?' + new URLSearchParams({ window }), options, 2),
+  getChannelHealthDetail: (id: string, window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthDetail>(`/channels/${encodeURIComponent(id)}/health?` + new URLSearchParams({ window }), options, 2),
   clearChannelCooldown: (id: string, payload: { scope: 'channel' | 'key' | 'candidate'; keyId?: string; upstreamModel?: string }, options: RequestOptions = {}) =>
     request<null>(`/channels/${encodeURIComponent(id)}/cooldown/clear`, { ...options, method: 'POST', body: JSON.stringify(payload) }),
   listQuotaProviders: () => requestList<QuotaProvider>('/quota-providers'),
