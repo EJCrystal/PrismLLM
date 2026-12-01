@@ -161,7 +161,9 @@ class PublicationTests(unittest.TestCase):
         )
         self.assertIn("IMAGE: ${{ steps.source.outputs.image }}", promotion)
         self.assertIn(
-            "DIGEST: ${{ steps.build.outputs.digest || steps.build_retry.outputs.digest }}", promotion
+            "DIGEST: ${{ steps.build.outcome == 'success' && steps.build.outputs.digest "
+            "|| steps.build_retry.outputs.digest }}",
+            promotion,
         )
         self.assertLess(
             self.workflow.index("      - name: Build and push image"),
