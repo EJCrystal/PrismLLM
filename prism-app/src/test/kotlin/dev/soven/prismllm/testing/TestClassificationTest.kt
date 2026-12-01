@@ -134,6 +134,7 @@ class TestClassificationTest {
             "PricingIntegrationTest" to setOf("shard-4"),
             "ProtocolConversionIntegrationTest" to setOf("shard-2", "protocol"),
             "RateLimitIntegrationTest" to setOf("shard-1", "channel"),
+            "ReasoningEffortValidationIntegrationTest" to setOf("shard-2", "protocol"),
             "RequestAuthenticationIntegrationTest" to setOf("shard-1"),
             "RequestBodyLoggingIntegrationTest" to setOf("shard-2"),
             "RequestFinalizationIntegrationTest" to setOf("shard-4"),

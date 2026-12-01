@@ -20,6 +20,7 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.Tag
 
 @Tag("shard-2")
+@Tag("protocol")
 class ReasoningEffortValidationIntegrationTest : GatewayIntegrationTestBase() {
     @Test
     fun unknownReasoningEffortReturnsBadRequestWithoutReachingUpstream() = runBlocking {
