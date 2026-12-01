@@ -320,6 +320,12 @@ private suspend fun handleProxyRequest(
             else -> throw badRequest("invalid_stream", "stream 必须是布尔值")
         }
         streamMode = stream
+        if (!ReasoningEffort.hasKnownRequestEffort(requestJson, protocol)) {
+            throw badRequest(
+                "invalid_reasoning_effort",
+                "推理档位必须是 none、minimal、low、medium、high、xhigh 或 max",
+            )
+        }
         phase = FailureStage.ROUTING
         // 路由与「为什么不可用」的判定共用一次目录快照：分开查询会在凭据恢复的瞬间
         // 得出「无候选却又查不出原因」的自相矛盾结论，进而把已配置的模型误报成 404。
