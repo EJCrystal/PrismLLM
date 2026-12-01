@@ -63,6 +63,12 @@ curl "http://localhost:8080/v1beta/models/gemini-2.5-flash:streamGenerateContent
   }'
 ```
 
+### 推理档位校验
+
+显式设置推理档位时，Prism 只接受 none、minimal、low、medium、high、xhigh 或 max；匹配不区分大小写，转发时保留原值。缺失或 null 表示不指定。未知档位、空字符串、带首尾空白的字符串或非字符串值会在转发前返回 HTTP 400；OpenAI 格式错误码为 invalid_reasoning_effort，Messages 和 Gemini 使用各自的原生错误格式。识别通过不代表该档位受每个上游模型支持，上游仍可能按自身能力拒绝请求。
+
+字段位置按协议区分：Chat Completions 使用 reasoning_effort，Responses 使用 reasoning.effort，Messages 使用 output_config.effort 或 thinking.effort，Gemini 使用 generationConfig.thinkingConfig.thinkingLevel。
+
 ### 5. 可用模型发现
 
 - `GET /v1/models`：以 OpenAI 标准格式返回符合路由、授权及目录规则的对外模型 ID，附带 `owned_by: "PrismLLM"`。
