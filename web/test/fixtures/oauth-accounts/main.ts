@@ -4,6 +4,16 @@ import { installOAuthFixtureFetch } from './fake-fetch.js'
 const mock = installOAuthFixtureFetch(window)
 const params = new URLSearchParams(window.location.search)
 const scenario = params.get('scenario')
+if (scenario === 'bounded-queue') {
+  const channel = mock.fixture.channels.find(channel => channel.kind === 'custom')!
+  Object.assign(mock.fixture, {
+    occupancy: {
+      sampledAt: mock.fixture.now,
+      channels: [{ channelId: channel.id, concurrentRequests: 3, waitingRequests: 20, keys: [{ keyId: 'fixture-queue-key', concurrentRequests: 3, waitingRequests: 20 }] }],
+      clientKeys: [],
+    },
+  })
+}
 if (scenario === 'empty-provider') {
   const provider = params.get('provider') || 'chatgpt'
   mock.fixture.accounts = mock.fixture.accounts.filter(account => account.provider !== provider)

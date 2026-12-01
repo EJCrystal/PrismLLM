@@ -589,12 +589,14 @@ data class ChannelOccupancyResponse(
     val channelId: String,
     val concurrentRequests: Int,
     val keys: List<ChannelKeyOccupancyResponse> = emptyList(),
+    val waitingRequests: Int = 0,
 )
 
 @Serializable
 data class ChannelKeyOccupancyResponse(
     val keyId: String,
     val concurrentRequests: Int,
+    val waitingRequests: Int = 0,
 )
 
 @Serializable

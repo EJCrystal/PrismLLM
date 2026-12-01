@@ -295,7 +295,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 ### 6. 实时占用
 
-`GET /admin/api/occupancy` 返回当前实例内存中的在途请求数，管理台按 5 秒轮询展示：
+`GET /admin/api/occupancy` 返回当前实例内存中的在途请求数及静态上游密钥的等待请求数，管理台按 5 秒轮询展示：
 
 ```json
 {
@@ -304,15 +304,17 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
     {
       "channelId": "ch_...",
       "concurrentRequests": 3,
-      "keys": [{ "keyId": "ck_...", "concurrentRequests": 2 }]
+      "waitingRequests": 2,
+      "keys": [{ "keyId": "ck_...", "concurrentRequests": 3, "waitingRequests": 2 }]
     }
   ],
   "clientKeys": [{ "clientKeyId": "ck_...", "concurrentRequests": 1 }]
 }
 ```
 
-- 渠道计数是该渠道下各渠道密钥在途尝试之和；只有大于零的条目会出现在快照中。
+- 渠道的 `concurrentRequests`、`waitingRequests` 分别是该渠道下各密钥在途尝试、等待请求之和；任一计数大于零即出现在快照中，包括仅有等待请求的渠道和密钥。
 - 渠道密钥计数覆盖所有实际发往上游的尝试，与是否配置并发上限无关；它只用于展示，不改变限流判定。
+- `waitingRequests` 单独统计尚未取得上游并发名额的排队请求，不计入渠道在途数；同一个请求仅归属一个密钥队列。全部候选无法立即接纳后，静态上游密钥并发队列每个密钥最多等待 20 个请求、最长 60 秒；队列满或等待超时返回 429，更短的请求总超时返回 504。等待结束或取消后移除，RPM 与 OAuth 账号限制不排队。旧响应缺少此字段时可按 0 展示。
 - 调用方密钥计数从请求通过鉴权与额度检查开始，到响应结束、失败或客户端断开后释放。
 - 计数只保存在单实例进程内存中，进程重启或切换实例后归零，不做跨实例聚合。
 

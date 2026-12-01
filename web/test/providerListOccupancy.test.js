@@ -10,10 +10,10 @@ const CHATGPT = 'fixture-chatgpt-channel'
 const ANTIGRAVITY = 'fixture-antigravity-channel'
 const BASE_ORDER = [CHATGPT, ANTIGRAVITY, 'oauth:unprovisioned', 'custom-a', 'custom-z']
 
-function snapshot(counts) {
+function snapshot(counts, waitingCounts = {}) {
   return {
     sampledAt: Date.now(),
-    channels: Object.entries(counts).map(([channelId, concurrentRequests]) => ({ channelId, concurrentRequests, keys: [] })),
+    channels: Object.entries(counts).map(([channelId, concurrentRequests]) => ({ channelId, concurrentRequests, waitingRequests: waitingCounts[channelId] ?? 0, keys: [] })),
     clientKeys: [],
   }
 }
@@ -124,5 +124,40 @@ describe('提供商列表实时在途与近期路由排序', () => {
     api.getOccupancy = async () => snapshot({})
     await state.loadOccupancy()
     assert.deepEqual(displayedKeys(state), BASE_ORDER)
+  })
+
+  it('等待数与在途数分开显示，缺少等待字段时兼容旧快照', async () => {
+    const state = await setup()
+    const channel = state.channels.value.find(channel => channel.id === 'custom-z')
+    state.occupancy.value = {
+      sampledAt: Date.now(),
+      channels: [{ channelId: channel.id, concurrentRequests: 3, waitingRequests: 20, keys: [{ keyId: 'queued-key', concurrentRequests: 3, waitingRequests: 20 }] }],
+      clientKeys: [],
+    }
+    assert.equal(state.channelWaiting(channel.id), 20)
+    assert.equal(state.channelOccupancyLabel(channel.id), '在途 3 · 等待 20')
+    assert.match(state.channelOccupancyTitle(channel), /当前在途 3 个请求，等待 20 个/)
+    assert.ok(state.channelOccupancyTitle(channel).includes('queued-key 在途 3 / 等待 20'))
+    api.getOccupancy = async () => { throw new Error('网络异常') }
+    await state.loadOccupancy()
+    assert.equal(state.channelWaiting(channel.id), 20)
+    state.occupancy.value = { sampledAt: 1, channels: [{ channelId: channel.id, concurrentRequests: 3, keys: [] }], clientKeys: [] }
+    assert.equal(state.channelWaiting(channel.id), 0)
+    assert.equal(state.channelOccupancyLabel(channel.id), '在途 3')
+  })
+
+  it('只有等待请求时，桌面列表和手机卡片也显示等待数', async () => {
+    const html = await renderToString(createSSRApp({
+      ...component,
+      setup(props, context) {
+        const state = component.setup(props, context)
+        const custom = createMockOAuthChannels()[2]
+        state.loading.value = false
+        state.channels.value = [{ ...custom, id: 'custom-z', name: 'Zeta API' }]
+        state.occupancy.value = snapshot({ 'custom-z': 0 }, { 'custom-z': 20 })
+        return state
+      },
+    }))
+    assert.equal(html.match(/在途 0 · 等待 20/g)?.length, 2)
   })
 })

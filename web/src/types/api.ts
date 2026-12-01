@@ -469,11 +469,13 @@ export interface ClientKeyQuotaUsage {
 export interface ChannelKeyOccupancy {
   keyId: string
   concurrentRequests: number
+  waitingRequests?: number
 }
 
 export interface ChannelOccupancy {
   channelId: string
   concurrentRequests: number
+  waitingRequests?: number
   keys: ChannelKeyOccupancy[]
 }
 

@@ -167,6 +167,13 @@ const occupancyByChannel = computed(() => new Map((occupancy.value?.channels ?? 
 function channelConcurrent(channelId: string): number {
   return occupancyByChannel.value.get(channelId)?.concurrentRequests ?? 0
 }
+function channelWaiting(channelId: string): number {
+  return occupancyByChannel.value.get(channelId)?.waitingRequests ?? 0
+}
+function channelOccupancyLabel(channelId: string): string {
+  const waiting = channelWaiting(channelId)
+  return `在途 ${channelConcurrent(channelId)}${waiting > 0 ? ` · 等待 ${waiting}` : ''}`
+}
 function channelKeyConcurrent(channelId: string | null, keyId: string | null): number {
   if (!channelId || !keyId) return 0
   return occupancyByChannel.value.get(channelId)?.keys.find((key) => key.keyId === keyId)?.concurrentRequests ?? 0
@@ -177,9 +184,9 @@ function channelOccupancyTitle(channel: Channel): string {
   if (!row.keys.length) return `${channel.name}：当前没有在途请求`
   const detail = row.keys.map((key) => {
     const name = channel.keys.find((item) => item.id === key.keyId)?.name || key.keyId
-    return `${name} ${key.concurrentRequests}`
+    return `${name} 在途 ${key.concurrentRequests} / 等待 ${key.waitingRequests ?? 0}`
   })
-  return `${channel.name}：当前在途 ${row.concurrentRequests} 个请求（${detail.join('，')}）`
+  return `${channel.name}：当前在途 ${row.concurrentRequests} 个请求，等待 ${row.waitingRequests ?? 0} 个（${detail.join('，')}）`
 }
 async function loadOccupancy(): Promise<void> {
   const request = ++occupancyRevision
@@ -1697,13 +1704,13 @@ onMounted(() => {
                   <div v-if="item.channel" class="channel-status-stack">
                     <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
                     <div
-                      v-if="channelConcurrent(item.channel.id) > 0"
+                      v-if="channelConcurrent(item.channel.id) > 0 || channelWaiting(item.channel.id) > 0"
                       class="channel-occupancy"
                       :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
                       :title="channelOccupancyTitle(item.channel)"
                     >
                       <span class="channel-occupancy-dot" aria-hidden="true"></span>
-                      在途 {{ channelConcurrent(item.channel.id) }}
+                      {{ channelOccupancyLabel(item.channel.id) }}
                     </div>
                   </div>
                   <span v-else class="muted small">—</span>
@@ -1806,13 +1813,13 @@ onMounted(() => {
                   <div class="channel-status-stack">
                     <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
                     <div
-                      v-if="channelConcurrent(item.channel.id) > 0"
+                      v-if="channelConcurrent(item.channel.id) > 0 || channelWaiting(item.channel.id) > 0"
                       class="channel-occupancy"
                       :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
                       :title="channelOccupancyTitle(item.channel)"
                     >
                       <span class="channel-occupancy-dot" aria-hidden="true"></span>
-                      在途 {{ channelConcurrent(item.channel.id) }}
+                      {{ channelOccupancyLabel(item.channel.id) }}
                     </div>
                     <button v-if="channelCooldownText(item.channel)" type="button" class="channel-cooldown muted small" :title="channelCooldownTitle(item.channel)" @click="healthTarget = item.channel">
                       {{ channelCooldownText(item.channel) }}
@@ -1960,14 +1967,14 @@ onMounted(() => {
 
             <div class="channel-mobile-status">
               <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
-              <div v-if="channelConcurrent(item.channel.id) > 0" class="channel-mobile-status-main">
+              <div v-if="channelConcurrent(item.channel.id) > 0 || channelWaiting(item.channel.id) > 0" class="channel-mobile-status-main">
                 <div
                   class="channel-occupancy"
                   :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
                   :title="channelOccupancyTitle(item.channel)"
                 >
                   <span class="channel-occupancy-dot" aria-hidden="true"></span>
-                  在途 {{ channelConcurrent(item.channel.id) }}
+                  {{ channelOccupancyLabel(item.channel.id) }}
                 </div>
               </div>
               <button v-if="channelCooldownText(item.channel)" type="button" class="channel-cooldown muted small" :title="channelCooldownTitle(item.channel)" @click="healthTarget = item.channel">
