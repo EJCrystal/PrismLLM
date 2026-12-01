@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { api } from '../api'
 import { notify } from '../toast'
 import { clearUpstreamModelCache } from '../upstreamModelCache'
 import { ApiError } from '../types/api'
 import type { Channel, ChannelHealthReport, ChannelKeyState, HealthWindow, ModelDefaultPrice, ModelPrice, OAuthAccount, OAuthProviderInfo, ProtocolProbeResult, RuntimeOccupancy, UpstreamRequestOverrides } from '../types/api'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
+import { useAnchoredPanel } from '../composables/useAnchoredPanel'
 import { useMediaQuery } from '../composables/useMediaQuery'
 import CopyButton from './CopyButton.vue'
 import Icon from './Icon.vue'
@@ -137,6 +139,30 @@ const activeOAuthDrawer = ref<{
 } | null>(null)
 const relativeNow = ref(Date.now())
 const relativeRefreshMs = ref(60_000)
+const autoRefreshOptions = [
+  { label: '关闭', value: 0 },
+  { label: '每 5 秒', value: 5_000 },
+  { label: '每 10 秒', value: 10_000 },
+  { label: '每 30 秒', value: 30_000 },
+] as const
+const autoRefreshStorageKey = 'prism-llm.channels.autoRefreshIntervalMs'
+function readAutoRefreshInterval(): number {
+  try {
+    const interval = Number(localStorage.getItem(autoRefreshStorageKey))
+    return autoRefreshOptions.some(option => option.value === interval) ? interval : 0
+  } catch {
+    return 0
+  }
+}
+const autoRefreshInterval = ref(readAutoRefreshInterval())
+const refreshing = ref(false)
+const { anchor: refreshMenuAnchor, panelStyle: refreshMenuStyle, place: placeRefreshMenu } = useAnchoredPanel(220, 300)
+function setAutoRefreshInterval(interval: number): void {
+  autoRefreshInterval.value = interval
+  try {
+    localStorage.setItem(autoRefreshStorageKey, String(interval))
+  } catch {}
+}
 const expandedModelChannelIds = ref<string[]>([])
 function modelsExpanded(channelId: string): boolean {
   return expandedModelChannelIds.value.includes(channelId)
@@ -1002,6 +1028,16 @@ async function load(): Promise<boolean> {
   return request === listRevision
 }
 
+async function refresh(): Promise<void> {
+  if (loading.value) return
+  refreshing.value = true
+  try {
+    await load()
+  } finally {
+    refreshing.value = false
+  }
+}
+
 function openPrice(channel: Channel, upstreamModel: string | null = null): void {
   const existingPrice = upstreamModel
     ? findModelPrice(prices.value, channel.id, upstreamModel)
@@ -1496,6 +1532,13 @@ function canLeave(): boolean {
 
 defineExpose({ canLeave })
 
+const autoRefreshPaused = computed(() => Boolean(
+  showForm.value || providerConnection.value || activeOAuthDrawer.value || newOAuthAccountProvider.value
+  || priceEditor.value || showDefaultPrices.value || testTarget.value || healthTarget.value
+  || quotaTarget.value || keyDisablePolicyTarget.value || rateLimitTarget.value
+  || channelUpdateSavingIds.value.length,
+))
+useAutoRefresh(autoRefreshInterval, () => { void refresh() }, () => loading.value || autoRefreshPaused.value || document.hidden, { refreshOnVisible: true })
 useAutoRefresh(healthRefreshMs, () => { void loadHealth() }, () => loading.value || healthLoading.value || document.hidden, { refreshOnVisible: true })
 useAutoRefresh(occupancyRefreshMs, () => { void loadOccupancy() }, () => document.hidden, { refreshOnVisible: true })
 useAutoRefresh(relativeRefreshMs, () => { relativeNow.value = Date.now() }, () => document.hidden, { refreshOnVisible: true })
@@ -1519,6 +1562,31 @@ onMounted(() => {
         </div>
       </dl>
       <div class="section-head-actions channel-page-actions">
+        <Menu as="div" class="logs-refresh-menu">
+          <MenuButton as="template">
+            <button ref="refreshMenuAnchor" type="button" class="button ghost refresh-button logs-refresh" :aria-busy="loading" aria-label="提供商刷新选项" @click="placeRefreshMenu" @keydown.down="placeRefreshMenu" @keydown.up="placeRefreshMenu" @keydown.enter="placeRefreshMenu" @keydown.space="placeRefreshMenu">
+              <Icon name="refresh" :size="16" class="logs-refresh-icon" :class="{ 'is-spinning': (autoRefreshInterval > 0 && !autoRefreshPaused) || loading }" />
+              <span class="logs-refresh-label"><span>{{ loading ? '刷新中…' : '刷新' }}</span><span v-if="autoRefreshInterval" class="logs-refresh-interval">{{ autoRefreshInterval / 1000 }}s</span></span>
+              <Icon name="chevron" :size="14" />
+            </button>
+          </MenuButton>
+          <Teleport to="body">
+            <MenuItems class="floating-menu logs-refresh-menu-panel" :style="refreshMenuStyle" aria-label="提供商刷新选项">
+              <MenuItem v-slot="{ active }" :disabled="loading" as="template">
+                <button type="button" class="floating-menu-item" :class="{ active }" :disabled="loading" @click="refresh">
+                  <Icon name="refresh" :size="16" /><span>立即刷新</span>
+                </button>
+              </MenuItem>
+              <div class="logs-refresh-menu-heading" aria-hidden="true">自动刷新</div>
+              <MenuItem v-for="option in autoRefreshOptions" :key="option.value" v-slot="{ active }" as="template">
+                <button type="button" :aria-label="'自动刷新：' + option.label + (autoRefreshInterval === option.value ? '（已选中）' : '')" class="floating-menu-item logs-refresh-option" :class="{ active, 'is-selected': autoRefreshInterval === option.value }" @click="setAutoRefreshInterval(option.value)">
+                  <span>{{ option.label }}</span><Icon v-if="autoRefreshInterval === option.value" name="check" :size="16" />
+                </button>
+              </MenuItem>
+            </MenuItems>
+          </Teleport>
+        </Menu>
+        <span v-if="autoRefreshPaused && autoRefreshInterval" class="logs-refresh-paused muted small" role="status">查看或编辑时暂停自动刷新</span>
         <button type="button" class="button ghost" @click="showDefaultPrices = true">
           <Icon name="price" :size="16" />
           模型默认价
@@ -1607,7 +1675,7 @@ onMounted(() => {
       <ErrorState v-if="healthError" title="健康度读取失败" :message="healthError" :busy="healthLoading" @retry="loadHealth" />
       <p v-if="healthReport?.indexing" class="muted small health-indexing-note" role="status">正在分批补齐历史健康度；完成后会自动更新。</p>
       <TablePlaceholder
-        v-if="loading || providerItems.length === 0"
+        v-if="(loading && !refreshing) || providerItems.length === 0"
         :loading="loading"
         loading-text="正在读取提供商…"
         :empty="providerItems.length === 0"
@@ -1836,7 +1904,7 @@ onMounted(() => {
           </tbody>
         </table>
       </div>
-      <div v-if="!loading && displayedProviders.length" class="channel-mobile-list">
+      <div v-if="(!loading || refreshing) && displayedProviders.length" class="channel-mobile-list">
         <template v-for="item in displayedProviders" :key="item.key">
           <!-- 手机端：官方订阅提供商卡片 -->
           <article v-if="item.kind === 'subscription'" class="channel-mobile-card">
@@ -2041,7 +2109,7 @@ onMounted(() => {
           </article>
         </template>
       </div>
-      <p v-else-if="!loading && providerItems.length" class="channel-mobile-empty muted">当前筛选条件下没有提供商</p>
+      <p v-else-if="(!loading || refreshing) && providerItems.length" class="channel-mobile-empty muted">当前筛选条件下没有提供商</p>
     </div>
 
     <OAuthAccountsView
