@@ -3002,6 +3002,7 @@ input[type="password"]::-ms-clear,
 
 .field {
   display: grid;
+  align-content: start;
   gap: 7px;
 }
 
@@ -3014,6 +3015,7 @@ input[type="password"]::-ms-clear,
 .form-grid-two {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 14px 16px;
 }
 
