@@ -1178,7 +1178,7 @@ onBeforeUnmount(() => {
                       </div>
                       <div class="oauth-quota-window-detail">
                         <span class="quota-track"><span class="quota-fill" :class="'is-' + oauthQuotaTone(window.usedPercent)" :style="{ width: window.usedPercent + '%' }"></span></span>
-                        <span v-if="formatQuotaReset(window.resetsAt, now)" class="small muted" :title="formatTime(window.resetsAt!)">{{ formatQuotaReset(window.resetsAt, now) }}</span>
+                        <span v-if="formatQuotaReset(window.resetsAt, now)" class="small muted oauth-quota-reset" :title="formatTime(window.resetsAt!)">{{ formatQuotaReset(window.resetsAt, now) }}<template v-if="account.provider === 'chatgpt'"> · {{ formatTime(window.resetsAt!) }}</template></span>
                       </div>
                     </div>
                   </div>

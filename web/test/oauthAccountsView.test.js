@@ -951,6 +951,9 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
     const chatgpt = row(IDS.chatgptWarning).querySelector('.oauth-quota-cell')
     assert.equal(chatgpt.querySelectorAll('.oauth-quota-window').length, 2)
     assert.match(text(chatgpt), /已用 80%.*已用 54%/)
+    const chatgptResets = [...chatgpt.querySelectorAll('.oauth-quota-reset')]
+    assert.equal(chatgptResets.length, 2)
+    for (const reset of chatgptResets) assert.ok(text(reset).includes(reset.getAttribute('title')))
     assert.equal(chatgpt.querySelector('.oauth-quota-toggle'), null)
   })
 
