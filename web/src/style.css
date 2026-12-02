@@ -2144,6 +2144,7 @@ input[type="password"]::-ms-clear,
 .oauth-quota-window-detail { display: grid; gap: 3px; margin-top: 4px; }
 .oauth-quota-window-detail .quota-track { width: 100%; min-width: 0; }
 .oauth-quota-window-detail > .small { color: var(--muted); }
+.oauth-quota-window-detail > .oauth-quota-reset { white-space: normal; overflow-wrap: anywhere; }
 .oauth-quota-toggle { margin-top: 8px; padding: 3px 0; border: 0; background: transparent; color: var(--brand); font: inherit; font-size: 11px; cursor: pointer; }
 .oauth-quota-notice { margin-top: 6px; overflow-wrap: anywhere; }
 
