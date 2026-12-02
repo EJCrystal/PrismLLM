@@ -482,4 +482,43 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(document.body.innerHTML.includes('UPSTREAM_SECRET_MUST_NOT_RENDER'), false)
     assert.match(document.body.textContent, /渠道停用|密钥停用/)
   })
+
+  it('多渠道模型行把模型 ID 与来源统计上下分行渲染，避免渠道名过长挤压模型名', async () => {
+    const channelNames = ['AgentRouter', 'Grok', 'cssm', '鱼鱼API', 'Bizdecipher', '维云', 'A6API', '哈基米', 'Unseeyou']
+    const manyChannels = channelNames.map((name, index) => ({
+      ...structuredClone(catalog[0]),
+      id: `channel-multi-${index}`,
+      name,
+      keys: [{ ...structuredClone(catalog[0].keys[0]), id: `key-${index}`, models: ['deepseek-r1'] }],
+      models: ['deepseek-r1'],
+      modelMappings: [{ upstreamModel: 'deepseek-r1', canonicalModelId: 'deepseek-r1', mappingSource: null }],
+      oauthAccounts: [],
+    }))
+    const manyRoutes = {
+      models: [{
+        modelId: 'deepseek-r1',
+        revision: 1,
+        entries: manyChannels.map(channel => ({
+          channelId: channel.id,
+          credentialType: 'static',
+          credentialId: channel.keys[0].id,
+          selectable: true,
+          reason: null,
+        })),
+      }],
+    }
+    await mount({ ...unrestricted(), models: { mode: 'allowlist', ids: [] } }, () => manyChannels, () => manyRoutes)
+    const item = [...document.querySelectorAll('.access-model-item')].find(node => node.textContent.includes('deepseek-r1'))
+    assert.ok(item)
+    const main = item.querySelector('.access-model-main')
+    assert.ok(main, '模型 ID 与渠道统计应包裹在纵向堆叠的 .access-model-main 中')
+    assert.equal(main.querySelector('.access-model-id code')?.textContent, 'deepseek-r1')
+    const statText = main.querySelector('.access-model-stat')?.textContent || ''
+    assert.match(statText, /AgentRouter、Grok、cssm、鱼鱼API、Bizdecipher、维云、A6API、哈基米、Unseeyou/)
+    assert.match(statText, /路由 9 条 · 当前范围可用 9 个凭据/)
+
+    const sfcSource = readFileSync(new URL('../src/components/ClientKeyAccessFields.vue', import.meta.url), 'utf8')
+    assert.match(sfcSource, /\.access-options\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)[^}]*overflow-x:\s*hidden/s)
+    assert.doesNotMatch(sfcSource, /\.access-model-stat\s*\{[^}]*flex:\s*0\s+0\s+auto/)
+  })
 })

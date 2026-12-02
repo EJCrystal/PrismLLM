@@ -358,13 +358,11 @@ const missingScopes = computed(() => loaded.value ? [
             <div class="access-option is-model access-model-row">
               <label class="access-model-label">
                 <input type="checkbox" :checked="modelValue.models.ids.includes(id)" @change="changeModelId(id, $event)" />
-                <span class="access-model-id"><code>{{ id }}</code></span>
-                <span class="access-model-stat">
-                  {{ (modelChannelNames.get(id) ?? []).join('、') }}
-                  · 路由 {{ availability.get(id)?.routeEntryCount ?? 0 }} 条
-                  <template v-if="(availability.get(id)?.availableCredentialCount ?? 0) > 0">
-                    · 当前范围可用 {{ availability.get(id)?.availableCredentialCount }} 个凭据
-                  </template>
+                <span class="access-model-main">
+                  <span class="access-model-id"><code>{{ id }}</code></span>
+                  <span class="access-model-stat">
+                    <template v-if="(modelChannelNames.get(id) ?? []).length">{{ (modelChannelNames.get(id) ?? []).join('、') }} · </template>路由 {{ availability.get(id)?.routeEntryCount ?? 0 }} 条<template v-if="(availability.get(id)?.availableCredentialCount ?? 0) > 0"> · 当前范围可用 {{ availability.get(id)?.availableCredentialCount }} 个凭据</template>
+                  </span>
                 </span>
               </label>
               <button
@@ -396,9 +394,13 @@ const missingScopes = computed(() => loaded.value ? [
             <div class="access-option is-model is-conflict access-model-row">
               <label class="access-model-label">
                 <input type="checkbox" checked @change="changeModelId(id, $event)" />
-                <span class="access-model-id"><code>{{ id }}</code></span>
-                <span class="access-model-stat">路由 {{ availability.get(id)?.routeEntryCount ?? 0 }} 条</span>
-                <span class="access-model-conflict">⚠️ 当前范围或模型路由没有可用凭据</span>
+                <span class="access-model-main">
+                  <span class="access-model-head">
+                    <span class="access-model-id"><code>{{ id }}</code></span>
+                    <span class="access-model-conflict">⚠️ 当前范围或模型路由没有可用凭据</span>
+                  </span>
+                  <span class="access-model-stat">路由 {{ availability.get(id)?.routeEntryCount ?? 0 }} 条</span>
+                </span>
               </label>
               <button
                 type="button"
@@ -495,22 +497,23 @@ const missingScopes = computed(() => loaded.value ? [
 }
 .model-search input { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; color: var(--ink); font-size: 12px; outline: none; }
 .model-actions { flex: 0 0 auto; }
-.access-options { display: grid; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; background: var(--glass-bg-soft); }
-.access-option { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
+.access-options { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; max-height: 240px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; background: var(--glass-bg-soft); }
+.access-option { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
 .access-option:last-child { border-bottom: 0; }
 .access-option input { flex: 0 0 auto; margin: 0; accent-color: var(--brand); }
-.access-option.is-model { justify-content: space-between; }
-.access-model-item { display: grid; border-bottom: 1px solid var(--line); }
+.access-model-item { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; border-bottom: 1px solid var(--line); }
 .access-model-item:last-child { border-bottom: 0; }
 .access-model-row.access-option { border-bottom: 0; align-items: flex-start; }
-.access-model-label { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; cursor: pointer; }
-.access-model-label .access-model-stat { margin-left: auto; text-align: right; }
+.access-model-label { display: flex; align-items: flex-start; gap: 10px; flex: 1 1 auto; min-width: 0; cursor: pointer; }
+.access-model-label input { margin-top: 2px; }
+.access-model-main { display: grid; gap: 3px; flex: 1 1 auto; min-width: 0; }
+.access-model-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .route-preview-toggle {
   flex: 0 0 auto; border: 0; background: transparent; color: var(--brand);
-  font-size: 11px; padding: 4px 6px; border-radius: 6px; cursor: pointer;
+  font-size: 11px; padding: 2px 6px; border-radius: 6px; cursor: pointer; white-space: nowrap;
 }
 .route-preview-toggle:hover { background: var(--glass-bg-strong); }
-.route-preview { padding: 8px 10px 10px 32px; background: var(--glass-bg-soft); border-top: 1px dashed var(--line); }
+.route-preview { min-width: 0; padding: 8px 10px 10px 32px; background: var(--glass-bg-soft); border-top: 1px dashed var(--line); }
 .route-preview-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .route-preview-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
 .route-index {
@@ -523,11 +526,14 @@ const missingScopes = computed(() => loaded.value ? [
 .route-status.is-off { color: var(--warning); font-weight: 600; }
 .route-upstreams { flex-basis: 100%; color: var(--muted); padding-left: 24px; overflow-wrap: anywhere; }
 .access-model-id { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
-.access-model-id code { color: var(--ink); font-size: 12px; font-family: ui-monospace, monospace; }
-.access-model-stat { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+.access-model-id code { color: var(--ink); font-size: 12px; font-weight: 600; line-height: 1.4; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.access-model-stat { min-width: 0; color: var(--muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 .access-option.is-conflict { background: color-mix(in srgb, var(--warning) 8%, transparent); }
 .access-option.is-conflict .access-model-id code { color: var(--warning); text-decoration: line-through; }
-.access-model-conflict { flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; font-size: 11px; color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent); }
+.access-model-conflict { flex: 0 1 auto; max-width: 100%; padding: 2px 8px; border-radius: 999px; font-size: 11px; color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent); }
+.access-option.is-unavailable { align-items: flex-start; }
+.access-option.is-unavailable input { margin-top: 2px; }
+.access-option.is-unavailable .access-model-id { flex: 1 1 auto; }
 .access-option.is-unavailable .access-model-id strong { color: var(--muted); font-size: 12px; }
 .access-warning { margin: 0; color: var(--warning); font-size: 12px; overflow-wrap: anywhere; }
 .tree-action { border: 0; background: transparent; padding: 3px 6px; border-radius: 6px; color: var(--muted); font-size: 12px; cursor: pointer; }
