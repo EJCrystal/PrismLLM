@@ -161,7 +161,7 @@ function addManualModels(): void {
       </button>
     </div>
 
-    <details v-if="channelKey.quota" class="channel-key-quota" :open="Boolean(channelKey.quota.providerId)">
+    <details v-if="channelKey.quota" class="channel-key-quota">
       <summary>上游额度查询（可选）<span v-if="channelKey.quota.providerId" class="badge success">已配置</span></summary>
       <p class="muted small">随供应商一起保存，仅查询此密钥所属账户。保存后可从供应商菜单查询额度；同一账户的多个密钥余额请勿相加。</p>
       <ChannelQuotaFields

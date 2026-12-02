@@ -136,6 +136,28 @@ describe('按密钥配置和查询额度的弹窗', () => {
     assert.equal(calls.length, 0)
   })
 
+  it('已配置上游额度查询的密钥在编辑器中也默认收起，保留已配置徽标', async () => {
+    const channelKey = reactive({
+      localId: 'configured', id: 'key-configured', name: 'configured', credential: '', state: 'ACTIVE',
+      models: ['model-a'], availableModels: [], manualModels: [],
+      rateLimit: { enabled: false },
+      quota: createQuotaDraft({ providerId: 'sub2api', credentialSource: 'CHANNEL_KEY', credentialSet: false, config: {} }),
+    })
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp({ render: () => h(keyEditor, {
+      channelKey, concurrent: 0,
+      quotaProviders: [{ id: 'new-api', displayName: 'New API' }, { id: 'sub2api', displayName: 'Sub2API' }],
+    }) })
+    app.provide(ssrContextKey, { modules: new Set() })
+    app.mount(root)
+    await settle()
+    const details = document.querySelector('.channel-key-quota')
+    assert.equal(details.open, false)
+    assert.match(details.querySelector('summary').textContent, /上游额度查询（可选）/)
+    assert.match(details.querySelector('summary').textContent, /已配置/)
+  })
+
   it('即使存在旧渠道配置，也默认选择首个密钥且不展示渠道级选项', async () => {
     await mount()
     assert.deepEqual([...field('查询密钥').options].map(option => option.value), ['key-one', 'key-two'])
