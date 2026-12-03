@@ -17,6 +17,7 @@ import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
 import { useAnchoredPanel } from '../composables/useAnchoredPanel'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
+import { useAdminEvents } from '../composables/useAdminEvents'
 import { createCursorPager } from '../utils/cursorPager'
 import { requestModeClass, requestModeLabel } from '../utils/requestMode'
 import {
@@ -117,6 +118,7 @@ function applyCustomRange() {
   }
 }
 const autoRefreshOptions = [
+  { label: '实时推送', value: -1 },
   { label: '关闭', value: 0 },
   { label: '每 5 秒', value: 5_000 },
   { label: '每 10 秒', value: 10_000 },
@@ -126,13 +128,21 @@ const autoRefreshStorageKey = 'prism-llm.logs.autoRefreshIntervalMs'
 function readAutoRefreshInterval(): number {
   try {
     const raw = localStorage.getItem(autoRefreshStorageKey) ?? localStorage.getItem('llm-gateway.logs.autoRefreshIntervalMs')
-    const interval = Number(raw)
-    return autoRefreshOptions.some(option => option.value === interval) ? interval : 0
+    const interval = raw === null ? -1 : Number(raw)
+    return autoRefreshOptions.some(option => option.value === interval) ? interval : -1
   } catch {
-    return 0
+    return -1
   }
 }
 const autoRefreshInterval = ref(readAutoRefreshInterval())
+const realtimeEnabled = computed(() => autoRefreshInterval.value === -1)
+const pendingLogs = ref(false)
+const { connected: realtimeConnected, active: realtimeActive } = useAdminEvents(realtimeEnabled, (event) => {
+  if (event.type !== 'ready' && event.type !== 'request-logs') return
+  pendingLogs.value = true
+  void flushRealtimeLogs()
+})
+const listRefreshMs = computed(() => realtimeEnabled.value ? (realtimeActive.value ? (realtimeConnected.value ? 30_000 : 5_000) : 0) : autoRefreshInterval.value)
 const autoRefreshing = ref(false)
 const { anchor: refreshMenuAnchor, panelStyle: refreshMenuStyle, place: placeRefreshMenu } = useAnchoredPanel(220, 300)
 const hasFilters = computed(() => Boolean(query.value || channelFilter.value || modelFilter.value || statusFilter.value || outcomeFilter.value || timePreset.value !== 'last24h'))
@@ -330,6 +340,7 @@ async function reloadCurrentRange(): Promise<boolean> {
 
 async function refresh() {
   if (loading.value || loadingMore.value) return
+  pendingLogs.value = false
   const loaded = await reloadCurrentRange()
   await nextTick()
   if (selected.value) selected.value = logs.value.find(log => log.id === selected.value!.id) || selected.value
@@ -346,6 +357,23 @@ async function autoRefresh(): Promise<void> {
   }
 }
 
+function logReadingPaused(): boolean {
+  return Boolean(selected.value) || logs.value.length > pageSize.value || (tableScroll.value?.scrollTop ?? 0) > 0
+}
+
+async function flushRealtimeLogs(): Promise<void> {
+  if (!pendingLogs.value || !realtimeEnabled.value || document.hidden || loading.value || loadingMore.value || autoRefreshing.value || logReadingPaused()) return
+  pendingLogs.value = false
+  autoRefreshing.value = true
+  try {
+    renewRange()
+    const loaded = await load()
+    if (!loaded) pendingLogs.value = true
+  } finally {
+    autoRefreshing.value = false
+  }
+}
+
 function setAutoRefreshInterval(interval: number): void {
   autoRefreshInterval.value = interval
   try {
@@ -353,7 +381,8 @@ function setAutoRefreshInterval(interval: number): void {
   } catch { /* ignore storage failures */ }
 }
 
-useAutoRefresh(autoRefreshInterval, () => { void autoRefresh() }, () => loading.value || loadingMore.value || Boolean(selected.value))
+watch([loading, loadingMore, selected], () => { void flushRealtimeLogs() })
+useAutoRefresh(listRefreshMs, () => { void autoRefresh() }, () => loading.value || loadingMore.value || autoRefreshing.value || document.hidden || logReadingPaused(), { refreshOnVisible: true })
 
 watch(pageSize, async () => {
   await nextTick()
@@ -527,7 +556,7 @@ onBeforeUnmount(() => {
           <MenuButton as="template">
             <button ref="refreshMenuAnchor" type="button" class="button ghost refresh-button logs-refresh" :aria-busy="loading" aria-label="请求日志刷新选项" @click="placeRefreshMenu" @keydown.down="placeRefreshMenu" @keydown.up="placeRefreshMenu" @keydown.enter="placeRefreshMenu" @keydown.space="placeRefreshMenu">
               <Icon name="refresh" :size="16" class="logs-refresh-icon" :class="{ 'is-spinning': (autoRefreshInterval > 0 && !selected) || loading }" />
-              <span class="logs-refresh-label"><span>{{ loading ? '刷新中…' : '刷新' }}</span><span v-if="autoRefreshInterval" class="logs-refresh-interval">{{ autoRefreshInterval / 1000 }}s</span></span>
+              <span class="logs-refresh-label"><span>{{ loading ? '刷新中…' : '刷新' }}</span><span v-if="autoRefreshInterval" class="logs-refresh-interval">{{ realtimeEnabled ? (realtimeConnected ? '实时' : '重连中') : autoRefreshInterval / 1000 + 's' }}</span></span>
               <Icon name="chevron" :size="14" />
             </button>
           </MenuButton>
@@ -547,6 +576,7 @@ onBeforeUnmount(() => {
             </MenuItems>
           </Teleport>
         </Menu>
+        <button v-if="pendingLogs && realtimeEnabled" type="button" class="button ghost" :disabled="loading || loadingMore" @click="refresh">有新日志，点击刷新</button>
         <span v-if="selected && autoRefreshInterval" class="logs-refresh-paused muted small" role="status">查看详情时暂停自动刷新</span>
         <details class="table-view-menu logs-table-settings" v-if="!selected">
           <summary class="button ghost"><Icon name="sliders" :size="16" /> 表格视图</summary>

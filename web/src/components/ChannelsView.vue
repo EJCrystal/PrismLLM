@@ -40,6 +40,8 @@ import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
 import { formatTime, formatDuration, formatRelativeTime } from '../utils/format'
 import { createLatestRequestGuard, refreshUntilCurrent } from '../utils/latestRequest'
+import { useAdminEvents } from '../composables/useAdminEvents'
+import type { AdminEvent } from '../utils/adminEvents'
 import {
   channelDisplayModels,
   channelLandingUrl,
@@ -143,6 +145,7 @@ const activeOAuthDrawer = ref<{
 const relativeNow = ref(Date.now())
 const relativeRefreshMs = ref(60_000)
 const autoRefreshOptions = [
+  { label: '实时推送', value: -1 },
   { label: '关闭', value: 0 },
   { label: '每 5 秒', value: 5_000 },
   { label: '每 10 秒', value: 10_000 },
@@ -151,14 +154,18 @@ const autoRefreshOptions = [
 const autoRefreshStorageKey = 'prism-llm.channels.autoRefreshIntervalMs'
 function readAutoRefreshInterval(): number {
   try {
-    const interval = Number(localStorage.getItem(autoRefreshStorageKey))
-    return autoRefreshOptions.some(option => option.value === interval) ? interval : 0
+    const stored = localStorage.getItem(autoRefreshStorageKey)
+    const interval = stored === null ? -1 : Number(stored)
+    return autoRefreshOptions.some(option => option.value === interval) ? interval : -1
   } catch {
-    return 0
+    return -1
   }
 }
 const autoRefreshInterval = ref(readAutoRefreshInterval())
-const automaticRefreshEnabled = computed(() => autoRefreshInterval.value > 0)
+const realtimeEnabled = computed(() => autoRefreshInterval.value === -1)
+const { connected: realtimeConnected, active: realtimeActive } = useAdminEvents(realtimeEnabled, receiveAdminEvent)
+const automaticRefreshEnabled = computed(() => autoRefreshInterval.value > 0 || (realtimeEnabled.value && realtimeActive.value))
+const listRefreshMs = computed(() => realtimeEnabled.value ? (realtimeActive.value ? (realtimeConnected.value ? 30_000 : 5_000) : 0) : autoRefreshInterval.value)
 const activeRelativeRefreshMs = computed(() => automaticRefreshEnabled.value ? relativeRefreshMs.value : 0)
 const refreshing = ref(false)
 const { anchor: refreshMenuAnchor, panelStyle: refreshMenuStyle, place: placeRefreshMenu } = useAnchoredPanel(220, 300)
@@ -194,7 +201,7 @@ const healthDisplayByChannel = computed(() => new Map(healthDisplayReport.value?
 // 实时占用来自单实例内存计数，独立轮询，避免为了几秒级的在途数反复拉取渠道配置。
 const occupancy = ref<RuntimeOccupancy | null>(null)
 const occupancyRefreshMs = ref(5_000)
-const activeOccupancyRefreshMs = computed(() => automaticRefreshEnabled.value ? occupancyRefreshMs.value : 0)
+const activeOccupancyRefreshMs = computed(() => automaticRefreshEnabled.value && !realtimeConnected.value ? occupancyRefreshMs.value : 0)
 let occupancyRevision = 0
 const occupancyByChannel = computed(() => new Map((occupancy.value?.channels ?? []).map((row) => [row.channelId, row])))
 function channelConcurrent(channelId: string): number {
@@ -1583,7 +1590,31 @@ const autoRefreshPaused = computed(() => Boolean(
   || quotaTarget.value || keyDisablePolicyTarget.value || rateLimitTarget.value
   || channelUpdateSavingIds.value.length,
 ))
-useAutoRefresh(autoRefreshInterval, () => { void refresh() }, () => loading.value || autoRefreshPaused.value || document.hidden, { refreshOnVisible: true })
+let pendingProviderRefresh = false
+let pendingHealthRefresh = false
+async function flushRealtimeRefresh(): Promise<void> {
+  if (!realtimeEnabled.value || document.hidden || loading.value || autoRefreshPaused.value) return
+  if (pendingProviderRefresh) {
+    pendingProviderRefresh = false
+    pendingHealthRefresh = false
+    await refresh()
+  } else if (pendingHealthRefresh && !healthLoading.value) {
+    pendingHealthRefresh = false
+    await loadHealth()
+  }
+}
+function receiveAdminEvent(event: AdminEvent): void {
+  if (event.type === 'occupancy') {
+    occupancyRevision++
+    occupancy.value = event.occupancy
+    return
+  }
+  if (event.type === 'request-logs') pendingHealthRefresh = true
+  else pendingProviderRefresh = true
+  void flushRealtimeRefresh()
+}
+watch([loading, healthLoading, autoRefreshPaused], () => { void flushRealtimeRefresh() })
+useAutoRefresh(listRefreshMs, () => { void refresh() }, () => loading.value || autoRefreshPaused.value || document.hidden, { refreshOnVisible: true })
 useAutoRefresh(activeHealthRefreshMs, () => { void loadHealth() }, () => loading.value || healthLoading.value || document.hidden, { refreshOnVisible: true })
 useAutoRefresh(activeOccupancyRefreshMs, () => { void loadOccupancy() }, () => document.hidden, { refreshOnVisible: true })
 useAutoRefresh(activeRelativeRefreshMs, () => { relativeNow.value = Date.now() }, () => document.hidden, { refreshOnVisible: true })
@@ -1611,7 +1642,7 @@ onMounted(() => {
           <MenuButton as="template">
             <button ref="refreshMenuAnchor" type="button" class="button ghost refresh-button logs-refresh" :aria-busy="loading" aria-label="提供商刷新选项" @click="placeRefreshMenu" @keydown.down="placeRefreshMenu" @keydown.up="placeRefreshMenu" @keydown.enter="placeRefreshMenu" @keydown.space="placeRefreshMenu">
               <Icon name="refresh" :size="16" class="logs-refresh-icon" :class="{ 'is-spinning': (autoRefreshInterval > 0 && !autoRefreshPaused) || loading }" />
-              <span class="logs-refresh-label"><span>{{ loading ? '刷新中…' : '刷新' }}</span><span v-if="autoRefreshInterval" class="logs-refresh-interval">{{ autoRefreshInterval / 1000 }}s</span></span>
+              <span class="logs-refresh-label"><span>{{ loading ? '刷新中…' : '刷新' }}</span><span v-if="autoRefreshInterval" class="logs-refresh-interval">{{ realtimeEnabled ? (realtimeConnected ? '实时' : '重连中') : autoRefreshInterval / 1000 + 's' }}</span></span>
               <Icon name="chevron" :size="14" />
             </button>
           </MenuButton>

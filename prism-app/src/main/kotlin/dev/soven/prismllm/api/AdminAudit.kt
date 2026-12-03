@@ -43,6 +43,7 @@ fun adminAuditPlugin(
     repository: AdminAuditRepository,
     logger: Logger,
     onWriteFailure: () -> Unit,
+    onMutation: () -> Unit = {},
 ): ApplicationPlugin<Unit> = createApplicationPlugin("AdminAudit") {
     onCall { call ->
         val path = call.request.path()
@@ -70,6 +71,9 @@ fun adminAuditPlugin(
         val errorCode = call.attributes.getOrNull(AuditErrorCodeKey)
             ?: if (statusCode >= 400) "http_$statusCode" else null
         val sourceIp = call.request.origin.remoteAddress.take(100)
+        if (statusCode in 200..299 && actor != null && state.action !in setOf("admin.login", "admin.logout")) {
+            onMutation()
+        }
         try {
             repository.record(
                 actor = actor,

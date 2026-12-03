@@ -399,6 +399,7 @@ class GatewayApplication(
     val modelDefaultPriceRepository = ModelDefaultPriceRepository(databaseFactory.database)
     val modelPricingService = ModelPricingService(modelPriceRepository, modelDefaultPriceRepository)
     val sessions = AdminSessions()
+    internal val adminEvents = AdminEvents()
     val cooldownStateRepository = CooldownStateRepository(databaseFactory.database)
     val cooldownStateWriter = CooldownStateWriter(cooldownStateRepository, scope)
     val candidateCooldown = CandidateCooldown(
@@ -418,7 +419,10 @@ class GatewayApplication(
         onDelivery = metrics::notificationDelivery,
     )
     val requestLogWriter = RequestLogWriter(
-        insertRecord = requestLogRepository::insert,
+        insertRecord = { record ->
+            requestLogRepository.insert(record)
+            adminEvents.requestLogWritten()
+        },
         scope = scope,
         onWriteFailure = metrics::requestLogWriteFailed,
         onDropped = metrics::requestLogDropped,
@@ -763,7 +767,7 @@ class GatewayApplication(
                 }
             }
         }
-        app.install(adminAuditPlugin(adminAuditRepository, logger, metrics::adminAuditWriteFailed))
+        app.install(adminAuditPlugin(adminAuditRepository, logger, metrics::adminAuditWriteFailed, adminEvents::providersChanged))
         app.install(CORS) {
             allowMethod(HttpMethod.Get)
             allowMethod(HttpMethod.Post)

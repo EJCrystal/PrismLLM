@@ -329,8 +329,8 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
   it('offers the log-style refresh menu, remembers the interval and refreshes without replacing provider rows', async () => {
     await mount(createOAuthAccountsFixture(), { providerList: true })
     let panel = await providerRefreshMenu()
-    assert.deepEqual([...panel.querySelectorAll('button')].map(text), ['立即刷新', '关闭', '每 5 秒', '每 10 秒', '每 30 秒'])
-    assert.equal(panel.querySelector('.is-selected').textContent.trim(), '关闭')
+    assert.deepEqual([...panel.querySelectorAll('button')].map(text), ['立即刷新', '实时推送', '关闭', '每 5 秒', '每 10 秒', '每 30 秒'])
+    assert.equal(panel.querySelector('.is-selected').textContent.trim(), '实时推送')
     buttonNamed(panel, '每 10 秒').click()
     await settle()
     assert.equal(localStorage.getItem('prism-llm.channels.autoRefreshIntervalMs'), '10000')
@@ -392,7 +392,7 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
     context.after(() => { globalThis.localStorage = window.localStorage })
     await mount(createOAuthAccountsFixture(), { providerList: true })
     const panel = await providerRefreshMenu()
-    assert.equal(panel.querySelector('.is-selected').textContent.trim(), '关闭')
+    assert.equal(panel.querySelector('.is-selected').textContent.trim(), '实时推送')
     buttonNamed(panel, '每 30 秒').click()
     await settle()
     assert.equal(host.querySelector('.logs-refresh-interval').textContent, '30s')
@@ -446,11 +446,36 @@ describe('OAuthAccountsView mounted subscription-account dashboard', () => {
     assert.equal(reads(), initialReads + 2, 'leaving the view clears its interval and visibility listener')
   })
 
+  it('实时连接就绪后显示实时，切回定时刷新会释放 SSE 连接', async context => {
+    const originalEventSource = globalThis.EventSource
+    const sources = []
+    globalThis.EventSource = class {
+      constructor() { this.listeners = new Map(); this.closed = false; sources.push(this) }
+      addEventListener(name, listener) { this.listeners.set(name, listener) }
+      close() { this.closed = true }
+    }
+    context.after(() => { globalThis.EventSource = originalEventSource })
+    await mount(createOAuthAccountsFixture(), { providerList: true })
+    assert.equal(sources.length, 1)
+    assert.equal(host.querySelector('.logs-refresh-interval').textContent, '重连中')
+    const reads = () => mock.requests.filter(request => request.path === '/admin/api/channels').length
+    const beforeReady = reads()
+    sources[0].listeners.get('ready')()
+    await settle()
+    assert.equal(host.querySelector('.logs-refresh-interval').textContent, '实时')
+    assert.equal(reads(), beforeReady + 1)
+    buttonNamed(await providerRefreshMenu(), '每 5 秒').click()
+    await settle()
+    assert.equal(sources[0].closed, true)
+    assert.equal(host.querySelector('.logs-refresh-interval').textContent, '5s')
+    assert.equal(sources.length, 1)
+  })
+
   for (const saved of ['5000', '10000', '30000', '1234', 'invalid']) {
     it('restores only supported saved provider refresh intervals: ' + saved, async () => {
       localStorage.setItem('prism-llm.channels.autoRefreshIntervalMs', saved)
       await mount(createOAuthAccountsFixture(), { providerList: true })
-      const expected = ['5000', '10000', '30000'].includes(saved) ? Number(saved) / 1000 + 's' : null
+      const expected = ['5000', '10000', '30000'].includes(saved) ? Number(saved) / 1000 + 's' : '重连中'
       assert.equal(host.querySelector('.logs-refresh-interval')?.textContent ?? null, expected)
     })
   }
