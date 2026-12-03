@@ -52,7 +52,7 @@ PrismLLM 定位为单实例自托管网关，在 PostgreSQL 持久化配置、�
 
 每个模型路由保存有序身份列表，每项由 `channelId`、`credentialType`（`static` / `oauth`）和 `credentialId` 组成。同一 ID 的静态密钥和 OAuth 账号是不同身份。列表顺序就是运行时尝试顺序：管理员可以把协议转换候选排在原生候选之前。一个身份所支持的多个上游模型别名按稳定顺序展开，并保持相邻，不会与其他凭据交错。静态密钥使用渠道协议；OAuth 身份还必须同时满足账号提供方的原生端点协议，实际可用协议为渠道协议与提供方协议的交集。交集为空时保留列表位置但标记不可用，不生成候选，也不曝光对应模型。
 
-- `GET /admin/api/model-routes?q=&offset=&limit=` 返回分页模型摘要；未配置模型显示 `configured=false`、revision `0`。
+- `GET /admin/api/model-routes?q=&offset=&limit=` 返回分页模型摘要；先按绑定静态密钥和 OAuth 账号的模型授权及账号目录过滤，再搜索、分页。没有任何凭据授权的模型不返回，历史已保存路由不视为授权；已授权但凭据停用的模型保留并显示不可用。未配置模型显示 `configured=false`、revision `0`。
 - `GET /admin/api/model-routes/detail?modelId=` 返回当前已保存 `entries`、全部 `availableCredentials`、revision 和可用性。模型 ID 是公共/Canonical ID；不在路径中，避免斜杠等字符的路径歧义。
 - `PUT /admin/api/model-routes` 完整替换路由，只接受 `modelId`、`expectedRevision` 与有序 `entries`。每项只提交上述三个身份字段。版本冲突返回 HTTP 409 `model_route_revision_changed`，应刷新并由管理员核对后重试。
 
@@ -61,6 +61,8 @@ PrismLLM 定位为单实例自托管网关，在 PostgreSQL 持久化配置、�
 `configured=false`、revision `0` 且没有已保存路由表示尚未配置，运行时没有候选且不会回退到传统候选发现。显式保存 `entries: []` 同样不使用任何凭据，并会保留已配置状态与递增后的 revision。V74 对迁移时启用渠道的活跃公共模型做一次性初始化，只把当时已启用、已授权且符合模型/账号资格的凭据写入初始有序列表；没有合格凭据的模型保留空路由。迁移生成的路由为 `configured=true`、revision `0`，不能仅凭 revision 判断是否配置。初始顺序依迁移时的旧优先级比较生成，此后不再动态排序。之后新增的模型或凭据都不会自动加入既有路由，必须在管理台显式选择。
 
 `channel.priority`、静态密钥和 OAuth 账号的 `priority` 及 OAuth 路由策略环境变量/API 字段为兼容性保留，但不影响运行时路由顺序。管理台保存的完整列表不会因这些字段、协议原生性、`prompt_cache_key` 或策略读数而重排；`prompt_cache_key` 只作为请求字段转发。
+
+路由配置本身不授予模型权限：新增凭据必须通过模型授权与账号目录校验。历史已选条目在授权撤销后可以保留供诊断，但请求时仍独立检查当前授权，不会生成候选或发起上游调用。直接填写未获准的对外模型或绕用上游别名，以及改用其他协议或流式请求，都不会跳过这一校验。
 
 ### 3. 资格、故障转移与冷却顺序
 

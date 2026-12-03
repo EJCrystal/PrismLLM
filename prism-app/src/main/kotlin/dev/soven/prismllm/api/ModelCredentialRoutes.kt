@@ -31,7 +31,9 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         }
         val current = directory.load()
         val saved = app.modelCredentialRouteRepository.list().associateBy { it.modelId }
-        val modelIds = (current.modelIds + saved.keys).filter { it.contains(query, ignoreCase = true) }.sorted()
+        val modelIds = (current.modelIds + saved.keys)
+            .filter { it.contains(query, ignoreCase = true) && current.available(it).isNotEmpty() }
+            .sorted()
         val items = modelIds.drop(offset).take(limit).map { modelId ->
             val route = saved[modelId]
             ModelCredentialRouteListItem(
