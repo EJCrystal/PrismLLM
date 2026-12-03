@@ -145,6 +145,7 @@ import org.slf4j.LoggerFactory
 fun Route.adminRoutes(app: GatewayApplication) {
     val channelUpdateMutex = Mutex()
     route("/admin/api") {
+        adminEventRoutes(app)
         antigravityAgyAdminRoutes(app)
         modelCredentialRoutes(app)
         notificationRoutes(app)
@@ -2333,27 +2334,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
         get("/occupancy") {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
-            val active = app.upstreamOccupancy.snapshot()
-            val waiting = app.channelKeyRateLimiter.queueSnapshot().associate {
-                UpstreamOccupancy.Slot(it.channelId, it.keyId) to it.waitingRequests
-            }
-            val channels = (active.keys + waiting.keys)
-                .groupBy { it.channelId }
-                .map { (channelId, slots) ->
-                    ChannelOccupancyResponse(
-                        channelId = channelId,
-                        concurrentRequests = slots.sumOf { active[it] ?: 0 },
-                        waitingRequests = slots.sumOf { waiting[it] ?: 0 },
-                        keys = slots.sortedBy { it.keyId }.map {
-                            ChannelKeyOccupancyResponse(it.keyId, active[it] ?: 0, waiting[it] ?: 0)
-                        },
-                    )
-                }
-                .sortedBy { it.channelId }
-            val clientKeys = app.requestLimitService.clientKeyOccupancy()
-                .map { (clientKeyId, count) -> ClientKeyOccupancyResponse(clientKeyId, count) }
-                .sortedBy { it.clientKeyId }
-            call.respond(OccupancyResponse(System.currentTimeMillis(), channels, clientKeys))
+            call.respond(app.occupancySnapshot())
         }
 
         get("/request-logs") {

@@ -43,6 +43,7 @@ fun adminAuditPlugin(
     repository: AdminAuditRepository,
     logger: Logger,
     onWriteFailure: () -> Unit,
+    onMutation: () -> Unit = {},
 ): ApplicationPlugin<Unit> = createApplicationPlugin("AdminAudit") {
     onCall { call ->
         val path = call.request.path()
@@ -60,12 +61,15 @@ fun adminAuditPlugin(
 
     on(ResponseBodyReadyForSend) { call, content ->
         val state = call.attributes.getOrNull(AuditStateKey) ?: return@on
-        if (call.attributes.contains(AuditHandledKey)) return@on
         if (state.action == "channel.probe_protocols") return@on
         val statusCode = call.response.status()?.value
             ?: content.status?.value
             ?: HttpStatusCode.OK.value
         val actor = call.attributes.getOrNull(AuditActorKey)?.take(100)
+        if (statusCode in 200..299 && actor != null && state.action !in setOf("admin.login", "admin.logout")) {
+            onMutation()
+        }
+        if (call.attributes.contains(AuditHandledKey)) return@on
         if (state.action == "admin.write" && actor == null) return@on
         val errorCode = call.attributes.getOrNull(AuditErrorCodeKey)
             ?: if (statusCode >= 400) "http_$statusCode" else null

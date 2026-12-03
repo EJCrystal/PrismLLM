@@ -112,6 +112,7 @@ class TestClassificationTest {
     private companion object {
         const val FIXTURE_PACKAGE = "dev.soven.prismllm.testing.classificationfixtures"
         val INTEGRATION_SCOPES = mapOf(
+            "AdminEventRoutesIntegrationTest" to setOf("shard-2"),
             "AdminChannelIntegrationTest" to setOf("shard-4", "channel"),
             "AdminConsoleIntegrationTest" to setOf("shard-3"),
             "AntigravityAgySettingsIntegrationTest" to setOf("shard-2"),
