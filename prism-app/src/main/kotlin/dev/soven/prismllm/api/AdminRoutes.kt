@@ -881,14 +881,39 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.respond(record.toResponse(includeDetail = true))
         }
 
+        get("/model-tests/fingerprint/jobs/{jobId}") {
+            call.requireAdmin(app)
+            val job = app.fingerprintTestJobRepository.find(call.requiredParam("jobId", "缺少检测任务 id"))
+                ?: throw notFound("fingerprint_test_job_not_found", "指纹检测任务不存在")
+            call.respond(job.toResponse())
+        }
+
         post("/model-tests/fingerprint") {
             call.requireAdmin(app)
-            val detector = app.fingerprintDetector
-                ?: throw serviceUnavailable(
-                    "fingerprint_detector_unavailable",
-                    "指纹检测参考库未加载，请检查服务启动日志",
+            val request = call.receive<FingerprintRunRequest>().let {
+                it.copy(
+                    channelId = it.channelId.trim(),
+                    model = it.model.trim(),
+                    keyId = it.keyId?.trim()?.takeIf(String::isNotEmpty),
+                    protocol = it.protocol?.trim()?.takeIf(String::isNotEmpty),
+                    jobId = it.jobId?.trim(),
                 )
-            val request = call.receive<FingerprintRunRequest>()
+            }
+            val jobId = request.jobId ?: java.util.UUID.randomUUID().toString()
+            if (!jobId.matches(Regex("[A-Za-z0-9_-]{16,64}"))) {
+                throw badRequest("invalid_fingerprint_job_id", "检测任务 id 必须为 16..64 位字母、数字、下划线或连字符")
+            }
+            val requestJson = GatewayApplication.gatewayJson.encodeToString(request.copy(jobId = null))
+            app.fingerprintTestJobRepository.find(jobId)?.let { existing ->
+                if (existing.requestJson != requestJson) {
+                    throw conflict("fingerprint_job_conflict", "该任务 id 已用于其他检测请求")
+                }
+                call.respond(HttpStatusCode.Accepted, existing.toResponse())
+                return@post
+            }
+            if (app.fingerprintDetector == null) {
+                throw serviceUnavailable("fingerprint_detector_unavailable", "指纹检测参考库未加载，请检查服务启动日志")
+            }
             val channelId = request.channelId.trim()
             if (channelId.isEmpty()) throw badRequest("invalid_fingerprint_test", "缺少渠道 id")
             val channel = app.channelRepository.find(channelId)?.let { channelWithCredentials(app, it) }
@@ -907,99 +932,25 @@ fun Route.adminRoutes(app: GatewayApplication) {
             if (protocol !in channel.protocols) {
                 throw badRequest("fingerprint_test_protocol_unsupported", "渠道未启用协议 ${protocol.value}")
             }
-            val challenges = FingerprintChallengeGenerator.generate()
-            val overrides = app.upstreamRequestSettingsRepository.load().overrides
-            val headerProfiles = app.upstreamHeaderCatalogService.profiles()
-            val startedAt = System.currentTimeMillis()
-            // 三个样本同时发出，与 lm-detector 的默认采样方式一致；任一请求失败只影响该样本。
-            val results = coroutineScope {
-                challenges.map { challenge ->
-                    async {
-                        withUpstreamClient(app, channelEgressProxy(app, channel, credential)) { egressClient ->
-                            testChannelModelConnectivity(
-                                channel = channel,
-                                credentialRef = credential,
-                                model = model,
-                                protocol = protocol,
-                                prompt = challenge.prompt,
-                                credentials = app.oauthTokenService,
-                                httpClient = egressClient,
-                                timeoutMs = FINGERPRINT_TIMEOUT_MS,
-                                maxOutputTokens = FINGERPRINT_MAX_OUTPUT_TOKENS,
-                                maxResponseChars = FINGERPRINT_MAX_RESPONSE_CHARS,
-                                globalOverrides = overrides,
-                                headerProfiles = headerProfiles,
-                                isolatedIqRequest = true,
-                            )
-                        }
-                    }
-                }.awaitAll()
+            withContext(NonCancellable) {
+                if (app.fingerprintTestJobRepository.create(jobId, requestJson)) {
+                    app.launchBackground { executeFingerprintTestJob(app, jobId, channel, credential, model, protocol) }
+                }
             }
-            val latencyMs = System.currentTimeMillis() - startedAt
-            val outputs = challenges.mapIndexed { index, challenge ->
-                FingerprintOutput(
-                    expectedCount = challenge.expectedCount,
-                    text = results[index].responseText.orEmpty(),
-                )
+            val job = app.fingerprintTestJobRepository.find(jobId) ?: error("指纹检测任务写入后无法读取")
+            if (job.requestJson != requestJson) {
+                throw conflict("fingerprint_job_conflict", "该任务 id 已用于其他检测请求")
             }
-            val analysis = detector.analyze(outputs)
-            val samples = challenges.mapIndexed { index, challenge ->
-                val result = results[index]
-                val diagnostic = analysis.diagnostics[index]
-                FingerprintSamplePayload(
-                    index = index,
-                    expectedCount = challenge.expectedCount,
-                    prompt = challenge.prompt,
-                    text = result.responseText?.take(FINGERPRINT_MAX_STORED_SAMPLE_CHARS),
-                    parsedNumbers = diagnostic.parsedNumbers,
-                    minimumNumbers = diagnostic.minimumNumbers,
-                    accepted = diagnostic.accepted,
-                    statusCode = result.statusCode,
-                    latencyMs = result.latencyMs,
-                    errorMessage = result.errorMessage,
-                    reportedModel = result.upstreamReportedModel?.take(200),
-                )
-            }
-            val usage = aggregateFingerprintUsage(results)
-            val errorMessage = if (analysis.usedOutputs == 0) {
-                results.firstNotNullOfOrNull { it.errorMessage } ?: "三条回答都没有达到有效数字数量"
-            } else {
-                null
-            }
-            val record = app.fingerprintTestRunRepository.insert(
-                NewFingerprintTestRun(
-                    channelId = channel.id,
-                    channelName = channel.name.take(100),
-                    channelKeyId = credential.id,
-                    channelKeyName = credential.name.take(100),
-                    model = model,
-                    protocol = protocol.value,
-                    success = analysis.usedOutputs > 0,
-                    statusCode = results.firstNotNullOfOrNull { it.statusCode },
-                    latencyMs = latencyMs,
-                    decision = analysis.decision,
-                    prediction = analysis.prediction?.take(120),
-                    predictionName = analysis.predictionName.take(120),
-                    probability = analysis.probability?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0),
-                    usedOutputs = analysis.usedOutputs,
-                    totalOutputs = analysis.totalOutputs,
-                    analysisJson = FINGERPRINT_JSON.encodeToString(analysis),
-                    samplesJson = FINGERPRINT_JSON.encodeToString(samples),
-                    errorMessage = errorMessage,
-                    usage = usage,
-                ),
-            )
             call.markAdminAuditDetails(
                 buildJsonObject {
+                    put("jobId", jobId)
                     put("channelId", channel.id)
                     put("model", model)
                     put("keyId", credential.id)
                     put("protocol", protocol.value)
-                    put("decision", analysis.decision)
-                    analysis.prediction?.let { put("prediction", it.take(120)) }
                 },
             )
-            call.respond(record.toResponse(includeDetail = true))
+            call.respond(HttpStatusCode.Accepted, job.toResponse())
         }
 
         get("/iq-tests") {
@@ -3314,6 +3265,122 @@ private const val MAX_OAUTH_CALLBACK_CHARS = 4_096
 private const val MAX_MODEL_SUGGESTIONS = 500
 private const val MAPPING_SOURCE_MANUAL = "manual"
 private val MAPPING_SOURCES = setOf(MAPPING_SOURCE_MANUAL, "models_dev")
+
+private val fingerprintTestLogger = LoggerFactory.getLogger("dev.soven.prismllm.api.FingerprintTestJob")
+
+private suspend fun executeFingerprintTestJob(
+    app: GatewayApplication,
+    jobId: String,
+    channel: ChannelRecord,
+    credential: UpstreamCredential,
+    model: String,
+    protocol: GatewayProtocol,
+) {
+    try {
+        val detector = app.fingerprintDetector ?: error("指纹检测参考库未加载")
+        val challenges = FingerprintChallengeGenerator.generate()
+        val overrides = app.upstreamRequestSettingsRepository.load().overrides
+        val headerProfiles = app.upstreamHeaderCatalogService.profiles()
+        val startedAt = System.currentTimeMillis()
+        // 三个样本同时发出，与 lm-detector 的默认采样方式一致；任一请求失败只影响该样本。
+        val results = coroutineScope {
+            challenges.map { challenge ->
+                async {
+                    withUpstreamClient(app, channelEgressProxy(app, channel, credential)) { egressClient ->
+                        testChannelModelConnectivity(
+                            channel = channel,
+                            credentialRef = credential,
+                            model = model,
+                            protocol = protocol,
+                            prompt = challenge.prompt,
+                            credentials = app.oauthTokenService,
+                            httpClient = egressClient,
+                            timeoutMs = FINGERPRINT_TIMEOUT_MS,
+                            maxOutputTokens = FINGERPRINT_MAX_OUTPUT_TOKENS,
+                            maxResponseChars = FINGERPRINT_MAX_RESPONSE_CHARS,
+                            globalOverrides = overrides,
+                            headerProfiles = headerProfiles,
+                            isolatedIqRequest = true,
+                        )
+                    }
+                }
+            }.awaitAll()
+        }
+        val latencyMs = System.currentTimeMillis() - startedAt
+        val outputs = challenges.mapIndexed { index, challenge ->
+            FingerprintOutput(
+                expectedCount = challenge.expectedCount,
+                text = results[index].responseText.orEmpty(),
+            )
+        }
+        val analysis = detector.analyze(outputs)
+        val samples = challenges.mapIndexed { index, challenge ->
+            val result = results[index]
+            val diagnostic = analysis.diagnostics[index]
+            FingerprintSamplePayload(
+                index = index,
+                expectedCount = challenge.expectedCount,
+                prompt = challenge.prompt,
+                text = result.responseText?.take(FINGERPRINT_MAX_STORED_SAMPLE_CHARS),
+                parsedNumbers = diagnostic.parsedNumbers,
+                minimumNumbers = diagnostic.minimumNumbers,
+                accepted = diagnostic.accepted,
+                statusCode = result.statusCode,
+                latencyMs = result.latencyMs,
+                errorMessage = result.errorMessage,
+                reportedModel = result.upstreamReportedModel?.take(200),
+            )
+        }
+        val usage = aggregateFingerprintUsage(results)
+        val errorMessage = if (analysis.usedOutputs == 0) {
+            results.firstNotNullOfOrNull { it.errorMessage } ?: "三条回答都没有达到有效数字数量"
+        } else {
+            null
+        }
+        app.fingerprintTestRunRepository.insert(
+            NewFingerprintTestRun(
+                channelId = channel.id,
+                channelName = channel.name.take(100),
+                channelKeyId = credential.id,
+                channelKeyName = credential.name.take(100),
+                model = model,
+                protocol = protocol.value,
+                success = analysis.usedOutputs > 0,
+                statusCode = results.firstNotNullOfOrNull { it.statusCode },
+                latencyMs = latencyMs,
+                decision = analysis.decision,
+                prediction = analysis.prediction?.take(120),
+                predictionName = analysis.predictionName.take(120),
+                probability = analysis.probability?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0),
+                usedOutputs = analysis.usedOutputs,
+                totalOutputs = analysis.totalOutputs,
+                analysisJson = FINGERPRINT_JSON.encodeToString(analysis),
+                samplesJson = FINGERPRINT_JSON.encodeToString(samples),
+                errorMessage = errorMessage,
+                usage = usage,
+            ),
+            jobId = jobId,
+        )
+    } catch (cause: CancellationException) {
+        withContext(NonCancellable) {
+            runCatching { app.fingerprintTestJobRepository.fail(jobId, "指纹检测已中断，不会自动重新发起检测") }
+                .onFailure { fingerprintTestLogger.error("fingerprint job {} status persistence failed", jobId, it) }
+        }
+        throw cause
+    } catch (cause: Throwable) {
+        if (cause is VirtualMachineError) throw cause
+        fingerprintTestLogger.warn("fingerprint job {} failed", jobId, cause)
+        runCatching { app.fingerprintTestJobRepository.fail(jobId, cause.message ?: "指纹检测任务失败") }
+            .onFailure { fingerprintTestLogger.error("fingerprint job {} status persistence failed", jobId, it) }
+    }
+}
+
+private fun dev.soven.prismllm.admin.persistence.FingerprintTestJobRecord.toResponse() = FingerprintTestJobResponse(
+    jobId = jobId,
+    status = status,
+    runId = runId,
+    error = error,
+)
 
 private val iqTestLogger = LoggerFactory.getLogger("dev.soven.prismllm.api.IqTestJob")
 

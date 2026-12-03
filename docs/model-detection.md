@@ -65,6 +65,7 @@ HTTP 状态、耗时、上游声明的模型名、token 用量和完整响应文
 - 可测试目标：`GET /admin/api/model-tests/targets`（与连通性检测共用）
 - 参考库信息：`GET /admin/api/model-tests/fingerprint/info`
 - 运行检测：`POST /admin/api/model-tests/fingerprint`
+- 任务状态：`GET /admin/api/model-tests/fingerprint/jobs/<jobId>`
 - 历史与详情：`GET /admin/api/model-tests/fingerprint?limit=100`、`GET /admin/api/model-tests/fingerprint/<id>`
 
 ```bash
@@ -74,11 +75,15 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 ```
 
 `keyId` 与 `protocol` 可省略；省略 `keyId` 时按渠道凭据优先级选择，省略 `protocol` 时使用渠道的首选协议。
-单次运行最长等待 4 分钟，单条回答最多返回 50000 字符，输出上限为 8192 token。
+POST 立即返回 HTTP 202 与 `{jobId,status,runId,error}`；每条后台采样最长等待 4 分钟，单条回答最多返回 50000 字符，输出上限为 8192 token。
+调用方可在首次提交前固定 `jobId`（16..64 位字母、数字、下划线或连字符），同一编号相同参数只执行一次，参数不同返回 409。
+前端保存任务编号，每 2 秒查询状态；提交响应、状态响应或详情读取中断时，只查询原任务，不重新发起检测。
+查询超时显示“继续获取结果”；同一标签页刷新或重新打开面板也恢复查询。任务完成后凭 `runId` 获取完整详情。
 
 ### 存储与限制
 
 - 结果保存在 `fingerprint_test_runs` 表，保留最近 100 次；列表接口最多返回 100 条。
+- 任务保存在 `fingerprint_test_jobs` 表，编号保留用于防重；服务重启将未完成任务标记失败，不自动重跑付费采样。已淘汰结果的详情返回 404。
 - 每条记录保存完整排名快照与三条原始回答；单条回答最多保存 20000 字符。
 - 参考库加载失败时，指纹接口返回 503，连通性与智商检测不受影响。
 - 参考库由 lm-detector 的数据构建；升级参考库需要替换 `shared_detector.bin` 与 `models.json`，并同步

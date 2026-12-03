@@ -13,10 +13,11 @@ import org.jetbrains.exposed.v1.jdbc.insertReturning
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
+import org.jetbrains.exposed.v1.jdbc.update
 
 /** 模型指纹检测历史持久化。完整排名与三条回答保存为 JSON 快照。 */
 class FingerprintTestRunRepository(private val database: Database) {
-    suspend fun insert(run: NewFingerprintTestRun): FingerprintTestRunRecord = suspendTransaction(database) {
+    suspend fun insert(run: NewFingerprintTestRun, jobId: String? = null): FingerprintTestRunRecord = suspendTransaction(database) {
         val id = FingerprintTestRuns.insertReturning(listOf(FingerprintTestRuns.id)) {
             it[channelId] = run.channelId
             it[channelName] = run.channelName
@@ -43,6 +44,14 @@ class FingerprintTestRunRepository(private val database: Database) {
             it[totalTokens] = run.usage?.total
             it[createdAt] = run.createdAt
         }.single()[FingerprintTestRuns.id]
+        if (jobId != null) {
+            FingerprintTestJobs.update({ FingerprintTestJobs.jobId eq jobId }) {
+                it[status] = "completed"
+                it[runId] = id
+                it[error] = null
+                it[completedAt] = System.currentTimeMillis()
+            }
+        }
         pruneInTransaction()
         findInTransaction(id) ?: error("指纹检测记录写入后无法读取")
     }

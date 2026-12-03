@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
+import { ApiError } from '../types/api'
 import type { Channel, FingerprintCandidate, FingerprintRun, FingerprintRunRequest, ModelTestTarget } from '../types/api'
 import {
   fingerprintBarWidths,
@@ -18,6 +19,14 @@ import { errorMessage } from '../utils/errorMessage'
 import Icon from './Icon.vue'
 import TestWorkbench from './TestWorkbench.vue'
 import TestEmptyState from './TestEmptyState.vue'
+
+interface PendingFingerprintJob {
+  jobId: string
+  model: string
+  accepted: boolean
+}
+
+class FingerprintJobFailedError extends Error {}
 
 const props = withDefaults(defineProps<{
   /** run：渠道内发起检测；record：只展示一条历史记录。 */
@@ -41,6 +50,7 @@ const loading = ref(true)
 const loadError = ref('')
 const running = ref(false)
 const runError = ref('')
+const pendingJob = ref<PendingFingerprintJob | null>(null)
 const detailLoading = ref(false)
 const result = ref<FingerprintRun | null>(null)
 const selectedTargetKey = ref('')
@@ -50,6 +60,8 @@ const showAllCandidates = ref(false)
 const elapsed = ref(0)
 const workbench = ref<InstanceType<typeof TestWorkbench> | null>(null)
 let timer: ReturnType<typeof setInterval> | null = null
+let runController: AbortController | null = null
+const pendingStorageKey = 'prismllm:fingerprint-job:' + (props.channel?.id ?? 'all')
 
 const recordMode = computed(() => props.mode === 'record')
 const compact = computed(() => props.mode === 'run')
@@ -77,7 +89,7 @@ const selectedTarget = computed(() =>
   scopedTargets.value.find((item) => modelTestTargetKey(item.channelId, item.model) === selectedTargetKey.value) ?? null,
 )
 const canRun = computed(() =>
-  !!selectedTarget.value && !!selectedProtocol.value && !running.value && !loading.value,
+  !running.value && !loading.value && (!!pendingJob.value || (!!selectedTarget.value && !!selectedProtocol.value)),
 )
 const analysis = computed(() => result.value?.analysis ?? null)
 const candidates = computed<FingerprintCandidate[]>(() => analysis.value?.results ?? [])
@@ -179,44 +191,128 @@ function retryLoad() {
   else void loadAll()
 }
 
+function setPendingJob(job: PendingFingerprintJob | null) {
+  pendingJob.value = job
+  try {
+    if (job) sessionStorage.setItem(pendingStorageKey, JSON.stringify(job))
+    else sessionStorage.removeItem(pendingStorageKey)
+  } catch {}
+}
+
+function restorePendingJob() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(pendingStorageKey) || 'null')
+    if (saved && typeof saved.jobId === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(saved.jobId)
+      && typeof saved.model === 'string' && typeof saved.accepted === 'boolean') {
+      pendingJob.value = saved
+    }
+  } catch {}
+}
+
+function transientQueryError(cause: unknown): boolean {
+  return cause instanceof ApiError && [0, 502, 503, 504].includes(cause.status)
+}
+
+async function waitForFingerprintJob(jobId: string, signal: AbortSignal): Promise<FingerprintRun> {
+  const deadline = Date.now() + 420_000
+  while (Date.now() < deadline) {
+    signal.throwIfAborted()
+    try {
+      const job = await api.getFingerprintTestJob(jobId, { signal })
+      if (job.jobId !== jobId) throw new Error('检测任务编号不一致，请继续查询原任务')
+      if (pendingJob.value && !pendingJob.value.accepted) setPendingJob({ ...pendingJob.value, accepted: true })
+      if (job.status === 'completed') {
+        if (!Number.isSafeInteger(job.runId) || job.runId == null || job.runId <= 0) throw new Error('检测任务未返回有效记录 id')
+        return await api.getFingerprintRun(job.runId, { signal })
+      }
+      if (job.status === 'failed') throw new FingerprintJobFailedError(job.error || '指纹检测任务失败')
+      if (job.status !== 'running') throw new Error('指纹检测任务状态无效')
+    } catch (cause) {
+      if (signal.aborted) throw cause
+      const awaitingAcceptance = !pendingJob.value?.accepted && cause instanceof ApiError && cause.status === 404
+      if (!transientQueryError(cause) && !awaitingAcceptance) throw cause
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+  }
+  throw new Error('结果查询等待超时，后台任务可能仍在执行，请稍后继续获取结果；不会重新发起检测')
+}
+
 async function run() {
+  if (!canRun.value) return
+  if (pendingJob.value) return executeRun()
   const target = selectedTarget.value
   if (!target) return
+  const jobId = globalThis.crypto.randomUUID?.()
+    ?? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, '0')).join('')
+  setPendingJob({ jobId, model: target.model, accepted: false })
+  return executeRun({
+    channelId: target.channelId,
+    model: target.model,
+    keyId: selectedKeyId.value || null,
+    protocol: (selectedProtocol.value || null) as FingerprintRunRequest['protocol'],
+    jobId,
+  })
+}
+
+async function executeRun(payload?: FingerprintRunRequest) {
+  if (running.value || !pendingJob.value) return
+  const jobId = pendingJob.value.jobId
+  const controller = new AbortController()
+  runController = controller
   running.value = true
   runError.value = ''
   workbench.value?.showResults()
   startTimer()
   try {
-    const payload: FingerprintRunRequest = {
-      channelId: target.channelId,
-      model: target.model,
-      keyId: selectedKeyId.value || null,
-      protocol: (selectedProtocol.value || null) as FingerprintRunRequest['protocol'],
+    if (payload) {
+      try {
+        const started = await api.runFingerprintTest(payload, { signal: controller.signal })
+        if (started.jobId !== jobId) throw new Error('检测任务编号不一致，请继续查询原任务')
+        setPendingJob({ ...pendingJob.value!, accepted: true })
+      } catch (cause) {
+        if (controller.signal.aborted) throw cause
+        if (!transientQueryError(cause)) {
+          if (cause instanceof ApiError && [400, 401, 403, 404, 409, 413, 415, 422, 429].includes(cause.status)) setPendingJob(null)
+          throw cause
+        }
+      }
     }
-    const detail = await api.runFingerprintTest(payload)
+    const detail = await waitForFingerprintJob(jobId, controller.signal)
     result.value = detail
+    setPendingJob(null)
     showAllCandidates.value = false
     notify(detail.usedOutputs > 0 ? '指纹检测已完成' : '三条回答都不够有效，请查看样本', detail.usedOutputs > 0 ? 'success' : 'error')
     workbench.value?.scrollResults()
   } catch (cause) {
-    runError.value = errorMessage(cause)
-    notify(runError.value, 'error')
+    if (controller.signal.aborted) return
+    if (cause instanceof FingerprintJobFailedError) setPendingJob(null)
+    runError.value = (pendingJob.value ? '检测结果暂未获取，' : '') + errorMessage(cause)
+    notify(runError.value, pendingJob.value ? 'warning' : 'error')
   } finally {
     stopTimer()
     running.value = false
+    runController = null
   }
 }
 
 watch(selectedTargetKey, syncSelectedTarget)
+watch(workbench, (panel) => {
+  if (!recordMode.value && (pendingJob.value || result.value)) panel?.showResults()
+})
 onMounted(() => {
   if (recordMode.value && props.recordId != null) {
     loading.value = false
     void loadRecord(props.recordId)
     return
   }
+  restorePendingJob()
+  if (pendingJob.value) void executeRun()
   void loadAll()
 })
-onBeforeUnmount(stopTimer)
+onBeforeUnmount(() => {
+  runController?.abort()
+  stopTimer()
+})
 </script>
 
 <template>
@@ -311,21 +407,22 @@ onBeforeUnmount(stopTimer)
       <template #actions>
         <button type="button" class="button primary full fingerprint-run" :disabled="!canRun" @click="run">
           <Icon :name="running ? 'refresh' : 'fingerprint'" :size="17" :class="{ 'is-spinning': running }" />
-          {{ running ? `正在检测… ${elapsed}s` : '开始指纹检测' }}
+          {{ running ? `正在查询… ${elapsed}s` : pendingJob ? '继续获取结果' : '开始指纹检测' }}
         </button>
         <p class="test-action-note">三条真实上游请求，可能产生费用；完成后保存记录。</p>
       </template>
 
       <div class="fingerprint-main">
-        <div v-if="runError" class="callout danger fingerprint-run-error">
+        <div v-if="runError" class="callout fingerprint-run-error" :class="pendingJob ? 'warning' : 'danger'">
           <span>{{ runError }}</span>
+          <button v-if="pendingJob" type="button" class="link-button" :disabled="running" @click="run">继续获取结果</button>
         </div>
 
         <section v-if="running" class="panel fingerprint-running">
           <span class="spinner"></span>
           <div>
-            <strong>正在等待 {{ selectedTarget?.model }} 的三条回答</strong>
-            <p>已等待 {{ elapsed }} 秒。样本会逐个返回，全部结束后一次性给出排名。</p>
+            <strong>正在查询 {{ pendingJob?.model }} 的指纹检测结果</strong>
+            <p>已等待 {{ elapsed }} 秒。检测在后台执行，连接中断后继续查询同一任务，不会重复发起检测。</p>
           </div>
         </section>
 

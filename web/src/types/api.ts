@@ -1090,6 +1090,14 @@ export interface FingerprintRunRequest {
   model: string
   keyId?: string | null
   protocol?: ProtocolId | null
+  jobId?: string
+}
+
+export interface FingerprintTestJob {
+  jobId: string
+  status: 'running' | 'completed' | 'failed'
+  runId: number | null
+  error: string | null
 }
 
 export interface FingerprintDetectorInfo {
