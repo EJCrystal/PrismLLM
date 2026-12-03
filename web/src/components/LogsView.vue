@@ -230,6 +230,7 @@ async function loadRequestBody(): Promise<void> {
 
 const detailDialog = ref<HTMLDivElement | null>(null)
 const tableScroll = ref<HTMLElement | null>(null)
+const cardScroll = ref<HTMLElement | null>(null)
 let detailTrigger: HTMLElement | null = null
 
 const stageLabels: Record<string, string> = {
@@ -327,14 +328,14 @@ const averageLatency = computed(() => {
   return formatDuration(total / logs.value.length)
 })
 
-async function reloadCurrentRange(): Promise<boolean> {
+async function reloadCurrentRange(refreshOptionsAfterLoad = true): Promise<boolean> {
   const previousFilters = appliedFilters.value
   renewRange()
   const requestedFilters = appliedFilters.value
   const loaded = await load()
   if (appliedFilters.value !== requestedFilters) return false
   if (!loaded) appliedFilters.value = previousFilters
-  else await refreshOptions()
+  else if (refreshOptionsAfterLoad) await refreshOptions()
   return loaded
 }
 
@@ -358,17 +359,30 @@ async function autoRefresh(): Promise<void> {
 }
 
 function logReadingPaused(): boolean {
-  return Boolean(selected.value) || logs.value.length > pageSize.value || (tableScroll.value?.scrollTop ?? 0) > 0
+  return Boolean(selected.value) || logs.value.length > pageSize.value || (tableScroll.value?.scrollTop ?? 0) > 0 || (cardScroll.value?.scrollTop ?? 0) > 0
 }
 
 async function flushRealtimeLogs(): Promise<void> {
   if (!pendingLogs.value || !realtimeEnabled.value || document.hidden || loading.value || loadingMore.value || autoRefreshing.value || logReadingPaused()) return
+  const previousFilters = appliedFilters.value
+  const previousLogs = logs.value
+  const previousHasMore = hasMore.value
+  const previousError = error.value
   pendingLogs.value = false
   autoRefreshing.value = true
   try {
-    renewRange()
-    const loaded = await load()
-    if (!loaded) pendingLogs.value = true
+    const loaded = await reloadCurrentRange(false)
+    if (!loaded) {
+      pendingLogs.value = true
+      return
+    }
+    if (logReadingPaused()) {
+      appliedFilters.value = previousFilters
+      logs.value = previousLogs
+      hasMore.value = previousHasMore
+      error.value = previousError
+      pendingLogs.value = true
+    }
   } finally {
     autoRefreshing.value = false
   }
@@ -792,7 +806,7 @@ onBeforeUnmount(() => {
           </tbody>
         </table>
       </div>
-      <div v-if="logs.length && !(loading && !autoRefreshing)" class="logs-card-list" aria-label="请求日志摘要列表">
+      <div v-if="logs.length && !(loading && !autoRefreshing)" ref="cardScroll" class="logs-card-list" aria-label="请求日志摘要列表">
         <RequestLogListItem v-for="log in logs" :key="log.id" :log="log" :active="selected?.id === log.id" @open="openDetail(log, $event)" />
       </div>
       <CursorLoadMore

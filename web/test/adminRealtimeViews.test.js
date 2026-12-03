@@ -91,6 +91,50 @@ describe('提供商和日志实时刷新', () => {
     })
   }
 
+
+  it('移动端卡片列表滚动时也只提示有新日志', async () => {
+    const state = await setup(logs)
+    let calls = 0
+    api.listRequestLogs = async () => { calls++; return [] }
+    state.loading.value = false
+    state.logs.value = [{ id: 1 }]
+    state.cardScroll.value = { scrollTop: 100 }
+    state.pendingLogs.value = true
+    await state.flushRealtimeLogs()
+    assert.equal(calls, 0)
+    assert.equal(state.pendingLogs.value, true)
+    assert.deepEqual(state.logs.value, [{ id: 1 }])
+  })
+
+  it('实时刷新失败时回滚时间范围并保留待刷新提示', async () => {
+    const state = await setup(logs)
+    api.listRequestLogs = async () => { throw new Error('network') }
+    state.loading.value = false
+    const previous = { from: 1, to: 2, channelId: 'channel-a' }
+    state.appliedFilters.value = previous
+    state.pendingLogs.value = true
+    await state.flushRealtimeLogs()
+    assert.deepEqual(state.appliedFilters.value, previous)
+    assert.equal(state.pendingLogs.value, true)
+  })
+
+  it('实时请求返回前用户开始阅读时保留旧列表', async () => {
+    const state = await setup(logs)
+    let resolvePage
+    api.listRequestLogs = () => new Promise(resolve => { resolvePage = resolve })
+    state.loading.value = false
+    const previousLogs = [{ id: 1 }]
+    state.logs.value = previousLogs
+    state.pendingLogs.value = true
+    const pending = state.flushRealtimeLogs()
+    await new Promise(resolve => setImmediate(resolve))
+    state.selected.value = { id: 1 }
+    resolvePage([{ id: 2 }])
+    await pending
+    assert.equal(state.pendingLogs.value, true)
+    assert.equal(state.logs.value, previousLogs)
+  })
+
   it('提供商编辑期间延后配置更新，关闭编辑后补刷', async () => {
     const state = await setup(channels)
     let reads = 0
