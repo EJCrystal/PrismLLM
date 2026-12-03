@@ -1,5 +1,6 @@
 package dev.soven.prismllm.integration
 
+import dev.soven.prismllm.admin.domain.NewFingerprintTestRun
 import dev.soven.prismllm.admin.persistence.FingerprintTestJobRepository
 import dev.soven.prismllm.api.FingerprintRunRequest
 import dev.soven.prismllm.api.GatewayApplication
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Tag
+import java.sql.DriverManager
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -62,6 +64,16 @@ class FingerprintTestJobIntegrationTest : GatewayIntegrationTestBase() {
         }
         assertEquals("completed", status["status"]!!.jsonPrimitive.content, status.toString())
         status
+    }
+
+    private fun ageJob(jobId: String, ageMs: Long) {
+        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.prepareStatement("update fingerprint_test_jobs set created_at = ? where job_id = ?").use { statement ->
+                statement.setLong(1, System.currentTimeMillis() - ageMs)
+                statement.setString(2, jobId)
+                statement.executeUpdate()
+            }
+        }
     }
 
     @Test
@@ -132,6 +144,8 @@ class FingerprintTestJobIntegrationTest : GatewayIntegrationTestBase() {
         val jobId = UUID.randomUUID().toString()
         val request = FingerprintRunRequest(channel.id, "m1", protocol = "chat_completions", jobId = jobId)
         app.fingerprintTestJobRepository.create(jobId, GatewayApplication.gatewayJson.encodeToString(request.copy(jobId = null)))
+        // 模拟进程崩溃后遗留的任务：超过采样上限仍未完成，启动清理才应终止它。
+        ageJob(jobId, 9 * 60 * 1000L)
         val session = app.sessions.create("admin")
         val cookie = "gw_session=" + session.token
         testApplication {
@@ -145,6 +159,68 @@ class FingerprintTestJobIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(fake.requests.isEmpty())
             assertTrue(app.fingerprintTestRunRepository.list(100).isEmpty())
         }
+    }
+
+    @Test
+    fun rollingRestartKeepsJobsStillOwnedByAnotherInstance() = runBlocking {
+        val channel = createChannel("fingerprint-rolling", "key-health")
+        val hold = fake.holdChatRequests()
+        val jobId = UUID.randomUUID().toString()
+        val request = FingerprintRunRequest(channel.id, "m1", protocol = "chat_completions", jobId = jobId)
+        val session = app.sessions.create("admin")
+        val cookie = "gw_session=" + session.token
+        try {
+            testApplication {
+                application { app.install(this) }
+                val accepted = client.submit(cookie, session.session.csrf, request)
+                assertEquals(HttpStatusCode.Accepted, accepted.status, accepted.bodyAsText())
+                withTimeout(10_000) { while (fake.requests.size < 3) delay(20) }
+                assertEquals("running", client.job(cookie, jobId)["status"]!!.jsonPrimitive.content)
+                // 第二个实例启动时，旧实例仍在采样，不能把仍在执行的任务误标失败。
+                app.fingerprintTestJobRepository.interruptRunning()
+                assertEquals("running", client.job(cookie, jobId)["status"]!!.jsonPrimitive.content)
+                hold.complete(Unit)
+                assertEquals("completed", client.completedJob(cookie, jobId)["status"]!!.jsonPrimitive.content)
+                assertEquals(3, fake.requests.size)
+            }
+        } finally {
+            hold.complete(Unit)
+        }
+    }
+
+    @Test
+    fun staleJobsFailOnLookupAndCannotBeOverwrittenByLateCompletion() = runBlocking {
+        val jobId = UUID.randomUUID().toString()
+        app.fingerprintTestJobRepository.create(jobId, "request-snapshot")
+        ageJob(jobId, 9 * 60 * 1000L)
+        val expired = assertNotNull(app.fingerprintTestJobRepository.find(jobId))
+        assertEquals("failed", expired.status)
+        assertTrue(expired.error!!.contains("8 分钟"))
+        app.fingerprintTestRunRepository.insert(
+            NewFingerprintTestRun(
+                channelId = "channel-1",
+                channelName = "测试渠道",
+                channelKeyId = null,
+                channelKeyName = null,
+                model = "m1",
+                protocol = "chat_completions",
+                success = false,
+                statusCode = null,
+                latencyMs = 0,
+                decision = "unscorable",
+                prediction = null,
+                predictionName = null,
+                probability = null,
+                usedOutputs = 0,
+                totalOutputs = 3,
+                analysisJson = "{}",
+                samplesJson = "[]",
+                errorMessage = "测试",
+                usage = null,
+            ),
+            jobId,
+        )
+        assertEquals("failed", app.fingerprintTestJobRepository.find(jobId)?.status)
     }
 
     @Test

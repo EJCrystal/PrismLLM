@@ -5,6 +5,7 @@ import dev.soven.prismllm.admin.domain.NewFingerprintTestRun
 import dev.soven.prismllm.shared.domain.Usage
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -45,7 +46,10 @@ class FingerprintTestRunRepository(private val database: Database) {
             it[createdAt] = run.createdAt
         }.single()[FingerprintTestRuns.id]
         if (jobId != null) {
-            FingerprintTestJobs.update({ FingerprintTestJobs.jobId eq jobId }) {
+            // 只允许 running -> completed；已被判定失败或过期的任务不能被迟到的结果改写。
+            FingerprintTestJobs.update({
+                (FingerprintTestJobs.jobId eq jobId) and (FingerprintTestJobs.status eq "running")
+            }) {
                 it[status] = "completed"
                 it[runId] = id
                 it[error] = null
