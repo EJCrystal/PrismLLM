@@ -27,6 +27,12 @@ interface PendingFingerprintJob {
 }
 
 class FingerprintJobFailedError extends Error {}
+class FingerprintDetailPrunedError extends Error {}
+
+/** 后台任务最长等待 4 分钟；提交只负责登记任务，等待超过 30 秒即按结果未知处理。 */
+const QUERY_TIMEOUT_MS = 420_000
+const SUBMIT_TIMEOUT_MS = 30_000
+const QUERY_TIMEOUT_MESSAGE = '结果查询等待超时，后台任务可能仍在执行，请稍后继续获取结果；不会重新发起检测'
 
 const props = withDefaults(defineProps<{
   /** run：渠道内发起检测；record：只展示一条历史记录。 */
@@ -209,32 +215,75 @@ function restorePendingJob() {
   } catch {}
 }
 
+/** 首次提交可能根本没到网关；允许用户在明确费用风险后放弃该编号，另行发起检测。 */
+function abandonPendingJob() {
+  if (!pendingJob.value || running.value) return
+  const message = pendingJob.value.accepted
+    ? '原检测请求已受理并可能产生费用。放弃后将无法再查询该任务的结果，是否继续？'
+    : '提交结果未知，原请求仍可能已到达网关并产生费用。放弃后将无法再查询该任务的结果，是否继续？'
+  if (!window.confirm(message)) return
+  setPendingJob(null)
+  runError.value = ''
+}
+
 function transientQueryError(cause: unknown): boolean {
   return cause instanceof ApiError && [0, 502, 503, 504].includes(cause.status)
 }
 
+/** 区分外部取消和本次截止：截止时中止正在等待的请求，但保留任务编号供继续查询。 */
+function deadlineSignal(signal: AbortSignal, timeoutMs: number) {
+  const controller = new AbortController()
+  let timedOut = false
+  const onAbort = () => controller.abort()
+  if (signal.aborted) controller.abort()
+  else signal.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, Math.max(0, timeoutMs))
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    dispose() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    },
+  }
+}
+
 async function waitForFingerprintJob(jobId: string, signal: AbortSignal): Promise<FingerprintRun> {
-  const deadline = Date.now() + 420_000
+  const deadline = Date.now() + QUERY_TIMEOUT_MS
   while (Date.now() < deadline) {
     signal.throwIfAborted()
+    const budget = deadlineSignal(signal, deadline - Date.now())
     try {
-      const job = await api.getFingerprintTestJob(jobId, { signal })
+      const job = await api.getFingerprintTestJob(jobId, { signal: budget.signal })
       if (job.jobId !== jobId) throw new Error('检测任务编号不一致，请继续查询原任务')
       if (pendingJob.value && !pendingJob.value.accepted) setPendingJob({ ...pendingJob.value, accepted: true })
       if (job.status === 'completed') {
         if (!Number.isSafeInteger(job.runId) || job.runId == null || job.runId <= 0) throw new Error('检测任务未返回有效记录 id')
-        return await api.getFingerprintRun(job.runId, { signal })
+        try {
+          return await api.getFingerprintRun(job.runId, { signal: budget.signal })
+        } catch (cause) {
+          if (cause instanceof ApiError && cause.status === 404) {
+            throw new FingerprintDetailPrunedError('检测结果已被淘汰（只保留最近 100 条），无法再获取；如需检测请重新发起')
+          }
+          throw cause
+        }
       }
       if (job.status === 'failed') throw new FingerprintJobFailedError(job.error || '指纹检测任务失败')
       if (job.status !== 'running') throw new Error('指纹检测任务状态无效')
     } catch (cause) {
       if (signal.aborted) throw cause
+      if (budget.timedOut()) throw new Error(QUERY_TIMEOUT_MESSAGE)
       const awaitingAcceptance = !pendingJob.value?.accepted && cause instanceof ApiError && cause.status === 404
       if (!transientQueryError(cause) && !awaitingAcceptance) throw cause
+    } finally {
+      budget.dispose()
     }
     await new Promise((resolve) => setTimeout(resolve, 2_000))
   }
-  throw new Error('结果查询等待超时，后台任务可能仍在执行，请稍后继续获取结果；不会重新发起检测')
+  throw new Error(QUERY_TIMEOUT_MESSAGE)
 }
 
 async function run() {
@@ -265,16 +314,20 @@ async function executeRun(payload?: FingerprintRunRequest) {
   startTimer()
   try {
     if (payload) {
+      const submitBudget = deadlineSignal(controller.signal, SUBMIT_TIMEOUT_MS)
       try {
-        const started = await api.runFingerprintTest(payload, { signal: controller.signal })
+        const started = await api.runFingerprintTest(payload, { signal: submitBudget.signal })
         if (started.jobId !== jobId) throw new Error('检测任务编号不一致，请继续查询原任务')
         setPendingJob({ ...pendingJob.value!, accepted: true })
       } catch (cause) {
         if (controller.signal.aborted) throw cause
-        if (!transientQueryError(cause)) {
+        // 提交超时说明结果未知：保留预先保存的任务编号，直接查询，不重新 POST。
+        if (!submitBudget.timedOut() && !transientQueryError(cause)) {
           if (cause instanceof ApiError && [400, 401, 403, 404, 409, 413, 415, 422, 429].includes(cause.status)) setPendingJob(null)
           throw cause
         }
+      } finally {
+        submitBudget.dispose()
       }
     }
     const detail = await waitForFingerprintJob(jobId, controller.signal)
@@ -285,7 +338,7 @@ async function executeRun(payload?: FingerprintRunRequest) {
     workbench.value?.scrollResults()
   } catch (cause) {
     if (controller.signal.aborted) return
-    if (cause instanceof FingerprintJobFailedError) setPendingJob(null)
+    if (cause instanceof FingerprintJobFailedError || cause instanceof FingerprintDetailPrunedError) setPendingJob(null)
     runError.value = (pendingJob.value ? '检测结果暂未获取，' : '') + errorMessage(cause)
     notify(runError.value, pendingJob.value ? 'warning' : 'error')
   } finally {
@@ -415,7 +468,10 @@ onBeforeUnmount(() => {
       <div class="fingerprint-main">
         <div v-if="runError" class="callout fingerprint-run-error" :class="pendingJob ? 'warning' : 'danger'">
           <span>{{ runError }}</span>
-          <button v-if="pendingJob" type="button" class="link-button" :disabled="running" @click="run">继续获取结果</button>
+          <div v-if="pendingJob" class="fingerprint-run-actions">
+            <button type="button" class="link-button" :disabled="running" @click="run">继续获取结果</button>
+            <button type="button" class="link-button" :disabled="running" @click="abandonPendingJob">放弃查询</button>
+          </div>
         </div>
 
         <section v-if="running" class="panel fingerprint-running">
@@ -1007,6 +1063,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.fingerprint-run-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
   gap: 12px;
 }
 

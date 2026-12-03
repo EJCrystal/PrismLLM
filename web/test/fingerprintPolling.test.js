@@ -215,6 +215,94 @@ describe('fingerprint background job recovery', () => {
     assert.equal(status.mock.calls.at(-1).arguments[0], jobId)
   })
 
+  it('aborts a hanging query at the deadline and keeps the task resumable', async (context) => {
+    const { state, submit, status } = await prepare(context)
+    let querySignal
+    status.mock.mockImplementation(async (_jobId, { signal }) => {
+      querySignal = signal
+      return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    })
+    const pending = state.run()
+    await flushPromises()
+    assert.equal(state.running.value, true)
+    context.mock.timers.tick(420_000)
+    await flushPromises()
+    await pending
+    assert.equal(querySignal.aborted, true)
+    assert.match(state.runError.value, /继续获取结果/)
+    assert.ok(state.pendingJob.value)
+    assert.equal(storage.size, 1)
+    assert.equal(submit.mock.callCount(), 1)
+    const html = await renderToString(createSSRApp({ ...component, setup: () => state }))
+    const error = new JSDOM(html).window.document.querySelector('.fingerprint-run-error')
+    assert.deepEqual([...error.querySelectorAll('button')].map((button) => button.textContent), ['继续获取结果', '放弃查询'])
+  })
+
+  it('bounds the submit wait and keeps querying the saved job id without another POST', async (context) => {
+    const { state, submit, status } = await prepare(context)
+    let submitSignal
+    submit.mock.mockImplementation(async (_payload, { signal }) => {
+      submitSignal = signal
+      return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    })
+    let reads = 0
+    status.mock.mockImplementation(async (jobId) => {
+      if (++reads === 1) throw new ApiError('任务不存在', 404)
+      return { jobId, status: 'completed', runId: 42 }
+    })
+    const pending = state.run()
+    await flushPromises()
+    const jobId = state.pendingJob.value.jobId
+    assert.equal(state.pendingJob.value.accepted, false)
+    context.mock.timers.tick(30_000)
+    await flushPromises()
+    assert.equal(submitSignal.aborted, true)
+    assert.equal(status.mock.callCount(), 1)
+    assert.equal(status.mock.calls[0].arguments[0], jobId)
+    context.mock.timers.tick(2_000)
+    await pending
+    assert.equal(state.result.value.id, 42)
+    assert.equal(state.pendingJob.value, null)
+    assert.equal(submit.mock.callCount(), 1)
+  })
+
+  it('clears a completed task whose record was pruned instead of querying it forever', async (context) => {
+    const { state, submit, status, detail } = await prepare(context)
+    detail.mock.mockImplementation(async () => { throw new ApiError('记录不存在', 404) })
+    await state.run()
+    assert.equal(state.pendingJob.value, null)
+    assert.match(state.runError.value, /淘汰/)
+    assert.equal(submit.mock.callCount(), 1)
+    assert.equal(status.mock.callCount(), 1)
+    detail.mock.mockImplementation(async () => result)
+    await state.run()
+    assert.equal(submit.mock.callCount(), 2)
+  })
+
+  it('lets the user confirm abandoning an unknown submission before starting a new detection', async (context) => {
+    const { state, submit } = await prepare(context)
+    submit.mock.mockImplementation(async () => { throw new ApiError('提交结果未知', 408) })
+    const messages = []
+    globalThis.window.confirm = (message) => { messages.push(message); return false }
+    try {
+      await state.run()
+      const jobId = state.pendingJob.value.jobId
+      state.abandonPendingJob()
+      assert.equal(state.pendingJob.value.jobId, jobId)
+      assert.equal(storage.size, 1)
+      globalThis.window.confirm = (message) => { messages.push(message); return true }
+      state.abandonPendingJob()
+      assert.equal(state.pendingJob.value, null)
+      assert.equal(storage.size, 0)
+      assert.match(messages.at(-1), /费用/)
+      await state.run()
+      assert.equal(submit.mock.callCount(), 2)
+      assert.notEqual(submit.mock.calls[1].arguments[0].jobId, jobId)
+    } finally {
+      delete globalThis.window.confirm
+    }
+  })
+
   it('restores a saved task after reopening and only queries it', async (context) => {
     const { state, submit, status } = await prepare(context)
     const jobId = 'restored-job-00000001'
