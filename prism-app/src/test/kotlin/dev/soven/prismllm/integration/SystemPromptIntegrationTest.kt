@@ -21,6 +21,8 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -238,7 +240,12 @@ class SystemPromptIntegrationTest : GatewayIntegrationTestBase() {
                 contentType(ContentType.Application.Json)
                 setBody(fingerprintBody.toString())
             }
-            assertEquals(HttpStatusCode.OK, fingerprint.status, fingerprint.bodyAsText())
+            assertEquals(HttpStatusCode.Accepted, fingerprint.status, fingerprint.bodyAsText())
+            val fingerprintJobId = Json.parseToJsonElement(fingerprint.bodyAsText()).jsonObject["jobId"]!!.jsonPrimitive.content
+            withTimeout(10_000) {
+                while (app.fingerprintTestJobRepository.find(fingerprintJobId)?.status == "running") delay(20)
+            }
+            assertEquals("completed", app.fingerprintTestJobRepository.find(fingerprintJobId)?.status)
             assertEquals(3, fake.requests.size)
             assertTrue(fake.requests.none { it.body.contains("connectivity-configured-system") })
             fake.requests.clear()

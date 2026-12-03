@@ -2,6 +2,18 @@ package dev.soven.prismllm.admin.persistence
 
 import org.jetbrains.exposed.v1.core.Table
 
+object FingerprintTestJobs : Table("fingerprint_test_jobs") {
+    val jobId = varchar("job_id", 64)
+    val status = varchar("status", 20)
+    val requestJson = text("request_json")
+    val runId = long("run_id").nullable()
+    val error = text("error").nullable()
+    val createdAt = long("created_at")
+    val completedAt = long("completed_at").nullable()
+
+    override val primaryKey = PrimaryKey(jobId)
+}
+
 /** 模型指纹检测历史；只保留最近若干次，供管理台对比渠道。 */
 object FingerprintTestRuns : Table("fingerprint_test_runs") {
     val id = long("id").autoIncrement()

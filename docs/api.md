@@ -295,6 +295,7 @@ SVG/HTML，再由 `judgeId` 指定的判分器判分；省略时使用 `IQ_DEFAU
 
 - 参考库信息：`GET /admin/api/model-tests/fingerprint/info`
 - 运行检测：`POST /admin/api/model-tests/fingerprint`
+- 查询后台任务：`GET /admin/api/model-tests/fingerprint/jobs/<jobId>`
 - 历史与详情：`GET /admin/api/model-tests/fingerprint?limit=100`、
   `GET /admin/api/model-tests/fingerprint/<id>`
 
@@ -304,8 +305,16 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
   -d '{"channelId":"<channel-id>","model":"claude-haiku-4.5","protocol":"messages"}'
 ```
 
-一次运行生成三道随机数字题并并行请求上游，最长等待 4 分钟。`keyId` 省略时按渠道凭据优先级选择，
-`protocol` 省略时使用渠道首选协议。响应包含判定（`scored` / `partial` / `not_model` / `unscorable`）、
+提交立即返回 HTTP 202 和 `{jobId,status,runId,error}`，不再同步返回完整检测结果。
+可传入可选 `jobId`（16..64 位字母、数字、下划线或连字符）；调用方应在首次提交前生成并保存，
+同一编号和相同参数只受理一次，不同参数复用编号返回 409。省略编号时服务端生成，此时提交结果未知不能安全地重新 POST。
+前端每 2 秒查询原任务；连接中断、响应正文读取中断或临时 502/503/504 后继续查询，不自动重发 POST。
+若提交响应丢失，也只查询预先保存的编号；查询超时后可“继续获取结果”。同一浏览器标签页刷新或重新打开面板后续查。
+任务 `completed` 时用 `runId` 读取详情，`failed` 时展示 `error`。任务状态持久化；超过 8 分钟仍未完成的任务会在查询时标记失败，
+服务重启只清理超过该时限的遗留任务，不会中断其他实例仍在执行的采样，也不会自动重跑上游采样，以免重复计费。任务编号保留用于防重，不随最近 100 条结果淘汰；已淘汰结果的详情返回 404。
+
+后台一次运行生成三道随机数字题并并行请求上游，每条采样最长等待 4 分钟。`keyId` 省略时按渠道凭据优先级选择，
+`protocol` 省略时使用渠道首选协议。详情包含判定（`scored` / `partial` / `not_model` / `unscorable`）、
 68 个候选模型的分数与相对概率、逐样本诊断和原始回答。结果保存在 `fingerprint_test_runs`，保留最近 100 次；
 单条回答最多保存 20000 字符。参考库随应用打包，比对过程不联网。详细说明见 `docs/model-detection.md`。
 

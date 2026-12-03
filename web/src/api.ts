@@ -33,6 +33,7 @@ import type {
   FingerprintDetectorInfo,
   FingerprintRun,
   FingerprintRunRequest,
+  FingerprintTestJob,
   IqBenchmarkDefinition,
   IqQuestion,
   IqQuestionInput,
@@ -377,9 +378,11 @@ export const api = {
   listModelTestTargets: () => requestList<ModelTestTarget>('/model-tests/targets'),
   getFingerprintInfo: () => request<FingerprintDetectorInfo>('/model-tests/fingerprint/info'),
   listFingerprintRuns: (limit = 20) => requestList<FingerprintRun>(`/model-tests/fingerprint?limit=${limit}`),
-  getFingerprintRun: (id: number) => request<FingerprintRun>(`/model-tests/fingerprint/${id}`),
-  runFingerprintTest: (payload: FingerprintRunRequest) =>
-    request<FingerprintRun>('/model-tests/fingerprint', { method: 'POST', body: JSON.stringify(payload) }),
+  getFingerprintRun: (id: number, options: RequestOptions = {}) => request<FingerprintRun>(`/model-tests/fingerprint/${id}`, options),
+  runFingerprintTest: (payload: FingerprintRunRequest, options: RequestOptions = {}) =>
+    request<FingerprintTestJob>('/model-tests/fingerprint', { ...options, method: 'POST', body: JSON.stringify(payload) }),
+  getFingerprintTestJob: (jobId: string, options: RequestOptions = {}) =>
+    request<FingerprintTestJob>('/model-tests/fingerprint/jobs/' + encodeURIComponent(jobId), options),
   getModelTestSettings: () => request<ModelTestSettings>('/model-test-settings'),
   getSystemPromptSettings: () => request<SystemPromptSettings>('/system-prompt-settings'),
   updateSystemPromptSettings: (payload: SystemPromptSettingsRequest) =>

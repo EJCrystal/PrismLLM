@@ -1995,6 +1995,15 @@ data class FingerprintRunRequest(
     val model: String,
     val keyId: String? = null,
     val protocol: String? = null,
+    val jobId: String? = null,
+)
+
+@Serializable
+data class FingerprintTestJobResponse(
+    val jobId: String,
+    val status: String,
+    val runId: Long? = null,
+    val error: String? = null,
 )
 
 /** 一次指纹检测的采样摘要与排名结果；列表只返回摘要，详情才带完整排名与回答。 */

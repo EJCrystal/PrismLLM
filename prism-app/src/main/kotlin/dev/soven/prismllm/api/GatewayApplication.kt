@@ -389,6 +389,7 @@ class GatewayApplication(
     /** 智商检测后台任务登记表；状态持久化在 PostgreSQL。 */
     internal val iqTestJobs = IqTestJobRegistry(iqTestJobRepository)
     val fingerprintTestRunRepository = dev.soven.prismllm.admin.persistence.FingerprintTestRunRepository(databaseFactory.database)
+    internal val fingerprintTestJobRepository = dev.soven.prismllm.admin.persistence.FingerprintTestJobRepository(databaseFactory.database)
     val fingerprintDetector: FingerprintDetector? = runCatching { FingerprintDetector.loadDefault() }
         .onFailure { logger.warn("指纹检测参考库加载失败，相关接口将返回 503", it) }
         .getOrNull()
@@ -616,6 +617,7 @@ class GatewayApplication(
 
     fun install(app: Application) {
         databaseFactory.migrate()
+        runBlocking { fingerprintTestJobRepository.interruptRunning() }
         runBlocking { antigravityAgyRuntime.start() }
         channelHealthIndexJob = dev.soven.prismllm.requestlog.infra.startChannelHealthIndexer(
             { cutoff -> requestLogRepository.indexHealthBatch(cutoff) },
