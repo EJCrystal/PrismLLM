@@ -1,6 +1,6 @@
 import type { HealthMetrics, HealthState, HealthWindow, HealthRecentAttempt, UsageGroup } from '../types/api'
 import { usageCacheHitRate, usageGroupLabel } from './usageReport'
-import { formatTime, formatDuration } from './format'
+import { formatTime, formatDuration, formatTokensCompact } from './format'
 
 export function healthTrendSlots(attempts: HealthRecentAttempt[] | null | undefined): (HealthRecentAttempt | null)[] {
   const recent = (attempts ?? []).slice(-30)
@@ -40,8 +40,7 @@ export function healthPercent(rate: number | null | undefined): string {
 
 export function healthThroughput(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value) || value < 0) return '—'
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
-  if (value >= 10_000) return `${(value / 1_000).toFixed(1)}k`
+  if (value >= 10_000) return formatTokensCompact(value)
   return value.toFixed(1)
 }
 

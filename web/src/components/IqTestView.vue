@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
+import { ApiError } from '../types/api'
 import type {
   Channel,
   IqBenchmarkDefinition,
@@ -48,7 +49,10 @@ interface ActiveRun {
 interface FailedRun {
   job: ActiveRun
   request: IqTestRunRequest
+  jobId?: string
 }
+
+class IqTestJobFailedError extends Error {}
 
 const props = withDefaults(defineProps<{
   /** run：渠道内发起检测；record：只展示一条历史记录。 */
@@ -353,10 +357,10 @@ function run() {
   void executeRun(job, request)
 }
 
-async function executeRun(job: ActiveRun, request: IqTestRunRequest) {
+async function executeRun(job: ActiveRun, request: IqTestRunRequest, jobId?: string) {
   try {
-    const started = await api.runIqTest(request)
-    const result = await waitForIqTestJob(started.jobId, request)
+    if (!jobId) jobId = (await api.runIqTest(request)).jobId
+    const result = await waitForIqTestJob(jobId, request)
     if (shouldAdoptIqRunResult({ pinned: detailPinned.value, editing: manualDirty.value })) {
       detail.value = result
       syncManualForm(result)
@@ -367,9 +371,10 @@ async function executeRun(job: ActiveRun, request: IqTestRunRequest) {
       result.verdict === 'passed' ? 'success' : result.verdict === 'failed' ? 'error' : 'warning',
     )
   } catch (cause) {
-    runError.value = `${job.model}：${errorMessage(cause)}`
-    failedRun.value = { job, request }
-    notify(runError.value, 'error')
+    const pendingJobId = cause instanceof IqTestJobFailedError ? undefined : jobId
+    runError.value = `${job.model}：${pendingJobId ? '检测结果暂未获取，' : ''}${errorMessage(cause)}`
+    failedRun.value = { job, request, jobId: pendingJobId }
+    notify(runError.value, pendingJobId ? 'warning' : 'error')
   } finally {
     activeRuns.value = activeRuns.value.filter((item) => item.id !== job.id)
     if (!activeRuns.value.length) stopTicker()
@@ -380,15 +385,19 @@ async function executeRun(job: ActiveRun, request: IqTestRunRequest) {
 async function waitForIqTestJob(jobId: string, request: IqTestRunRequest): Promise<IqTestRunDetail> {
   const deadline = Date.now() + Math.max(180_000, request.timeoutMs ?? 0) + 180_000
   while (Date.now() < deadline) {
-    const job = await api.getIqTestJob(jobId)
-    if (job.status === 'completed') {
-      if (job.runId == null) throw new Error('检测任务未返回记录 id')
-      return api.getIqRun(job.runId)
+    try {
+      const job = await api.getIqTestJob(jobId)
+      if (job.status === 'completed') {
+        if (job.runId == null) throw new Error('检测任务未返回记录 id')
+        return await api.getIqRun(job.runId)
+      }
+      if (job.status === 'failed') throw new IqTestJobFailedError(job.error || '检测任务失败')
+    } catch (cause) {
+      if (!(cause instanceof ApiError) || ![0, 502, 503, 504].includes(cause.status)) throw cause
     }
-    if (job.status === 'failed') throw new Error(job.error || '检测任务失败')
     await new Promise((resolve) => setTimeout(resolve, 2_000))
   }
-  throw new Error('检测任务等待超时')
+  throw new Error('结果查询等待超时，后台任务可能仍在执行，请稍后继续获取结果')
 }
 
 /** 用失败任务的请求快照重试，配置切换后也不会误测当前选中的目标。 */
@@ -402,7 +411,7 @@ function retryFailed() {
   previewMode.value = 'preview'
   detailPinned.value = false
   ensureTicker()
-  void executeRun(job, failed.request)
+  void executeRun(job, failed.request, failed.jobId)
 }
 
 function syncManualForm(run: IqTestRunDetail) {
@@ -670,9 +679,9 @@ onBeforeUnmount(stopTicker)
 
       <div class="iq-main">
         <div class="iq-main-column">
-          <div v-if="runError" class="callout danger iq-run-error">
+          <div v-if="runError" class="callout iq-run-error" :class="failedRun?.jobId ? 'warning' : 'danger'">
             <span>{{ runError }}</span>
-            <button type="button" class="link-button" :disabled="!failedRun" @click="retryFailed">重试该目标</button>
+            <button type="button" class="link-button" :disabled="!failedRun" @click="retryFailed">{{ failedRun?.jobId ? '继续获取结果' : '重试该目标' }}</button>
           </div>
 
           <section v-if="activeRuns.length" class="panel iq-active" aria-live="polite">

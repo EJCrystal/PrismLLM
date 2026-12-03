@@ -1,4 +1,5 @@
 import type { ClientKey, ClientKeyRequest } from '../types/api'
+import { formatTokensCompact } from './format'
 
 export interface ClientKeyFormDraft {
   name: string
@@ -24,7 +25,7 @@ export function buildClientKeyPayload(form: ClientKeyFormDraft, expiresAt: numbe
 export function quotaSummary(key: ClientKey): string {
   const quotas: string[] = []
   if (key.dailyTokenLimit != null) {
-    quotas.push(`${key.quotaUsage?.dailyTokens ?? 0} / ${key.dailyTokenLimit} token`)
+    quotas.push(`${formatTokensCompact(key.quotaUsage?.dailyTokens ?? 0)} / ${formatTokensCompact(key.dailyTokenLimit)} token`)
   }
   if (key.dailyUsdLimit != null) {
     quotas.push(`$${key.quotaUsage?.dailyUsdCost ?? '0'} / ${key.dailyUsdLimit}`)

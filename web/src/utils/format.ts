@@ -113,7 +113,7 @@ export function formatNumber(value: number | string | null | undefined, fallback
 }
 
 /**
- * 紧凑展示 Token 用量（例如 1.5k, 2.30M）。
+ * 紧凑展示 Token 用量（例如 1.5k, 2.30M, 1B）。
  *
  * @param {number|null} value
  * @param {string} fallback
@@ -124,7 +124,9 @@ export function formatTokensCompact(value: number | string | null | undefined, f
   const num = Number(value)
   if (num < 10_000) return num.toLocaleString('zh-CN')
   if (num < 1_000_000) return `${(num / 1_000).toFixed(1)}k`
-  return `${(num / 1_000_000).toFixed(2)}M`
+  const millions = (num / 1_000_000).toFixed(2)
+  if (Number(millions) < 1_000) return `${millions}M`
+  return `${Number((num / 1_000_000_000).toFixed(2))}B`
 }
 
 const CURRENCY_SYMBOLS = {
