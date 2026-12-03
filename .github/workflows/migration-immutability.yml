@@ -2,6 +2,10 @@ name: Migration immutability guard
 
 # 该检查必须执行可信代码：pull_request_target 让工作流定义与守卫脚本都取自 base
 # 分支，PR 对两者的改动在合入 main 前不会生效，无法在同一次提交里同时改迁移并弱化检查。
+#
+# GitHub 自 2026-12-02 起在 public 仓库默认阻止 pull_request_target。本仓库通过
+# 仅作用于本文件的 Actions 事件策略放行 pull_request_target 和 push；检查只读取
+# base 与 PR 的 diff，不执行 PR 代码，令牌权限保持 contents: read。
 on:
   pull_request_target:
     # edited：PR 切换目标分支但不推新提交时也按新 base 重新检查
@@ -19,7 +23,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out trusted ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # pull_request_target 取 base 提交（可信）；push 取新 main 提交
           ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.sha || github.sha }}
