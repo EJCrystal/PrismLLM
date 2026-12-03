@@ -50,6 +50,7 @@ interface FailedRun {
   job: ActiveRun
   request: IqTestRunRequest
   jobId?: string
+  message: string
 }
 
 class IqTestJobFailedError extends Error {}
@@ -93,7 +94,6 @@ const detailLoading = ref(false)
 const detail = ref<IqTestRunDetail | null>(null)
 const previewMode = ref<'preview' | 'source'>('preview')
 const loadError = ref('')
-const runError = ref('')
 const manualSubmitting = ref(false)
 const workbench = ref<InstanceType<typeof TestWorkbench> | null>(null)
 const activeRuns = ref<ActiveRun[]>([])
@@ -102,8 +102,8 @@ const nowTick = ref(Date.now())
 const detailPinned = ref(false)
 /** 人工判定表单有未保存修改时，后台完成的结果不能替换详情并清空输入。 */
 const manualDirty = ref(false)
-/** 当前错误区展示的是哪次失败；重试只认这份快照。 */
-const failedRun = ref<FailedRun | null>(null)
+/** 每次失败的快照独立保留：并行任务超时不会互相覆盖，开始新检测也不清除恢复入口。 */
+const failedRuns = ref<FailedRun[]>([])
 const manualForm = reactive<{
   verdict: '' | 'passed' | 'incorrect'
   score: number | null
@@ -349,8 +349,6 @@ function run() {
   }
   activeRuns.value.push(job)
   workbench.value?.showResults()
-  runError.value = ''
-  failedRun.value = null
   previewMode.value = 'preview'
   detailPinned.value = false
   ensureTicker()
@@ -372,9 +370,9 @@ async function executeRun(job: ActiveRun, request: IqTestRunRequest, jobId?: str
     )
   } catch (cause) {
     const pendingJobId = cause instanceof IqTestJobFailedError ? undefined : jobId
-    runError.value = `${job.model}：${pendingJobId ? '检测结果暂未获取，' : ''}${errorMessage(cause)}`
-    failedRun.value = { job, request, jobId: pendingJobId }
-    notify(runError.value, pendingJobId ? 'warning' : 'error')
+    const message = `${job.model}：${pendingJobId ? '检测结果暂未获取，' : ''}${errorMessage(cause)}`
+    failedRuns.value.push({ job, request, jobId: pendingJobId, message })
+    notify(message, pendingJobId ? 'warning' : 'error')
   } finally {
     activeRuns.value = activeRuns.value.filter((item) => item.id !== job.id)
     if (!activeRuns.value.length) stopTicker()
@@ -400,14 +398,13 @@ async function waitForIqTestJob(jobId: string, request: IqTestRunRequest): Promi
   throw new Error('结果查询等待超时，后台任务可能仍在执行，请稍后继续获取结果')
 }
 
-/** 用失败任务的请求快照重试，配置切换后也不会误测当前选中的目标。 */
-function retryFailed() {
-  const failed = failedRun.value
+/** 用指定失败任务的请求快照重试，配置切换后也不会误测当前选中的目标；其他任务的恢复入口保持不变。 */
+function retryFailed(failedJobId: number) {
+  const failed = failedRuns.value.find((item) => item.job.id === failedJobId)
   if (!failed) return
+  failedRuns.value = failedRuns.value.filter((item) => item.job.id !== failedJobId)
   const job: ActiveRun = { ...failed.job, id: ++runSeq, startedAt: Date.now() }
   activeRuns.value.push(job)
-  runError.value = ''
-  failedRun.value = null
   previewMode.value = 'preview'
   detailPinned.value = false
   ensureTicker()
@@ -679,9 +676,11 @@ onBeforeUnmount(stopTicker)
 
       <div class="iq-main">
         <div class="iq-main-column">
-          <div v-if="runError" class="callout iq-run-error" :class="failedRun?.jobId ? 'warning' : 'danger'">
-            <span>{{ runError }}</span>
-            <button type="button" class="link-button" :disabled="!failedRun" @click="retryFailed">{{ failedRun?.jobId ? '继续获取结果' : '重试该目标' }}</button>
+          <div v-if="failedRuns.length" class="iq-run-errors">
+            <div v-for="failed in failedRuns" :key="failed.job.id" class="callout iq-run-error" :class="failed.jobId ? 'warning' : 'danger'">
+              <span>{{ failed.message }}</span>
+              <button type="button" class="link-button" @click="retryFailed(failed.job.id)">{{ failed.jobId ? '继续获取结果' : '重试该目标' }}</button>
+            </div>
           </div>
 
           <section v-if="activeRuns.length" class="panel iq-active" aria-live="polite">
@@ -1297,6 +1296,11 @@ onBeforeUnmount(stopTicker)
 }
 
 .iq-load-error,
+.iq-run-errors {
+  display: grid;
+  gap: 10px;
+}
+
 .iq-run-error {
   display: flex;
   align-items: center;

@@ -53,11 +53,11 @@ describe('IQ test result polling', () => {
     return { state, job, submit, status, detail }
   }
 
-  async function renderError(state) {
+  async function renderErrors(state) {
     state.loading.value = false
     const wrapper = { ...component, setup: () => state }
     const html = await renderToString(createSSRApp(wrapper))
-    return new JSDOM(html).window.document.querySelector('.iq-run-error')
+    return [...new JSDOM(html).window.document.querySelectorAll('.iq-run-error')]
   }
 
   it('continues polling the original job after an interrupted status response', async (context) => {
@@ -71,11 +71,11 @@ describe('IQ test result polling', () => {
     const pending = state.executeRun(job, request)
     await flushPromises()
     assert.equal(state.activeRuns.value.length, 1)
-    assert.equal(state.runError.value, '')
+    assert.equal(state.failedRuns.value.length, 0)
     context.mock.timers.tick(2_000)
     await pending
     assert.equal(state.detail.value.id, result.id)
-    assert.equal(state.failedRun.value, null)
+    assert.equal(state.failedRuns.value.length, 0)
     assert.equal(submit.mock.callCount(), 1)
     assert.ok(status.mock.calls.every(call => call.arguments[0] === 'job-1'))
     assert.equal(toasts.at(-1).type, 'success')
@@ -92,7 +92,7 @@ describe('IQ test result polling', () => {
     const pending = state.executeRun(job, request)
     await flushPromises()
     assert.equal(state.activeRuns.value.length, 1)
-    assert.equal(state.runError.value, '')
+    assert.equal(state.failedRuns.value.length, 0)
     context.mock.timers.tick(2_000)
     await pending
     assert.equal(state.detail.value.id, result.id)
@@ -118,7 +118,7 @@ describe('IQ test result polling', () => {
       const pending = state.executeRun(job, request)
       await flushPromises()
       assert.equal(state.activeRuns.value.length, 1)
-      assert.equal(state.runError.value, '')
+      assert.equal(state.failedRuns.value.length, 0)
       context.mock.timers.tick(2_000)
       await pending
       assert.equal(state.detail.value.id, result.id)
@@ -137,7 +137,7 @@ describe('IQ test result polling', () => {
       })
       const pending = state.executeRun(job, request)
       await flushPromises()
-      assert.equal(state.runError.value, '')
+      assert.equal(state.failedRuns.value.length, 0)
       context.mock.timers.tick(2_000)
       await pending
       assert.equal(state.detail.value.id, result.id)
@@ -151,34 +151,100 @@ describe('IQ test result polling', () => {
     await flushPromises()
     context.mock.timers.tick(360_000)
     await pending
-    assert.equal(state.failedRun.value.jobId, 'job-1')
+    assert.equal(state.failedRuns.value[0].jobId, 'job-1')
     assert.equal(toasts.at(-1).type, 'warning')
-    const warning = await renderError(state)
+    const [warning] = await renderErrors(state)
     assert.equal(warning.classList.contains('warning'), true)
     assert.equal(warning.querySelector('button').textContent, '继续获取结果')
 
     status.mock.mockImplementation(async () => completed)
-    state.retryFailed()
+    state.retryFailed(job.id)
     await flushPromises()
     assert.equal(state.detail.value.id, result.id)
-    assert.equal(state.runError.value, '')
+    assert.equal(state.failedRuns.value.length, 0)
     assert.equal(state.activeRuns.value.length, 0)
     assert.equal(submit.mock.callCount(), 1)
+  })
+
+  it('keeps every timed-out job resumable when parallel runs time out', async (context) => {
+    const { state, job, submit, status } = await prepare(context)
+    const secondJob = { ...job, id: 2, model: 'model-2' }
+    let submissions = 0
+    submit.mock.mockImplementation(async () => ({ jobId: `job-${++submissions}`, status: 'running' }))
+    status.mock.mockImplementation(async (jobId) => {
+      if (jobId === 'job-1' || jobId === 'job-2') throw new ApiError('连接中断', 0, 'network_error')
+      return completed
+    })
+
+    const firstPending = state.executeRun(job, request)
+    const secondPending = state.executeRun(secondJob, { ...request, model: 'model-2' })
+    await flushPromises()
+    context.mock.timers.tick(360_000)
+    await Promise.all([firstPending, secondPending])
+    assert.deepEqual(state.failedRuns.value.map((failed) => failed.jobId), ['job-1', 'job-2'])
+    assert.deepEqual(state.failedRuns.value.map((failed) => failed.job.model), ['model-1', 'model-2'])
+    const failures = await renderErrors(state)
+    assert.equal(failures.length, 2)
+
+    status.mock.mockImplementation(async () => completed)
+    state.retryFailed(job.id)
+    await flushPromises()
+    assert.equal(state.detail.value.id, result.id)
+    assert.deepEqual(state.failedRuns.value.map((failed) => failed.jobId), ['job-2'])
+    assert.ok(status.mock.calls.some(call => call.arguments[0] === 'job-1'))
+
+    state.retryFailed(secondJob.id)
+    await flushPromises()
+    assert.equal(state.failedRuns.value.length, 0)
+    assert.ok(status.mock.calls.some(call => call.arguments[0] === 'job-2'))
+    assert.equal(submit.mock.callCount(), 2)
+  })
+
+  it('keeps a timed-out job resumable after starting a new test', async (context) => {
+    const { state, job, submit, status } = await prepare(context)
+    status.mock.mockImplementation(async (jobId) => {
+      if (jobId === 'job-1') throw new ApiError('连接中断', 0, 'network_error')
+      return completed
+    })
+
+    const pending = state.executeRun(job, request)
+    await flushPromises()
+    context.mock.timers.tick(360_000)
+    await pending
+    assert.equal(state.failedRuns.value.length, 1)
+
+    submit.mock.mockImplementation(async () => ({ jobId: 'job-2', status: 'running' }))
+    state.benchmarks.value = [{ id: 'candy', label: '糖果测试', prompt: '' }]
+    state.selectedBenchmark.value = 'candy'
+    state.targets.value = [{
+      channelId: 'channel-1',
+      channelName: '测试渠道',
+      model: 'model-1',
+      credentials: [{ id: 'key-1', name: '凭据' }],
+      protocols: [],
+      channelEnabled: true,
+    }]
+    state.selectedTargetKey.value = 'channel-1\u0000model-1'
+    state.run()
+    await flushPromises()
+
+    assert.deepEqual(state.failedRuns.value.map((failed) => failed.jobId), ['job-1'])
+    assert.equal(state.detail.value.id, result.id)
   })
 
   it('reports a confirmed job failure and permits a new test on explicit retry', async (context) => {
     const { state, job, submit, status } = await prepare(context)
     status.mock.mockImplementation(async () => ({ jobId: 'job-1', status: 'failed', runId: null, error: '上游检测失败' }))
     await state.executeRun(job, request)
-    assert.match(state.runError.value, /上游检测失败/)
-    assert.equal(state.failedRun.value.jobId, undefined)
+    assert.match(state.failedRuns.value[0].message, /上游检测失败/)
+    assert.equal(state.failedRuns.value[0].jobId, undefined)
     assert.equal(toasts.at(-1).type, 'error')
-    const failure = await renderError(state)
+    const [failure] = await renderErrors(state)
     assert.equal(failure.classList.contains('danger'), true)
     assert.equal(failure.querySelector('button').textContent, '重试该目标')
 
     status.mock.mockImplementation(async () => completed)
-    state.retryFailed()
+    state.retryFailed(job.id)
     await flushPromises()
     assert.equal(submit.mock.callCount(), 2)
     assert.equal(state.detail.value.id, result.id)
@@ -191,8 +257,8 @@ describe('IQ test result polling', () => {
       await state.executeRun(job, request)
       assert.equal(status.mock.callCount(), 1)
       assert.equal(submit.mock.callCount(), 1)
-      assert.equal(state.failedRun.value.jobId, 'job-1')
-      assert.match(state.runError.value, /状态不可读取/)
+      assert.equal(state.failedRuns.value[0].jobId, 'job-1')
+      assert.match(state.failedRuns.value[0].message, /状态不可读取/)
     })
   }
 })
