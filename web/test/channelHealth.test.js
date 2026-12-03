@@ -13,6 +13,10 @@ describe('channel health display', () => {
     assert.equal(healthThroughput(10_000), '10.0k')
     assert.equal(healthThroughput(22944.4), '22.9k')
     assert.equal(healthThroughput(1_234_567), '1.23M')
+    assert.equal(healthThroughput(999_000_000), '999.00M')
+    assert.equal(healthThroughput(1_000_000_000), '1B')
+    assert.equal(healthThroughput(1_500_000_000), '1.5B')
+    assert.equal(healthThroughput(12_340_000_000), '12.34B')
   })
 
   const policy = { minimumSamples: 20, warningErrorRate: 0.05, slowFirstTokenMs: 30_000, slowP50FirstTokenMs: 10_000 }

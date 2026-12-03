@@ -126,6 +126,21 @@ describe('utils: format 格式化工具函数库', () => {
       assert.equal(formatTokensCompact(1200000), '1.20M')
       assert.equal(formatTokensCompact(null), '—')
     })
+
+    it('M 达到 1000 时换算为 B，包括显示舍入进位', () => {
+      assert.equal(formatTokensCompact(999_000_000), '999.00M')
+      assert.equal(formatTokensCompact(999_994_999), '999.99M')
+      assert.equal(formatTokensCompact(999_999_999), '1B')
+      assert.equal(formatTokensCompact(1_000_000_000), '1B')
+      assert.equal(formatTokensCompact(1_250_000_000), '1.25B')
+      assert.equal(formatTokensCompact(1_500_000_000), '1.5B')
+      assert.equal(formatTokensCompact(12_000_000_000), '12B')
+      assert.equal(formatTokensCompact('1500000000'), '1.5B')
+      assert.equal(formatTokensCompact(0), '0')
+      assert.equal(formatTokensCompact(null), '—')
+      assert.equal(formatTokensCompact(undefined, '未知'), '未知')
+      assert.equal(formatTokensCompact('invalid'), '—')
+    })
   })
 
   describe('formatCost', () => {

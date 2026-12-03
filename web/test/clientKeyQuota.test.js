@@ -62,6 +62,20 @@ describe('clientKeyQuota: 调用方密钥额度配置', () => {
     assert.equal(quotaSummary({ dailyTokenLimit: null, maxConcurrentRequests: null }), '未设置限额')
   })
 
+  it('每日 Token 用量与上限统一缩写，达到 1000M 时换算为 B', () => {
+    assert.equal(quotaSummary({ dailyTokenLimit: 2_000_000_000, quotaUsage: { dailyTokens: 1_000_000_000 } }), '1B / 2B token')
+    assert.equal(quotaSummary({ dailyTokenLimit: 1_500_000_000, quotaUsage: { dailyTokens: 999_000_000 } }), '999.00M / 1.5B token')
+    assert.equal(quotaSummary({ dailyTokenLimit: 1_000_000_000, quotaUsage: { dailyTokens: 999_999_999 } }), '1B / 1B token')
+    assert.equal(quotaSummary({ dailyTokenLimit: 1_000_000_000 }), '0 / 1B token')
+    assert.equal(quotaSummary({ dailyTokenLimit: 100, quotaUsage: { dailyTokens: 0 } }), '0 / 100 token')
+  })
+
+  it('紧凑显示下仍能按原始数值区分未达上限与已达上限', () => {
+    assert.equal(quotaSummary({ dailyTokenLimit: 2_000_000_000, quotaUsage: { dailyTokens: 1_996_000_000 } }), '2B / 2B token')
+    assert.equal(quotaSummary({ dailyTokenLimit: 2_000_000_000, quotaUsage: { dailyTokens: 2_000_000_000 } }), '2B / 2B token（已达上限）')
+    assert.equal(quotaSummary({ dailyTokenLimit: 2_000_000_000, quotaUsage: { dailyTokens: 2_004_000_000 } }), '2B / 2B token（已达上限）')
+  })
+
   it('实时并发占用优先展示上限，未配置上限时只展示在途数', () => {
     assert.equal(concurrencySummary({ maxConcurrentRequests: 3 }, 2), '并发 2 / 3')
     assert.equal(concurrencySummary({ maxConcurrentRequests: null }, 2), '在途 2')

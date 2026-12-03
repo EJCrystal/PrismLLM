@@ -1,4 +1,5 @@
 import type { ClientKey, ClientKeyRequest } from '../types/api'
+import { formatTokensCompact } from './format'
 
 export interface ClientKeyFormDraft {
   name: string
@@ -24,7 +25,10 @@ export function buildClientKeyPayload(form: ClientKeyFormDraft, expiresAt: numbe
 export function quotaSummary(key: ClientKey): string {
   const quotas: string[] = []
   if (key.dailyTokenLimit != null) {
-    quotas.push(`${key.quotaUsage?.dailyTokens ?? 0} / ${key.dailyTokenLimit} token`)
+    const usedTokens = key.quotaUsage?.dailyTokens ?? 0
+    // 紧凑显示会掩盖临界差值；用原始数值标出已达上限，避免 1.996B 与 2.004B 都显示为 2B / 2B。
+    const exhausted = usedTokens >= key.dailyTokenLimit ? '（已达上限）' : ''
+    quotas.push(`${formatTokensCompact(usedTokens)} / ${formatTokensCompact(key.dailyTokenLimit)} token${exhausted}`)
   }
   if (key.dailyUsdLimit != null) {
     quotas.push(`$${key.quotaUsage?.dailyUsdCost ?? '0'} / ${key.dailyUsdLimit}`)
