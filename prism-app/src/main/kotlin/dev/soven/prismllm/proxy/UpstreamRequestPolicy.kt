@@ -8,6 +8,7 @@ import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.protocol.ChatReasoningContentNormalizer
 import dev.soven.prismllm.protocol.DeveloperRoleNormalizer
 import dev.soven.prismllm.protocol.MessagesThinkingNormalizer
+import dev.soven.prismllm.protocol.ToolSchemaNormalizer
 import dev.soven.prismllm.protocol.replaceSystemPrompt
 import dev.soven.prismllm.proxy.codeassist.antigravityUserAgent
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
@@ -163,9 +164,10 @@ class UpstreamRequestPolicy(
             GatewayProtocol.MESSAGES -> MessagesThinkingNormalizer.normalize(normalized, upstreamModel, baseUrl)
             else -> normalized
         }
-        val result = if (systemPrompt != null && protocol != null) {
+        val withSystemPrompt = if (systemPrompt != null && protocol != null) {
             replaceSystemPrompt(compatibleBody, protocol, systemPrompt)
         } else compatibleBody
+        val result = ToolSchemaNormalizer.normalize(withSystemPrompt, protocol)
         if (result.toString().toByteArray(Charsets.UTF_8).size.toLong() > limitBytes) {
             throw GatewayError(
                 HttpStatusCode.PayloadTooLarge, "request_too_large",
