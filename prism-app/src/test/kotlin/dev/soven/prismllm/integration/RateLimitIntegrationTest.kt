@@ -189,8 +189,8 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
 
     @Tag("channel-key-rate-limit")
     @Test
-    fun `channel key concurrency fails over before queueing and resumes when capacity is released`() = runBlocking {
-        rebuildApp(config(totalTimeoutMs = 20_000))
+    fun `channel key concurrency fails over rejects immediately when full and resumes after release`() = runBlocking {
+        rebuildApp(config(totalTimeoutMs = 20_000, maxAttempts = 1))
         val channel = app.channelRepository.create(
             name = "concurrency-end-to-end",
             baseUrl = "${fake.baseUrl}/concurrency-hold/v1",
@@ -238,25 +238,21 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                         fake.requests.any { it.authorization == "Bearer backup-secret" }
                     }
 
-                    assertTrue(app.channelKeyRateLimiter.queueSnapshot().isEmpty())
-                    val queued = async { send() }
-                    try {
-                        awaitCondition("third request joins the primary queue") {
-                            app.channelKeyRateLimiter.queueSnapshot().singleOrNull()?.waitingRequests == 1
+                    val rejected = withTimeout(5_000) { send() }
+                    assertEquals(HttpStatusCode.TooManyRequests, rejected.status)
+                    assertEquals("1", rejected.headers[HttpHeaders.RetryAfter])
+                    assertEquals(
+                        "upstream_key_rate_limit_exceeded",
+                        Json.parseToJsonElement(rejected.bodyAsText()).jsonObject["error"]!!.jsonObject["code"]!!.jsonPrimitive.content,
+                    )
+                    assertEquals(2, fake.requests.size)
+                    releaseHeldRequests.complete(Unit)
+                    withTimeout(5_000) {
+                        listOf(first, second).forEach { request ->
+                            val response = request.await()
+                            assertEquals(HttpStatusCode.OK, response.status)
+                            assertTrue(response.bodyAsText().contains("[DONE]"))
                         }
-                        assertFalse(queued.isCompleted)
-                        assertEquals(2, fake.requests.size)
-                        releaseHeldRequests.complete(Unit)
-                        withTimeout(5_000) {
-                            listOf(first, second, queued).forEach { request ->
-                                val response = request.await()
-                                assertEquals(HttpStatusCode.OK, response.status)
-                                assertTrue(response.bodyAsText().contains("[DONE]"))
-                            }
-                        }
-                        assertTrue(app.channelKeyRateLimiter.queueSnapshot().isEmpty())
-                    } finally {
-                        queued.cancel()
                     }
                 } finally {
                     releaseHeldRequests.complete(Unit)
@@ -268,12 +264,18 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 fake.clearChatHold()
             }
 
-            awaitRequestLogCount(3)
+            val resumed = withTimeout(5_000) { send() }
+            assertEquals(HttpStatusCode.OK, resumed.status)
+            assertTrue(resumed.bodyAsText().contains("[DONE]"))
+
+            awaitRequestLogCount(4)
             val logs = app.requestLogRepository.list(10)
             val successfulLogs = logs.filter { it.statusCode == HttpStatusCode.OK.value }
             assertEquals(setOf("primary", "backup"), successfulLogs.map { it.channelKeyName }.toSet())
             assertTrue(successfulLogs.all { it.upstreamAttempts == 1 })
             assertEquals(3, successfulLogs.size)
+            val rejectedLog = logs.single { it.statusCode == HttpStatusCode.TooManyRequests.value }
+            assertEquals(0, rejectedLog.upstreamAttempts)
             assertTrue(
                 app.metrics.scrape().contains(
                     """gateway_upstream_key_rate_limit_skips_total{channel="concurrency-end-to-end",reason="concurrency"}""",

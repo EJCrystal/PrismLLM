@@ -46,6 +46,8 @@ describe('在途请求的密钥与模型明细', () => {
     assert.deepEqual(state.groups.value[0].models.map(model => model.upstreamModel), ['actual-model', 'z-model'])
     assert.ok(html.includes('实际上游模型'))
     assert.ok(html.includes('对外：public-model'))
+    assert.ok(!html.includes('排队'))
+    assert.ok(!html.includes('等待'))
     assert.ok(!html.includes(channel().keys[0].apiKey))
     assert.equal(state.total.value, 5)
     assert.deepEqual(keys[0].models.map(model => model.upstreamModel), ['other-model'])
@@ -63,16 +65,16 @@ describe('在途请求的密钥与模型明细', () => {
     assert.ok(!html.includes('未知密钥'))
   })
 
-  it('只有等待时仍显示密钥，不把等待归入模型在途，也不显示空闲密钥', async () => {
-    const { html, state } = await render({ occupancy: { concurrentRequests: 0, waitingRequests: 20, keys: [
-      { keyId: 'key-a', concurrentRequests: 0, waitingRequests: 20, models: [] },
+  it('不显示空闲密钥，没有在途请求时展示空状态', async () => {
+    const { html, state } = await render({ occupancy: { concurrentRequests: 0, keys: [
+      { keyId: 'key-a', concurrentRequests: 0, models: [] },
       { keyId: 'key-b', concurrentRequests: 0, models: [] },
     ] } })
     assert.equal(state.total.value, 0)
-    assert.equal(state.waiting.value, 20)
-    assert.equal(state.groups.value.length, 1)
-    assert.equal(state.groups.value[0].models.length, 0)
-    assert.ok(html.includes('等待 20'))
+    assert.equal(state.groups.value.length, 0)
+    assert.ok(html.includes('当前没有在途请求'))
+    assert.ok(!html.includes('主密钥'))
+    assert.ok(!html.includes('备用密钥'))
     assert.ok(!html.includes('此快照未包含模型明细'))
   })
 
@@ -82,10 +84,10 @@ describe('在途请求的密钥与模型明细', () => {
     const missing = await render({ sampledAt: undefined, refreshing: true })
     assert.equal(missing.state.total.value, null)
     assert.ok(missing.html.includes('正在读取在途请求'))
-    assert.ok(!missing.html.includes('当前没有在途或等待请求'))
+    assert.ok(!missing.html.includes('当前没有在途请求'))
     const idle = await render()
     assert.equal(idle.state.total.value, 0)
-    assert.ok(idle.html.includes('当前没有在途或等待请求'))
+    assert.ok(idle.html.includes('当前没有在途请求'))
   })
 
   it('失败显示保留快照提示，暂停刷新不会宣称自动更新', async () => {

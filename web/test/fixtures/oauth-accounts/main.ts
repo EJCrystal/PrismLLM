@@ -13,16 +13,6 @@ if (scenario === 'quota-create') {
     return fixtureFetch(input, init)
   }
 }
-if (scenario === 'bounded-queue') {
-  const channel = mock.fixture.channels.find(channel => channel.kind === 'custom')!
-  Object.assign(mock.fixture, {
-    occupancy: {
-      sampledAt: mock.fixture.now,
-      channels: [{ channelId: channel.id, concurrentRequests: 3, waitingRequests: 20, keys: [{ keyId: 'fixture-queue-key', concurrentRequests: 3, waitingRequests: 20 }] }],
-      clientKeys: [],
-    },
-  })
-}
 if (scenario === 'occupancy-models') {
   const channel = mock.fixture.channels.find(channel => channel.kind === 'custom')!
   channel.keys = [
@@ -36,11 +26,11 @@ if (scenario === 'occupancy-models') {
     occupancy: {
       sampledAt: mock.fixture.now,
       channels: [
-        { channelId: channel.id, concurrentRequests: 6, waitingRequests: 2, keys: [
-          { keyId: 'fixture-key-primary', concurrentRequests: 5, waitingRequests: 2, models: [{ upstreamModel: 'gpt-5', concurrentRequests: 3 }, { upstreamModel: 'gemini-3-pro', concurrentRequests: 2 }] },
-          { keyId: 'fixture-key-backup', concurrentRequests: 1, waitingRequests: 0, models: [{ upstreamModel: 'vendor/very-long-upstream-model-name-for-responsive-layout-verification', concurrentRequests: 1 }] },
+        { channelId: channel.id, concurrentRequests: 6, keys: [
+          { keyId: 'fixture-key-primary', concurrentRequests: 5, models: [{ upstreamModel: 'gpt-5', concurrentRequests: 3 }, { upstreamModel: 'gemini-3-pro', concurrentRequests: 2 }] },
+          { keyId: 'fixture-key-backup', concurrentRequests: 1, models: [{ upstreamModel: 'vendor/very-long-upstream-model-name-for-responsive-layout-verification', concurrentRequests: 1 }] },
         ] },
-        { channelId: subscription.id, concurrentRequests: 2, waitingRequests: 0, keys: [{ keyId: account.id, concurrentRequests: 2, models: [{ upstreamModel: 'gpt-5', concurrentRequests: 2 }] }] },
+        { channelId: subscription.id, concurrentRequests: 2, keys: [{ keyId: account.id, concurrentRequests: 2, models: [{ upstreamModel: 'gpt-5', concurrentRequests: 2 }] }] },
       ],
       clientKeys: [],
     },

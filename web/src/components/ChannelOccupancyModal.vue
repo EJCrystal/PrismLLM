@@ -19,7 +19,7 @@ defineEmits<{ close: []; refresh: [] }>()
 
 const subscription = computed(() => props.channel.kind === 'provider')
 const groups = computed(() => (props.occupancy?.keys ?? [])
-  .filter(key => key.concurrentRequests > 0 || (key.waitingRequests ?? 0) > 0)
+  .filter(key => key.concurrentRequests > 0)
   .map(key => {
     const account = props.accounts.find(account => account.id === key.keyId)
     const channelKey = props.channel.keys.find(item => item.id === key.keyId)
@@ -37,11 +37,9 @@ const groups = computed(() => (props.occupancy?.keys ?? [])
     }
   })
   .sort((left, right) => right.concurrentRequests - left.concurrentRequests
-    || (right.waitingRequests ?? 0) - (left.waitingRequests ?? 0)
     || left.name.localeCompare(right.name)
     || left.keyId.localeCompare(right.keyId)))
 const total = computed(() => props.sampledAt == null ? null : props.occupancy?.concurrentRequests ?? 0)
-const waiting = computed(() => props.sampledAt == null ? null : props.occupancy?.waitingRequests ?? 0)
 </script>
 
 <template>
@@ -49,7 +47,6 @@ const waiting = computed(() => props.sampledAt == null ? null : props.occupancy?
     <template #subhead>
       <dl class="occupancy-summary">
         <div><dt>正在请求上游</dt><dd class="occupancy-active">{{ total ?? '—' }}<span>个</span></dd></div>
-        <div><dt>排队等待</dt><dd :class="{ 'occupancy-waiting': waiting }">{{ waiting ?? '—' }}<span>个</span></dd></div>
       </dl>
     </template>
 
@@ -84,12 +81,11 @@ const waiting = computed(() => props.sampledAt == null ? null : props.occupancy?
           </div>
         </div>
         <p v-else-if="group.concurrentRequests > 0" class="occupancy-missing muted small">此快照未包含模型明细。</p>
-        <p v-if="group.waitingRequests" class="occupancy-queue"><span>等待 {{ group.waitingRequests }}</span> 尚未取得上游名额，不计入模型在途数</p>
       </section>
     </template>
     <div v-else class="occupancy-empty" role="status">
       <Icon name="check" :size="24" />
-      <strong>当前没有在途或等待请求</strong>
+      <strong>当前没有在途请求</strong>
       <span>请求结束后会自动从明细中移除。</span>
     </div>
 
@@ -108,13 +104,11 @@ const waiting = computed(() => props.sampledAt == null ? null : props.occupancy?
 </template>
 
 <style scoped>
-.occupancy-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 0; padding: 12px 0; }
-.occupancy-summary > div + div { border-left: 1px solid var(--line); padding-left: 24px; }
+.occupancy-summary { margin: 0; padding: 12px 0; }
 .occupancy-summary dt { color: var(--muted); font-size: 12px; }
 .occupancy-summary dd { display: flex; align-items: baseline; gap: 7px; margin: 4px 0 0; font-size: 30px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .occupancy-summary dd span { color: var(--muted); font-size: 12px; font-weight: 400; }
 .occupancy-active { color: var(--success); }
-.occupancy-waiting { color: var(--warning); }
 .occupancy-section-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 4px; }
 .occupancy-section-head h3 { margin: 0; font-size: 13px; }
 .occupancy-section-head > span { color: var(--muted); font-size: 11px; }
@@ -136,8 +130,6 @@ const waiting = computed(() => props.sampledAt == null ? null : props.occupancy?
 .occupancy-model-name { display: grid; gap: 3px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 .occupancy-model-name small { color: var(--muted); font-size: 11px; }
 .occupancy-model-count { color: var(--success); font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; }
-.occupancy-queue { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
-.occupancy-queue span { margin-right: 6px; color: var(--warning); font-weight: 600; }
 .occupancy-missing { margin: 10px 0 0; }
 .occupancy-notice { margin-bottom: 16px; color: var(--warning); font-size: 12px; line-height: 1.6; }
 .occupancy-empty { display: flex; align-items: center; flex-direction: column; gap: 10px; padding: 32px 0; color: var(--muted); text-align: center; font-size: 12px; }

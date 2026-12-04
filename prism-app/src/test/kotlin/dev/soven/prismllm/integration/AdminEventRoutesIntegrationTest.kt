@@ -78,8 +78,9 @@ class AdminEventRoutesIntegrationTest : GatewayIntegrationTestBase() {
                     assertEquals("occupancy", stream.nextEvent { payload ->
                         val channel = payload.getValue("channels").jsonArray.single().jsonObject
                         assertEquals(1, channel.getValue("concurrentRequests").jsonPrimitive.int)
-                        assertEquals(0, channel.getValue("waitingRequests").jsonPrimitive.int)
+                        assertEquals(setOf("channelId", "concurrentRequests", "keys"), channel.keys)
                         val key = channel.getValue("keys").jsonArray.single().jsonObject
+                        assertEquals(setOf("keyId", "concurrentRequests", "models"), key.keys)
                         val model = key.getValue("models").jsonArray.single().jsonObject
                         assertEquals("event-model-a", model.getValue("upstreamModel").jsonPrimitive.content)
                         assertEquals(1, model.getValue("concurrentRequests").jsonPrimitive.int)

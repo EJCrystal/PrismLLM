@@ -116,7 +116,6 @@ class TestClassificationTest {
             "AdminChannelIntegrationTest" to setOf("shard-4", "channel"),
             "AdminConsoleIntegrationTest" to setOf("shard-3"),
             "AntigravityAgySettingsIntegrationTest" to setOf("shard-2"),
-            "BoundedQueueIntegrationTest" to setOf("shard-1", "channel"),
             "ChannelEgressIntegrationTest" to setOf("shard-4", "channel"),
             "ChannelKeyPoolIntegrationTest" to setOf("shard-1", "channel"),
             "ChannelQuotaIntegrationTest" to setOf("shard-1", "channel"),
