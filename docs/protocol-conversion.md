@@ -4,7 +4,7 @@
 
 支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 与 Google Gemini **四协议、六组双向（共 12 个有向请求方向）**的直接转换。这里的“互通”仅限下述可映射能力，不代表所有供应商扩展、思考签名或状态功能无损互转。
 
-`ProtocolConversion` 保留代理层调用入口，跨协议时由 `ProtocolConverterRegistry` 按 `(inbound, outbound)` 精确选择转换器。同协议不经过注册表：请求保留原有模型改写与显式请求覆盖逻辑，响应和 SSE 保持原生透传。跨协议流按事件增量转换，存在事件与协议生命周期状态缓冲，不承诺零缓冲。
+`ProtocolConversion` 保留代理层调用入口，跨协议时由 `ProtocolConverterRegistry` 按 `(inbound, outbound)` 精确选择转换器。同协议不经过注册表：请求仍经过模型改写、显式请求覆盖与公共出站规范化，响应和 SSE 保持原生透传。跨协议流按事件增量转换，存在事件与协议生命周期状态缓冲，不承诺零缓冲。
 
 | 转换器 | 调用方请求 | 上游请求 | 返回给调用方 |
 | --- | --- | --- | --- |
@@ -35,6 +35,14 @@
 - 流转换器通过只读的 failed 状态区分正常结束与失败。代理在前缀、增量输入及 EOF 冲刷后检查失败状态并停止继续读取；优先保留已识别的上游错误（如 messages_failed、responses_failed）及诊断，仅在没有具体错误时记录 protocol_conversion_failed，不被后来的正常终止行或 stream_interrupted 覆盖。
 - 流式工具调用从未收到非空参数时，在结束前补齐 {} 增量，确保客户端累计结果与完成快照一致；Responses 项初始 arguments 仍为空，不提前伪造参数。上游流错误文本最多保留 2048 个字符。
 - Responses 转 Messages 时忽略空文本消息，避免生成空 text 块；非空文本和工具调用、结果仍按原始顺序转换。
+
+## 工具 Schema 出站规范化
+
+- 四协议共用出站处理，在协议转换、全局及渠道请求覆盖之后，仅为工具对象 Schema 中缺失或为 `null` 的 `required` 补入 `[]`；不新增管理选项。新增字段计入最终请求体大小限制。
+- 已有 `required` 数组及非 `null` 的错误类型均保持原样；不改写 `strict`、`additionalProperties`、工具说明、消息、调用参数或业务元数据，也不为缺失的整个参数 Schema 伪造对象。
+- 只按工具声明和已知 Schema 关键字遍历。`$defs` 与 `definitions` 均视为跨方言的可复用 Schema 容器，包括未引用的定义；`default`、`examples`、`enum`、`const` 和未知扩展中的数据不递归清洗。不解析、展开或改写 `$ref`，不获取外部引用。
+- 显式声明 draft-04 及更早版本的 JSON Schema 或 Hyper-Schema 时，保留该 Schema 子树，避免生成旧方言不接受的空 `required` 数组。
+- 规范化仅作用于出站副本；原始请求日志沿用现有采集开关、大小限制和权限，保留规范化前的请求原文。
 
 ## 响应提交与失败边界
 
