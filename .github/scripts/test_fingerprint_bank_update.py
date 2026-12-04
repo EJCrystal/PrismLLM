@@ -43,13 +43,16 @@ def detector_fixture(model_ids, response_counts):
 
 class FingerprintBankUpdateTests(unittest.TestCase):
     def test_decodes_upstream_float_plane_and_builds_metadata(self):
-        binary = detector_fixture(["gpt-6.2-sol", "gemini-4-carbon"], [36, 48])
+        binary = detector_fixture(["gpt-6.2-sol", "gemini-4-carbon", "ergo-1.0"], [36, 48, 36])
         header, start, float_count = parse_detector(binary)
-        self.assertEqual([36.0, 48.0], decode_f32_reference(binary, start, float_count, header["response_counts"]))
+        self.assertEqual([36.0, 48.0, 36.0], decode_f32_reference(binary, start, float_count, header["response_counts"]))
         metadata = build_metadata(binary, header, start, float_count)
-        self.assertEqual(["gpt-6.2-sol", "gemini-4-carbon"], [model["id"] for model in metadata["models"]])
-        self.assertEqual([36, 48], [model["response_count"] for model in metadata["models"]])
-        self.assertEqual(["GPT", "Gemini"], [model["family_name"] for model in metadata["models"]])
+        self.assertEqual(["gpt-6.2-sol", "gemini-4-carbon", "ergo-1.0"], [model["id"] for model in metadata["models"]])
+        self.assertEqual([36, 48, 36], [model["response_count"] for model in metadata["models"]])
+        self.assertEqual(["GPT", "Gemini", "Amazon Ergo"], [model["family_name"] for model in metadata["models"]])
+
+    def test_maps_ergo_to_amazon_ergo(self):
+        self.assertEqual(("ergo", "Amazon Ergo"), model_family("ergo-1.0"))
 
     def test_preserves_existing_display_metadata(self):
         binary = detector_fixture(["gpt-6-astra"], [72])
