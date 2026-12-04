@@ -147,6 +147,7 @@ class TestClassificationTest {
             "SystemPromptIntegrationTest" to setOf("shard-1", "channel", "protocol"),
             "ToolSchemaNormalizationIntegrationTest" to setOf("shard-2", "protocol"),
             "UpstreamOverridesIntegrationTest" to setOf("shard-1", "channel", "protocol"),
+            "UpstreamOccupancyIntegrationTest" to setOf("shard-1", "channel"),
             "UsageReportLatencyIntegrationTest" to setOf("shard-4"),
         )
     }
