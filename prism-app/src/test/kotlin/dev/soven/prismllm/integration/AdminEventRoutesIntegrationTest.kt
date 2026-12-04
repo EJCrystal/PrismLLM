@@ -74,13 +74,26 @@ class AdminEventRoutesIntegrationTest : GatewayIntegrationTestBase() {
                     assertEquals("request-logs", stream.nextEvent())
                     assertTrue(app.requestLogRepository.list(10).any { it.requestId == "admin-event-log" })
 
-                    val slot = app.upstreamOccupancy.begin("event-channel", "event-key")
+                    val slot = app.upstreamOccupancy.begin("event-channel", "event-key", "event-model-a")
                     assertEquals("occupancy", stream.nextEvent { payload ->
                         val channel = payload.getValue("channels").jsonArray.single().jsonObject
                         assertEquals(1, channel.getValue("concurrentRequests").jsonPrimitive.int)
                         assertEquals(0, channel.getValue("waitingRequests").jsonPrimitive.int)
+                        val key = channel.getValue("keys").jsonArray.single().jsonObject
+                        val model = key.getValue("models").jsonArray.single().jsonObject
+                        assertEquals("event-model-a", model.getValue("upstreamModel").jsonPrimitive.content)
+                        assertEquals(1, model.getValue("concurrentRequests").jsonPrimitive.int)
                     })
                     app.upstreamOccupancy.end(slot)
+                    val nextSlot = app.upstreamOccupancy.begin("event-channel", "event-key", "event-model-b")
+                    assertEquals("occupancy", stream.nextEvent { payload ->
+                        val channel = payload.getValue("channels").jsonArray.single().jsonObject
+                        assertEquals(1, channel.getValue("concurrentRequests").jsonPrimitive.int)
+                        val key = channel.getValue("keys").jsonArray.single().jsonObject
+                        val model = key.getValue("models").jsonArray.single().jsonObject
+                        assertEquals("event-model-b", model.getValue("upstreamModel").jsonPrimitive.content)
+                    })
+                    app.upstreamOccupancy.end(nextSlot)
                     assertEquals("occupancy", stream.nextEvent { payload ->
                         assertTrue(payload.getValue("channels").jsonArray.isEmpty())
                         assertTrue(payload.getValue("clientKeys").jsonArray.isEmpty())

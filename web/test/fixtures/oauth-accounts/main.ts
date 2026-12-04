@@ -23,6 +23,29 @@ if (scenario === 'bounded-queue') {
     },
   })
 }
+if (scenario === 'occupancy-models') {
+  const channel = mock.fixture.channels.find(channel => channel.kind === 'custom')!
+  channel.keys = [
+    { id: 'fixture-key-primary', name: '主密钥', enabled: true, priority: 1, models: channel.models },
+    { id: 'fixture-key-backup', name: '备用密钥', enabled: true, priority: 2, models: channel.models },
+  ] as typeof channel.keys
+  channel.modelMappings = [{ upstreamModel: 'gpt-5', canonicalModelId: 'openai/gpt-5' }] as typeof channel.modelMappings
+  const subscription = mock.fixture.channels.find(channel => channel.provider === 'chatgpt')!
+  const account = mock.fixture.accounts.find(account => account.provider === 'chatgpt')!
+  Object.assign(mock.fixture, {
+    occupancy: {
+      sampledAt: mock.fixture.now,
+      channels: [
+        { channelId: channel.id, concurrentRequests: 6, waitingRequests: 2, keys: [
+          { keyId: 'fixture-key-primary', concurrentRequests: 5, waitingRequests: 2, models: [{ upstreamModel: 'gpt-5', concurrentRequests: 3 }, { upstreamModel: 'gemini-3-pro', concurrentRequests: 2 }] },
+          { keyId: 'fixture-key-backup', concurrentRequests: 1, waitingRequests: 0, models: [{ upstreamModel: 'vendor/very-long-upstream-model-name-for-responsive-layout-verification', concurrentRequests: 1 }] },
+        ] },
+        { channelId: subscription.id, concurrentRequests: 2, waitingRequests: 0, keys: [{ keyId: account.id, concurrentRequests: 2, models: [{ upstreamModel: 'gpt-5', concurrentRequests: 2 }] }] },
+      ],
+      clientKeys: [],
+    },
+  })
+}
 if (scenario === 'empty-provider') {
   const provider = params.get('provider') || 'chatgpt'
   mock.fixture.accounts = mock.fixture.accounts.filter(account => account.provider !== provider)

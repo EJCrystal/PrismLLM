@@ -227,7 +227,7 @@ export const api = {
     request<ModelRouteDetail>('/model-routes', { method: 'PUT', body: JSON.stringify(payload) }),
 
   listChannels: () => requestList<Channel>('/channels'),
-  getOccupancy: () => request<RuntimeOccupancy>('/occupancy'),
+  getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),
   getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthReport>('/channel-health?' + new URLSearchParams({ window }), options, 2),
   getChannelHealthDetail: (id: string, window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthDetail>(`/channels/${encodeURIComponent(id)}/health?` + new URLSearchParams({ window }), options, 2),
   clearChannelCooldown: (id: string, payload: { scope: 'channel' | 'key' | 'candidate'; keyId?: string; upstreamModel?: string }, options: RequestOptions = {}) =>

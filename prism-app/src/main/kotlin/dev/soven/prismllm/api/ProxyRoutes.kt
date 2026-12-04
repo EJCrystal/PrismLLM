@@ -827,9 +827,7 @@ private suspend fun handleProxyRequest(
                         retryable = true,
                     )
                 }
-                app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id) {
-                    runAttempt(candidate, resources)
-                }
+                runAttempt(candidate, resources)
             }
 
         var index = 0
@@ -1581,49 +1579,51 @@ private suspend fun searchChatCaller(
                 put("stream", false)
             }
             val requestBody = policy.body(body, candidate.upstreamModel, app.config.requestBodyLimitBytes).toString()
-            state.upstreamCallStarted = true
-            val response = egressClient.post(upstreamUrl) {
-                applyUpstreamAuthentication(
-                    credential = credential,
-                    authType = authType,
-                    protocol = upstreamProtocol,
-                    anthropicVersion = call.request.headers["anthropic-version"],
-                    anthropicBeta = call.request.headers["anthropic-beta"],
-                )
-                header("traceparent", traceparent)
-                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                policy.applyHeaders(this)
-                setBody(TextContent(requestBody, ContentType.Application.Json))
+            app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
+                state.upstreamCallStarted = true
+                val response = egressClient.post(upstreamUrl) {
+                    applyUpstreamAuthentication(
+                        credential = credential,
+                        authType = authType,
+                        protocol = upstreamProtocol,
+                        anthropicVersion = call.request.headers["anthropic-version"],
+                        anthropicBeta = call.request.headers["anthropic-beta"],
+                    )
+                    header("traceparent", traceparent)
+                    header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                    policy.applyHeaders(this)
+                    setBody(TextContent(requestBody, ContentType.Application.Json))
+                }
+                state.upstreamStatus = response.status.value
+                if (state.attemptFirstTokenMs == null) {
+                    state.attemptFirstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
+                    state.firstTokenMs = state.attemptFirstTokenMs
+                }
+                candidate.oauthAccount?.let { account ->
+                    app.oauthAccountScheduler.noteQuotaHeaders(
+                        account,
+                        parseCodexQuotaHeaders({ name -> response.headers[name] }, System.currentTimeMillis()),
+                    )
+                }
+                val text = readSearchResponseBody(response)
+                if (!response.status.isSuccess()) {
+                    val rawError = upstreamException(
+                        response.status,
+                        text,
+                        retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
+                        upstreamProtocol,
+                        allowNativeMessagesError = false,
+                    )
+                    throw applyRequestRuleAction(app, candidate, rawError, state)
+                }
+                val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+                    ?: throw GatewayError(
+                        HttpStatusCode.BadGateway, "upstream_invalid_response", "上游返回了无效 JSON", "api_error",
+                        retryable = true,
+                    )
+                state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
+                json
             }
-            state.upstreamStatus = response.status.value
-            if (state.attemptFirstTokenMs == null) {
-                state.attemptFirstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
-                state.firstTokenMs = state.attemptFirstTokenMs
-            }
-            candidate.oauthAccount?.let { account ->
-                app.oauthAccountScheduler.noteQuotaHeaders(
-                    account,
-                    parseCodexQuotaHeaders({ name -> response.headers[name] }, System.currentTimeMillis()),
-                )
-            }
-            val text = readSearchResponseBody(response)
-            if (!response.status.isSuccess()) {
-                val rawError = upstreamException(
-                    response.status,
-                    text,
-                    retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
-                    upstreamProtocol,
-                    allowNativeMessagesError = false,
-                )
-                throw applyRequestRuleAction(app, candidate, rawError, state)
-            }
-            val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
-                ?: throw GatewayError(
-                    HttpStatusCode.BadGateway, "upstream_invalid_response", "上游返回了无效 JSON", "api_error",
-                    retryable = true,
-                )
-            state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
-            json
         }
     }
 }
@@ -1671,7 +1671,9 @@ private suspend fun proxyAgyJson(
     state.upstreamStatus = HttpStatusCode.OK.value
     state.upstreamReportedModel = candidate.upstreamModel
     val finishReason = withTimeout(timeoutMs) {
-        gateway.prompt(account, candidate.upstreamModel, request.text) { text.append(it) }
+        app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
+            gateway.prompt(account, candidate.upstreamModel, request.text) { text.append(it) }
+        }
     }
     val chatResponse = request.response(text.toString(), finishReason)
     val response = ProtocolConversion.convertResponse(
@@ -1736,21 +1738,23 @@ private suspend fun proxyAgyStream(
             convertedLines(request.chunk(role = true)).forEach { emitLine(it) }
             try {
                 val finishReason = withTimeout(timeoutMs) {
-                    gateway.prompt(account, candidate.upstreamModel, request.text) { chunk ->
-                        val line = "data: ${request.chunk(text = chunk)}"
-                        markFirstToken(
-                            line,
-                            GatewayProtocol.CHAT_COMPLETIONS,
-                            state,
-                            startedAt,
-                            attemptStartedNanos,
-                            app,
-                            alias,
-                            candidate,
-                            permit,
-                        )
-                        recordUsage(line, state, GatewayProtocol.CHAT_COMPLETIONS)
-                        if (converter?.failed != true) convertedLines(request.chunk(text = chunk)).forEach { emitLine(it) }
+                    app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
+                        gateway.prompt(account, candidate.upstreamModel, request.text) { chunk ->
+                            val line = "data: ${request.chunk(text = chunk)}"
+                            markFirstToken(
+                                line,
+                                GatewayProtocol.CHAT_COMPLETIONS,
+                                state,
+                                startedAt,
+                                attemptStartedNanos,
+                                app,
+                                alias,
+                                candidate,
+                                permit,
+                            )
+                            recordUsage(line, state, GatewayProtocol.CHAT_COMPLETIONS)
+                            if (converter?.failed != true) convertedLines(request.chunk(text = chunk)).forEach { emitLine(it) }
+                        }
                     }
                 }
                 if (converter?.failed != true) {
@@ -1775,6 +1779,7 @@ private suspend fun proxyAgyStream(
 private data class PreparedUpstreamRequest(
     val envelope: UpstreamEnvelope,
     val upstreamUrl: String,
+    val upstreamModel: String,
     val credential: String,
     val authType: String,
     val policy: UpstreamRequestPolicy,
@@ -1881,15 +1886,16 @@ private suspend fun prepareUpstreamRequest(
             cloak = state.systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol) == null,
         )
     } else {
-        bodyJson.toString()
+        bodyJson
     }
     return PreparedUpstreamRequest(
         envelope = envelope,
         upstreamUrl = upstreamUrl,
+        upstreamModel = if (envelope == UpstreamEnvelope.CODE_ASSIST) body.getValue("model").jsonPrimitive.content else candidate.upstreamModel,
         credential = credential,
         authType = authType,
         policy = policy,
-        body = body,
+        body = body.toString(),
         egressProxy = egressProxy,
         callDeadlineNanos = callDeadlineNanos,
     )
@@ -1942,6 +1948,7 @@ private suspend fun proxyStream(
         carry = app.reasoningCarryCache.scoped(candidate.channel.id),
     )
 
+    val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
         withTimeout(remainingMs(prepared.callDeadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
@@ -2197,6 +2204,8 @@ private suspend fun proxyStream(
         throw e
     } catch (e: Throwable) {
         throw transportFailure(state.committed)
+    } finally {
+        app.upstreamOccupancy.end(occupancySlot)
     }
 }
 
@@ -2241,6 +2250,7 @@ private suspend fun proxyJson(
         app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = false,
     )
+    val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
         withTimeout(remainingMs(prepared.callDeadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
@@ -2336,6 +2346,8 @@ private suspend fun proxyJson(
         throw e
     } catch (e: Throwable) {
         throw transportFailure(state.committed)
+    } finally {
+        app.upstreamOccupancy.end(occupancySlot)
     }
 }
 
@@ -2400,7 +2412,7 @@ private fun codeAssistRequestBody(
     codeAssistProject: String?,
     codeAssistCatalog: CodeAssistModelCatalog.Catalog?,
     cloak: Boolean = true,
-): String {
+): JsonObject {
     val effort = ReasoningEffort.fromRequest(bodyJson, GatewayProtocol.GEMINI)
     val sentModel = codeAssistCatalog?.sentId(candidate.upstreamModel, effort) ?: candidate.upstreamModel
     val request = if (cloak) CodeAssistCloak.apply(bodyJson) else bodyJson
@@ -2416,7 +2428,7 @@ private fun codeAssistRequestBody(
         ),
         effort = AntigravityModels.effortOf(sentModel).ifEmpty { effort.orEmpty() },
         maxOutputTokens = codeAssistCatalog?.outputLimit(sentModel),
-    ).toString()
+    )
 }
 
 /**

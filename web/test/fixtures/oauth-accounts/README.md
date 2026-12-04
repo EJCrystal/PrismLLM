@@ -12,6 +12,8 @@ node web/test/fixtures/oauth-accounts/server.js 43197
 
 提供商列表使用真实 `ChannelsView`：在地址后加 `?view=providers`。依次点击「接入提供商 → 官方订阅 → Antigravity → 继续」，确认只打开新建弹窗；点击取消、右上角关闭、按 Escape 或点击遮罩，都应直接返回提供商列表，不显示账号池。新建加载期间也应能取消，延迟响应不得重新打开弹窗。
 
+在途明细使用 `?view=providers&scenario=occupancy-models`：点击备用渠道的「在途 6 · 等待 2」，核对两把密钥、多个实际上游模型、对外映射及独立等待数；点击 ChatGPT 的在途数核对订阅账号名称。用 1440px、390px 和 320px 检查长模型名换行、键盘关闭与焦点返回，加 `&theme=dark` 检查深色。
+
 OpenAI / ChatGPT 和 Antigravity 都需要检查顶层「接入提供商」和列表「添加账号」两个入口。使用 `?view=providers&scenario=empty-provider&provider=chatgpt` 模拟尚未置备且没有账号的 OpenAI 提供商；`&provider=antigravity` 切换提供商，`&provisioned=true` 保留已置备的渠道但清空账号。桌面行和手机卡片上的「添加账号」均应只打开独立新建窗，取消后直接返回提供商列表。已有账号时「管理账号」仍正常打开账号池，池内新增取消不退出账号池。
 
 提供商账号列表使用同一隔离数据和真实 `OAuthProviderDrawer`：在地址后加 `?view=provider`。加上 `&autoCreate=true` 可复现从账号池入口自动打开新建订阅账号、取消后保留原账号池的流程；`&provider=chatgpt` 切换到 OpenAI 订阅，`&theme=dark` 切换深色。检查 1440px 下六列完整展示、窄窗口下滚动提示、手机端操作列不遮挡刷新时间，以及标题启停开关的样式。

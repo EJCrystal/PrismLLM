@@ -61,6 +61,20 @@ describe('API 契约的运行时形状', () => {
     assert.equal(params.get('result'), 'success')
   })
 
+  it('在途快照请求向 fetch 透传取消信号', async context => {
+    const originalFetch = globalThis.fetch
+    context.after(() => { globalThis.fetch = originalFetch })
+    const controller = new AbortController()
+    globalThis.fetch = async (input, options) => {
+      assert.equal(String(input), '/admin/api/occupancy')
+      assert.equal(options.signal, controller.signal)
+      return new Response(JSON.stringify({ sampledAt: 1, channels: [], clientKeys: [] }), { status: 200 })
+    }
+    assert.deepEqual(await api.getOccupancy({ signal: controller.signal }), { sampledAt: 1, channels: [], clientKeys: [] })
+    controller.abort()
+    await assert.rejects(api.getOccupancy({ signal: controller.signal }), { name: 'AbortError' })
+  })
+
   it('检测记录列表按保留上限读取全部记录', async (t) => {
     const originalFetch = globalThis.fetch
     const urls = []

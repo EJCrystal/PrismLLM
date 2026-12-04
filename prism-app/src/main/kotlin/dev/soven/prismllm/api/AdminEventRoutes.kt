@@ -1,6 +1,5 @@
 package dev.soven.prismllm.api
 
-import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.shared.error.GatewayError
 import dev.soven.prismllm.shared.error.serviceUnavailable
 import io.ktor.http.ContentType
@@ -20,18 +19,27 @@ import java.io.IOException
 private val adminEventJson = Json { encodeDefaults = true }
 
 internal suspend fun GatewayApplication.occupancySnapshot(): OccupancyResponse {
-    val active = upstreamOccupancy.snapshot()
+    val active = upstreamOccupancy.snapshot().entries.groupBy { it.key.channelId to it.key.keyId }
     val waiting = channelKeyRateLimiter.queueSnapshot().associate {
-        UpstreamOccupancy.Slot(it.channelId, it.keyId) to it.waitingRequests
+        (it.channelId to it.keyId) to it.waitingRequests
     }
-    val channels = (active.keys + waiting.keys).groupBy { it.channelId }.map { (channelId, slots) ->
+    val channels = (active.keys + waiting.keys).groupBy { it.first }.map { (channelId, slots) ->
+        val keys = slots.sortedBy { it.second }.map { slot ->
+            val models = active[slot].orEmpty().map { (modelSlot, count) ->
+                ChannelModelOccupancyResponse(modelSlot.upstreamModel, count)
+            }.sortedWith(compareByDescending<ChannelModelOccupancyResponse> { it.concurrentRequests }.thenBy { it.upstreamModel })
+            ChannelKeyOccupancyResponse(
+                keyId = slot.second,
+                concurrentRequests = models.sumOf { it.concurrentRequests },
+                waitingRequests = waiting[slot] ?: 0,
+                models = models,
+            )
+        }
         ChannelOccupancyResponse(
             channelId = channelId,
-            concurrentRequests = slots.sumOf { active[it] ?: 0 },
-            waitingRequests = slots.sumOf { waiting[it] ?: 0 },
-            keys = slots.sortedBy { it.keyId }.map {
-                ChannelKeyOccupancyResponse(it.keyId, active[it] ?: 0, waiting[it] ?: 0)
-            },
+            concurrentRequests = keys.sumOf { it.concurrentRequests },
+            waitingRequests = keys.sumOf { it.waitingRequests },
+            keys = keys,
         )
     }.sortedBy { it.channelId }
     val clientKeys = requestLimitService.clientKeyOccupancy().map { (clientKeyId, count) ->
