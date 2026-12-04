@@ -4,8 +4,8 @@
   "project": "https://github.com/Ikaleio/lm-detector",
   "license": "MIT",
   "detector_file": "shared_detector.bin",
-  "detector_sha256": "a08fd22b807648803049d2e2dc38861b18965554fe43b7aa072ba437b38b9e34",
-  "bank_built_at": "2026-11-09T19:31:55.474184+00:00",
+  "detector_sha256": "2c13360ffcf0aeb7f7bfbd5174a13e372e0c225646324f68020aca78b1372df9",
+  "bank_built_at": "2026-12-03T19:16:16.149Z",
   "reference_schema": "robust-number-fingerprint-bank"
  },
  "models": [
@@ -28,7 +28,7 @@
    "display_name": "claude-sonnet-5",
    "family": "claude",
    "family_name": "Claude",
-   "response_count": 36
+   "response_count": 72
   },
   {
    "id": "claude-opus-4.6",
@@ -56,7 +56,7 @@
    "display_name": "claude-opus-5",
    "family": "claude",
    "family_name": "Claude",
-   "response_count": 61
+   "response_count": 94
   },
   {
    "id": "claude-fable-5.1",
@@ -416,13 +416,6 @@
    "response_count": 36
   },
   {
-   "id": "gemini-4-argon",
-   "display_name": "gemini-4-argon",
-   "family": "gemini",
-   "family_name": "Gemini",
-   "response_count": 36
-  },
-  {
    "id": "deepseek-v4.1-flash-1017",
    "display_name": "deepseek-v4.1-flash-1017",
    "family": "deepseek",
@@ -483,6 +476,104 @@
    "display_name": "claude-fable-5.2",
    "family": "claude",
    "family_name": "Claude",
+   "response_count": 36
+  },
+  {
+   "id": "gemini-4-carbon",
+   "display_name": "gemini-4-carbon",
+   "family": "gemini",
+   "family_name": "Gemini",
+   "response_count": 144
+  },
+  {
+   "id": "gemini-4-argon",
+   "display_name": "gemini-4-argon",
+   "family": "gemini",
+   "family_name": "Gemini",
+   "response_count": 144
+  },
+  {
+   "id": "gemini-4-hydrogen",
+   "display_name": "gemini-4-hydrogen",
+   "family": "gemini",
+   "family_name": "Gemini",
+   "response_count": 144
+  },
+  {
+   "id": "gpt-6.2-sol",
+   "display_name": "gpt-6.2-sol",
+   "family": "gpt",
+   "family_name": "GPT",
+   "response_count": 36
+  },
+  {
+   "id": "gpt-6.2-astra",
+   "display_name": "gpt-6.2-astra",
+   "family": "gpt",
+   "family_name": "GPT",
+   "response_count": 36
+  },
+  {
+   "id": "gemini-4-neon",
+   "display_name": "gemini-4-neon",
+   "family": "gemini",
+   "family_name": "Gemini",
+   "response_count": 144
+  },
+  {
+   "id": "hy4",
+   "display_name": "hy4",
+   "family": "hunyuan",
+   "family_name": "Hunyuan",
+   "response_count": 36
+  },
+  {
+   "id": "hy4-flash",
+   "display_name": "hy4-flash",
+   "family": "hunyuan",
+   "family_name": "Hunyuan",
+   "response_count": 36
+  },
+  {
+   "id": "glm-5.4",
+   "display_name": "glm-5.4",
+   "family": "glm",
+   "family_name": "GLM",
+   "response_count": 36
+  },
+  {
+   "id": "swe-2.1",
+   "display_name": "swe-2.1",
+   "family": "swe",
+   "family_name": "SWE",
+   "response_count": 36
+  },
+  {
+   "id": "qwen4-max",
+   "display_name": "qwen4-max",
+   "family": "qwen",
+   "family_name": "Qwen",
+   "response_count": 36
+  },
+  {
+   "id": "step-5",
+   "display_name": "step-5",
+   "family": "step",
+   "family_name": "Step",
+   "response_count": 36
+  },
+  {
+   "id": "ergo-1.0",
+   "display_name": "ergo-1.0",
+   "family": "ergo",
+   "family_name": "Amazon Ergo",
+   "response_count": 36
+  },
+  {
+   "id": "minimax-m4",
+   "display_name": "minimax-m4",
+   "family": "minimax",
+   "family_name": "MiniMax",
    "response_count": 36
   }
  ]

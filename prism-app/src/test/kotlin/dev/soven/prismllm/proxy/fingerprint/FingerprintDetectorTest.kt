@@ -40,8 +40,8 @@ class FingerprintDetectorTest {
         assertEquals("claude-sonnet-4.6", analysis.prediction)
         assertEquals("Claude", analysis.familyPredictionName)
         assertEquals("reference_calibrated", analysis.probabilityStatus)
-        assertEquals(0.9999994997519885, analysis.probability!!, 1e-9)
-        assertEquals(4.882661840816606, analysis.rankingScore!!, 1e-5)
+        assertEquals(0.9999998991549162, analysis.probability!!, 1e-9)
+        assertEquals(5.131656288404134, analysis.rankingScore!!, 1e-5)
         assertEquals(-0.6536161598919696, analysis.sequence!!.autocorrelation, 1e-9)
         assertEquals(0.0, analysis.sequence!!.smallStepShare, 1e-12)
 
@@ -53,15 +53,32 @@ class FingerprintDetectorTest {
                 "mimo-v2.5",
                 "qwen3.8-max-0902",
                 "openpangu-2.0-pro",
-                "claude-opus-4.6",
+                "claude-opus-4.8",
             ),
             top.map { it.model },
         )
-        assertEquals(1.7011031175658755, top[1].score, 1e-5)
-        assertEquals(2.5446150301103744e-07, top[1].probability!!, 1e-12)
-        assertEquals(68, analysis.results.size)
+        assertEquals(1.8098586318249574, top[1].score, 1e-5)
+        assertEquals(5.209020776899028e-08, top[1].probability!!, 1e-12)
+        assertEquals(81, analysis.results.size)
         assertEquals(3, analysis.diagnostics.size)
         assertTrue(analysis.diagnostics.all { it.accepted })
+    }
+
+    @Test
+    fun `gpt-6-2 reference samples rank their own model first`() {
+        val samples = loadGpt62Samples()
+        samples.groupBy { it.model }.forEach { (model, group) ->
+            assertEquals(3, group.size)
+            val analysis = detector.analyze(
+                group.map { FingerprintOutput(expectedCount = it.expectedCount, text = it.text) },
+            )
+
+            assertEquals("scored", analysis.decision, "model $model")
+            assertEquals(model, analysis.prediction, "model $model")
+            assertEquals("GPT", analysis.familyPredictionName, "model $model")
+            assertEquals(81, analysis.results.size, "model $model")
+            assertTrue(analysis.probability!! > 0.99, "model $model")
+        }
     }
 
     @Test
@@ -121,8 +138,22 @@ class FingerprintDetectorTest {
         return Json { ignoreUnknownKeys = true }.decodeFromString(text)
     }
 
+    private fun loadGpt62Samples(): List<Gpt62SampleFixture> {
+        val text = FingerprintDetectorTest::class.java.getResourceAsStream("/fingerprint/gpt62_samples.json")
+            ?.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+            ?: error("missing fixture")
+        return Json { ignoreUnknownKeys = true }.decodeFromString(text)
+    }
+
     @Serializable
     private data class SampleFixture(
+        @SerialName("expected_count") val expectedCount: Int,
+        val text: String,
+    )
+
+    @Serializable
+    private data class Gpt62SampleFixture(
+        val model: String,
         @SerialName("expected_count") val expectedCount: Int,
         val text: String,
     )

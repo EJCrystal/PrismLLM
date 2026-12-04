@@ -25,6 +25,7 @@ MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 FAMILY_NAMES = {
     "claude": "Claude",
     "deepseek": "DeepSeek",
+    "ergo": "Amazon Ergo",
     "gemini": "Gemini",
     "glm": "GLM",
     "gpt": "GPT",
@@ -154,6 +155,7 @@ def model_family(model_id: str) -> tuple[str, str]:
     prefixes = (
         ("openpangu", "openpangu"),
         ("deepseek", "deepseek"),
+        ("ergo", "ergo"),
         ("minimax", "minimax"),
         ("claude", "claude"),
         ("gemini", "gemini"),

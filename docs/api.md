@@ -315,7 +315,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 后台一次运行生成三道随机数字题并并行请求上游，每条采样最长等待 4 分钟。`keyId` 省略时按渠道凭据优先级选择，
 `protocol` 省略时使用渠道首选协议。详情包含判定（`scored` / `partial` / `not_model` / `unscorable`）、
-68 个候选模型的分数与相对概率、逐样本诊断和原始回答。结果保存在 `fingerprint_test_runs`，保留最近 100 次；
+81 个候选模型的分数与相对概率、逐样本诊断和原始回答。结果保存在 `fingerprint_test_runs`，保留最近 100 次；
 单条回答最多保存 20000 字符。参考库随应用打包，比对过程不联网。详细说明见 `docs/model-detection.md`。
 
 ### 5. 冷却可见性与手动解除
