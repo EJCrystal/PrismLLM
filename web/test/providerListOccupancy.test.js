@@ -186,6 +186,55 @@ describe('提供商列表实时在途与近期路由排序', () => {
     assert.equal(focused, visibleEntry)
   })
 
+  it('视口切换且占用归零后，焦点交给当前视口内同一渠道的可见按钮', async () => {
+    const state = await setup()
+    const channel = state.channels.value.find(channel => channel.id === 'custom-z')
+    api.getOccupancy = async () => snapshot({})
+    let focused = null
+    const hiddenTrigger = {
+      isConnected: true,
+      dataset: {},
+      getClientRects: () => [],
+      closest: () => null,
+      focus: () => { throw new Error('不可见的触发器不应获得焦点') },
+    }
+    const hiddenRegion = {
+      isConnected: true,
+      dataset: { occupancyRegion: channel.id },
+      getClientRects: () => [],
+      querySelectorAll: () => { throw new Error('隐藏布局不应被查询') },
+    }
+    const visibleButton = {
+      isConnected: true,
+      getClientRects: () => [{ width: 10 }],
+      focus: () => { focused = visibleButton },
+    }
+    const visibleRegion = {
+      isConnected: true,
+      dataset: { occupancyRegion: channel.id },
+      getClientRects: () => [{ width: 10 }],
+      querySelectorAll: selector => {
+        assert.equal(selector, 'button:not(:disabled)')
+        return [visibleButton]
+      },
+    }
+    const originalQuerySelectorAll = globalThis.document.querySelectorAll
+    globalThis.document.querySelectorAll = selector => {
+      if (selector === '.channel-occupancy') return []
+      assert.equal(selector, '[data-occupancy-region]')
+      return [hiddenRegion, visibleRegion]
+    }
+    try {
+      state.openOccupancy(channel, { currentTarget: hiddenTrigger })
+      await state.loadOccupancy()
+      await state.closeOccupancy()
+    } finally {
+      globalThis.document.querySelectorAll = originalQuerySelectorAll
+    }
+    assert.equal(state.occupancyTarget.value, null)
+    assert.equal(focused, visibleButton)
+  })
+
   it('推送使 HTTP 快照失效后仍解除刷新状态，并清除旧错误', async () => {
     const state = await setup()
     let finish
@@ -307,6 +356,7 @@ describe('提供商列表实时在途与近期路由排序', () => {
     assert.equal(html.match(/aria-haspopup="dialog"/g)?.length, 2)
     assert.equal(html.match(/aria-label="Zeta API的在途请求明细"/g)?.length, 2)
     assert.equal(html.match(/data-occupancy-channel="custom-z"/g)?.length, 2)
+    assert.equal(html.match(/data-occupancy-region="custom-z"/g)?.length, 2)
   })
 
   it('订阅渠道在桌面和手机上都能打开在途明细', async () => {

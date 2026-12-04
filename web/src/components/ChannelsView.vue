@@ -205,7 +205,6 @@ const occupancyTarget = ref<Channel | null>(null)
 const occupancyLoading = ref(false)
 const occupancyError = ref('')
 let occupancyTrigger: HTMLElement | null = null
-let occupancyFocusRegion: HTMLElement | null = null
 let occupancyController: AbortController | null = null
 const occupancyAccounts = computed(() => providerItems.value.find(item => item.channel?.id === occupancyTarget.value?.id)?.accounts ?? [])
 const occupancyRefreshMs = ref(5_000)
@@ -259,30 +258,37 @@ async function loadOccupancy(): Promise<void> {
 }
 function openOccupancy(channel: Channel, event?: Event): void {
   occupancyTrigger = (event?.currentTarget as HTMLElement | null) ?? null
-  occupancyFocusRegion = occupancyTrigger?.closest<HTMLElement>('tr, article') ?? null
   occupancyTarget.value = channel
   void loadOccupancy()
 }
-function isVisibleOccupancyTrigger(trigger: HTMLElement | null): trigger is HTMLElement {
-  return trigger != null && trigger.isConnected && trigger.getClientRects().length > 0
+function isVisibleElement(element: HTMLElement | null | undefined): element is HTMLElement {
+  return element != null && element.isConnected && element.getClientRects().length > 0
 }
 function visibleOccupancyTrigger(channelId: string | undefined): HTMLElement | null {
   if (!channelId) return null
   return Array.from(document.querySelectorAll<HTMLElement>('.channel-occupancy'))
-    .find(button => button.dataset.occupancyChannel === channelId && isVisibleOccupancyTrigger(button)) ?? null
+    .find(button => button.dataset.occupancyChannel === channelId && isVisibleElement(button)) ?? null
+}
+function visibleChannelRegion(channelId: string | undefined): HTMLElement | null {
+  if (!channelId) return null
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-occupancy-region]'))
+    .find(region => region.dataset.occupancyRegion === channelId && isVisibleElement(region)) ?? null
+}
+function firstVisibleButton(region: HTMLElement | null): HTMLButtonElement | null {
+  return Array.from(region?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
+    .find(button => isVisibleElement(button)) ?? null
 }
 async function closeOccupancy(): Promise<void> {
   const channelId = occupancyTarget.value?.id
   occupancyTarget.value = null
   await nextTick()
-  // 桌面表格与手机卡片按视口互斥显示：打开期间切换视口后原触发器仍在 DOM 但不可见，
-  // 焦点必须交给当前视口内同一渠道的可见入口，不能落到 body。
-  const target = isVisibleOccupancyTrigger(occupancyTrigger)
+  // 桌面表格与手机卡片按视口互斥显示，占用入口还会随计数归零移除：
+  // 原触发器不可见且入口已消失时，聚焦当前视口内同一渠道行/卡片中的首个可见按钮，不能让焦点落到 body。
+  const target = isVisibleElement(occupancyTrigger)
     ? occupancyTrigger
-    : visibleOccupancyTrigger(channelId) ?? occupancyFocusRegion?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? null
+    : visibleOccupancyTrigger(channelId) ?? firstVisibleButton(visibleChannelRegion(channelId)) ?? null
   target?.focus({ preventScroll: true })
   occupancyTrigger = null
-  occupancyFocusRegion = null
 }
 const cooldownNow = ref(Date.now())
 let cooldownTimer: ReturnType<typeof setInterval> | null = null
@@ -1828,7 +1834,7 @@ onMounted(() => {
             </tr>
             <template v-for="item in displayedProviders" :key="item.key">
               <!-- 官方订阅提供商行 -->
-              <tr v-if="item.kind === 'subscription'" class="provider-subscription-row" :data-provider-id="item.providerId || item.key">
+              <tr v-if="item.kind === 'subscription'" class="provider-subscription-row" :data-provider-id="item.providerId || item.key" :data-occupancy-region="item.channel?.id">
                 <td class="channel-name-col">
                   <div class="channel-name-head channel-row-lead">
                     <div class="primary-cell" :title="item.displayName">{{ item.displayName }}</div>
@@ -1943,7 +1949,7 @@ onMounted(() => {
               </tr>
 
               <!-- 自定义 API 提供商行 -->
-              <tr v-else-if="item.channel" :data-channel-id="item.channel.id">
+              <tr v-else-if="item.channel" :data-channel-id="item.channel.id" :data-occupancy-region="item.channel.id">
                 <td class="channel-name-col">
                   <div class="channel-name-head channel-row-lead">
                     <a
@@ -2044,7 +2050,7 @@ onMounted(() => {
       <div v-if="(!loading || refreshing) && displayedProviders.length" class="channel-mobile-list">
         <template v-for="item in displayedProviders" :key="item.key">
           <!-- 手机端：官方订阅提供商卡片 -->
-          <article v-if="item.kind === 'subscription'" class="channel-mobile-card">
+          <article v-if="item.kind === 'subscription'" class="channel-mobile-card" :data-occupancy-region="item.channel?.id">
             <header class="channel-mobile-head">
               <div class="channel-mobile-identity">
                 <div class="channel-mobile-name" :title="item.displayName">
@@ -2135,7 +2141,7 @@ onMounted(() => {
           </article>
 
           <!-- 手机端：自定义 API 提供商卡片 -->
-          <article v-else-if="item.channel" class="channel-mobile-card">
+          <article v-else-if="item.channel" class="channel-mobile-card" :data-occupancy-region="item.channel.id">
             <header class="channel-mobile-head">
               <div class="channel-mobile-identity">
                 <a
