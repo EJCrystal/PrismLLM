@@ -10,10 +10,10 @@ const CHATGPT = 'fixture-chatgpt-channel'
 const ANTIGRAVITY = 'fixture-antigravity-channel'
 const BASE_ORDER = [CHATGPT, ANTIGRAVITY, 'oauth:unprovisioned', 'custom-a', 'custom-z']
 
-function snapshot(counts, waitingCounts = {}) {
+function snapshot(counts) {
   return {
     sampledAt: Date.now(),
-    channels: Object.entries(counts).map(([channelId, concurrentRequests]) => ({ channelId, concurrentRequests, waitingRequests: waitingCounts[channelId] ?? 0, keys: [] })),
+    channels: Object.entries(counts).map(([channelId, concurrentRequests]) => ({ channelId, concurrentRequests, keys: [] })),
     clientKeys: [],
   }
 }
@@ -284,23 +284,22 @@ describe('提供商列表实时在途与近期路由排序', () => {
     assert.equal(state.occupancyError.value, '')
   })
 
-  it('等待数与在途数分开显示，缺少等待字段时兼容旧快照', async () => {
+  it('列表标签和提示只展示在途数，刷新失败保留上次快照', async () => {
     const state = await setup()
     const channel = state.channels.value.find(channel => channel.id === 'custom-z')
     state.occupancy.value = {
       sampledAt: Date.now(),
-      channels: [{ channelId: channel.id, concurrentRequests: 3, waitingRequests: 20, keys: [{ keyId: 'queued-key', concurrentRequests: 3, waitingRequests: 20 }] }],
+      channels: [{ channelId: channel.id, concurrentRequests: 3, keys: [{ keyId: 'active-key', concurrentRequests: 3 }] }],
       clientKeys: [],
     }
-    assert.equal(state.channelWaiting(channel.id), 20)
-    assert.equal(state.channelOccupancyLabel(channel.id), '在途 3 · 等待 20')
-    assert.match(state.channelOccupancyTitle(channel), /当前在途 3 个请求，等待 20 个/)
-    assert.ok(state.channelOccupancyTitle(channel).includes('queued-key 在途 3 / 等待 20'))
+    assert.equal(state.channelOccupancyLabel(channel.id), '在途 3')
+    assert.match(state.channelOccupancyTitle(channel), /当前在途 3 个请求/)
+    assert.ok(state.channelOccupancyTitle(channel).includes('active-key 在途 3'))
+    assert.ok(!state.channelOccupancyTitle(channel).includes('等待'))
     api.getOccupancy = async () => { throw new Error('网络异常') }
     await state.loadOccupancy()
-    assert.equal(state.channelWaiting(channel.id), 20)
+    assert.equal(state.channelConcurrent(channel.id), 3)
     state.occupancy.value = { sampledAt: 1, channels: [{ channelId: channel.id, concurrentRequests: 3, keys: [] }], clientKeys: [] }
-    assert.equal(state.channelWaiting(channel.id), 0)
     assert.equal(state.channelOccupancyLabel(channel.id), '在途 3')
   })
 
@@ -340,7 +339,7 @@ describe('提供商列表实时在途与近期路由排序', () => {
     }
   })
 
-  it('只有等待请求时，桌面列表和手机卡片也显示等待数', async () => {
+  it('桌面列表和手机卡片都能打开在途请求明细', async () => {
     const html = await renderToString(createSSRApp({
       ...component,
       setup(props, context) {
@@ -348,15 +347,14 @@ describe('提供商列表实时在途与近期路由排序', () => {
         const custom = createMockOAuthChannels()[2]
         state.loading.value = false
         state.channels.value = [{ ...custom, id: 'custom-z', name: 'Zeta API' }]
-        state.occupancy.value = snapshot({ 'custom-z': 0 }, { 'custom-z': 20 })
+        state.occupancy.value = snapshot({ 'custom-z': 3 })
         return state
       },
     }))
-    assert.equal(html.match(/在途 0 · 等待 20/g)?.length, 2)
+    assert.equal(html.match(/在途 3/g)?.length, 2)
+    assert.ok(!html.includes('等待'))
     assert.equal(html.match(/aria-haspopup="dialog"/g)?.length, 2)
     assert.equal(html.match(/aria-label="Zeta API的在途请求明细"/g)?.length, 2)
-    assert.equal(html.match(/data-occupancy-channel="custom-z"/g)?.length, 2)
-    assert.equal(html.match(/data-occupancy-region="custom-z"/g)?.length, 2)
   })
 
   it('订阅渠道在桌面和手机上都能打开在途明细', async () => {

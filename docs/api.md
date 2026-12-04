@@ -338,7 +338,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 ### 6. 实时占用
 
-`GET /admin/api/occupancy` 返回当前实例内存中的在途请求数及静态上游密钥的等待请求数，管理台按 5 秒轮询展示：
+`GET /admin/api/occupancy` 返回当前实例内存中的实际在途请求数，管理台通过实时推送展示，断线时每 5 秒轮询兜底：
 
 ```json
 {
@@ -347,11 +347,9 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
     {
       "channelId": "ch_...",
       "concurrentRequests": 3,
-      "waitingRequests": 2,
       "keys": [{
         "keyId": "ck_...",
         "concurrentRequests": 3,
-        "waitingRequests": 2,
         "models": [
           { "upstreamModel": "gpt-4o-mini", "concurrentRequests": 2 },
           { "upstreamModel": "gpt-4o", "concurrentRequests": 1 }
@@ -363,11 +361,10 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 }
 ```
 
-- 渠道的 `concurrentRequests`、`waitingRequests` 分别是该渠道下各密钥在途尝试、等待请求之和；任一计数大于零即出现在快照中，包括仅有等待请求的渠道和密钥。
+- 渠道的 `concurrentRequests` 是该渠道下各密钥实际在途尝试数之和；仅在途数大于零的渠道和密钥出现在快照中。
 - 渠道密钥计数覆盖所有实际发往上游的尝试，与是否配置并发上限无关；它只用于展示，不改变限流判定。
-- 每个密钥的 `models` 按最终发送的上游模型 ID 统计在途数，包括 Antigravity 按推理档位选择后的模型变体；按在途数降序、模型名升序返回，模型计数之和等于密钥在途数。凭据准备、项目与目录发现不计入模型在途，搜索代理按每轮实际模型调用统计。
-- 订阅渠道的 `keyId` 对应订阅账号 ID，管理台显示账号名称。等待请求不归入模型在途数，旧响应缺少 `models` 时显示模型明细不可用，不推测模型。点击在途数可查看分组明细；明细复用列表的实时推送或轮询，刷新失败保留旧快照并提示。
-- `waitingRequests` 单独统计尚未取得上游并发名额的排队请求，不计入渠道在途数；同一个请求仅归属一个密钥队列。全部候选无法立即接纳后，静态上游密钥并发队列每个密钥最多等待 20 个请求、最长 60 秒；队列满或等待超时返回 429，更短的请求总超时返回 504。等待结束或取消后移除，RPM 与 OAuth 账号限制不排队。旧响应缺少此字段时可按 0 展示。
+- 每个密钥的 `models` 按实际上游模型统计在途数，按在途数降序、模型名升序返回；模型计数之和等于密钥在途数。订阅渠道的 `keyId` 对应订阅账号 ID，管理台显示账号名称。旧响应缺少 `models` 时显示模型明细不可用，不推测模型。管理台点击在途数可查看分组明细，刷新失败保留旧快照并提示。
+- 未发往上游的请求不计入渠道在途数。密钥并发或 RPM 达到上限时尝试其他可用候选，全部候选受限时立即返回 429 与 `Retry-After`，不等待上游容量。
 - 调用方密钥计数从请求通过鉴权与额度检查开始，到响应结束、失败或客户端断开后释放。
 - 计数只保存在单实例进程内存中，进程重启或切换实例后归零，不做跨实例聚合。
 

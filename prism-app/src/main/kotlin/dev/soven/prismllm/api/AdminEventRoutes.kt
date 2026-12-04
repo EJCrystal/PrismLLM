@@ -20,10 +20,7 @@ private val adminEventJson = Json { encodeDefaults = true }
 
 internal suspend fun GatewayApplication.occupancySnapshot(): OccupancyResponse {
     val active = upstreamOccupancy.snapshot().entries.groupBy { it.key.channelId to it.key.keyId }
-    val waiting = channelKeyRateLimiter.queueSnapshot().associate {
-        (it.channelId to it.keyId) to it.waitingRequests
-    }
-    val channels = (active.keys + waiting.keys).groupBy { it.first }.map { (channelId, slots) ->
+    val channels = active.keys.groupBy { it.first }.map { (channelId, slots) ->
         val keys = slots.sortedBy { it.second }.map { slot ->
             val models = active[slot].orEmpty().map { (modelSlot, count) ->
                 ChannelModelOccupancyResponse(modelSlot.upstreamModel, count)
@@ -31,14 +28,12 @@ internal suspend fun GatewayApplication.occupancySnapshot(): OccupancyResponse {
             ChannelKeyOccupancyResponse(
                 keyId = slot.second,
                 concurrentRequests = models.sumOf { it.concurrentRequests },
-                waitingRequests = waiting[slot] ?: 0,
                 models = models,
             )
         }
         ChannelOccupancyResponse(
             channelId = channelId,
             concurrentRequests = keys.sumOf { it.concurrentRequests },
-            waitingRequests = keys.sumOf { it.waitingRequests },
             keys = keys,
         )
     }.sortedBy { it.channelId }

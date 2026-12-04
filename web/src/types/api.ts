@@ -470,7 +470,6 @@ export interface ClientKeyQuotaUsage {
 export interface ChannelKeyOccupancy {
   keyId: string
   concurrentRequests: number
-  waitingRequests?: number
   models?: ChannelModelOccupancy[]
 }
 
@@ -482,7 +481,6 @@ export interface ChannelModelOccupancy {
 export interface ChannelOccupancy {
   channelId: string
   concurrentRequests: number
-  waitingRequests?: number
   keys: ChannelKeyOccupancy[]
 }
 

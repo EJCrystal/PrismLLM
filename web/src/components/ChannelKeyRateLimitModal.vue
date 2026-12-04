@@ -64,7 +64,7 @@ function save() {
             inputmode="numeric"
             placeholder="留空表示不限制"
           />
-          <small>从实际发送上游请求开始占用，完成、失败或取消后释放。全部候选并发已满时，每个密钥最多排队 20 个请求，最长等待 60 秒。</small>
+          <small>从实际发送上游请求开始占用，完成、失败或取消后释放。达到上限时尝试其他可用候选；全部候选均受限时立即返回 429。</small>
         </label>
       </fieldset>
 

@@ -9,9 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -93,6 +91,10 @@ class ChannelKeyRateLimiterTest {
         assertTrue(lease?.holdsConcurrency == true)
         val denied = assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited))
         assertEquals(ChannelKeyRateLimitReason.CONCURRENCY, denied.reason)
+        assertEquals(1_000L, denied.retryAfterMs)
+        repeat(25) {
+            assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited))
+        }
 
         limiter.release(lease)
         assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited))
@@ -224,144 +226,6 @@ class ChannelKeyRateLimiterTest {
         limiter.updatePolicy(limited.channelId, limited.id, policy)
 
         assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited))
-    }
-
-    @Test
-    fun `waiting queues hold at most twenty requests independently by channel and key`(): Unit = runBlocking {
-        val limiter = ChannelKeyRateLimiter()
-        val policy = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 3)
-        val keys = listOf(
-            key("first", policy),
-            key("second", policy),
-            key("first", policy, channelId = "other-channel"),
-        )
-
-        keys.forEach { limited ->
-            repeat(20) { assertNotNull(limiter.enqueue(limited)) }
-            assertNull(limiter.enqueue(limited))
-        }
-        assertEquals(3, limiter.queueSnapshot().size)
-        assertTrue(limiter.queueSnapshot().all { it.waitingRequests == 20 })
-        assertNull(limiter.enqueue(key("unlimited")))
-        assertNull(limiter.enqueue(key("rpm-only", ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1))))
-        assertEquals(20, ChannelKeyRateLimiter.MAX_WAITING_REQUESTS)
-        assertEquals(60_000L, ChannelKeyRateLimiter.MAX_QUEUE_WAIT_MS)
-    }
-
-    @Test
-    fun `queued requests are admitted FIFO without new requests stealing released capacity`(): Unit = runBlocking {
-        val limiter = ChannelKeyRateLimiter()
-        val limited = key("fifo", ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 3))
-        val leases = List(3) { assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited)).lease }
-        val first = assertNotNull(limiter.enqueue(limited))
-        val second = assertNotNull(limiter.enqueue(limited))
-
-        limiter.release(leases.first())
-        assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited))
-        assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited, second))
-        val firstLease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited, first)).lease
-        assertEquals(1, limiter.queueSnapshot().single().waitingRequests)
-        assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited, second))
-        limiter.release(firstLease)
-        val secondLease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited, second)).lease
-        assertTrue(limiter.queueSnapshot().isEmpty())
-        limiter.release(secondLease)
-        leases.drop(1).forEach { limiter.release(it) }
-        assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited))
-    }
-
-    @Test
-    fun `a queued request wakes when another eligible key frees capacity without being counted twice`(): Unit = runBlocking {
-        val limiter = ChannelKeyRateLimiter()
-        val policy = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1)
-        val primary = key("primary", policy)
-        val backup = key("backup", policy, channelId = "backup-channel")
-        val primaryLease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(primary)).lease
-        val backupLease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(backup)).lease
-        val ticket = assertNotNull(limiter.enqueue(primary))
-        val revision = ticket.revision
-
-        limiter.release(backupLease)
-        assertTrue(ticket.awaitChange(revision, 1_000))
-        val lease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(backup, ticket)).lease
-        assertEquals(backup.id, lease?.keyId)
-        assertTrue(limiter.queueSnapshot().isEmpty())
-        assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(primary))
-        limiter.release(lease)
-        limiter.release(primaryLease)
-    }
-
-    @Test
-    fun `timeout and cancellation remove waiting requests without consuming capacity`(): Unit = runBlocking {
-        val limiter = ChannelKeyRateLimiter()
-        val limited = key("cancel-wait", ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1))
-        val lease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited)).lease
-        val timedOut = assertNotNull(limiter.enqueue(limited))
-        try {
-            assertFalse(timedOut.awaitChange(timedOut.revision, 20))
-        } finally {
-            limiter.removeFromQueue(timedOut)
-        }
-        assertTrue(limiter.queueSnapshot().isEmpty())
-
-        val enqueued = CompletableDeferred<Unit>()
-        val waiting = launch {
-            val ticket = assertNotNull(limiter.enqueue(limited))
-            try {
-                enqueued.complete(Unit)
-                ticket.awaitChange(ticket.revision, ChannelKeyRateLimiter.MAX_QUEUE_WAIT_MS)
-            } finally {
-                limiter.removeFromQueue(ticket)
-            }
-        }
-        enqueued.await()
-        waiting.cancelAndJoin()
-        assertTrue(limiter.queueSnapshot().isEmpty())
-        assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited))
-        limiter.release(lease)
-        assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited))
-    }
-
-    @Test
-    fun `waiting requests observe policy updates and deleted keys without bypassing limits`(): Unit = runBlocking {
-        val limiter = ChannelKeyRateLimiter(nowNanos = { 0L })
-        val policy = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1)
-        val limited = key("policy-wait", policy)
-        val lease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited)).lease
-        val ticket = assertNotNull(limiter.enqueue(limited))
-        val revision = ticket.revision
-        limiter.updatePolicy(limited.channelId, limited.id, policy.copy(maxConcurrentRequests = 2))
-        assertTrue(ticket.awaitChange(revision, 1_000))
-        val queuedLease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited, ticket)).lease
-        assertTrue(limiter.queueSnapshot().isEmpty())
-        assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited))
-
-        val deleted = assertNotNull(limiter.enqueue(limited))
-        val deleteRevision = deleted.revision
-        limiter.clearKey(limited.channelId, limited.id)
-        assertTrue(deleted.awaitChange(deleteRevision, 1_000))
-        assertFalse(limiter.isQueued(deleted))
-        assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited, deleted))
-        assertNull(limiter.enqueue(limited))
-        limiter.removeFromQueue(deleted)
-        limiter.release(lease)
-        limiter.release(queuedLease)
-        assertTrue(limiter.queueSnapshot().isEmpty())
-    }
-
-    @Test
-    fun `a queued request still checks RPM and a disabled policy drains the queue`(): Unit = runBlocking {
-        val limiter = ChannelKeyRateLimiter(nowNanos = { 0L })
-        val policy = ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1, maxConcurrentRequests = 1)
-        val limited = key("rpm-wait", policy)
-        val lease = assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited)).lease
-        val ticket = assertNotNull(limiter.enqueue(limited))
-        limiter.release(lease)
-        val denied = assertIs<ChannelKeyRateLimitDecision.Denied>(limiter.acquire(limited, ticket))
-        assertEquals(ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE, denied.reason)
-        limiter.updatePolicy(limited.channelId, limited.id, policy.copy(enabled = false))
-        assertNull(assertIs<ChannelKeyRateLimitDecision.Allowed>(limiter.acquire(limited, ticket)).lease)
-        assertTrue(limiter.queueSnapshot().isEmpty())
     }
 
     @Test
