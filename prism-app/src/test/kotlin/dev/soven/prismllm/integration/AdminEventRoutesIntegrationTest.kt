@@ -86,13 +86,20 @@ class AdminEventRoutesIntegrationTest : GatewayIntegrationTestBase() {
                     })
                     app.upstreamOccupancy.end(slot)
                     val nextSlot = app.upstreamOccupancy.begin("event-channel", "event-key", "event-model-b")
-                    assertEquals("occupancy", stream.nextEvent { payload ->
-                        val channel = payload.getValue("channels").jsonArray.single().jsonObject
-                        assertEquals(1, channel.getValue("concurrentRequests").jsonPrimitive.int)
-                        val key = channel.getValue("keys").jsonArray.single().jsonObject
-                        val model = key.getValue("models").jsonArray.single().jsonObject
-                        assertEquals("event-model-b", model.getValue("upstreamModel").jsonPrimitive.content)
-                    })
+                    // 采样线程可能在 end 与 begin 之间读到一次合法空快照：跳过它，直到出现模型 B。
+                    var sawModelB = false
+                    while (!sawModelB) {
+                        assertEquals("occupancy", stream.nextEvent { payload ->
+                            val channels = payload.getValue("channels").jsonArray
+                            if (channels.isEmpty()) return@nextEvent
+                            val channel = channels.single().jsonObject
+                            assertEquals(1, channel.getValue("concurrentRequests").jsonPrimitive.int)
+                            val key = channel.getValue("keys").jsonArray.single().jsonObject
+                            val model = key.getValue("models").jsonArray.single().jsonObject
+                            assertEquals("event-model-b", model.getValue("upstreamModel").jsonPrimitive.content)
+                            sawModelB = true
+                        })
+                    }
                     app.upstreamOccupancy.end(nextSlot)
                     assertEquals("occupancy", stream.nextEvent { payload ->
                         assertTrue(payload.getValue("channels").jsonArray.isEmpty())

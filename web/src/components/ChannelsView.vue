@@ -263,10 +263,23 @@ function openOccupancy(channel: Channel, event?: Event): void {
   occupancyTarget.value = channel
   void loadOccupancy()
 }
+function isVisibleOccupancyTrigger(trigger: HTMLElement | null): trigger is HTMLElement {
+  return trigger != null && trigger.isConnected && trigger.getClientRects().length > 0
+}
+function visibleOccupancyTrigger(channelId: string | undefined): HTMLElement | null {
+  if (!channelId) return null
+  return Array.from(document.querySelectorAll<HTMLElement>('.channel-occupancy'))
+    .find(button => button.dataset.occupancyChannel === channelId && isVisibleOccupancyTrigger(button)) ?? null
+}
 async function closeOccupancy(): Promise<void> {
+  const channelId = occupancyTarget.value?.id
   occupancyTarget.value = null
   await nextTick()
-  const target = occupancyTrigger?.isConnected ? occupancyTrigger : occupancyFocusRegion?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+  // 桌面表格与手机卡片按视口互斥显示：打开期间切换视口后原触发器仍在 DOM 但不可见，
+  // 焦点必须交给当前视口内同一渠道的可见入口，不能落到 body。
+  const target = isVisibleOccupancyTrigger(occupancyTrigger)
+    ? occupancyTrigger
+    : visibleOccupancyTrigger(channelId) ?? occupancyFocusRegion?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? null
   target?.focus({ preventScroll: true })
   occupancyTrigger = null
   occupancyFocusRegion = null
@@ -1884,6 +1897,7 @@ onMounted(() => {
                       :title="channelOccupancyTitle(item.channel)"
                       :aria-label="item.displayName + '的在途请求明细'"
                       aria-haspopup="dialog"
+                      :data-occupancy-channel="item.channel.id"
                       @click="openOccupancy(item.channel, $event)"
                     >
                       <span class="channel-occupancy-dot" aria-hidden="true"></span>
@@ -1998,6 +2012,7 @@ onMounted(() => {
                       :title="channelOccupancyTitle(item.channel)"
                       :aria-label="item.displayName + '的在途请求明细'"
                       aria-haspopup="dialog"
+                      :data-occupancy-channel="item.channel.id"
                       @click="openOccupancy(item.channel, $event)"
                     >
                       <span class="channel-occupancy-dot" aria-hidden="true"></span>
@@ -2075,6 +2090,7 @@ onMounted(() => {
                 :title="channelOccupancyTitle(item.channel)"
                 :aria-label="item.displayName + '的在途请求明细'"
                 aria-haspopup="dialog"
+                :data-occupancy-channel="item.channel.id"
                 @click="openOccupancy(item.channel, $event)"
               >
                 <span class="channel-occupancy-dot" aria-hidden="true"></span>
@@ -2172,6 +2188,7 @@ onMounted(() => {
                   :title="channelOccupancyTitle(item.channel)"
                   :aria-label="item.displayName + '的在途请求明细'"
                   aria-haspopup="dialog"
+                  :data-occupancy-channel="item.channel.id"
                   @click="openOccupancy(item.channel, $event)"
                 >
                   <span class="channel-occupancy-dot" aria-hidden="true"></span>

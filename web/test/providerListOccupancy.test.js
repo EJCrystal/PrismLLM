@@ -134,7 +134,7 @@ describe('提供商列表实时在途与近期路由排序', () => {
     let finish, calls = 0
     api.getOccupancy = () => { calls++; return new Promise(resolve => { finish = resolve }) }
     let restoredFocus = false
-    state.openOccupancy(channel, { currentTarget: { isConnected: true, closest: () => null, focus: () => { restoredFocus = true } } })
+    state.openOccupancy(channel, { currentTarget: { isConnected: true, getClientRects: () => [{ width: 10 }], closest: () => null, focus: () => { restoredFocus = true } } })
     assert.equal(state.occupancyTarget.value.id, channel.id)
     assert.equal(state.occupancyLoading.value, true)
     await state.loadOccupancy()
@@ -150,6 +150,40 @@ describe('提供商列表实时在途与近期路由排序', () => {
     await state.closeOccupancy()
     assert.equal(state.occupancyTarget.value, null)
     assert.equal(restoredFocus, true)
+  })
+
+  it('视口切换后原触发器不可见时，焦点交给当前视口内同一渠道的入口', async () => {
+    const state = await setup()
+    const channel = state.channels.value.find(channel => channel.id === 'custom-z')
+    api.getOccupancy = async () => snapshot({})
+    let focused = null
+    const hiddenTrigger = {
+      isConnected: true,
+      dataset: {},
+      getClientRects: () => [],
+      closest: () => null,
+      focus: () => { throw new Error('不可见的触发器不应获得焦点') },
+    }
+    const visibleEntry = {
+      isConnected: true,
+      dataset: { occupancyChannel: channel.id },
+      getClientRects: () => [{ width: 10 }],
+      focus: () => { focused = visibleEntry },
+    }
+    const originalQuerySelectorAll = globalThis.document.querySelectorAll
+    globalThis.document.querySelectorAll = selector => {
+      assert.equal(selector, '.channel-occupancy')
+      return [hiddenTrigger, visibleEntry]
+    }
+    try {
+      state.openOccupancy(channel, { currentTarget: hiddenTrigger })
+      await state.loadOccupancy()
+      await state.closeOccupancy()
+    } finally {
+      globalThis.document.querySelectorAll = originalQuerySelectorAll
+    }
+    assert.equal(state.occupancyTarget.value, null)
+    assert.equal(focused, visibleEntry)
   })
 
   it('推送使 HTTP 快照失效后仍解除刷新状态，并清除旧错误', async () => {
@@ -272,6 +306,7 @@ describe('提供商列表实时在途与近期路由排序', () => {
     assert.equal(html.match(/在途 0 · 等待 20/g)?.length, 2)
     assert.equal(html.match(/aria-haspopup="dialog"/g)?.length, 2)
     assert.equal(html.match(/aria-label="Zeta API的在途请求明细"/g)?.length, 2)
+    assert.equal(html.match(/data-occupancy-channel="custom-z"/g)?.length, 2)
   })
 
   it('订阅渠道在桌面和手机上都能打开在途明细', async () => {
