@@ -80,6 +80,7 @@ class BoundedQueueIntegrationTest : GatewayIntegrationTestBase() {
                 val keyRow = row["keys"]!!.jsonArray.single().jsonObject
                 assertEquals(channel.keys.single().id, keyRow["keyId"]!!.jsonPrimitive.content)
                 assertEquals("20", keyRow["waitingRequests"]!!.jsonPrimitive.content)
+                assertTrue(keyRow["models"]!!.jsonArray.isEmpty())
 
                 leases.forEach { app.channelKeyRateLimiter.release(it) }
                 released = true

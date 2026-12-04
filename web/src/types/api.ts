@@ -471,6 +471,12 @@ export interface ChannelKeyOccupancy {
   keyId: string
   concurrentRequests: number
   waitingRequests?: number
+  models?: ChannelModelOccupancy[]
+}
+
+export interface ChannelModelOccupancy {
+  upstreamModel: string
+  concurrentRequests: number
 }
 
 export interface ChannelOccupancy {

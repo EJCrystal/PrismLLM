@@ -956,6 +956,9 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
             val keyRow = channelRow["keys"]!!.jsonArray.single().jsonObject
             assertEquals(channel.keys.single().id, keyRow["keyId"]!!.jsonPrimitive.content)
             assertEquals("1", keyRow["concurrentRequests"]!!.jsonPrimitive.content)
+            val modelRow = keyRow["models"]!!.jsonArray.single().jsonObject
+            assertEquals("gpt-4o-mini", modelRow["upstreamModel"]!!.jsonPrimitive.content)
+            assertEquals("1", modelRow["concurrentRequests"]!!.jsonPrimitive.content)
             val clientKeyRow = snapshot["clientKeys"]!!.jsonArray.single().jsonObject
             assertEquals(clientKeyId, clientKeyRow["clientKeyId"]!!.jsonPrimitive.content)
             assertEquals("1", clientKeyRow["concurrentRequests"]!!.jsonPrimitive.content)

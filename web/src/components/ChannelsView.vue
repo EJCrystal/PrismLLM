@@ -24,6 +24,7 @@ import RequestOverridesEditor from './RequestOverridesEditor.vue'
 import ChannelKeyDisablePolicyModal from './ChannelKeyDisablePolicyModal.vue'
 import ChannelKeyRateLimitModal from './ChannelKeyRateLimitModal.vue'
 import ChannelQuotaModal from './ChannelQuotaModal.vue'
+import ChannelOccupancyModal from './ChannelOccupancyModal.vue'
 import ChannelHealthModal from './ChannelHealthModal.vue'
 import OAuthProviderDrawer, { type OAuthProviderDrawerTab } from './OAuthProviderDrawer.vue'
 import OAuthAccountsView from './OAuthAccountsView.vue'
@@ -200,6 +201,12 @@ const healthByChannel = computed(() => new Map(healthReport.value?.window === he
 const healthDisplayByChannel = computed(() => new Map(healthDisplayReport.value?.window === healthWindow ? healthDisplayReport.value.channels.map(row => [row.channelId, row]) : []))
 // 实时占用来自单实例内存计数，独立轮询，避免为了几秒级的在途数反复拉取渠道配置。
 const occupancy = ref<RuntimeOccupancy | null>(null)
+const occupancyTarget = ref<Channel | null>(null)
+const occupancyLoading = ref(false)
+const occupancyError = ref('')
+let occupancyTrigger: HTMLElement | null = null
+let occupancyController: AbortController | null = null
+const occupancyAccounts = computed(() => providerItems.value.find(item => item.channel?.id === occupancyTarget.value?.id)?.accounts ?? [])
 const occupancyRefreshMs = ref(5_000)
 const activeOccupancyRefreshMs = computed(() => automaticRefreshEnabled.value && !realtimeConnected.value ? occupancyRefreshMs.value : 0)
 let occupancyRevision = 0
@@ -229,13 +236,59 @@ function channelOccupancyTitle(channel: Channel): string {
   return `${channel.name}：当前在途 ${row.concurrentRequests} 个请求，等待 ${row.waitingRequests ?? 0} 个（${detail.join('，')}）`
 }
 async function loadOccupancy(): Promise<void> {
+  if (occupancyLoading.value || listDisposed) return
   const request = ++occupancyRevision
+  occupancyLoading.value = true
+  const controller = new AbortController()
+  occupancyController = controller
+  const timeout = setTimeout(() => controller.abort(), 10_000)
   try {
-    const result = await api.getOccupancy()
-    if (request === occupancyRevision && !listDisposed) occupancy.value = result
+    const result = await api.getOccupancy({ signal: controller.signal })
+    if (request === occupancyRevision && !listDisposed) {
+      occupancy.value = result
+      occupancyError.value = ''
+    }
   } catch {
-    // 占用是辅助信息，读取失败时保留上一次快照，避免把在途数误显示为 0。
+    if (request === occupancyRevision && !listDisposed) occupancyError.value = '读取在途请求失败'
+  } finally {
+    clearTimeout(timeout)
+    occupancyController = null
+    occupancyLoading.value = false
   }
+}
+function openOccupancy(channel: Channel, event?: Event): void {
+  occupancyTrigger = (event?.currentTarget as HTMLElement | null) ?? null
+  occupancyTarget.value = channel
+  void loadOccupancy()
+}
+function isVisibleElement(element: HTMLElement | null | undefined): element is HTMLElement {
+  return element != null && element.isConnected && element.getClientRects().length > 0
+}
+function visibleOccupancyTrigger(channelId: string | undefined): HTMLElement | null {
+  if (!channelId) return null
+  return Array.from(document.querySelectorAll<HTMLElement>('.channel-occupancy'))
+    .find(button => button.dataset.occupancyChannel === channelId && isVisibleElement(button)) ?? null
+}
+function visibleChannelRegion(channelId: string | undefined): HTMLElement | null {
+  if (!channelId) return null
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-occupancy-region]'))
+    .find(region => region.dataset.occupancyRegion === channelId && isVisibleElement(region)) ?? null
+}
+function firstVisibleButton(region: HTMLElement | null): HTMLButtonElement | null {
+  return Array.from(region?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
+    .find(button => isVisibleElement(button)) ?? null
+}
+async function closeOccupancy(): Promise<void> {
+  const channelId = occupancyTarget.value?.id
+  occupancyTarget.value = null
+  await nextTick()
+  // 桌面表格与手机卡片按视口互斥显示，占用入口还会随计数归零移除：
+  // 原触发器不可见且入口已消失时，聚焦当前视口内同一渠道行/卡片中的首个可见按钮，不能让焦点落到 body。
+  const target = isVisibleElement(occupancyTrigger)
+    ? occupancyTrigger
+    : visibleOccupancyTrigger(channelId) ?? firstVisibleButton(visibleChannelRegion(channelId)) ?? null
+  target?.focus({ preventScroll: true })
+  occupancyTrigger = null
 }
 const cooldownNow = ref(Date.now())
 let cooldownTimer: ReturnType<typeof setInterval> | null = null
@@ -324,6 +377,7 @@ async function loadHealth() {
 }
 onBeforeUnmount(() => {
   listDisposed = true
+  occupancyController?.abort()
   healthRevision++
   healthController?.abort()
   healthController = null
@@ -1607,6 +1661,7 @@ function receiveAdminEvent(event: AdminEvent): void {
   if (event.type === 'occupancy') {
     occupancyRevision++
     occupancy.value = event.occupancy
+    occupancyError.value = ''
     return
   }
   if (event.type === 'request-logs') pendingHealthRefresh = true
@@ -1779,7 +1834,7 @@ onMounted(() => {
             </tr>
             <template v-for="item in displayedProviders" :key="item.key">
               <!-- 官方订阅提供商行 -->
-              <tr v-if="item.kind === 'subscription'" class="provider-subscription-row" :data-provider-id="item.providerId || item.key">
+              <tr v-if="item.kind === 'subscription'" class="provider-subscription-row" :data-provider-id="item.providerId || item.key" :data-occupancy-region="item.channel?.id">
                 <td class="channel-name-col">
                   <div class="channel-name-head channel-row-lead">
                     <div class="primary-cell" :title="item.displayName">{{ item.displayName }}</div>
@@ -1840,15 +1895,21 @@ onMounted(() => {
                 <td class="channel-status-cell">
                   <div v-if="item.channel" class="channel-status-stack">
                     <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
-                    <div
+                    <button
                       v-if="channelConcurrent(item.channel.id) > 0 || channelWaiting(item.channel.id) > 0"
+                      type="button"
                       class="channel-occupancy"
                       :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
                       :title="channelOccupancyTitle(item.channel)"
+                      :aria-label="item.displayName + '的在途请求明细'"
+                      aria-haspopup="dialog"
+                      :data-occupancy-channel="item.channel.id"
+                      @click="openOccupancy(item.channel, $event)"
                     >
                       <span class="channel-occupancy-dot" aria-hidden="true"></span>
                       {{ channelOccupancyLabel(item.channel.id) }}
-                    </div>
+                      <Icon name="chevron" :size="12" />
+                    </button>
                   </div>
                   <span v-else class="muted small">—</span>
                 </td>
@@ -1888,7 +1949,7 @@ onMounted(() => {
               </tr>
 
               <!-- 自定义 API 提供商行 -->
-              <tr v-else-if="item.channel" :data-channel-id="item.channel.id">
+              <tr v-else-if="item.channel" :data-channel-id="item.channel.id" :data-occupancy-region="item.channel.id">
                 <td class="channel-name-col">
                   <div class="channel-name-head channel-row-lead">
                     <a
@@ -1949,15 +2010,21 @@ onMounted(() => {
                 <td class="channel-status-cell">
                   <div class="channel-status-stack">
                     <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
-                    <div
+                    <button
                       v-if="channelConcurrent(item.channel.id) > 0 || channelWaiting(item.channel.id) > 0"
+                      type="button"
                       class="channel-occupancy"
                       :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
                       :title="channelOccupancyTitle(item.channel)"
+                      :aria-label="item.displayName + '的在途请求明细'"
+                      aria-haspopup="dialog"
+                      :data-occupancy-channel="item.channel.id"
+                      @click="openOccupancy(item.channel, $event)"
                     >
                       <span class="channel-occupancy-dot" aria-hidden="true"></span>
                       {{ channelOccupancyLabel(item.channel.id) }}
-                    </div>
+                      <Icon name="chevron" :size="12" />
+                    </button>
                     <button v-if="channelCooldownText(item.channel)" type="button" class="channel-cooldown muted small" :title="channelCooldownTitle(item.channel)" @click="healthTarget = item.channel">
                       {{ channelCooldownText(item.channel) }}
                     </button>
@@ -1983,7 +2050,7 @@ onMounted(() => {
       <div v-if="(!loading || refreshing) && displayedProviders.length" class="channel-mobile-list">
         <template v-for="item in displayedProviders" :key="item.key">
           <!-- 手机端：官方订阅提供商卡片 -->
-          <article v-if="item.kind === 'subscription'" class="channel-mobile-card">
+          <article v-if="item.kind === 'subscription'" class="channel-mobile-card" :data-occupancy-region="item.channel?.id">
             <header class="channel-mobile-head">
               <div class="channel-mobile-identity">
                 <div class="channel-mobile-name" :title="item.displayName">
@@ -2021,6 +2088,21 @@ onMounted(() => {
 
             <div v-if="item.channel" class="channel-mobile-status">
               <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
+              <button
+                v-if="channelConcurrent(item.channel.id) > 0 || channelWaiting(item.channel.id) > 0"
+                type="button"
+                class="channel-occupancy"
+                :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
+                :title="channelOccupancyTitle(item.channel)"
+                :aria-label="item.displayName + '的在途请求明细'"
+                aria-haspopup="dialog"
+                :data-occupancy-channel="item.channel.id"
+                @click="openOccupancy(item.channel, $event)"
+              >
+                <span class="channel-occupancy-dot" aria-hidden="true"></span>
+                {{ channelOccupancyLabel(item.channel.id) }}
+                <Icon name="chevron" :size="12" />
+              </button>
             </div>
 
             <div class="channel-mobile-meta">
@@ -2059,7 +2141,7 @@ onMounted(() => {
           </article>
 
           <!-- 手机端：自定义 API 提供商卡片 -->
-          <article v-else-if="item.channel" class="channel-mobile-card">
+          <article v-else-if="item.channel" class="channel-mobile-card" :data-occupancy-region="item.channel.id">
             <header class="channel-mobile-head">
               <div class="channel-mobile-identity">
                 <a
@@ -2105,14 +2187,20 @@ onMounted(() => {
             <div class="channel-mobile-status">
               <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
               <div v-if="channelConcurrent(item.channel.id) > 0 || channelWaiting(item.channel.id) > 0" class="channel-mobile-status-main">
-                <div
+                <button
+                  type="button"
                   class="channel-occupancy"
                   :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
                   :title="channelOccupancyTitle(item.channel)"
+                  :aria-label="item.displayName + '的在途请求明细'"
+                  aria-haspopup="dialog"
+                  :data-occupancy-channel="item.channel.id"
+                  @click="openOccupancy(item.channel, $event)"
                 >
                   <span class="channel-occupancy-dot" aria-hidden="true"></span>
                   {{ channelOccupancyLabel(item.channel.id) }}
-                </div>
+                  <Icon name="chevron" :size="12" />
+                </button>
               </div>
               <button v-if="channelCooldownText(item.channel)" type="button" class="channel-cooldown muted small" :title="channelCooldownTitle(item.channel)" @click="healthTarget = item.channel">
                 {{ channelCooldownText(item.channel) }}
@@ -2214,6 +2302,19 @@ onMounted(() => {
     />
 
     <ChannelHealthModal v-if="healthTarget" :key="healthTarget.id" :channel="healthTarget" :initial-window="healthWindow" :concurrent-requests="occupancy ? channelConcurrent(healthTarget.id) : undefined" @close="onCloseHealthModal" />
+    <ChannelOccupancyModal
+      v-if="occupancyTarget"
+      :channel="occupancyTarget"
+      :accounts="occupancyAccounts"
+      :occupancy="occupancyByChannel.get(occupancyTarget.id)"
+      :sampled-at="occupancy?.sampledAt"
+      :refreshing="occupancyLoading"
+      :error="occupancyError"
+      :automatic-refresh="automaticRefreshEnabled"
+      :realtime="realtimeConnected"
+      @refresh="loadOccupancy"
+      @close="closeOccupancy"
+    />
     <ChannelQuotaModal v-if="quotaTarget" :key="quotaTarget.id" :channel="quotaTarget" @close="quotaTarget = null" @saved="onQuotaSaved" />
     <ChannelTestDrawer
       v-if="testTarget"
@@ -2827,7 +2928,15 @@ onMounted(() => {
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  padding: 3px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
 }
+.channel-occupancy:hover { color: var(--brand); }
+.channel-occupancy:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 
 .channel-occupancy-dot {
   width: 7px;

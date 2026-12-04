@@ -121,9 +121,167 @@ describe('提供商列表实时在途与近期路由排序', () => {
     await state.loadOccupancy()
     assert.deepEqual(displayedKeys(state), previousOrder)
     assert.equal(state.channelConcurrent('custom-z'), 9)
+    assert.equal(state.occupancyError.value, '读取在途请求失败')
     api.getOccupancy = async () => snapshot({})
     await state.loadOccupancy()
     assert.deepEqual(displayedKeys(state), BASE_ORDER)
+    assert.equal(state.occupancyError.value, '')
+  })
+
+  it('点击明细立即刷新并保留目标，刷新期间不会重复请求', async () => {
+    const state = await setup()
+    const channel = state.channels.value.find(channel => channel.id === 'custom-z')
+    let finish, calls = 0
+    api.getOccupancy = () => { calls++; return new Promise(resolve => { finish = resolve }) }
+    let restoredFocus = false
+    state.openOccupancy(channel, { currentTarget: { isConnected: true, getClientRects: () => [{ width: 10 }], closest: () => null, focus: () => { restoredFocus = true } } })
+    assert.equal(state.occupancyTarget.value.id, channel.id)
+    assert.equal(state.occupancyLoading.value, true)
+    await state.loadOccupancy()
+    assert.equal(calls, 1)
+    finish(snapshot({ [channel.id]: 3 }))
+    await Promise.resolve()
+    assert.equal(state.channelConcurrent(channel.id), 3)
+    assert.equal(state.occupancyLoading.value, false)
+    api.getOccupancy = async () => snapshot({})
+    await state.loadOccupancy()
+    assert.equal(state.occupancyTarget.value.id, channel.id)
+    assert.equal(state.channelConcurrent(channel.id), 0)
+    await state.closeOccupancy()
+    assert.equal(state.occupancyTarget.value, null)
+    assert.equal(restoredFocus, true)
+  })
+
+  it('视口切换后原触发器不可见时，焦点交给当前视口内同一渠道的入口', async () => {
+    const state = await setup()
+    const channel = state.channels.value.find(channel => channel.id === 'custom-z')
+    api.getOccupancy = async () => snapshot({})
+    let focused = null
+    const hiddenTrigger = {
+      isConnected: true,
+      dataset: {},
+      getClientRects: () => [],
+      closest: () => null,
+      focus: () => { throw new Error('不可见的触发器不应获得焦点') },
+    }
+    const visibleEntry = {
+      isConnected: true,
+      dataset: { occupancyChannel: channel.id },
+      getClientRects: () => [{ width: 10 }],
+      focus: () => { focused = visibleEntry },
+    }
+    const originalQuerySelectorAll = globalThis.document.querySelectorAll
+    globalThis.document.querySelectorAll = selector => {
+      assert.equal(selector, '.channel-occupancy')
+      return [hiddenTrigger, visibleEntry]
+    }
+    try {
+      state.openOccupancy(channel, { currentTarget: hiddenTrigger })
+      await state.loadOccupancy()
+      await state.closeOccupancy()
+    } finally {
+      globalThis.document.querySelectorAll = originalQuerySelectorAll
+    }
+    assert.equal(state.occupancyTarget.value, null)
+    assert.equal(focused, visibleEntry)
+  })
+
+  it('视口切换且占用归零后，焦点交给当前视口内同一渠道的可见按钮', async () => {
+    const state = await setup()
+    const channel = state.channels.value.find(channel => channel.id === 'custom-z')
+    api.getOccupancy = async () => snapshot({})
+    let focused = null
+    const hiddenTrigger = {
+      isConnected: true,
+      dataset: {},
+      getClientRects: () => [],
+      closest: () => null,
+      focus: () => { throw new Error('不可见的触发器不应获得焦点') },
+    }
+    const hiddenRegion = {
+      isConnected: true,
+      dataset: { occupancyRegion: channel.id },
+      getClientRects: () => [],
+      querySelectorAll: () => { throw new Error('隐藏布局不应被查询') },
+    }
+    const visibleButton = {
+      isConnected: true,
+      getClientRects: () => [{ width: 10 }],
+      focus: () => { focused = visibleButton },
+    }
+    const visibleRegion = {
+      isConnected: true,
+      dataset: { occupancyRegion: channel.id },
+      getClientRects: () => [{ width: 10 }],
+      querySelectorAll: selector => {
+        assert.equal(selector, 'button:not(:disabled)')
+        return [visibleButton]
+      },
+    }
+    const originalQuerySelectorAll = globalThis.document.querySelectorAll
+    globalThis.document.querySelectorAll = selector => {
+      if (selector === '.channel-occupancy') return []
+      assert.equal(selector, '[data-occupancy-region]')
+      return [hiddenRegion, visibleRegion]
+    }
+    try {
+      state.openOccupancy(channel, { currentTarget: hiddenTrigger })
+      await state.loadOccupancy()
+      await state.closeOccupancy()
+    } finally {
+      globalThis.document.querySelectorAll = originalQuerySelectorAll
+    }
+    assert.equal(state.occupancyTarget.value, null)
+    assert.equal(focused, visibleButton)
+  })
+
+  it('推送使 HTTP 快照失效后仍解除刷新状态，并清除旧错误', async () => {
+    const state = await setup()
+    let finish
+    api.getOccupancy = () => new Promise(resolve => { finish = resolve })
+    const pending = state.loadOccupancy()
+    state.occupancyError.value = '读取在途请求失败'
+    state.receiveAdminEvent({ type: 'occupancy', occupancy: snapshot({ 'custom-z': 5 }) })
+    assert.equal(state.occupancyError.value, '')
+    finish(snapshot({ 'custom-z': 1 }))
+    await pending
+    assert.equal(state.channelConcurrent('custom-z'), 5)
+    assert.equal(state.occupancyLoading.value, false)
+    api.getOccupancy = async () => snapshot({ 'custom-z': 2 })
+    await state.loadOccupancy()
+    assert.equal(state.channelConcurrent('custom-z'), 2)
+  })
+
+  it('推送之后的旧 HTTP 错误不覆盖成功状态', async () => {
+    const state = await setup()
+    let reject
+    api.getOccupancy = () => new Promise((resolve, rejectRequest) => { reject = rejectRequest })
+    const pending = state.loadOccupancy()
+    state.receiveAdminEvent({ type: 'occupancy', occupancy: snapshot({ 'custom-z': 4 }) })
+    reject(new Error('旧请求失败'))
+    await pending
+    assert.equal(state.channelConcurrent('custom-z'), 4)
+    assert.equal(state.occupancyError.value, '')
+    assert.equal(state.occupancyLoading.value, false)
+  })
+
+  it('超时保留旧快照，并允许下一次刷新恢复', async context => {
+    const state = await setup()
+    state.occupancy.value = snapshot({ 'custom-z': 3 })
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    api.getOccupancy = ({ signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('超时')), { once: true })
+    })
+    const pending = state.loadOccupancy()
+    context.mock.timers.tick(10_000)
+    await pending
+    assert.equal(state.occupancyLoading.value, false)
+    assert.equal(state.channelConcurrent('custom-z'), 3)
+    assert.equal(state.occupancyError.value, '读取在途请求失败')
+    api.getOccupancy = async () => snapshot({})
+    await state.loadOccupancy()
+    assert.equal(state.channelConcurrent('custom-z'), 0)
+    assert.equal(state.occupancyError.value, '')
   })
 
   it('等待数与在途数分开显示，缺少等待字段时兼容旧快照', async () => {
@@ -195,5 +353,25 @@ describe('提供商列表实时在途与近期路由排序', () => {
       },
     }))
     assert.equal(html.match(/在途 0 · 等待 20/g)?.length, 2)
+    assert.equal(html.match(/aria-haspopup="dialog"/g)?.length, 2)
+    assert.equal(html.match(/aria-label="Zeta API的在途请求明细"/g)?.length, 2)
+    assert.equal(html.match(/data-occupancy-channel="custom-z"/g)?.length, 2)
+    assert.equal(html.match(/data-occupancy-region="custom-z"/g)?.length, 2)
+  })
+
+  it('订阅渠道在桌面和手机上都能打开在途明细', async () => {
+    const html = await renderToString(createSSRApp({
+      ...component,
+      setup(props, context) {
+        const state = component.setup(props, context)
+        state.loading.value = false
+        state.channels.value = [createMockOAuthChannels()[0]]
+        state.oauthProviders.value = createMockOAuthProviders()
+        state.occupancy.value = snapshot({ [CHATGPT]: 2 })
+        return state
+      },
+    }))
+    assert.equal(html.match(/aria-label="ChatGPT 订阅渠道的在途请求明细"/g)?.length, 2)
+    assert.equal(html.match(/在途 2/g)?.length, 2)
   })
 })

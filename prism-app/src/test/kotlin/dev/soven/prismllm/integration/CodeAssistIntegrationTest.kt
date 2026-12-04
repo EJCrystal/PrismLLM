@@ -7,6 +7,7 @@ import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.channel.domain.upstreamEnvelope
 import dev.soven.prismllm.oauth.domain.OAuthAccountModelCatalogEntry
 import dev.soven.prismllm.oauth.persistence.NewOAuthAccount
+import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.OAuthProvider
 import io.ktor.client.HttpClient
@@ -24,8 +25,19 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.http.headersOf
+import io.ktor.server.application.createApplicationPlugin
+import io.ktor.server.application.install
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -41,6 +53,7 @@ import org.junit.jupiter.api.Timeout
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -59,6 +72,8 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
     private val generations = ConcurrentLinkedQueue<ObservedGeneration>()
     private val endpoints = ConcurrentLinkedQueue<String>()
     private val unexpectedEndpoints = ConcurrentLinkedQueue<String>()
+    private var projectHold: CompletableDeferred<Unit>? = null
+    private val generationHolds = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     @BeforeEach
     fun isolateOutboundHttp() {
@@ -68,6 +83,8 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
         generations.clear()
         endpoints.clear()
         unexpectedEndpoints.clear()
+        projectHold = null
+        generationHolds.clear()
         val mockClient = HttpClient(MockEngine) {
             engine {
                 reuseHandlers = true
@@ -80,14 +97,19 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
                         request.url.protocol.name == "https" && request.method == HttpMethod.Get &&
                             endpoint == PRICE_ENDPOINT -> respond("{}", headers = JSON_HEADERS)
                         request.url.protocol.name == "https" && request.method == HttpMethod.Post &&
-                            endpoint == LOAD_ENDPOINT -> respond(PROJECT_RESPONSE, headers = JSON_HEADERS)
+                            endpoint == LOAD_ENDPOINT -> {
+                            projectHold?.await()
+                            respond(PROJECT_RESPONSE, headers = JSON_HEADERS)
+                        }
                         request.url.protocol.name == "https" && request.method == HttpMethod.Post &&
                             endpoint == CATALOG_ENDPOINT -> respond(MODEL_CATALOG, headers = JSON_HEADERS)
                         request.url.protocol.name == "https" && request.method == HttpMethod.Post &&
                             endpoint == QUOTA_ENDPOINT -> respond(QUOTA_RESPONSE, headers = JSON_HEADERS)
                         request.url.protocol.name == "https" && request.method == HttpMethod.Post &&
                             endpoint in setOf(JSON_ENDPOINT, SSE_ENDPOINT) -> {
-                            generations.add(observeGeneration(request))
+                            val generation = observeGeneration(request)
+                            generations.add(generation)
+                            generationHolds[generation.body.getValue("model").jsonPrimitive.content]?.await()
                             if (endpoint == SSE_ENDPOINT) {
                                 respond(SSE_RESPONSE, headers = headersOf(HttpHeaders.ContentType, "text/event-stream"))
                             } else {
@@ -124,6 +146,116 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
     @Test
     fun `streamGenerateContent unwraps SSE and retains usage after the finish frame`() = runBlocking {
         assertNativeCodeAssistRoute(stream = true)
+    }
+
+    @Test
+    fun jsonOccupancyUsesFinalVariantsAndSkipsPreparation() = runBlocking {
+        assertVariantOccupancy(stream = false)
+    }
+
+    @Test
+    fun streamOccupancyUsesFinalVariantsAndSkipsPreparation() = runBlocking {
+        assertVariantOccupancy(stream = true)
+    }
+
+    @Test
+    fun cancelledStreamReleasesFinalVariantOccupancy() = runBlocking {
+        val serverJob = CompletableDeferred<Job>()
+        val release = CompletableDeferred<Unit>()
+        generationHolds[HIGH_MODEL] = release
+        testApplication {
+            application {
+                app.install(this)
+                install(createApplicationPlugin("test-codeassist-server-cancel") {
+                    onCall { call ->
+                        if (call.request.headers["X-Request-Id"] == "cancel-codeassist-occupancy") {
+                            serverJob.complete(assertNotNull(currentCoroutineContext()[Job]))
+                        }
+                    }
+                })
+            }
+            startApplication()
+            val fixture = createProviderFixture()
+            val pending = async {
+                runCatching {
+                    client.post("/v1beta/models/$PUBLIC_MODEL:streamGenerateContent") {
+                        header(HttpHeaders.Authorization, "Bearer " + fixture.clientKey)
+                        header("X-Request-Id", "cancel-codeassist-occupancy")
+                        contentType(ContentType.Application.Json)
+                        setBody(CLIENT_PAYLOAD.toString())
+                    }.bodyAsText()
+                }
+            }
+            try {
+                val servingJob = withTimeout(3_000) { serverJob.await() }
+                awaitCondition("blocked Code Assist generation before cancellation") { generations.isNotEmpty() }
+                assertEquals(
+                    mapOf(UpstreamOccupancy.Slot(fixture.channelId, fixture.accountId, HIGH_MODEL) to 1),
+                    app.upstreamOccupancy.snapshot(),
+                )
+                servingJob.cancel()
+                withTimeout(3_000) { servingJob.join() }
+                awaitCondition("cancelled Code Assist stream releases occupancy") { app.upstreamOccupancy.snapshot().isEmpty() }
+            } finally {
+                release.complete(Unit)
+                withContext(NonCancellable) { pending.cancelAndJoin() }
+                generationHolds.clear()
+            }
+        }
+    }
+
+    private suspend fun assertVariantOccupancy(stream: Boolean) = coroutineScope {
+        testApplication {
+            application { app.install(this) }
+            startApplication()
+            val fixture = createProviderFixture()
+            for (model in listOf(HIGH_MODEL, LOW_MODEL)) {
+                val preparation = CompletableDeferred<Unit>()
+                projectHold = preparation
+                val release = CompletableDeferred<Unit>()
+                generationHolds[model] = release
+                val generationConfig = CLIENT_PAYLOAD.getValue("generationConfig").jsonObject
+                val payload = JsonObject(CLIENT_PAYLOAD + ("generationConfig" to JsonObject(
+                    generationConfig + ("thinkingConfig" to buildJsonObject {
+                        put("thinkingLevel", if (model == HIGH_MODEL) "HIGH" else "LOW")
+                        put("includeThoughts", false)
+                    }),
+                )))
+                val pending = async {
+                    val action = if (stream) "streamGenerateContent" else "generateContent"
+                    val response = client.post("/v1beta/models/$PUBLIC_MODEL:$action") {
+                        header(HttpHeaders.Authorization, "Bearer " + fixture.clientKey)
+                        contentType(ContentType.Application.Json)
+                        setBody(payload.toString())
+                    }
+                    assertEquals(HttpStatusCode.OK, response.status)
+                    response.bodyAsText()
+                }
+                try {
+                    if (model == HIGH_MODEL) {
+                        awaitCondition("blocked Code Assist project preparation") { LOAD_ENDPOINT in endpoints }
+                        assertTrue(app.upstreamOccupancy.snapshot().isEmpty(), "Preparation must not count as a model call")
+                    }
+                    preparation.complete(Unit)
+                    awaitCondition("blocked final Code Assist model $model") {
+                        generations.any { it.body.getValue("model").jsonPrimitive.content == model }
+                    }
+                    assertEquals(
+                        mapOf(UpstreamOccupancy.Slot(fixture.channelId, fixture.accountId, model) to 1),
+                        app.upstreamOccupancy.snapshot(),
+                    )
+                    release.complete(Unit)
+                    assertTrue(withTimeout(3_000) { pending.await() }.contains("Synthetic"))
+                } finally {
+                    preparation.complete(Unit)
+                    release.complete(Unit)
+                    withContext(NonCancellable) { pending.cancelAndJoin() }
+                    projectHold = null
+                    generationHolds.remove(model)
+                }
+                awaitCondition("completed Code Assist model $model releases occupancy") { app.upstreamOccupancy.snapshot().isEmpty() }
+            }
+        }
     }
 
     private suspend fun assertNativeCodeAssistRoute(stream: Boolean) {
@@ -240,7 +372,7 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(UpstreamEnvelope.CODE_ASSIST, channel.upstreamEnvelope)
         assertTrue(channel.keys.isEmpty(), "Only one OAuth credential may serve this fixture")
         configureModelRoute(PUBLIC_MODEL, channel to account)
-        return ProviderFixture(channelId, createClientKey())
+        return ProviderFixture(channelId, createClientKey(), account.id)
     }
 
     private fun assertRequestEnvelope(body: JsonObject, channelId: String, clientKeyId: String) {
@@ -297,7 +429,7 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
         )
     }
 
-    private data class ProviderFixture(val channelId: String, val clientKey: String)
+    private data class ProviderFixture(val channelId: String, val clientKey: String, val accountId: String)
 
     private data class ObservedGeneration(
         val host: String,
@@ -323,6 +455,7 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
         const val PUBLIC_MODEL = "bounded-codeassist"
         const val FAMILY_MODEL = "gemini-3.7-flash"
         const val HIGH_MODEL = "$FAMILY_MODEL-high"
+        const val LOW_MODEL = "$FAMILY_MODEL-low"
         const val PROJECT = "dummy-codeassist-project"
         const val DUMMY_ACCESS_TOKEN = "dummy-codeassist-access-token"
         const val CLIENT_SESSION = "synthetic-codeassist-session"
