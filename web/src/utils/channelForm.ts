@@ -79,6 +79,7 @@ export interface ChannelKeyDraft {
   priority?: number | string | null
   stateVersion?: number | null
   models?: string[] | null
+  autoSyncModels?: boolean
   rateLimit?: unknown
   egressProxyId?: string | null
   quota?: ChannelQuotaDraft
@@ -167,6 +168,7 @@ export function buildChannelPayload(
           ? 1
           : Number(key.priority) || 1,
         models: [...new Set((key.models || []).map((model) => String(model).trim()).filter(Boolean))],
+        ...(key.autoSyncModels != null ? { autoSyncModels: key.autoSyncModels } : {}),
         rateLimit: buildChannelKeyRateLimitPayload(key.rateLimit),
         ...(key.quota && quotaDraftSignature(key.quota) !== key.quota.initialSignature
           ? { quota: validateQuotaDraft(key.quota) } : {}),

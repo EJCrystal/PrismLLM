@@ -79,6 +79,8 @@ data class ChannelKeyRecord(
     val quota: ChannelQuotaSettings? = null,
     val quotaCredential: EncryptedCredential? = null,
     val egressProxyId: String? = null,
+    val autoSyncModels: Boolean = false,
+    val modelsSyncedAt: Long? = null,
 ) : UpstreamCredential {
     override val isOAuth: Boolean get() = false
 

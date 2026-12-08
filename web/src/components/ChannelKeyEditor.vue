@@ -13,6 +13,9 @@ import type { ChannelEgressProxy, QuotaProvider } from '../types/api'
 
 const props = defineProps<{
   channelKey: ChannelKeyEditorDraft
+  modelSyncAvailable?: boolean
+  modelSyncBlocked?: string
+  modelSyncing?: boolean
   concurrent: number
   egressProxies?: ChannelEgressProxy[]
   quotaProviders?: QuotaProvider[]
@@ -24,11 +27,12 @@ const emit = defineEmits<{
   (event: 'remove'): void
   (event: 'edit-rate-limit'): void
   (event: 'load-models'): void
+  (event: 'sync-models'): void
   (event: 'reload-quota-providers'): void
 }>()
 
 const modelSearch = ref('')
-const modelsOpen = ref(props.channelKey.models.length === 0)
+const modelsOpen = ref(props.channelKey.autoSyncModels || props.channelKey.models.length === 0)
 
 // 停用到期后还有探测租约时仍然接不到请求，恢复时间要按两个时间的较晚者展示，
 // 与后端 isRoutableAt 的口径一致。
@@ -178,10 +182,10 @@ function addManualModels(): void {
       <div class="channel-key-models-head">
         <div>
           <strong>模型授权</strong>
-          <small>已授权 {{ channelKey.models.length }} 个；同一模型可以配置在多个密钥上。</small>
+          <small>已授权 {{ channelKey.models.length }} 个 · {{ channelKey.autoSyncModels ? '定时同步' : '手动选择' }}</small>
         </div>
         <div class="channel-key-models-actions">
-          <span v-if="channelKey.modelsError" class="badge danger">读取失败</span>
+          <span v-if="!channelKey.autoSyncModels && channelKey.modelsError" class="badge danger">读取失败</span>
           <button
             type="button"
             class="button ghost mini"
@@ -195,7 +199,22 @@ function addManualModels(): void {
       </div>
 
       <div v-if="modelsOpen" :id="`key-models-panel-${channelKey.localId}`" class="channel-key-models-panel">
-        <div class="channel-model-auth-toolbar">
+        <label v-if="modelSyncAvailable !== false || channelKey.autoSyncModels" class="checkbox-row">
+          <input v-model="channelKey.autoSyncModels" type="checkbox" :disabled="channelKey.modelsLoading" />
+          <span>定时同步上游模型</span>
+        </label>
+        <small v-if="modelSyncAvailable === false" class="muted">此渠道关联了订阅账号，不能按密钥定时同步。</small>
+        <small v-else class="muted">开启后，保存并约每 5 分钟跟随该密钥上游返回的全部模型，不会自动创建路由。</small>
+        <small v-if="channelKey.autoSyncModels" class="muted">
+          {{ channelKey.state !== 'ACTIVE' ? '密钥未启用，同步暂停' : channelKey.modelsSyncedAt ? '最近成功同步：' + formatTime(channelKey.modelsSyncedAt) : '等待首次成功同步' }}
+        </small>
+        <div v-if="channelKey.autoSyncModels" class="channel-model-auth-toolbar">
+          <button type="button" class="button subtle mini" :disabled="!!modelSyncBlocked || modelSyncing" @click="emit('sync-models')">
+            {{ modelSyncing ? '同步中…' : '立即同步' }}
+          </button>
+          <small v-if="modelSyncBlocked && !modelSyncing" class="muted">{{ modelSyncBlocked }}</small>
+        </div>
+        <div v-else class="channel-model-auth-toolbar">
           <button type="button" class="button subtle mini" :disabled="channelKey.modelsLoading" @click="emit('load-models')">
             {{ channelKey.modelsLoading ? '读取中…' : '读取模型' }}
           </button>
@@ -235,7 +254,7 @@ function addManualModels(): void {
           </div>
         </div>
 
-        <div v-if="channelKey.modelsError" class="callout danger" role="alert">
+        <div v-if="!channelKey.autoSyncModels && channelKey.modelsError" class="callout danger" role="alert">
           {{ channelKey.modelsError }}
           <p>可点击“手动添加”填写上游模型 ID，添加并选中后即可保存。</p>
         </div>
@@ -251,6 +270,7 @@ function addManualModels(): void {
               <input
                 type="checkbox"
                 :checked="channelKey.models.includes(model.id)"
+                :disabled="channelKey.autoSyncModels"
                 @change="toggleModel(model.id)"
               />
               <span>
@@ -261,7 +281,7 @@ function addManualModels(): void {
             </label>
           </div>
         </div>
-        <div v-else-if="!modelOptions.length" class="channel-model-auth-placeholder">
+        <div v-else-if="!channelKey.autoSyncModels && !modelOptions.length" class="channel-model-auth-placeholder">
           点击“读取模型”获取列表，或点击“手动添加”填写该密钥可用的上游模型 ID。
         </div>
       </div>

@@ -168,8 +168,14 @@ class CodeAssistProjectResolver(
      * 公开的目录探测：拿到账号的 project、tier 与允许拉取目录的 tier 列表。
      * 管理面刷新模型依赖这三项，不应自己访问 oauth_accounts 表拼装。
      */
-    suspend fun probe(account: OAuthAccountRecord, accessToken: String, proxy: InetSocketAddress? = null): Probe {
+    suspend fun probe(
+        account: OAuthAccountRecord,
+        accessToken: String,
+        proxy: InetSocketAddress? = null,
+        allowOnboarding: Boolean = true,
+    ): Probe {
         val loaded = loadCodeAssist(account.id, accessToken, proxy)
+        if (!allowOnboarding) return Probe(loaded.project, loaded.tier, loaded.allowedTiers, loaded.paidTier)
         val project = loaded.project ?: attempt(account.id, "onboardUser") {
             onboard(accessToken, loaded.tier ?: loaded.allowedTiers.firstOrNull(), proxy)
         } ?: return Probe(

@@ -146,6 +146,7 @@ data class ChannelKeyRequest(
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,
     val quota: ChannelQuotaSettingsRequest? = null,
+    val autoSyncModels: Boolean? = null,
 )
 
 @Serializable
@@ -165,6 +166,7 @@ data class ChannelRequest(
     val protocolAuthTypes: Map<String, String>? = null,
     val quota: ChannelQuotaSettingsRequest? = null,
     val egressProxies: List<ChannelEgressProxyRequest>? = null,
+    val expectedModelMappingRevision: Long? = null,
 )
 
 @Serializable
@@ -233,6 +235,7 @@ data class ChannelResponse(
     val priority: Int,
     val keys: List<ChannelKeyResponse> = emptyList(),
     val egressProxies: List<ChannelEgressProxyResponse> = emptyList(),
+    val modelMappingRevision: Long = 0,
     val requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
     val protocolAuthTypes: Map<String, String> = emptyMap(),
     val quota: ChannelQuotaSettingsResponse = ChannelQuotaSettingsResponse(),
@@ -301,6 +304,8 @@ data class ChannelKeyResponse(
     val probeUntil: Long? = null,
     val autoDisableReason: String? = null,
     val quota: ChannelQuotaSettingsResponse? = null,
+    val autoSyncModels: Boolean = false,
+    val modelsSyncedAt: Long? = null,
 )
 
 fun ChannelKeyRecord.toResponse() = ChannelKeyResponse(
@@ -316,6 +321,8 @@ fun ChannelKeyRecord.toResponse() = ChannelKeyResponse(
     autoDisableUntil = autoDisableUntil,
     probeUntil = probeUntil,
     autoDisableReason = autoDisableReason,
+    autoSyncModels = autoSyncModels,
+    modelsSyncedAt = modelsSyncedAt,
     quota = quota?.let { ChannelQuotaSettingsResponse(it.providerId, it.config, it.credentialSource, quotaCredential != null) },
 )
 
@@ -414,6 +421,7 @@ fun ChannelRecord.toResponse(oauthAccounts: List<UpstreamCredential> = emptyList
     priority = priority,
     keys = keys.map { it.toResponse() },
     egressProxies = egressProxies.map { it.toResponse() },
+    modelMappingRevision = modelMappingRevision,
     oauthAccounts = oauthAccounts.map { it.toOAuthAccountResponse() },
     enabledModels = if (isProviderChannel) modelsForEnabledCredentials(oauthAccounts) else null,
     requestOverrides = requestOverrides,
@@ -1746,6 +1754,7 @@ data class OAuthAccountSettingsRequest(
     val models: List<String>? = null,
     val modelMappingChanges: List<OAuthModelMappingChangeRequest>? = null,
     val expectedModelMappingRevision: Long? = null,
+    val autoSyncModels: Boolean? = null,
 )
 
 @Serializable
@@ -1848,6 +1857,7 @@ data class OAuthAccountResponse(
     /** 该账号自己的上游模型目录（upstream id）；null 表示尚未同步。 */
     val modelCatalog: List<String>? = null,
     val modelCatalogSyncedAt: Long? = null,
+    val autoSyncModels: Boolean = false,
     val channelIds: List<String> = emptyList(),
     val channels: List<OAuthAccountChannelResponse> = emptyList(),
     val tokenType: String,
@@ -1961,6 +1971,7 @@ fun OAuthAccountRecord.toResponse(
     models = models,
     modelCatalog = modelCatalog?.map { it.upstreamModel },
     modelCatalogSyncedAt = modelCatalogSyncedAt,
+    autoSyncModels = autoSyncModels,
     channelIds = channelIds.sorted(),
     channels = channels,
     tokenType = tokenType,

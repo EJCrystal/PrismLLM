@@ -79,6 +79,21 @@ describe('供应商表单中的可选上游额度查询', () => {
   })
 })
 
+describe('定时同步上游模型', () => {
+  it('保存新密钥的同步开关时不要求预填目录，也不改写其他密钥的选择', () => {
+    const form = { name: 'upstream', baseUrl: 'https://upstream.example/v1', protocols: ['chat_completions'], enabled: true }
+    const payload = buildChannelPayload(form, ['pinned'], {}, {}, [
+      { name: 'follow', credential: 'sync-credential', autoSyncModels: true, models: [] },
+      { id: 'manual', name: 'manual', models: ['pinned'] },
+    ])
+    assert.equal(payload.keys[0].autoSyncModels, true)
+    assert.deepEqual(payload.keys[0].models, [])
+    assert.equal('autoSyncModels' in payload.keys[1], false)
+    assert.deepEqual(payload.keys[1].models, ['pinned'])
+    assert.deepEqual(payload.modelMappings.map(mapping => mapping.upstreamModel), ['pinned'])
+  })
+})
+
 describe('channelForm: 脏状态模型映射快照', () => {
   it('忽略空白映射，保留非空原值并按键排序', () => {
     assert.deepEqual(

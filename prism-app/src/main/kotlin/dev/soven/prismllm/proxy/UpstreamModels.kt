@@ -25,8 +25,10 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 /**
@@ -44,6 +46,7 @@ suspend fun fetchUpstreamModels(
     authorizedOnly: Boolean = true,
     globalOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
     headerProfiles: List<UpstreamHeaderProfile> = UpstreamHeaderProfiles.defaults,
+    strictCatalog: Boolean = false,
 ): List<UpstreamModel> {
     if (authorizedOnly && credentialRef.models.isEmpty() && !credentialRef.isOAuth) return emptyList()
     val credential = resolveSavedCredential(credentials, credentialRef)
@@ -52,7 +55,7 @@ suspend fun fetchUpstreamModels(
     val models = fetchUpstreamModels(
         channel.baseUrl, credential, httpClient, channel.authTypeFor(protocol),
         protocol = protocol, globalOverrides = globalOverrides, channelOverrides = channel.requestOverrides,
-        headerProfiles = headerProfiles,
+        headerProfiles = headerProfiles, strictCatalog = strictCatalog,
     )
     return if (authorizedOnly) models.filter { credentialRef.supports(it.id) } else models
 }
@@ -69,9 +72,11 @@ suspend fun fetchUpstreamModels(
     globalOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
     channelOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
     headerProfiles: List<UpstreamHeaderProfile> = UpstreamHeaderProfiles.defaults,
+    strictCatalog: Boolean = false,
 ): List<UpstreamModel> {
     val policy = UpstreamRequestPolicy(globalOverrides, channelOverrides, protocol, authType, headerProfiles, baseUrl)
     val url = buildModelListUrl(baseUrl, policy.resolvedHeaders()["version"])
+    val anthropicPagination = protocol == GatewayProtocol.MESSAGES || authType == "anthropic"
     try {
         return withTimeout(MODEL_LIST_TIMEOUT_MS) {
             val models = mutableListOf<UpstreamModel>()
@@ -86,6 +91,8 @@ suspend fun fetchUpstreamModels(
                     if (protocol == GatewayProtocol.GEMINI) {
                         parameter("pageSize", 1000)
                         pageToken?.let { parameter("pageToken", it) }
+                    } else if (strictCatalog && anthropicPagination) {
+                        pageToken?.let { parameter("after_id", it) }
                     }
                 }.execute { response ->
                     if (!response.status.isSuccess()) {
@@ -109,13 +116,8 @@ suspend fun fetchUpstreamModels(
                         )
                     }
                     val root = runCatching { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) }.getOrNull()
-                    models += parseModelList(root)
-                    if (protocol == GatewayProtocol.GEMINI) {
-                        ((root as? JsonObject)?.get("nextPageToken") as? JsonPrimitive)
-                            ?.contentOrNull?.takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
+                    models += parseModelList(root, strictIds = strictCatalog)
+                    nextModelPage(root as? JsonObject, protocol, strictCatalog, anthropicPagination)
                 }
                 if (pageToken != null && !seenPageTokens.add(pageToken)) {
                     throw GatewayError(
@@ -128,7 +130,9 @@ suspend fun fetchUpstreamModels(
             } while (pageToken != null)
             models.map { model ->
                 if (protocol == GatewayProtocol.GEMINI) model.copy(id = model.id.removePrefix("models/")) else model
-            }.distinctBy { it.id }.sortedBy { it.id }
+            }.distinctBy { it.id }.sortedBy { it.id }.also { normalized ->
+                if (strictCatalog && normalized.any { !validSyncModelId(it.id) }) throw invalidModelList()
+            }
         }
     } catch (e: GatewayError) {
         throw e
@@ -154,28 +158,44 @@ suspend fun fetchUpstreamModels(
 internal fun parseModelList(text: String): List<UpstreamModel> =
     parseModelList(runCatching { Json.parseToJsonElement(text) }.getOrNull())
 
-private fun parseModelList(root: JsonElement?): List<UpstreamModel> {
+private fun nextModelPage(
+    root: JsonObject?,
+    protocol: GatewayProtocol?,
+    strictCatalog: Boolean,
+    anthropicPagination: Boolean,
+): String? {
+    if (protocol == GatewayProtocol.GEMINI) {
+        val token = root?.get("nextPageToken")
+        if (strictCatalog && token != null && token != JsonNull && (token !is JsonPrimitive || !token.isString)) {
+            throw invalidModelList()
+        }
+        return (token as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    }
+    if (!strictCatalog) return null
+    val hasMore = root?.get("has_more") ?: return null
+    val more = (hasMore as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: throw invalidModelList()
+    if (!more) return null
+    if (!anthropicPagination) throw invalidModelList()
+    return root.stringField("last_id", strict = true)?.takeIf(::validSyncModelId) ?: throw invalidModelList()
+}
+
+private fun parseModelList(root: JsonElement?, strictIds: Boolean = false): List<UpstreamModel> {
     val array = when (root) {
         is JsonArray -> root
         is JsonObject -> (root["data"] as? JsonArray)
             ?: (root["models"] as? JsonArray)
             ?: ((root["data"] as? JsonObject)?.get("models") as? JsonArray)
         else -> null
-    } ?: throw GatewayError(
-        HttpStatusCode.BadGateway,
-        "upstream_models_invalid",
-        "上游返回的模型列表格式无法识别",
-        "api_error",
-    )
-
+    } ?: throw invalidModelList()
     return array.mapNotNull { item ->
-        when (item) {
-            is JsonPrimitive -> item.contentOrNull?.takeIf { it.isNotBlank() }?.let { UpstreamModel(it) }
+        val model = when (item) {
+            is JsonPrimitive -> item.takeIf { !strictIds || it.isString }
+                ?.contentOrNull?.takeIf { it.isNotBlank() }?.let { UpstreamModel(it) }
             is JsonObject -> {
                 if (item.stringField("visibility") == "hide") return@mapNotNull null
-                val id = item.stringField("slug")?.takeIf(String::isNotBlank)
-                    ?: item.stringField("id")?.takeIf(String::isNotBlank)
-                    ?: item.stringField("name")?.takeIf(String::isNotBlank)
+                val id = item.stringField("slug", strictIds)?.takeIf(String::isNotBlank)
+                    ?: item.stringField("id", strictIds)?.takeIf(String::isNotBlank)
+                    ?: item.stringField("name", strictIds)?.takeIf(String::isNotBlank)
                 id?.let {
                     UpstreamModel(
                         id = it,
@@ -186,8 +206,17 @@ private fun parseModelList(root: JsonElement?): List<UpstreamModel> {
             }
             else -> null
         }
+        if (strictIds && model == null) throw invalidModelList()
+        model
     }.distinctBy { it.id }.sortedBy { it.id }
 }
+
+private fun invalidModelList() = GatewayError(
+    HttpStatusCode.BadGateway, "upstream_models_invalid", "上游返回的模型列表格式无法识别", "api_error",
+)
+
+internal fun validSyncModelId(id: String): Boolean =
+    id.length in 1..200 && id == id.trim() && id.none(Char::isISOControl)
 
 /** Codex 官方后端的列表接口必须带 client_version；其余上游保持无参请求。 */
 internal fun buildModelListUrl(baseUrl: String, versionHeader: String?): String {
@@ -197,7 +226,8 @@ internal fun buildModelListUrl(baseUrl: String, versionHeader: String?): String 
     return base + "/models?client_version=" + java.net.URLEncoder.encode(version, Charsets.UTF_8)
 }
 
-private fun JsonObject.stringField(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
+private fun JsonObject.stringField(name: String, strict: Boolean = false): String? =
+    (this[name] as? JsonPrimitive)?.takeIf { !strict || it.isString }?.contentOrNull
 
 private const val CODEX_BASE_PATH_SUFFIX = "/backend-api/codex"
 private const val DEFAULT_CODEX_CLIENT_VERSION = "0.165.0"

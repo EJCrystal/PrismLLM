@@ -54,6 +54,7 @@ data class NewChannelKey(
     val quota: ChannelQuotaSettings? = null,
     val quotaCredential: EncryptedCredential? = null,
     val clearQuotaCredential: Boolean = false,
+    val autoSyncModels: Boolean = false,
 )
 
 /** 更新渠道密钥的输入。credential 与 state 为空时分别保持原凭据和原状态。 */
@@ -72,9 +73,11 @@ data class ChannelKeyUpdate(
     val quota: ChannelQuotaSettings? = null,
     val quotaCredential: EncryptedCredential? = null,
     val clearQuotaCredential: Boolean = false,
+    val autoSyncModels: Boolean? = null,
 )
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
+class ChannelModelsChangedException : RuntimeException("渠道模型已变化，请重新打开渠道编辑页面后再保存")
 
 /**
  * 渠道持久化。渠道密钥只以密文写入，读取时不自动解密。
@@ -257,6 +260,7 @@ class ChannelRepository(
                 quota = key.quota,
                 quotaCredential = key.quotaCredential,
                 clearQuotaCredential = key.clearQuotaCredential,
+                autoSyncModels = key.autoSyncModels,
             )
         }, now)
         Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
@@ -278,12 +282,16 @@ class ChannelRepository(
         clearQuotaCredential: Boolean = false,
         protocolAuthTypes: Map<String, String>? = null,
         egressProxies: List<ChannelEgressProxy>? = null,
+        expectedModelMappingRevision: Long? = null,
     ): ChannelRecord? = suspendTransaction(database) {
         val now = System.currentTimeMillis()
         val existingChannel = Channels.selectAll()
             .where { Channels.id eq id }
             .forUpdate()
             .singleOrNull() ?: return@suspendTransaction null
+        if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
+            throw ChannelModelsChangedException()
+        }
         val existingBindings = ChannelKeys.select(ChannelKeys.id, ChannelKeys.egressProxyId)
             .where { ChannelKeys.channelId eq id }
             .associate { it[ChannelKeys.id] to it[ChannelKeys.egressProxyId] }
@@ -318,10 +326,56 @@ class ChannelRepository(
         if (updated == 0) {
             null
         } else {
-            if (modelMappings != null) saveModels(id, modelMappings, now)
+            if (modelMappings != null) {
+                val submitted = modelMappings.map { it.upstreamModel }.toSet()
+                val dormant = modelsForInTransaction(id).filter { !it.catalogActive && it.upstreamModel !in submitted }
+                saveModels(id, modelMappings + dormant, now)
+            }
             if (keys != null) saveKeys(id, keys, now)
             Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
         }
+    }
+
+    fun syncKeyModelsInTransaction(
+        source: ChannelRecord,
+        key: ChannelKeyRecord,
+        fetchedModels: Set<String>,
+        channelHasOAuthAccounts: () -> Boolean,
+    ): Boolean {
+        requireTransaction()
+        require(fetchedModels.isNotEmpty())
+        val channel = channelRows().where { Channels.id eq source.id }.forUpdate().singleOrNull()
+            ?.let(::toRecordWithRelations) ?: return false
+        if (!channel.enabled || channel.isProviderChannel || channel.baseUrl != source.baseUrl ||
+            channel.protocols != source.protocols || channel.authType != source.authType ||
+            channel.protocolAuthTypes != source.protocolAuthTypes || channel.requestOverrides != source.requestOverrides ||
+            channel.egressProxies != source.egressProxies || channelHasOAuthAccounts()
+        ) return false
+        val row = ChannelKeys.selectAll().where { ChannelKeys.id eq key.id }.forUpdate().singleOrNull() ?: return false
+        val current = channel.keys.firstOrNull { it.id == key.id } ?: return false
+        if (row[ChannelKeys.state] != ChannelKeyState.ACTIVE.value || row[ChannelKeys.stateVersion] != key.stateVersion ||
+            !current.autoSyncModels || current.updatedAt != key.updatedAt || current.modelsSyncedAt != key.modelsSyncedAt ||
+            current.models != key.models
+        ) return false
+
+        val now = System.currentTimeMillis()
+        if (fetchedModels != current.models.toSet()) {
+            val stillAuthorized = channel.keys.filter { it.id != key.id }.flatMap { it.models }.toSet() + fetchedModels
+            val removed = current.models.toSet() - stillAuthorized
+            val previous = channel.modelMappings.associateBy { it.upstreamModel }
+            val mappings = channel.modelMappings.mapNotNull { mapping ->
+                when {
+                    mapping.upstreamModel in fetchedModels -> mapping.copy(catalogActive = true)
+                    mapping.upstreamModel !in removed -> mapping
+                    mapping.canonicalModelId != null || mapping.mappingSource != null -> mapping.copy(catalogActive = false)
+                    else -> null
+                }
+            } + (fetchedModels - previous.keys).map { ChannelModelRecord(it) }
+            saveModels(channel.id, mappings, now, forceRevision = true)
+            replaceKeyModels(key.id, fetchedModels, now)
+        }
+        ChannelKeys.update({ ChannelKeys.id eq key.id }) { it[modelsSyncedAt] = now }
+        return true
     }
 
     /** 普通渠道可替换目录；provider 必须经应用层共享写入边界保留人工覆盖。 */
@@ -408,12 +462,12 @@ class ChannelRepository(
         channelId: String,
         modelMappings: List<ChannelModelRecord>,
         now: Long,
-        automaticDefaultsChanged: Boolean = false,
+        forceRevision: Boolean = false,
     ) {
         val previous = modelsForInTransaction(channelId).associateBy { it.upstreamModel }
         val desired = modelMappings.distinctBy { it.upstreamModel }.associateBy { it.upstreamModel }
         val mappingsChanged = previous != desired
-        if (!mappingsChanged && !automaticDefaultsChanged) return
+        if (!mappingsChanged && !forceRevision) return
         (previous.keys - desired.keys).forEach { model ->
             ChannelModels.deleteWhere {
                 (ChannelModels.channelId eq channelId) and (ChannelModels.upstreamModel eq model)
@@ -444,7 +498,7 @@ class ChannelRepository(
             it[modelMappingRevision] = revision + 1
             it[updatedAt] = now
         }
-        pruneKeyModels(channelId, desired.values.filter { it.catalogActive }.map { it.upstreamModel }.toSet())
+        if (mappingsChanged) pruneKeyModels(channelId, desired.values.filter { it.catalogActive }.map { it.upstreamModel }.toSet())
     }
 
     /** 渠道目录收缩时同步清理密钥上已不存在的模型引用。 */
@@ -499,9 +553,14 @@ class ChannelRepository(
                 }
                 val stateChanged = targetState != previousState
                 val resetHealth = key.credential != null || stateChanged
+                val nextProxyId = if (key.clearEgressProxy) null else key.egressProxyId ?: previous[ChannelKeys.egressProxyId]
                 ChannelKeys.update({ ChannelKeys.id eq keyId }) {
                     it[name] = key.name
-                    if (key.clearEgressProxy || key.egressProxyId != null) it[egressProxyId] = key.egressProxyId
+                    it[egressProxyId] = nextProxyId
+                    key.autoSyncModels?.let { value -> it[autoSyncModels] = value }
+                    if (key.credential != null || nextProxyId != previous[ChannelKeys.egressProxyId] ||
+                        (key.autoSyncModels != null && key.autoSyncModels != previous[ChannelKeys.autoSyncModels])
+                    ) it[modelsSyncedAt] = null
                     key.credential?.let { credential ->
                         it[credentialCiphertext] = credential.ciphertext
                         it[credentialNonce] = credential.nonce
@@ -543,24 +602,32 @@ class ChannelRepository(
                     it[credentialKeyVersion] = credential.keyVersion
                     it[state] = (key.state ?: ChannelKeyState.ACTIVE).value
                     it[priority] = key.priority
+                    it[autoSyncModels] = key.autoSyncModels ?: false
                     it[createdAt] = now
                     it[updatedAt] = now
                 }
             }
-            ChannelKeyModels.deleteWhere { ChannelKeyModels.keyId eq keyId }
-            key.models.distinct().forEach { model ->
+            val distinctModels = key.models.toSet()
+            distinctModels.forEach { model ->
                 require(model in allowedModels) { "channel key references unknown model: $model" }
-                ChannelKeyModels.insert {
-                    it[ChannelKeyModels.keyId] = keyId
-                    it[upstreamModel] = model
-                    it[createdAt] = now
-                }
             }
+            replaceKeyModels(keyId, distinctModels, now)
             key.rateLimit?.let { saveRateLimit(keyId, it, now) }
             key.quota?.let { saveKeyQuota(keyId, it, key.quotaCredential, key.clearQuotaCredential, now) }
         }
         (existing.keys - keptIds).forEach { staleId ->
             ChannelKeys.deleteWhere { ChannelKeys.id eq staleId }
+        }
+    }
+
+    private fun replaceKeyModels(keyId: String, models: Set<String>, now: Long) {
+        ChannelKeyModels.deleteWhere { ChannelKeyModels.keyId eq keyId }
+        models.forEach { model ->
+            ChannelKeyModels.insert {
+                it[ChannelKeyModels.keyId] = keyId
+                it[upstreamModel] = model
+                it[createdAt] = now
+            }
         }
     }
 
@@ -647,7 +714,8 @@ internal fun loadChannelKeysInTransaction(
     includeEgressConfiguration: Boolean = true,
 ): Map<String, List<ChannelKeyRecord>> {
     if (channelIds.isEmpty()) return emptyMap()
-    val columns = if (includeEgressConfiguration) ChannelKeys.columns else ChannelKeys.columns.filterNot { it == ChannelKeys.egressProxyId }
+    val columns = if (includeEgressConfiguration) ChannelKeys.columns else ChannelKeys.columns -
+        setOf(ChannelKeys.egressProxyId, ChannelKeys.autoSyncModels, ChannelKeys.modelsSyncedAt)
     val keyRows = ChannelKeys.select(columns)
         .where { ChannelKeys.channelId inList channelIds }
         .orderBy(ChannelKeys.priority to SortOrder.ASC, ChannelKeys.name to SortOrder.ASC)
@@ -685,6 +753,8 @@ internal fun loadChannelKeysInTransaction(
                 models = modelsByKey[row[ChannelKeys.id]].orEmpty(),
                 rateLimit = rateLimitsByKey[row[ChannelKeys.id]] ?: ChannelKeyRateLimitPolicy(),
                 egressProxyId = row.getOrNull(ChannelKeys.egressProxyId),
+                autoSyncModels = row.getOrNull(ChannelKeys.autoSyncModels) ?: false,
+                modelsSyncedAt = row.getOrNull(ChannelKeys.modelsSyncedAt),
                 createdAt = row[ChannelKeys.createdAt],
                 updatedAt = row[ChannelKeys.updatedAt],
                 stateVersion = row[ChannelKeys.stateVersion],

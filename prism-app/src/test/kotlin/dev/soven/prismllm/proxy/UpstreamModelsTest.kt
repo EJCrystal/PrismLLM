@@ -208,6 +208,32 @@ class UpstreamModelsTest {
     }
 
     @Test
+    fun `strict Anthropic sync follows every page before returning the catalog`() = testApplication {
+        val cursors = mutableListOf<String?>()
+        externalServices {
+            hosts(UPSTREAM_HOST) {
+                routing {
+                    get("/v1/models") {
+                        val cursor = call.request.queryParameters["after_id"]
+                        cursors += cursor
+                        call.respondText(
+                            if (cursor == null) """{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}"""
+                            else """{"data":[{"id":"second"}],"has_more":false}""",
+                            ContentType.Application.Json,
+                        )
+                    }
+                }
+            }
+        }
+        val models = fetchUpstreamModels(
+            "$UPSTREAM_HOST/v1", "secret", client, authType = "anthropic",
+            protocol = GatewayProtocol.MESSAGES, strictCatalog = true,
+        )
+        assertEquals(listOf("first", "second"), models.map { it.id })
+        assertEquals(listOf(null, "first"), cursors)
+    }
+
+    @Test
     fun `non codex responses endpoint keeps a parameterless models request`() = testApplication {
         var sawClientVersion = false
         externalServices {

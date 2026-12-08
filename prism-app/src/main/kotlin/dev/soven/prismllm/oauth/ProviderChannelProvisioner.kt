@@ -6,6 +6,7 @@ import dev.soven.prismllm.channel.domain.ProviderEndpoints
 import dev.soven.prismllm.channel.persistence.ChannelRepository
 import dev.soven.prismllm.oauth.domain.OAuthAccountModelCatalogEntry
 import dev.soven.prismllm.oauth.domain.OAuthAccountRecord
+import dev.soven.prismllm.oauth.domain.OAuthAuthState
 import dev.soven.prismllm.oauth.persistence.OAuthAccountRepository
 import dev.soven.prismllm.proxy.codeassist.AntigravityModels
 import dev.soven.prismllm.shared.domain.OAuthProvider
@@ -109,6 +110,7 @@ class ProviderChannelProvisioner(
         models: List<String>? = null,
         modelMappingChanges: List<ProviderModelMappingChange>? = null,
         expectedModelMappingRevision: Long? = null,
+        autoSyncModels: Boolean? = null,
     ): OAuthAccountRecord? {
         val changes = validateChanges(modelMappingChanges.orEmpty())
         val normalizedModels = models?.let(::validateModels)
@@ -120,6 +122,7 @@ class ProviderChannelProvisioner(
             val existing = accounts.findDetailedInTransaction(accountId) ?: return@inTransaction null
             val channel = channels.ensureProviderChannelInTransaction(existing.provider)
             val current = accounts.findDetailedInTransaction(accountId, lock = true) ?: return@inTransaction null
+            require(autoSyncModels != true || current.supportsAutomaticModelSync()) { "该账号不支持定时同步模型目录" }
             if (changes.isNotEmpty()) {
                 requireNotNull(channel) { "该提供方的上游协议尚未实现" }
                 applyModelMappingChangesInTransaction(
@@ -130,8 +133,8 @@ class ProviderChannelProvisioner(
                 )
             }
             if (normalizedModels != null) accounts.setModelsInTransaction(accountId, normalizedModels)
-            if (name != null || priority != null || enabled != null || proxyUrl != null || clearProxy) {
-                accounts.updateSettingsInTransaction(accountId, name, priority, enabled, proxyUrl, clearProxy)
+            if (name != null || priority != null || enabled != null || proxyUrl != null || clearProxy || autoSyncModels != null) {
+                accounts.updateSettingsInTransaction(accountId, name, priority, enabled, proxyUrl, clearProxy, autoSyncModels = autoSyncModels)
             }
             accounts.findDetailedInTransaction(accountId)
         }
@@ -196,15 +199,32 @@ class ProviderChannelProvisioner(
     suspend fun syncModelCatalog(
         accountId: String,
         catalog: List<OAuthAccountModelCatalogEntry>,
+        scheduledSource: OAuthAccountRecord? = null,
+        /** 手动刷新的抓取开始模式；抓取期间被改成定时同步时拒绝旧结果，避免按手动语义裁剪显式授权。 */
+        expectedAutoSyncModels: Boolean? = null,
     ): Boolean = channels.inTransaction {
         val existing = accounts.findDetailedInTransaction(accountId) ?: return@inTransaction false
-        val channel = channels.ensureProviderChannelInTransaction(existing.provider) ?: return@inTransaction false
+        val channel = if (scheduledSource == null) channels.ensureProviderChannelInTransaction(existing.provider)
+            else channels.findProviderChannelInTransaction(existing.provider, lock = true)
+        if (channel == null) return@inTransaction false
         val current = accounts.findDetailedInTransaction(accountId, lock = true) ?: return@inTransaction false
+        if (scheduledSource == null && expectedAutoSyncModels != null && current.autoSyncModels != expectedAutoSyncModels) {
+            return@inTransaction false
+        }
+        if (scheduledSource != null) {
+            if (!channel.enabled || !current.enabled || !current.autoSyncModels || !current.supportsAutomaticModelSync() ||
+                current.authState != OAuthAuthState.ACTIVE || current.authorizedAt != scheduledSource.authorizedAt ||
+                current.proxyUrl != scheduledSource.proxyUrl || current.modelCatalogSyncedAt != scheduledSource.modelCatalogSyncedAt ||
+                current.channelIds != scheduledSource.channelIds || current.channelIds != setOf(channel.id)
+            ) return@inTransaction false
+            if (current.modelCatalog == catalog) return@inTransaction accounts.saveModelCatalogInTransaction(accountId, catalog)
+        }
         val oldDefaults = automaticDefaults(accounts.listProviderInTransaction(current.provider))
-        if (!accounts.saveModelCatalogInTransaction(accountId, catalog)) return@inTransaction false
-        val saved = requireNotNull(accounts.findDetailedInTransaction(accountId))
-        if (!saved.isAgy) {
-            // 无条件读当前授权；空列表继续表示全部，显式授权落空仍保留原有哨兵语义。
+        if (!accounts.saveModelCatalogInTransaction(accountId, catalog, requireComplete = scheduledSource != null)) {
+            return@inTransaction false
+        }
+        if (scheduledSource == null && !current.isAgy) {
+            val saved = requireNotNull(accounts.findDetailedInTransaction(accountId))
             accounts.removeModelsOutsideCatalogInTransaction(accountId, saved.modelCatalog.orEmpty().map { it.upstreamModel })
         }
         val providerAccounts = accounts.listProviderInTransaction(current.provider)
@@ -379,3 +399,6 @@ class ProviderChannelProvisioner(
     private fun validateModels(models: List<String>): List<String> = models.map(String::trim).filter(String::isNotEmpty)
         .distinct().also { values -> require(values.all { it.length <= 200 }) { "模型名长度不能超过 200" } }
 }
+
+internal fun OAuthAccountRecord.supportsAutomaticModelSync(): Boolean =
+    !isAgy && (provider == OAuthProvider.CHATGPT || provider == OAuthProvider.ANTIGRAVITY)

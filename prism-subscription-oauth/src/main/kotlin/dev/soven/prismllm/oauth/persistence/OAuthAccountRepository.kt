@@ -105,7 +105,7 @@ open class OAuthAccountRepository(
     private val accountReadColumns = if (includeAgyColumns) {
         OAuthAccounts.columns
     } else {
-        OAuthAccounts.columns.filterNot { it == OAuthAccounts.authMethod || it == OAuthAccounts.agyProfileId }
+        OAuthAccounts.columns - setOf(OAuthAccounts.authMethod, OAuthAccounts.agyProfileId, OAuthAccounts.autoSyncModels)
     }
 
     private fun selectAccounts() = OAuthAccounts.select(accountReadColumns)
@@ -158,6 +158,20 @@ open class OAuthAccountRepository(
             .limit(limit.coerceIn(1, 20_000))
             .toList()
         loadRelations(rows)
+    }
+
+    suspend fun listForModelSync(): List<OAuthAccountRecord> = suspendTransaction(database) {
+        loadRelations(selectAccounts().where {
+            (OAuthAccounts.autoSyncModels eq true) and (OAuthAccounts.enabled eq true) and
+                (OAuthAccounts.authMethod eq OAuthAccountAuthMethod.OAUTH.value) and
+                (OAuthAccounts.authState eq OAuthAuthState.ACTIVE.value)
+        }.toList())
+    }
+
+    fun hasChannelBindingsInTransaction(channelId: String): Boolean {
+        requireTransaction()
+        return OAuthAccountChannels.select(OAuthAccountChannels.channelId)
+            .where { OAuthAccountChannels.channelId eq channelId }.limit(1).any()
     }
 
     /**
@@ -553,6 +567,7 @@ open class OAuthAccountRepository(
         proxyUrl: String? = null,
         clearProxy: Boolean = false,
         now: Long = System.currentTimeMillis(),
+        autoSyncModels: Boolean? = null,
     ): OAuthAccountRecord? {
         requireTransaction()
         require(!(clearProxy && proxyUrl != null))
@@ -560,6 +575,7 @@ open class OAuthAccountRepository(
             name?.let { value -> it[OAuthAccounts.name] = value.take(100) }
             priority?.let { value -> it[OAuthAccounts.priority] = value.coerceIn(1, 1_000) }
             enabled?.let { value -> it[OAuthAccounts.enabled] = value }
+            autoSyncModels?.let { value -> it[OAuthAccounts.autoSyncModels] = value }
             if (clearProxy) it[OAuthAccounts.proxyUrl] = null
             proxyUrl?.let { value -> it[OAuthAccounts.proxyUrl] = value }
             it[OAuthAccounts.updatedAt] = now
@@ -596,6 +612,7 @@ open class OAuthAccountRepository(
         accountId: String,
         catalog: List<OAuthAccountModelCatalogEntry>,
         now: Long = System.currentTimeMillis(),
+        requireComplete: Boolean = false,
     ): Boolean {
         requireTransaction()
         val entries = catalog
@@ -609,9 +626,9 @@ open class OAuthAccountRepository(
                 )
             }
             .distinctBy { it.upstreamModel }
-            .take(MAX_CATALOG_MODELS)
+        require(!requireComplete || entries.size <= MAX_CATALOG_MODELS) { "上游模型目录条数超出限制" }
         return OAuthAccounts.update({ OAuthAccounts.id eq accountId }) {
-            it[modelCatalog] = quotaJson.encodeToString(entries)
+            it[modelCatalog] = quotaJson.encodeToString(entries.take(MAX_CATALOG_MODELS))
             it[modelCatalogSyncedAt] = now
             it[OAuthAccounts.updatedAt] = now
         } > 0
@@ -1021,6 +1038,7 @@ open class OAuthAccountRepository(
         models = models,
         modelCatalog = toModelCatalog(row),
         modelCatalogSyncedAt = row[OAuthAccounts.modelCatalogSyncedAt],
+        autoSyncModels = row.getOrNull(OAuthAccounts.autoSyncModels) ?: false,
         channelIds = channelIds,
         providerChannelPending = row[OAuthAccounts.providerChannelPending],
         refreshFailureCount = row[OAuthAccounts.refreshFailureCount],

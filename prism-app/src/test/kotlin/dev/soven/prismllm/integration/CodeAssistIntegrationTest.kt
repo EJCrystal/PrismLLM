@@ -1,6 +1,7 @@
 package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.api.GatewayApplication
+import dev.soven.prismllm.api.syncFollowingOAuthModels
 import dev.soven.prismllm.channel.domain.ChannelKind
 import dev.soven.prismllm.channel.domain.UpstreamEnvelope
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
@@ -10,6 +11,7 @@ import dev.soven.prismllm.oauth.persistence.NewOAuthAccount
 import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.OAuthProvider
+import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -57,6 +59,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -75,6 +78,13 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
     private var projectHold: CompletableDeferred<Unit>? = null
     private val generationHolds = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
+    /** 目录响应与抓取期间的钩子：用于模拟同步进行中配置被修改。 */
+    @Volatile
+    private var catalogBody: String = MODEL_CATALOG
+
+    @Volatile
+    private var onCatalogRequest: (suspend () -> Unit)? = null
+
     @BeforeEach
     fun isolateOutboundHttp() {
         // Keep the base fixture's isolated database and master key, but never install its real client.
@@ -85,6 +95,8 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
         unexpectedEndpoints.clear()
         projectHold = null
         generationHolds.clear()
+        catalogBody = MODEL_CATALOG
+        onCatalogRequest = null
         val mockClient = HttpClient(MockEngine) {
             engine {
                 reuseHandlers = true
@@ -102,7 +114,10 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
                             respond(PROJECT_RESPONSE, headers = JSON_HEADERS)
                         }
                         request.url.protocol.name == "https" && request.method == HttpMethod.Post &&
-                            endpoint == CATALOG_ENDPOINT -> respond(MODEL_CATALOG, headers = JSON_HEADERS)
+                            endpoint == CATALOG_ENDPOINT -> {
+                            onCatalogRequest?.invoke()
+                            respond(catalogBody, headers = JSON_HEADERS)
+                        }
                         request.url.protocol.name == "https" && request.method == HttpMethod.Post &&
                             endpoint == QUOTA_ENDPOINT -> respond(QUOTA_RESPONSE, headers = JSON_HEADERS)
                         request.url.protocol.name == "https" && request.method == HttpMethod.Post &&
@@ -339,6 +354,31 @@ class CodeAssistIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(1, endpoints.count { it == CATALOG_ENDPOINT })
             assertTrue(app.accountEgressClients.isEmpty(), "The dummy account must not create a proxy client")
         }
+    }
+
+    @Test
+    fun `scheduled sync refused during fetch keeps data plane snapshot and saved catalog`() = runBlocking {
+        val fixture = createProviderFixture()
+        val provisioner = app.providerChannelProvisioner
+        assertNotNull(provisioner.updateSettings(fixture.accountId, autoSyncModels = true))
+        // 先发布旧目录（high + low）到数据面快照。
+        app.codeAssistModelCatalog.fetchFor(DUMMY_ACCESS_TOKEN, PROJECT, listOf("standard-tier"))
+        assertEquals(listOf(HIGH_MODEL, LOW_MODEL), app.codeAssistModelCatalog.snapshot(PROJECT).map { it.id })
+
+        // 抓取期间关闭自动同步：目录请求到达时执行。
+        catalogBody = """{"models":{"$LOW_MODEL":{"displayName":"Synthetic Gemini (Low)"}}}"""
+        onCatalogRequest = {
+            onCatalogRequest = null
+            provisioner.updateSettings(fixture.accountId, autoSyncModels = false)
+        }
+        val account = assertNotNull(app.oauthAccountRepository.findDetailed(fixture.accountId))
+        val error = assertFailsWith<GatewayError> { syncFollowingOAuthModels(app, account) }
+        assertEquals("model_sync_source_changed", error.code)
+
+        // 来源校验失败：账号目录与数据面快照都保留旧值。
+        val unchanged = assertNotNull(app.oauthAccountRepository.findDetailed(fixture.accountId))
+        assertEquals(listOf(FAMILY_MODEL), unchanged.modelCatalog?.map { it.upstreamModel })
+        assertEquals(listOf(HIGH_MODEL, LOW_MODEL), app.codeAssistModelCatalog.snapshot(PROJECT).map { it.id })
     }
 
     private suspend fun createProviderFixture(): ProviderFixture {

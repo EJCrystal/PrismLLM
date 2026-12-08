@@ -165,6 +165,7 @@ const settingsForm = reactive({
   proxyUrl: '',
   clearProxy: false,
   allModels: false,
+  autoSyncModels: false,
   selectedModels: [] as string[],
   customModels: '',
   modelQuery: '',
@@ -758,6 +759,7 @@ function openSettings(account: OAuthAccount) {
     clearProxy: false,
     // 如实反映当前配置：空列表在后端表示“全部模型”。列表常驻可见，取消勾选即可改为只调度子集。
     allModels: account.models.length === 0,
+    autoSyncModels: account.autoSyncModels ?? false,
     selectedModels: [...account.models],
     customModels: '',
     modelQuery: '',
@@ -822,6 +824,7 @@ async function saveSettings() {
       payload.clearProxy = proxyUrl === null
     }
     if (!sameModels(models, baseline.models)) payload.models = models
+    if (settingsForm.autoSyncModels !== (baseline.autoSyncModels ?? false)) payload.autoSyncModels = settingsForm.autoSyncModels
     const changes = buildOAuthMappingChanges(mappingDrafts, savableMappingDrafts.value)
     if (changes.length) {
       if (!mappingBaseline.value || mappingError.value) throw new Error('请先重新读取共享映射，确认版本后再保存映射草稿。')
@@ -1469,17 +1472,29 @@ onBeforeUnmount(() => {
             <div class="oauth-model-picker-actions">
               <button v-if="!settingsForm.allModels" type="button" class="link-button" @click="selectVisibleModels">{{ settingsForm.modelQuery.trim() ? '全选搜索结果' : '全选' }}</button>
               <button v-if="!settingsForm.allModels" type="button" class="link-button" @click="clearSelectedModels">清空</button>
-              <button v-if="oauthSupportsModelCatalog(settingsTarget.provider)" type="button" class="link-button" :disabled="!!syncingId || settingsOperationBusy || !oauthCanSyncCatalog(settingsTarget)" :title="oauthCanSyncCatalog(settingsTarget) ? '同步账号目录和共享映射；保留未保存草稿' : '账号需要重新授权后才能读取上游模型目录'" @click="syncSettingsModels">{{ settingsSyncing ? '同步中…' : '同步模型' }}</button>
+              <button
+                v-if="oauthSupportsModelCatalog(settingsTarget.provider)"
+                type="button"
+                class="link-button"
+                :disabled="!!syncingId || settingsOperationBusy || !oauthCanSyncCatalog(settingsTarget) || (settingsTarget.autoSyncModels && !settingsTarget.enabled)"
+                :title="oauthCanSyncCatalog(settingsTarget) ? '同步账号目录和共享映射；保留未保存草稿' : '账号需要重新授权后才能读取上游模型目录'"
+                @click="syncSettingsModels"
+              >{{ settingsSyncing ? '同步中…' : settingsTarget.autoSyncModels ? '立即同步' : '同步模型' }}</button>
               <span class="oauth-model-picker-spacer"></span>
               <label class="checkbox-row small"><input v-model="settingsForm.allModels" type="checkbox" /><span>全部模型</span></label>
             </div>
             <input v-model="settingsForm.customModels" autocomplete="off" :disabled="settingsForm.allModels" aria-label="补充列表外的模型" placeholder="补充列表外的模型，多个用逗号分隔" />
           </div>
+          <label v-if="(oauthSupportsModelCatalog(settingsTarget.provider) && settingsTarget.authMethod !== 'agy') || settingsForm.autoSyncModels" class="checkbox-row small">
+            <input v-model="settingsForm.autoSyncModels" type="checkbox" />
+            <span>定时同步上游模型</span>
+          </label>
+          <small v-if="settingsForm.autoSyncModels">保存后约每 5 分钟刷新该账号的目录，不改变已选的授权范围。账号停用或需要重新授权时暂停。</small>
           <small v-if="settingsTarget?.modelCatalog">
             来自该账号自己的模型目录 · {{ settingsTarget.modelCatalogSyncedAt ? formatTime(settingsTarget.modelCatalogSyncedAt) : '同步时间未知' }}；不同账号的可用模型可能不同。
           </small>
           <small v-else-if="settingsTarget && oauthSupportsModelCatalog(settingsTarget.provider)">
-            还没有同步过目录，列表暂时来自所关联渠道；点「同步模型」读取该账号自己的目录。
+            还没有同步过目录，列表暂时来自所关联渠道；点「{{ settingsTarget.autoSyncModels ? '立即同步' : '同步模型' }}」读取该账号自己的目录。
           </small>
           <small v-else>
             该提供方暂不支持同步模型目录，列表来自所关联渠道；可直接勾选要授权的模型，或在下方补充列表外的模型。
