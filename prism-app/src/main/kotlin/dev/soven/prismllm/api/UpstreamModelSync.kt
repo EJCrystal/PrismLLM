@@ -9,6 +9,7 @@ import dev.soven.prismllm.oauth.domain.OAuthAuthState
 import dev.soven.prismllm.oauth.infra.OAuthRefreshException
 import dev.soven.prismllm.oauth.infra.proxyAddress
 import dev.soven.prismllm.oauth.supportsAutomaticModelSync
+import dev.soven.prismllm.proxy.codeassist.AntigravityModels
 import dev.soven.prismllm.proxy.fetchUpstreamModels
 import dev.soven.prismllm.proxy.validSyncModelId
 import dev.soven.prismllm.shared.domain.GatewayProtocol
@@ -121,11 +122,15 @@ internal suspend fun syncFollowingOAuthModels(app: GatewayApplication, account: 
         val channel = account.channelIds.singleOrNull()?.let { app.channelRepository.find(it) }
             ?.takeIf { it.enabled && it.isProviderChannel && it.provider == account.provider }
             ?: throw badRequest("model_sync_unavailable", "订阅账号的端点渠道未启用或未关联")
-        val entries = fetchOAuthModelCatalog(app, account, channel, followUpstream = true)
-        if (!app.providerChannelProvisioner.syncModelCatalog(account.id, entries, scheduledSource = account)) {
+        val fetched = fetchOAuthModelCatalog(app, account, channel, followUpstream = true)
+        if (!app.providerChannelProvisioner.syncModelCatalog(account.id, fetched.entries, scheduledSource = account)) {
             throw modelSyncSourceChanged()
         }
-        entries
+        // 账号目录保存成功后再发布数据面快照；来源校验失败时保留旧快照。
+        fetched.snapshot?.let { snapshot ->
+            app.codeAssistModelCatalog.remember(snapshot.project, snapshot.tier, snapshot.raw)
+        }
+        fetched.entries
     }
 
 private suspend fun <Result : Any> withModelSync(app: GatewayApplication, target: String, sync: suspend () -> Result): Result {
@@ -147,12 +152,24 @@ private fun modelSyncSourceChanged() = GatewayError(
     HttpStatusCode.Conflict, "model_sync_source_changed", "同步期间配置或目录已变化，请刷新后重试", "invalid_request_error",
 )
 
+/** 抓取结果；严格拉取的原始目录要等账号目录保存成功后再发布为数据面快照。 */
+internal data class FetchedOAuthModelCatalog(
+    val entries: List<OAuthAccountModelCatalogEntry>,
+    val snapshot: PendingCatalogSnapshot? = null,
+)
+
+internal data class PendingCatalogSnapshot(
+    val project: String,
+    val tier: String,
+    val raw: List<AntigravityModels.Model>,
+)
+
 internal suspend fun fetchOAuthModelCatalog(
     app: GatewayApplication,
     account: OAuthAccountRecord,
     channel: ChannelRecord,
     followUpstream: Boolean = false,
-): List<OAuthAccountModelCatalogEntry> {
+): FetchedOAuthModelCatalog {
     val token = try {
         app.oauthTokenService.accessToken(account.id)
     } catch (cause: CancellationException) {
@@ -168,36 +185,43 @@ internal suspend fun fetchOAuthModelCatalog(
     } catch (cause: OAuthRefreshException) {
         throw badRequest("invalid_oauth_proxy", cause.message ?: "账号代理地址无效")
     }
-    val entries = withTimeoutOrNull(MODEL_REFRESH_TIMEOUT_MS) {
+    val fetched = withTimeoutOrNull(MODEL_REFRESH_TIMEOUT_MS) {
         when (account.provider) {
-            OAuthProvider.CHATGPT -> fetchUpstreamModels(
-                channel.baseUrl, token.accessToken, upstreamClient(app, proxy), channel.authTypeFor(GatewayProtocol.RESPONSES),
-                protocol = GatewayProtocol.RESPONSES,
-                globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
-                channelOverrides = channel.requestOverrides,
-                headerProfiles = app.upstreamHeaderCatalogService.profiles(),
-                strictCatalog = followUpstream,
-            ).map { OAuthAccountModelCatalogEntry(upstreamModel = it.id, displayName = it.name) }
+            OAuthProvider.CHATGPT -> FetchedOAuthModelCatalog(
+                fetchUpstreamModels(
+                    channel.baseUrl, token.accessToken, upstreamClient(app, proxy), channel.authTypeFor(GatewayProtocol.RESPONSES),
+                    protocol = GatewayProtocol.RESPONSES,
+                    globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
+                    channelOverrides = channel.requestOverrides,
+                    headerProfiles = app.upstreamHeaderCatalogService.profiles(),
+                    strictCatalog = followUpstream,
+                ).map { OAuthAccountModelCatalogEntry(upstreamModel = it.id, displayName = it.name) },
+            )
             else -> {
                 val probe = app.codeAssistProjectResolver.probe(account, token.accessToken, proxy, allowOnboarding = !followUpstream)
                 if (followUpstream && probe.project.isNullOrBlank()) throw unavailableModelCatalog()
+                val project = probe.project.orEmpty()
                 val catalog = app.codeAssistModelCatalog.fetchFor(
-                    token.accessToken, probe.project.orEmpty(), probe.tiers(), proxy, useCache = !followUpstream,
+                    token.accessToken, project, probe.tiers(), proxy, useCache = !followUpstream,
                 )
-                catalog.models.map { model ->
-                    val upstream = catalog.upstreamId(model)
-                    OAuthAccountModelCatalogEntry(upstreamModel = upstream, canonicalModelId = model.id.takeIf { it != upstream })
-                }
+                FetchedOAuthModelCatalog(
+                    entries = catalog.models.map { model ->
+                        val upstream = catalog.upstreamId(model)
+                        OAuthAccountModelCatalogEntry(upstreamModel = upstream, canonicalModelId = model.id.takeIf { it != upstream })
+                    },
+                    snapshot = if (followUpstream) PendingCatalogSnapshot(project, catalog.tier, catalog.raw) else null,
+                )
             }
         }
     } ?: throw GatewayError(
         HttpStatusCode.GatewayTimeout, "model_catalog_timeout", "读取上游模型目录超时", "timeout_error", retryable = true,
     )
+    val entries = fetched.entries
     if (entries.isEmpty() || (followUpstream && entries.any { !validSyncModelId(it.upstreamModel) ||
             (it.canonicalModelId != null && !validSyncModelId(it.canonicalModelId.orEmpty())) })) {
         throw unavailableModelCatalog()
     }
-    return entries
+    return fetched
 }
 
 private fun unavailableModelCatalog() = GatewayError(

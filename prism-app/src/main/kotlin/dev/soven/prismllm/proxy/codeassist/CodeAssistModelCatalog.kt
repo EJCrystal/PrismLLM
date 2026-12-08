@@ -62,18 +62,20 @@ class CodeAssistModelCatalog(
         useCache: Boolean = true,
     ): Catalog {
         val loaded = load(accessToken, project, tiers, proxy, useCache)
-        if (!useCache) {
-            // 严格拉取成功后同步刷新数据面快照：定时同步更新目录后，变体选择不能继续用旧快照。
-            // 拉取失败或目录为空时保留旧快照，维持失败隔离。
-            if (loaded != null && loaded.models.isNotEmpty()) {
-                snapshots[project] = Snapshot(loaded.models, loaded.tier, now())
-            }
-            return Catalog(loaded?.models.orEmpty())
-        }
+        // 严格拉取只返回目录，不发布数据面快照：调用方在账号目录保存成功后用 [remember] 发布，
+        // 这样来源校验失败时数据面仍保留旧快照。
+        if (!useCache) return Catalog(loaded?.models.orEmpty(), loaded?.tier.orEmpty())
         if (loaded != null) {
             snapshots[project] = Snapshot(loaded.models, loaded.tier, now())
         }
-        return Catalog(current(project)?.models ?: loaded?.models.orEmpty())
+        val cachedSnapshot = current(project)
+        return Catalog(cachedSnapshot?.models ?: loaded?.models.orEmpty(), cachedSnapshot?.tier ?: loaded?.tier.orEmpty())
+    }
+
+    /** 账号目录保存成功后发布数据面快照；空目录或空 project 不发布，失败路径保持旧快照。 */
+    fun remember(project: String, tier: String, raw: List<AntigravityModels.Model>) {
+        if (project.isBlank() || raw.isEmpty()) return
+        snapshots[project] = Snapshot(raw, tier, now())
     }
 
     /** 只要家族模型列表；全部 tier 都失败时返回空列表。 */
@@ -128,6 +130,8 @@ class CodeAssistModelCatalog(
     class Catalog internal constructor(
         /** 上游原始模型 id 列表，用于家族与变体选择。 */
         val raw: List<AntigravityModels.Model>,
+        /** 本次目录命中的 tier；用于目录保存后发布数据面快照。 */
+        val tier: String = "",
     ) {
         val models: List<AntigravityModels.Model> = AntigravityModels.collapse(raw)
 
@@ -156,7 +160,7 @@ class CodeAssistModelCatalog(
      * [tier] 为空表示不校验 tier。
      */
     fun cached(project: String, tier: String? = null): Catalog? =
-        current(project, tier)?.let { Catalog(it.models) }
+        current(project, tier)?.let { Catalog(it.models, it.tier) }
 
     /**
      * 取当前有效的快照；过期条目顺便清掉，避免长期占用内存。

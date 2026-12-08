@@ -1332,19 +1332,19 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     )
                 val channel = app.channelRepository.find(channelId)
                     ?: throw notFound("channel_not_found", "系统端点渠道不存在")
-                fetchOAuthModelCatalog(app, account, channel).also { catalog ->
-                    val synced = app.providerChannelProvisioner.syncModelCatalog(
-                        account.id, catalog, expectedAutoSyncModels = account.autoSyncModels,
-                    )
-                    if (!synced) {
-                        // 抓取期间同步模式可能被改成定时同步：旧结果不能按手动语义裁剪显式授权。
-                        val latest = app.oauthAccountRepository.findDetailed(account.id)
-                        if (latest != null && latest.autoSyncModels != account.autoSyncModels) {
-                            throw conflict("oauth_sync_mode_changed", "自动同步设置已变更，请重试")
-                        }
-                        throw notFound("oauth_account_not_found", "订阅账号不存在")
+                val fetched = fetchOAuthModelCatalog(app, account, channel)
+                val synced = app.providerChannelProvisioner.syncModelCatalog(
+                    account.id, fetched.entries, expectedAutoSyncModels = account.autoSyncModels,
+                )
+                if (!synced) {
+                    // 抓取期间同步模式可能被改成定时同步：旧结果不能按手动语义裁剪显式授权。
+                    val latest = app.oauthAccountRepository.findDetailed(account.id)
+                    if (latest != null && latest.autoSyncModels != account.autoSyncModels) {
+                        throw conflict("oauth_sync_mode_changed", "自动同步设置已变更，请重试")
                     }
+                    throw notFound("oauth_account_not_found", "订阅账号不存在")
                 }
+                fetched.entries
             }
             call.markAdminAuditDetails(buildJsonObject {
                 put("accountId", account.id)
