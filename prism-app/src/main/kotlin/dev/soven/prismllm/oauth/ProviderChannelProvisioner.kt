@@ -200,12 +200,17 @@ class ProviderChannelProvisioner(
         accountId: String,
         catalog: List<OAuthAccountModelCatalogEntry>,
         scheduledSource: OAuthAccountRecord? = null,
+        /** 手动刷新的抓取开始模式；抓取期间被改成定时同步时拒绝旧结果，避免按手动语义裁剪显式授权。 */
+        expectedAutoSyncModels: Boolean? = null,
     ): Boolean = channels.inTransaction {
         val existing = accounts.findDetailedInTransaction(accountId) ?: return@inTransaction false
         val channel = if (scheduledSource == null) channels.ensureProviderChannelInTransaction(existing.provider)
             else channels.findProviderChannelInTransaction(existing.provider, lock = true)
         if (channel == null) return@inTransaction false
         val current = accounts.findDetailedInTransaction(accountId, lock = true) ?: return@inTransaction false
+        if (scheduledSource == null && expectedAutoSyncModels != null && current.autoSyncModels != expectedAutoSyncModels) {
+            return@inTransaction false
+        }
         if (scheduledSource != null) {
             if (!channel.enabled || !current.enabled || !current.autoSyncModels || !current.supportsAutomaticModelSync() ||
                 current.authState != OAuthAuthState.ACTIVE || current.authorizedAt != scheduledSource.authorizedAt ||

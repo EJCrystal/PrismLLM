@@ -62,7 +62,14 @@ class CodeAssistModelCatalog(
         useCache: Boolean = true,
     ): Catalog {
         val loaded = load(accessToken, project, tiers, proxy, useCache)
-        if (!useCache) return Catalog(loaded?.models.orEmpty())
+        if (!useCache) {
+            // 严格拉取成功后同步刷新数据面快照：定时同步更新目录后，变体选择不能继续用旧快照。
+            // 拉取失败或目录为空时保留旧快照，维持失败隔离。
+            if (loaded != null && loaded.models.isNotEmpty()) {
+                snapshots[project] = Snapshot(loaded.models, loaded.tier, now())
+            }
+            return Catalog(loaded?.models.orEmpty())
+        }
         if (loaded != null) {
             snapshots[project] = Snapshot(loaded.models, loaded.tier, now())
         }

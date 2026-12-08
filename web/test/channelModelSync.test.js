@@ -79,4 +79,20 @@ describe('立即同步渠道密钥模型', () => {
     assert.equal(state.editingModelMappingRevision.value, 1)
     assert.equal(state.channels.value[0].modelMappingRevision, 2)
   })
+
+  it('同步完成重建草稿后，限流弹窗保存仍落到当前密钥', async () => {
+    const key = await openChannel()
+    state.openRateLimitEditor(key)
+    let finish
+    api.refreshChannelKeyModels = () => new Promise(resolve => { finish = resolve })
+    const syncing = state.syncKeyModelsNow(key)
+    finish(updated)
+    await syncing
+
+    const current = state.selectedChannelKey.value
+    assert.equal(current.id, 'follow')
+    assert.notEqual(current, key, '同步完成应重建密钥草稿')
+    state.applyRateLimit({ requestsPerMinute: 30 })
+    assert.equal(current.rateLimit.requestsPerMinute, 30)
+  })
 })

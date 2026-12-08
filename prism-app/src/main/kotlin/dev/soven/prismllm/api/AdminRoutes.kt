@@ -1333,7 +1333,15 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 val channel = app.channelRepository.find(channelId)
                     ?: throw notFound("channel_not_found", "系统端点渠道不存在")
                 fetchOAuthModelCatalog(app, account, channel).also { catalog ->
-                    if (!app.providerChannelProvisioner.syncModelCatalog(account.id, catalog)) {
+                    val synced = app.providerChannelProvisioner.syncModelCatalog(
+                        account.id, catalog, expectedAutoSyncModels = account.autoSyncModels,
+                    )
+                    if (!synced) {
+                        // 抓取期间同步模式可能被改成定时同步：旧结果不能按手动语义裁剪显式授权。
+                        val latest = app.oauthAccountRepository.findDetailed(account.id)
+                        if (latest != null && latest.autoSyncModels != account.autoSyncModels) {
+                            throw conflict("oauth_sync_mode_changed", "自动同步设置已变更，请重试")
+                        }
                         throw notFound("oauth_account_not_found", "订阅账号不存在")
                     }
                 }
@@ -2654,7 +2662,7 @@ private fun normalizeUpdatedKeys(
     if (requested != null) {
         val existingIds = existing.keys.map { it.id }.toSet()
         val autoSyncKeyIds = existing.keys.filter { it.autoSyncModels }.map { it.id }.toSet()
-        return normalizeKeys(requested, channelModels, app, autoSyncKeyIds).map { key ->
+        return normalizeKeys(requested, channelModels, app, autoSyncKeyIds, existingIds).map { key ->
             if (key.id != null && key.id !in existingIds) {
                 throw badRequest("invalid_channel", "密钥不存在: ${key.id}")
             }
@@ -2732,6 +2740,7 @@ private fun normalizeKeys(
     channelModels: Set<String>,
     app: GatewayApplication,
     autoSyncKeyIds: Set<String> = emptySet(),
+    existingKeyIds: Set<String> = emptySet(),
 ): List<NormalizedKey> {
     if (keys.isEmpty()) throw badRequest("invalid_channel", "渠道至少需要一个密钥")
     val names = mutableSetOf<String>()
@@ -2766,7 +2775,11 @@ private fun normalizeKeys(
             }
         }
         val autoSync = key.autoSyncModels ?: (keyId in autoSyncKeyIds)
-        if (models.isEmpty() && !autoSync) throw badRequest("invalid_channel", "密钥「$name」至少需要授权一个模型")
+        // 已有密钥的目录可能因上游持续失败而仍为空：允许其关闭定时同步或停用，
+        // 不要求先补一个无关模型；新建的手动密钥仍必须授权至少一个模型。
+        if (models.isEmpty() && !autoSync && keyId !in existingKeyIds) {
+            throw badRequest("invalid_channel", "密钥「$name」至少需要授权一个模型")
+        }
         val rateLimit = key.rateLimit?.let { normalizeChannelKeyRateLimit(it, name) }
         NormalizedKey(
             id = keyId,

@@ -213,4 +213,47 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
         assertFalse(provisioner.syncModelCatalog(account.id, listOf(OAuthAccountModelCatalogEntry("pinned")), scheduledSource = synced))
         assertEquals(catalog, app.oauthAccountRepository.findDetailed(account.id)?.modelCatalog)
     }
+
+    @Test
+    fun existingKeyWithEmptyCatalogCanLeaveAutoSyncWhileNewManualKeyStillNeedsModels() = testApplication {
+        application { app.install(this) }
+        val session = app.sessions.create("admin")
+        val baseUrl = "${fake.baseUrl}/catalog-empty/v1"
+        val created = client.post("/admin/api/channels") {
+            header(HttpHeaders.Cookie, "gw_session=${session.token}")
+            header("X-CSRF-Token", session.session.csrf)
+            contentType(ContentType.Application.Json)
+            setBody(
+                """{"name":"empty-catalog","baseUrl":"$baseUrl","keys":[{"name":"follow","credential":"sync-key","autoSyncModels":true}],"modelMappings":[]}""",
+            )
+        }
+        assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+        val id = Json.parseToJsonElement(created.bodyAsText()).jsonObject.getValue("id").jsonPrimitive.content
+        val channel = assertNotNull(app.channelRepository.find(id))
+        val key = channel.keys.single()
+        assertTrue(key.autoSyncModels)
+        assertTrue(key.models.isEmpty())
+
+        suspend fun update(body: String) = client.put("/admin/api/channels/$id") {
+            header(HttpHeaders.Cookie, "gw_session=${session.token}")
+            header("X-CSRF-Token", session.session.csrf)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+
+        // 上游一直失败、目录仍为空时，已有密钥仍可关闭定时同步。
+        val toggled = update(
+            """{"name":"empty-catalog","baseUrl":"$baseUrl","keys":[{"id":"${key.id}","name":"follow","models":[],"autoSyncModels":false}],"expectedModelMappingRevision":${channel.modelMappingRevision}}""",
+        )
+        assertEquals(HttpStatusCode.OK, toggled.status, toggled.bodyAsText())
+        val saved = assertNotNull(app.channelRepository.find(id))
+        assertFalse(saved.keys.single().autoSyncModels)
+        assertTrue(saved.keys.single().models.isEmpty())
+
+        // 新建的手动密钥仍必须授权至少一个模型。
+        val rejected = update(
+            """{"name":"empty-catalog","baseUrl":"$baseUrl","keys":[{"id":"${key.id}","name":"follow","models":[],"autoSyncModels":false},{"name":"manual","credential":"manual-key","models":[],"autoSyncModels":false}],"expectedModelMappingRevision":${saved.modelMappingRevision}}""",
+        )
+        assertEquals(HttpStatusCode.BadRequest, rejected.status, rejected.bodyAsText())
+    }
 }

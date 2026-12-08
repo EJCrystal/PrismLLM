@@ -695,6 +695,46 @@ class ProviderChannelProvisionerTest {
         assertTrue("fresh" in providerChannel().models)
     }
 
+    @Test
+    fun `manual sync rejects stale result when auto sync mode changed during fetch`() = runBlocking {
+        val account = accounts.create(
+            NewOAuthAccount(
+                name = "manual-mode-race",
+                provider = OAuthProvider.CHATGPT,
+                refreshToken = cipher.encrypt("refresh"),
+                models = listOf("pinned"),
+            ),
+        )
+        assertTrue(provisioner.syncModelCatalog(account.id, listOf(OAuthAccountModelCatalogEntry("pinned"))))
+        assertEquals(listOf("pinned"), accounts.findDetailed(account.id)!!.models)
+        assertNotNull(provisioner.updateSettings(account.id, autoSyncModels = true))
+
+        // 抓取开始时的模式是手动；抓取期间已改为定时同步，旧结果不能按手动语义裁剪显式授权。
+        assertFalse(
+            provisioner.syncModelCatalog(
+                account.id,
+                listOf(OAuthAccountModelCatalogEntry("new-upstream")),
+                expectedAutoSyncModels = false,
+            ),
+        )
+        val unchanged = assertNotNull(accounts.findDetailed(account.id))
+        assertEquals(listOf("pinned"), unchanged.models)
+        assertEquals(listOf("pinned"), unchanged.modelCatalog?.map { it.upstreamModel })
+
+        // 模式与抓取时一致时照常保存。
+        assertTrue(
+            provisioner.syncModelCatalog(
+                account.id,
+                listOf(OAuthAccountModelCatalogEntry("new-upstream")),
+                expectedAutoSyncModels = true,
+            ),
+        )
+        assertEquals(
+            listOf("new-upstream"),
+            accounts.findDetailed(account.id)!!.modelCatalog?.map { it.upstreamModel },
+        )
+    }
+
     private suspend fun account(provider: OAuthProvider = OAuthProvider.CHATGPT, now: Long = System.currentTimeMillis()): OAuthAccountRecord = accounts.create(NewOAuthAccount(name = "account-" + UUID.randomUUID(), provider = provider, refreshToken = cipher.encrypt("refresh")), now)
     private suspend fun sync(account: OAuthAccountRecord, vararg entries: Pair<String, String?>) {
         assertTrue(provisioner.syncModelCatalog(account.id, entries.map { OAuthAccountModelCatalogEntry(it.first, it.second) }))

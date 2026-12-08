@@ -892,7 +892,10 @@ function openRateLimitEditor(key: ChannelKeyEditorDraft): void {
 
 function applyRateLimit(rule: unknown): void {
   if (!rateLimitTarget.value) return
-  rateLimitTarget.value.key.rateLimit = normalizeChannelKeyRateLimit(rule)
+  const target = rateLimitTarget.value
+  // 立即同步完成会重建密钥草稿：按 id 落到当前对象，避免修改旧对象导致设置丢失。
+  const key = (target.key.id && channelKeys.value.find(item => item.id === target.key.id)) || target.key
+  key.rateLimit = normalizeChannelKeyRateLimit(rule)
   rateLimitTarget.value = null
 }
 
@@ -1525,7 +1528,9 @@ async function save(): Promise<void> {
       notify(`新建密钥「${name}」必须提供上游凭据`, 'error')
       return
     }
-    if (!key.autoSyncModels && !key.models.length) {
+    // 已有密钥可能因上游失败而目录为空：允许其关闭定时同步或停用；
+    // 新建的手动密钥仍必须授权至少一个模型。
+    if (!key.id && !key.autoSyncModels && !key.models.length) {
       focusChannelKeyInForm(key)
       notify(`密钥「${name}」至少需要授权一个模型`, 'error')
       return
@@ -1558,7 +1563,8 @@ async function save(): Promise<void> {
       }
     }
   }
-  if (authorizedModels.value.length === 0 && !channelKeys.value.some(key => key.autoSyncModels)) {
+  // 编辑已有渠道时允许保存空目录（例如关闭定时同步或停用密钥）；新建渠道仍要求至少一个模型。
+  if (!editingId.value && authorizedModels.value.length === 0 && !channelKeys.value.some(key => key.autoSyncModels)) {
     focusFormSection('keys')
     notify('请至少授权一个上游模型', 'error')
     return
