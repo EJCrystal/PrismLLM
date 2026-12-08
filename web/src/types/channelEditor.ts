@@ -26,6 +26,8 @@ export interface ChannelKeyEditorDraft {
   rateLimit: ChannelKeyRateLimitDraft & Record<string, unknown>
   quota?: ChannelQuotaDraft
   models: string[]
+  autoSyncModels: boolean
+  modelsSyncedAt: number | null
   availableModels: KeyModelOption[]
   manualModels: string[]
   showManualModels: boolean

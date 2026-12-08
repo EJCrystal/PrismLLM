@@ -111,6 +111,7 @@ data class OAuthAccountRecord(
     val updatedAt: Long,
     /** refresh token 的获取时间：首次导入/登录与重新授权时更新，日常 token 刷新不改变。 */
     val authorizedAt: Long = createdAt,
+    val autoSyncModels: Boolean = false,
 ) : UpstreamCredential {
     override val isOAuth: Boolean get() = true
     val isAgy: Boolean get() = authMethod == OAuthAccountAuthMethod.AGY

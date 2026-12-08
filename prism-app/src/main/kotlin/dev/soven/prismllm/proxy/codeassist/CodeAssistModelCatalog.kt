@@ -59,8 +59,10 @@ class CodeAssistModelCatalog(
         project: String,
         tiers: List<String>,
         proxy: InetSocketAddress? = null,
+        useCache: Boolean = true,
     ): Catalog {
-        val loaded = load(accessToken, project, tiers, proxy)
+        val loaded = load(accessToken, project, tiers, proxy, useCache)
+        if (!useCache) return Catalog(loaded?.models.orEmpty())
         if (loaded != null) {
             snapshots[project] = Snapshot(loaded.models, loaded.tier, now())
         }
@@ -83,9 +85,10 @@ class CodeAssistModelCatalog(
         project: String,
         tiers: List<String>,
         proxy: InetSocketAddress?,
+        useCache: Boolean,
     ): Loaded? {
         val candidates = (tiers.filter { it.isNotBlank() }.distinct() + listOf(""))
-            .filter { tier -> tier.isEmpty() || !isRefused(project, tier) }
+            .filter { tier -> !useCache || tier.isEmpty() || !isRefused(project, tier) }
         for (tier in candidates) {
             val response = try {
                 requestModels(accessToken, project, tier, proxy)
@@ -99,13 +102,13 @@ class CodeAssistModelCatalog(
             when {
                 response == null -> continue
                 response.status == 400 && tier.isNotEmpty() -> {
-                    refused[tierKey(project, tier)] = now() + TIER_REFUSED_MS
+                    if (useCache) refused[tierKey(project, tier)] = now() + TIER_REFUSED_MS
                     logger.info("fetchAvailableModels refused tier {}, trying the next", tier)
                 }
                 response.status !in 200..299 -> {
                     logger.warn("fetchAvailableModels status {}", response.status)
                 }
-                else -> return Loaded(tier, parseModels(response.body))
+                else -> return Loaded(tier, parseModels(response.body, strict = !useCache))
             }
         }
         return null
@@ -204,9 +207,10 @@ class CodeAssistModelCatalog(
         return HttpResult(response.status.value, response.bodyAsText())
     }
 
-    internal fun parseModels(text: String): List<AntigravityModels.Model> {
+    internal fun parseModels(text: String, strict: Boolean = false): List<AntigravityModels.Model> {
         val root = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return emptyList()
         val models = root["models"] as? JsonObject ?: return emptyList()
+        if (strict && models.values.any { it !is JsonObject }) return emptyList()
         return models.entries.mapNotNull { (id, value) ->
             val model = value as? JsonObject ?: return@mapNotNull null
             if ((model["disabled"] as? JsonPrimitive)?.booleanOrNull == true) return@mapNotNull null

@@ -57,6 +57,8 @@ object ChannelKeys : Table("channel_keys") {
     val autoDisableUntil = long("auto_disable_until").nullable()
     /** 临时停用到期后的探测租约；同一密钥同时只允许一个探测请求。 */
     val probeUntil = long("probe_until").nullable()
+    val autoSyncModels = bool("auto_sync_models").default(false)
+    val modelsSyncedAt = long("models_synced_at").nullable()
     val priority = integer("priority").default(1)
     val createdAt = long("created_at")
     val updatedAt = long("updated_at")

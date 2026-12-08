@@ -161,6 +161,8 @@ export interface ChannelKey {
   priority: number
   credentialSet: boolean
   models: string[]
+  autoSyncModels?: boolean
+  modelsSyncedAt?: number | null
   rateLimit: ChannelKeyRateLimit
   stateVersion: number
   autoDisableUntil: number | null
@@ -237,6 +239,7 @@ export interface Channel {
   /** 订阅渠道列表的展示范围；完整目录仍由 models/modelMappings 提供。 */
   enabledModels?: string[] | null
   modelMappings: ChannelModelMapping[]
+  modelMappingRevision?: number
   priority: number
   keys: ChannelKey[]
   egressProxies?: ChannelEgressProxy[]
@@ -319,6 +322,7 @@ export interface ChannelKeyRequest {
   state?: 'ACTIVE' | 'MANUAL_DISABLED'
   priority?: number | null
   models?: string[]
+  autoSyncModels?: boolean
   rateLimit?: ChannelKeyRateLimitRequest | null
   stateVersion?: number
   egressProxyId?: string | null
@@ -342,6 +346,7 @@ export interface ChannelRequest {
   enabled?: boolean
   models?: string[]
   modelMappings?: ChannelModelMappingRequest[]
+  expectedModelMappingRevision?: number
   priority?: number | null
   keys?: ChannelKeyRequest[]
   requestOverrides?: UpstreamRequestOverrides
@@ -1393,6 +1398,7 @@ export interface OAuthAccount {
   /** 该账号自己的上游模型目录（upstream id）；null 表示尚未同步。 */
   modelCatalog: string[] | null
   modelCatalogSyncedAt: number | null
+  autoSyncModels?: boolean
   channelIds: string[]
   channels: Array<{ id: string; name: string }>
   tokenType: string
@@ -1512,6 +1518,7 @@ export interface OAuthAccountSettingsRequest {
   models?: string[]
   modelMappingChanges?: OAuthModelMappingChange[]
   expectedModelMappingRevision?: number
+  autoSyncModels?: boolean
 }
 
 export interface OAuthAccountChannelsRequest {

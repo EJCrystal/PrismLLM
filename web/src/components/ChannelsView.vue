@@ -86,7 +86,7 @@ interface RequestOverridesEditorExpose {
   getSnapshot: () => string
 }
 
-type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'priority' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId'>> & {
+type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'priority' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt'>> & {
   enabled?: boolean
   rateLimit?: unknown
   quota?: ChannelQuotaSettings | null
@@ -436,6 +436,7 @@ function keyDirtySnapshot(key: ChannelKeyEditorDraft) {
   return {
     id: key.id, name: key.name, credential: key.credential, state: key.state, priority: key.priority,
     stateVersion: key.stateVersion, models: key.models, rateLimit: key.rateLimit,
+    autoSyncModels: key.autoSyncModels,
     egressProxyId: key.egressProxyId,
     quota: key.quota,
     ...(key.id && key.credential.trim() ? {} : { manualModels: key.manualModels }),
@@ -464,6 +465,9 @@ const channelToggleSavingIds = ref<string[]>([])
 const showForm = ref(false)
 const saving = ref(false)
 const editingId = ref<string | null>(null)
+const editingModelMappingRevision = ref<number>()
+const modelSyncAvailable = computed(() => !savedEditingChannel()?.oauthAccounts?.length)
+const syncingModelKeyId = ref<string | null>(null)
 /** 每次打开、切换或关闭渠道草稿时递增；异步放行重试只允许作用于原草稿。 */
 let channelDraftSession = 0
 const probing = ref(false)
@@ -822,6 +826,8 @@ function newKeyDraft(overrides: NewKeyOverrides = {}): ChannelKeyEditorDraft {
     rateLimit: normalizeChannelKeyRateLimit(overrides.rateLimit),
     quota: createQuotaDraft(overrides.quota),
     models: [...(overrides.models || [])],
+    autoSyncModels: overrides.autoSyncModels ?? false,
+    modelsSyncedAt: overrides.modelsSyncedAt ?? null,
     availableModels: [],
     manualModels: [...(overrides.models || [])],
     showManualModels: false,
@@ -948,6 +954,47 @@ async function loadKeyModels(key: ChannelKeyEditorDraft): Promise<void> {
 
 function savedEditingChannel(): Channel | null {
   return channels.value.find((channel) => channel.id === editingId.value) || null
+}
+
+function modelSyncBlockedReason(key: ChannelKeyEditorDraft): string {
+  if (!modelSyncAvailable.value) return '此渠道不支持按密钥同步'
+  if (!key.id || !editingId.value || isFormDirty.value) return '请先保存渠道配置'
+  if (!form.enabled || key.state !== 'ACTIVE' || !key.autoSyncModels) return '请先启用渠道、密钥和定时同步'
+  if (saving.value || key.modelsLoading) return '请等待当前操作完成'
+  if (syncingModelKeyId.value) return '有密钥正在同步'
+  return ''
+}
+
+async function syncKeyModelsNow(key: ChannelKeyEditorDraft): Promise<void> {
+  const channelId = editingId.value
+  const keyId = key.id
+  if (!channelId || !keyId || modelSyncBlockedReason(key)) return
+  const draftSession = channelDraftSession
+  syncingModelKeyId.value = keyId
+  try {
+    const updated = await api.refreshChannelKeyModels(channelId, keyId)
+    if (listDisposed) return
+    const index = channels.value.findIndex(channel => channel.id === channelId)
+    if (index >= 0) {
+      listRevision++
+      loading.value = false
+      channels.value[index] = updated
+    }
+    clearUpstreamModelCache(channelId)
+    const sameDraft = showForm.value && draftSession === channelDraftSession
+    const keepDraft = sameDraft && isFormDirty.value
+    if (sameDraft && !keepDraft) {
+      const section = activeFormSection.value
+      openEdit(updated, selectedChannelKey.value?.id)
+      activeFormSection.value = section
+    }
+    const count = updated.keys.find(item => item.id === keyId)?.models.length ?? 0
+    notify(keepDraft ? '模型已同步；未保存的编辑已保留，重新打开可查看最新目录' : '已同步 ' + count + ' 个模型')
+  } catch (cause) {
+    if (!listDisposed) notify(errorMessage(cause), 'error')
+  } finally {
+    syncingModelKeyId.value = null
+  }
 }
 
 function openTestDrawer(channel: Channel, model?: string): void {
@@ -1235,6 +1282,7 @@ function openCreate() {
   void loadQuotaProviders()
   channelDraftSession += 1
   editingId.value = null
+  editingModelMappingRevision.value = undefined
   activeFormSection.value = 'basic'
   mappingSearch.value = ''
   showAllMappings.value = true
@@ -1267,10 +1315,11 @@ function openCreate() {
   formSnapshot.value = channelFormSnapshot(false)
 }
 
-function openEdit(channel: Channel): void {
+function openEdit(channel: Channel, preferredKeyId?: string | null): void {
   void loadQuotaProviders()
   channelDraftSession += 1
   editingId.value = channel.id
+  editingModelMappingRevision.value = channel.modelMappingRevision
   activeFormSection.value = 'basic'
   mappingSearch.value = ''
   showAllMappings.value = false
@@ -1285,7 +1334,8 @@ function openEdit(channel: Channel): void {
       ? channel.keys
       : [{ name: '默认密钥', state: 'ACTIVE' as const, priority: 1, models: channel.models || [] }]
     channelKeys.value = savedKeys.map((key) => newKeyDraft(key))
-    const initialKey = isMobile.value ? defaultChannelKey.value : channelKeys.value[0]
+    const initialKey = channelKeys.value.find(key => preferredKeyId != null && key.id === preferredKeyId)
+      ?? (isMobile.value ? defaultChannelKey.value : channelKeys.value[0])
     selectedChannelKeyId.value = initialKey?.localId || null
     expandedChannelKeyId.value = isMobile.value ? initialKey?.localId || null : null
     clearMappings()
@@ -1443,7 +1493,7 @@ async function allowBlockedProxyHosts(draftSession: number, proxyUrls: string[])
 }
 
 async function save(): Promise<void> {
-  if (saving.value) return
+  if (saving.value || syncingModelKeyId.value) return
   const draftSession = channelDraftSession
   const draftProxyUrls = form.egressProxies.map((proxy) => proxy.url)
   if (!form.name.trim() || !form.baseUrl.trim()) {
@@ -1475,14 +1525,14 @@ async function save(): Promise<void> {
       notify(`新建密钥「${name}」必须提供上游凭据`, 'error')
       return
     }
-    if (!key.models.length) {
+    if (!key.autoSyncModels && !key.models.length) {
       focusChannelKeyInForm(key)
       notify(`密钥「${name}」至少需要授权一个模型`, 'error')
       return
     }
     // 读取失败或读取中时列表可能来自旧密钥或手动填写，保存后该密钥路由不到任何模型。
     // 手动添加并选中会清掉 modelsError，用户确认沿用旧列表后重新读取失败会再次置位。
-    if (key.modelsLoading || key.modelsError) {
+    if (!key.autoSyncModels && (key.modelsLoading || key.modelsError)) {
       focusChannelKeyInForm(key)
       notify(
         key.modelsLoading
@@ -1508,7 +1558,7 @@ async function save(): Promise<void> {
       }
     }
   }
-  if (authorizedModels.value.length === 0) {
+  if (authorizedModels.value.length === 0 && !channelKeys.value.some(key => key.autoSyncModels)) {
     focusFormSection('keys')
     notify('请至少授权一个上游模型', 'error')
     return
@@ -1531,6 +1581,9 @@ async function save(): Promise<void> {
     )
     const currentEditingId = editingId.value
     const wasEditing = currentEditingId !== null
+    if (wasEditing && editingModelMappingRevision.value != null) {
+      payload.expectedModelMappingRevision = editingModelMappingRevision.value
+    }
     const saved = wasEditing
       ? await api.updateChannel(currentEditingId, payload)
       : await api.createChannel(payload)
@@ -1554,7 +1607,9 @@ async function save(): Promise<void> {
       retryAfterAllow = true
     } else {
       notify(errorMessage(cause), 'error')
-      if (cause instanceof ApiError && cause.code === 'channel_key_state_changed') await refreshUntilCurrent(load, () => listDisposed)
+      if (cause instanceof ApiError && (cause.code === 'channel_key_state_changed' || cause.code === 'channel_models_changed')) {
+        await refreshUntilCurrent(load, () => listDisposed)
+      }
     }
   } finally {
     saving.value = false
@@ -2554,6 +2609,9 @@ onMounted(() => {
                 <ChannelKeyEditor
                   :key="selectedChannelKey.localId"
                   :channel-key="selectedChannelKey"
+                  :model-sync-available="modelSyncAvailable"
+                  :model-sync-blocked="modelSyncBlockedReason(selectedChannelKey)"
+                  :model-syncing="syncingModelKeyId !== null && syncingModelKeyId === selectedChannelKey.id"
                   :egress-proxies="form.egressProxies"
                   :concurrent="channelKeyConcurrent(editingId, selectedChannelKey.id)"
                   :quota-providers="quotaProviders"
@@ -2563,6 +2621,7 @@ onMounted(() => {
                   @remove="removeSelectedKey"
                   @edit-rate-limit="openRateLimitEditor(selectedChannelKey)"
                   @load-models="loadKeyModels(selectedChannelKey)"
+                  @sync-models="syncKeyModelsNow(selectedChannelKey)"
                 />
               </div>
             </div>
@@ -2602,6 +2661,9 @@ onMounted(() => {
                   <ChannelKeyEditor
                     :key="key.localId"
                     :channel-key="key"
+                    :model-sync-available="modelSyncAvailable"
+                    :model-sync-blocked="modelSyncBlockedReason(key)"
+                    :model-syncing="syncingModelKeyId !== null && syncingModelKeyId === key.id"
                     :egress-proxies="form.egressProxies"
                     :concurrent="channelKeyConcurrent(editingId, key.id)"
                     :quota-providers="quotaProviders"
@@ -2611,6 +2673,7 @@ onMounted(() => {
                     @remove="removeKey(index)"
                     @edit-rate-limit="openRateLimitEditor(key)"
                     @load-models="loadKeyModels(key)"
+                    @sync-models="syncKeyModelsNow(key)"
                   />
                 </div>
               </div>
@@ -2751,7 +2814,7 @@ onMounted(() => {
       <template #footer>
         <span v-if="isFormDirty" class="form-dirty-indicator"><span class="form-dirty-dot"></span>有未保存修改</span>
         <button type="button" class="button ghost" @click="closeChannelForm">取消</button>
-        <button type="button" class="button primary" :disabled="saving" @click="save">
+        <button type="button" class="button primary" :disabled="saving || syncingModelKeyId !== null" @click="save">
           {{ saving ? '保存中…' : '保存渠道' }}
         </button>
       </template>

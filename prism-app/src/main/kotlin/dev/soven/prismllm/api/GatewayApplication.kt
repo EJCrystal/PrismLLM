@@ -78,6 +78,7 @@ import dev.soven.prismllm.channel.persistence.UpstreamHeaderCatalogRepository
 import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
 import dev.soven.prismllm.channel.persistence.KeyStateAudit
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
+import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
 import dev.soven.prismllm.channel.domain.ChannelEgressConfigurationException
 import dev.soven.prismllm.channel.domain.ChannelProxyHostNotAllowedException
 import dev.soven.prismllm.requestlog.infra.LogRetentionService
@@ -314,6 +315,8 @@ class GatewayApplication(
     private val closed = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val oauthModelTestJobs = OAuthModelTestJobs(scope)
+    private var upstreamModelSyncJob: Job? = null
+    internal val upstreamModelSyncInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     internal fun launchBackground(block: suspend CoroutineScope.() -> Unit) {
         scope.launch(block = block)
@@ -679,6 +682,10 @@ class GatewayApplication(
                     "invalid_request_error",
                 )
             }
+            exception<ChannelModelsChangedException> { call, cause ->
+                call.markAdminAuditError("channel_models_changed")
+                call.respondGatewayError(HttpStatusCode.Conflict, "channel_models_changed", cause.message.orEmpty(), "invalid_request_error")
+            }
             exception<UnsupportedMediaTypeException> { call, _ ->
                 call.markAdminAuditError("unsupported_media_type")
                 call.respondGatewayError(
@@ -833,6 +840,7 @@ class GatewayApplication(
         startChannelProxyAllowlistRefresh()
         runBlocking { notificationRuntime.start() }
         oauthTokenService.start(scope)
+        if (upstreamModelSyncJob == null) upstreamModelSyncJob = startUpstreamModelSync(this, scope)
         oauthQuotaService.start(scope)
         runBlocking { syncLogRetentionJob() }
         resumeIqTestJobs(resumedJobs)
@@ -946,6 +954,7 @@ class GatewayApplication(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         beginShutdown()
+        runBlocking { upstreamModelSyncJob?.cancelAndJoin() }
         runBlocking { requestLogWriter.closeAndDrain(5_000) }
         runBlocking { cooldownStateWriter.closeAndDrain(1_000) }
         runBlocking {

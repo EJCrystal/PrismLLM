@@ -50,6 +50,7 @@ class FakeUpstream {
     val baseUrl: String get() = "http://127.0.0.1:$port"
     val requests = ConcurrentLinkedQueue<FakeRequest>()
     val modelRequests = ConcurrentLinkedQueue<FakeRequest>()
+    val modelListBodies = ConcurrentHashMap<String, String>()
     val manxueRequests = ConcurrentLinkedQueue<FakeRequest>()
     @Volatile
     var manxueQuality: String = "normal"
@@ -131,8 +132,9 @@ class FakeUpstream {
                 )
             }
             get("/{scenario}/v1/models") {
-                recordModelRequest(call, call.parameters["scenario"] ?: "ok")
-                call.respondText(MODELS_BODY, ContentType.Application.Json)
+                val scenario = call.parameters["scenario"] ?: "ok"
+                recordModelRequest(call, scenario)
+                call.respondText(modelListBodies[scenario] ?: MODELS_BODY, ContentType.Application.Json)
             }
             get("/v1/models") {
                 recordModelRequest(call, "ok")

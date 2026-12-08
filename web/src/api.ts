@@ -322,6 +322,8 @@ export const api = {
   listChannelModels: (id: string) => request<ChannelModelsResponse>(`/channels/${encodeURIComponent(id)}/models`),
   discoverChannelModels: (payload: ModelDiscoveryRequest) =>
     request<ChannelModelsResponse>('/channels/model-discovery', { method: 'POST', body: JSON.stringify(payload) }),
+  refreshChannelKeyModels: (channelId: string, keyId: string) =>
+    request<Channel>(`/channels/${encodeURIComponent(channelId)}/keys/${encodeURIComponent(keyId)}/models/refresh`, { method: 'POST' }),
   getModelSuggestions: (models: string[]) =>
     request<ModelSuggestionsResponse>('/model-suggestions', { method: 'POST', body: JSON.stringify({ models }) }),
   probeChannelProtocols: (id: string, model: string | null = null, keyId: string | null = null) =>
