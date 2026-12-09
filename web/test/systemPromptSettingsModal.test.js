@@ -57,6 +57,7 @@ describe('系统提示词配置弹窗', () => {
     systemView = await component('SystemSettingsView', {
       Icon: icon, SystemPromptSettingsModal: modal,
       ModelTestSettingsModal: { render: () => null },
+      ModelSyncSettingsModal: { render: () => null },
       UpstreamRequestSettingsModal: { render: () => null },
       WebSearchSettingsModal: { render: () => null },
       KeyAutoDisableSettingsModal: { render: () => null },
@@ -76,6 +77,7 @@ describe('系统提示词配置弹窗', () => {
       const path = String(url).replace('/admin/api', '')
       const fixtures = {
         '/model-test-settings': { defaultPrompt: 'test', updatedAt: 0 },
+        '/upstream-model-sync-settings': { cronExpression: '*/5 * * * *', timeZone: 'Asia/Shanghai', updatedAt: 0 },
         '/upstream-request-settings': { overrides: { headers: {}, body: {}, protocols: {} }, profiles: [], updatedAt: 0, headerCatalog: { lastError: null, profiles: [], checkedAt: 0, refreshing: false, autoRefreshEnabled: false, pins: {} } },
         '/web-search-settings': { enabled: false, provider: 'tavily', apiKeySource: 'none', source: 'settings', maxResults: 3, maxRounds: 2, updatedAt: 0 },
         '/key-auto-disable-settings': { enabled: false, rules: [], updatedAt: 0 },

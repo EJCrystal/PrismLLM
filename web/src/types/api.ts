@@ -849,6 +849,12 @@ export interface ModelTestSettings {
   updatedAt: number
 }
 
+export interface UpstreamModelSyncSettings {
+  cronExpression: string
+  timeZone: string
+  updatedAt: number
+}
+
 export interface NotificationSettingsRequest {
   enabled: boolean
   consecutiveFailureThreshold: number

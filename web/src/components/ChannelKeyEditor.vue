@@ -204,7 +204,7 @@ function addManualModels(): void {
           <span>定时同步上游模型</span>
         </label>
         <small v-if="modelSyncAvailable === false" class="muted">此渠道关联了订阅账号，不能按密钥定时同步。</small>
-        <small v-else class="muted">开启后，保存并约每 5 分钟跟随该密钥上游返回的全部模型，不会自动创建路由。</small>
+        <small v-else class="muted">开启后，保存并按系统配置的 cron 计划（默认每 5 分钟）跟随该密钥上游返回的全部模型，不会自动创建路由。</small>
         <small v-if="channelKey.autoSyncModels" class="muted">
           {{ channelKey.state !== 'ACTIVE' ? '密钥未启用，同步暂停' : channelKey.modelsSyncedAt ? '最近成功同步：' + formatTime(channelKey.modelsSyncedAt) : '等待首次成功同步' }}
         </small>
