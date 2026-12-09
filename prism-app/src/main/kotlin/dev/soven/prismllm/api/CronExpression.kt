@@ -7,8 +7,8 @@ import java.time.temporal.ChronoUnit
  * 管理台使用的五段式 cron：分、时、日、月、周。
  *
  * 支持 `*`、数字、列表、范围和步长；周字段的 0 和 7 都表示周日。
- * 日与周按标准 cron 语义组合：字段以 `*` 开头表示未限制，两者都受限时取并集（任一匹配即可执行），
- * 只有一方受限时取交集。
+ * 日与周按标准 cron 语义组合：字段以 `*` 开头表示未限制，此时另一字段直接参与匹配；
+ * 两者都受限时取并集（任一匹配即可执行）。
  */
 internal class CronExpression private constructor(
     private val minutes: Set<Int>,
@@ -43,11 +43,14 @@ internal class CronExpression private constructor(
                 continue
             }
             if (candidate.hour !in hours) {
-                // 调时区回拨时，按本地时间进位会折回同一个时间点（例如 01:30+10:30 反复不变），
-                // 因此按绝对时刻前进并强制严格单调，保证循环一定能越过 8 年上限而终止。
+                // 在本地时间上推进到下一个整点，再用候选自身的偏移解析回时区：
+                // 这样夏令时前进时不会跳过紧邻的有效整点（按绝对时刻截断会从 01:00 直接跳到 03:30），
+                // 夏令时回拨时本地时间可能折回，下面的单调兜底保证循环仍能终止。
                 val previous = candidate
-                val nextHour = previous.truncatedTo(ChronoUnit.HOURS).toInstant().plus(1, ChronoUnit.HOURS)
-                candidate = nextHour.atZone(after.zone)
+                val nextLocalHour = previous.toLocalDateTime()
+                    .truncatedTo(ChronoUnit.HOURS)
+                    .plusHours(1)
+                candidate = ZonedDateTime.ofLocal(nextLocalHour, after.zone, previous.offset)
                 if (!candidate.isAfter(previous)) {
                     candidate = previous.toInstant().plusSeconds(60).atZone(after.zone)
                 }
@@ -62,11 +65,17 @@ internal class CronExpression private constructor(
         return null
     }
 
-    private fun matchesDay(time: ZonedDateTime): Boolean = when {
-        dayOfMonthWildcard && dayOfWeekWildcard -> true
-        dayOfMonthWildcard -> time.dayOfWeek.value % 7 in daysOfWeek
-        dayOfWeekWildcard -> time.dayOfMonth in daysOfMonth
-        else -> time.dayOfMonth in daysOfMonth || time.dayOfWeek.value % 7 in daysOfWeek
+    private fun matchesDay(time: ZonedDateTime): Boolean {
+        val dayOfMonthMatches = time.dayOfMonth in daysOfMonth
+        val dayOfWeekMatches = time.dayOfWeek.value % 7 in daysOfWeek
+        // 标准 cron：任一方以 * 开头时按交集处理，否则按并集（任一匹配即可执行）。
+        // 通配标志只决定组合方式，两个字段解析出的取值集合始终参与匹配，
+        // 否则 `*/2` 这类带步长的通配会把步长完全忽略。
+        return if (dayOfMonthWildcard || dayOfWeekWildcard) {
+            dayOfMonthMatches && dayOfWeekMatches
+        } else {
+            dayOfMonthMatches || dayOfWeekMatches
+        }
     }
 
     companion object {
