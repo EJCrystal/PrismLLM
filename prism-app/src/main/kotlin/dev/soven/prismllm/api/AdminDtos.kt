@@ -9,6 +9,7 @@ import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelQuotaCredentialSource
 
 import dev.soven.prismllm.admin.domain.AdminAuditRecord
+import dev.soven.prismllm.admin.domain.UpstreamModelSyncSettingsRecord
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.shared.domain.GatewayProtocol
@@ -1329,6 +1330,25 @@ data class ModelTestSettingsResponse(
 fun ModelTestSettingsRecord.toResponse() = ModelTestSettingsResponse(
     defaultPrompt = defaultPrompt,
     defaultReasoningEffort = JsonNull,
+    updatedAt = updatedAt,
+)
+
+/** 上游模型目录定时同步的全局 cron 设置。 */
+@Serializable
+data class UpstreamModelSyncSettingsRequest(
+    val cronExpression: String,
+)
+
+@Serializable
+data class UpstreamModelSyncSettingsResponse(
+    val cronExpression: String,
+    val timeZone: String,
+    val updatedAt: Long,
+)
+
+fun UpstreamModelSyncSettingsRecord.toResponse(timeZone: String) = UpstreamModelSyncSettingsResponse(
+    cronExpression = cronExpression,
+    timeZone = timeZone,
     updatedAt = updatedAt,
 )
 

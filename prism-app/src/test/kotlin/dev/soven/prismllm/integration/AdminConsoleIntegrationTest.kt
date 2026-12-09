@@ -114,6 +114,44 @@ class AdminConsoleIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `admin updates upstream model sync cron and rejects invalid expressions`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+
+            suspend fun readSettings() = client.get("/admin/api/upstream-model-sync-settings") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+
+            suspend fun writeSettings(expression: String) = client.put("/admin/api/upstream-model-sync-settings") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"cronExpression":"$expression"}""")
+            }
+
+            val initial = readSettings()
+            assertEquals(HttpStatusCode.OK, initial.status)
+            val initialJson = Json.parseToJsonElement(initial.bodyAsText()).jsonObject
+            assertEquals("*/5 * * * *", initialJson["cronExpression"]?.jsonPrimitive?.content)
+            assertTrue(initialJson["timeZone"]?.jsonPrimitive?.content?.isNotBlank() == true)
+
+            for (invalid in listOf("", "* * * *", "60 * * * *", "0 0 * * 8", "0 0 31 2 *")) {
+                val rejected = writeSettings(invalid)
+                assertEquals(HttpStatusCode.BadRequest, rejected.status, invalid)
+                assertTrue(rejected.bodyAsText().contains("invalid_model_sync_cron"), invalid)
+            }
+
+            val updated = writeSettings("0 3 * * *")
+            assertEquals(HttpStatusCode.OK, updated.status)
+            val updatedJson = Json.parseToJsonElement(updated.bodyAsText()).jsonObject
+            assertEquals("0 3 * * *", updatedJson["cronExpression"]?.jsonPrimitive?.content)
+            assertEquals("0 3 * * *", app.upstreamModelSyncSettingsRepository.load().cronExpression)
+        }
+    }
+
+    @Test
     fun `admin web search settings round trip without exposing the api key`() = runBlocking {
         // 共享测试数据库：无论断言在哪一步失败，finally 都会把开关恢复为关闭。
         testApplication {

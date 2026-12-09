@@ -60,6 +60,7 @@ import type {
   ModelRoutePage,
   ModelRouteUpdateRequest,
   ModelTestSettings,
+  UpstreamModelSyncSettings,
   SystemPromptSettings,
   SystemPromptSettingsRequest,
   ModelTestTarget,
@@ -386,6 +387,9 @@ export const api = {
   getFingerprintTestJob: (jobId: string, options: RequestOptions = {}) =>
     request<FingerprintTestJob>('/model-tests/fingerprint/jobs/' + encodeURIComponent(jobId), options),
   getModelTestSettings: () => request<ModelTestSettings>('/model-test-settings'),
+  getUpstreamModelSyncSettings: () => request<UpstreamModelSyncSettings>('/upstream-model-sync-settings'),
+  updateUpstreamModelSyncSettings: (payload: { cronExpression: string }) =>
+    request<UpstreamModelSyncSettings>('/upstream-model-sync-settings', { method: 'PUT', body: JSON.stringify(payload) }),
   getSystemPromptSettings: () => request<SystemPromptSettings>('/system-prompt-settings'),
   updateSystemPromptSettings: (payload: SystemPromptSettingsRequest) =>
     request<SystemPromptSettings>('/system-prompt-settings', { method: 'PUT', body: JSON.stringify(payload) }),

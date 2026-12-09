@@ -76,6 +76,7 @@ describe('notification settings modal interactions', () => {
     systemView = await component('SystemSettingsView', {
       Icon: icon, NotificationSettingsModal: modal,
       ModelTestSettingsModal: { render: () => null },
+      ModelSyncSettingsModal: { render: () => null },
       UpstreamRequestSettingsModal: { render: () => null },
       WebSearchSettingsModal: { render: () => null },
       KeyAutoDisableSettingsModal: { render: () => null },
@@ -151,6 +152,7 @@ describe('notification settings modal interactions', () => {
       }
       if (path === '/channels') return response([{ id: 'channel-one', name: '渠道一', enabled: true, credential: 'FIXTURE_SECRET_MUST_NOT_RENDER' }, { id: 'channel-two', name: '渠道二', enabled: false }])
       if (path === '/model-test-settings') return response({ defaultPrompt: 'test', updatedAt: 0 })
+      if (path === '/upstream-model-sync-settings') return response({ cronExpression: '*/5 * * * *', timeZone: 'Asia/Shanghai', updatedAt: 0 })
       if (path === '/upstream-request-settings') return response({ profiles: [], overrides: { headers: {}, body: {}, protocols: {} }, updatedAt: 0, headerCatalog: {} })
       if (path === '/web-search-settings') return response({ enabled: false, provider: 'tavily', apiKeySet: false, source: 'settings', updatedAt: 0 })
       if (path === '/key-auto-disable-settings') return response({ enabled: false, rules: [], updatedAt: 0 })

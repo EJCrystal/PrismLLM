@@ -17,24 +17,40 @@ import dev.soven.prismllm.shared.domain.OAuthProvider
 import dev.soven.prismllm.shared.error.GatewayError
 import dev.soven.prismllm.shared.error.badRequest
 import io.ktor.http.HttpStatusCode
+import java.time.Duration
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 
-private const val MODEL_SYNC_INTERVAL_MS = 5 * 60_000L
+private const val MODEL_SYNC_FALLBACK_DELAY_MS = 5 * 60_000L
 private const val MODEL_REFRESH_TIMEOUT_MS = 60_000L
 private const val SYNC_PARALLELISM = 4
 private val modelSyncLogger = LoggerFactory.getLogger("UpstreamModelSync")
 
 internal fun startUpstreamModelSync(app: GatewayApplication, scope: CoroutineScope): Job = scope.launch {
     while (isActive) {
-        delay(MODEL_SYNC_INTERVAL_MS)
+        val expression = loadModelSyncExpression(app)
+        val now = ZonedDateTime.now()
+        var next = expression.nextAfter(now)
+        if (next == null) {
+            modelSyncLogger.warn("Upstream model sync cron has no future occurrence; falling back to the default")
+            next = CronExpression.parse(CronExpression.DEFAULT_EXPRESSION).nextAfter(now)
+        }
+        if (next == null) {
+            modelSyncLogger.warn("Upstream model sync default cron has no future occurrence; retrying in 5 minutes")
+            waitForModelSyncReschedule(app, MODEL_SYNC_FALLBACK_DELAY_MS)
+            continue
+        }
+
+        val waitMs = Duration.between(now, next).toMillis().coerceAtLeast(0)
+        if (waitMs > 0 && waitForModelSyncReschedule(app, waitMs)) continue
+        if (!isActive) break
         try {
             syncUpstreamModelsOnce(app)
         } catch (cause: CancellationException) {
@@ -44,6 +60,29 @@ internal fun startUpstreamModelSync(app: GatewayApplication, scope: CoroutineSco
         }
     }
 }
+
+private suspend fun loadModelSyncExpression(app: GatewayApplication): CronExpression {
+    val raw = try {
+        app.upstreamModelSyncSettingsRepository.load().cronExpression
+    } catch (cause: CancellationException) {
+        throw cause
+    } catch (cause: Exception) {
+        modelSyncLogger.warn("Could not load upstream model sync cron; using default ({})", cause.javaClass.simpleName)
+        CronExpression.DEFAULT_EXPRESSION
+    }
+    return try {
+        CronExpression.parse(raw)
+    } catch (cause: IllegalArgumentException) {
+        modelSyncLogger.warn("Invalid upstream model sync cron; using default ({})", cause.message)
+        CronExpression.parse(CronExpression.DEFAULT_EXPRESSION)
+    }
+}
+
+private suspend fun waitForModelSyncReschedule(app: GatewayApplication, waitMs: Long): Boolean =
+    withTimeoutOrNull(waitMs) {
+        app.awaitUpstreamModelSyncReschedule()
+        true
+    } ?: false
 
 internal suspend fun syncUpstreamModelsOnce(app: GatewayApplication) {
     val channels = app.channelRepository.list().filter { it.enabled && !it.isProviderChannel }

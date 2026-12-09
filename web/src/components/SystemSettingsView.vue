@@ -6,6 +6,7 @@ import type {
   ChannelEgressSettings,
   KeyAutoDisableSettingsResponse,
   ModelTestSettings,
+  UpstreamModelSyncSettings,
   SystemPromptSettings,
   NotificationSettings,
   RetentionPolicy,
@@ -20,6 +21,7 @@ import Icon from './Icon.vue'
 import ChannelEgressSettingsModal from './ChannelEgressSettingsModal.vue'
 import KeyAutoDisableSettingsModal from './KeyAutoDisableSettingsModal.vue'
 import ModelTestSettingsModal from './ModelTestSettingsModal.vue'
+import ModelSyncSettingsModal from './ModelSyncSettingsModal.vue'
 import NotificationSettingsModal from './NotificationSettingsModal.vue'
 import RetentionSettingsModal from './RetentionSettingsModal.vue'
 import UpstreamRequestSettingsModal from './UpstreamRequestSettingsModal.vue'
@@ -32,6 +34,7 @@ const refreshing = ref(false)
 const cards = reactive({
   antigravityAgy: { loading: true, error: '', data: null as AntigravityAgySettings | null },
   modelTest: { loading: true, error: '', data: null as ModelTestSettings | null },
+  modelSync: { loading: true, error: '', data: null as UpstreamModelSyncSettings | null },
   upstream: { loading: true, error: '', data: null as UpstreamRequestSettings | null },
   systemPrompt: { loading: true, error: '', data: null as SystemPromptSettings | null },
   webSearch: { loading: true, error: '', data: null as WebSearchSettings | null },
@@ -42,6 +45,7 @@ const cards = reactive({
 })
 
 const showModelTest = ref(false)
+const showModelSync = ref(false)
 const showUpstream = ref(false)
 const showSystemPrompt = ref(false)
 const showWebSearch = ref(false)
@@ -86,6 +90,18 @@ async function loadModelTest() {
     cards.modelTest.error = errorMessage(cause)
   } finally {
     cards.modelTest.loading = false
+  }
+}
+
+async function loadModelSync() {
+  cards.modelSync.loading = true
+  cards.modelSync.error = ''
+  try {
+    cards.modelSync.data = await api.getUpstreamModelSyncSettings()
+  } catch (cause) {
+    cards.modelSync.error = errorMessage(cause)
+  } finally {
+    cards.modelSync.loading = false
   }
 }
 
@@ -178,6 +194,7 @@ async function loadAll(refresh = false) {
   await Promise.allSettled([
     loadAntigravityAgy(),
     loadModelTest(),
+    loadModelSync(),
     loadUpstream(),
     loadSystemPrompt(),
     loadWebSearch(),
@@ -223,6 +240,7 @@ function apiKeySourceLabel(source: WebSearchApiKeySource): string {
 
 const settingRows = computed<SettingRow[]>(() => {
   const modelTest = cards.modelTest
+  const modelSync = cards.modelSync
   const upstream = cards.upstream
   const systemPrompt = cards.systemPrompt
   const webSearch = cards.webSearch
@@ -263,6 +281,22 @@ const settingRows = computed<SettingRow[]>(() => {
       tone: modelTest.data ? 'info' : undefined,
       onAction: () => { showModelTest.value = true },
       onRetry: loadModelTest,
+    },
+    {
+      id: 'model-sync',
+      title: '模型目录同步',
+      description: '定时读取上游模型目录的 cron 计划',
+      icon: 'refresh',
+      group: 'channel',
+      loading: modelSync.loading,
+      error: modelSync.error,
+      value: modelSync.data?.cronExpression ?? '',
+      valueTitle: '五段式 cron：分 时 日 月 周',
+      meta: modelSync.data ? updatedLabel(modelSync.data.updatedAt) : '',
+      alert: '',
+      tone: modelSync.data ? (modelSync.data.updatedAt > 0 ? 'info' : 'muted') : undefined,
+      onAction: () => { showModelSync.value = true },
+      onRetry: loadModelSync,
     },
     {
       id: 'system-prompt',
@@ -506,6 +540,7 @@ onMounted(() => { void loadAll() })
     </p>
 
     <ModelTestSettingsModal v-if="showModelTest" @close="showModelTest = false" @saved="loadModelTest" />
+    <ModelSyncSettingsModal v-if="showModelSync" @close="showModelSync = false" @saved="loadModelSync" />
     <AntigravityAgySettingsModal v-if="showAntigravityAgy" @close="showAntigravityAgy = false" @saved="loadAntigravityAgy" />
     <UpstreamRequestSettingsModal v-if="showUpstream" @close="showUpstream = false" @saved="onUpstreamSaved" />
     <SystemPromptSettingsModal v-if="showSystemPrompt" @close="showSystemPrompt = false" @saved="loadSystemPrompt" />

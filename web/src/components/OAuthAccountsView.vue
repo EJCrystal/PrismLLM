@@ -1489,7 +1489,7 @@ onBeforeUnmount(() => {
             <input v-model="settingsForm.autoSyncModels" type="checkbox" />
             <span>定时同步上游模型</span>
           </label>
-          <small v-if="settingsForm.autoSyncModels">保存后约每 5 分钟刷新该账号的目录，不改变已选的授权范围。账号停用或需要重新授权时暂停。</small>
+          <small v-if="settingsForm.autoSyncModels">保存后按系统配置的 cron 计划（默认每 5 分钟）刷新该账号的目录，不改变已选的授权范围。账号停用或需要重新授权时暂停。</small>
           <small v-if="settingsTarget?.modelCatalog">
             来自该账号自己的模型目录 · {{ settingsTarget.modelCatalogSyncedAt ? formatTime(settingsTarget.modelCatalogSyncedAt) : '同步时间未知' }}；不同账号的可用模型可能不同。
           </small>

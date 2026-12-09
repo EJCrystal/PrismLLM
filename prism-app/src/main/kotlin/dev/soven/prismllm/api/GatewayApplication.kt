@@ -65,6 +65,7 @@ import dev.soven.prismllm.admin.persistence.ChannelEgressSettingsRepository
 import dev.soven.prismllm.admin.persistence.SystemPromptSettingsRepository
 import dev.soven.prismllm.admin.persistence.AntigravityAgySettingsRepository
 import dev.soven.prismllm.admin.persistence.NotificationRepository
+import dev.soven.prismllm.admin.persistence.UpstreamModelSyncSettingsRepository
 import dev.soven.prismllm.channel.persistence.KeyStateObserver
 import dev.soven.prismllm.notification.NotificationCredentials
 import dev.soven.prismllm.notification.NotificationRuntime
@@ -128,6 +129,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -317,6 +319,15 @@ class GatewayApplication(
     internal val oauthModelTestJobs = OAuthModelTestJobs(scope)
     private var upstreamModelSyncJob: Job? = null
     internal val upstreamModelSyncInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val upstreamModelSyncWakeup = Channel<Unit>(Channel.CONFLATED)
+
+    internal suspend fun awaitUpstreamModelSyncReschedule() {
+        upstreamModelSyncWakeup.receive()
+    }
+
+    internal fun requestUpstreamModelSyncReschedule() {
+        upstreamModelSyncWakeup.trySend(Unit)
+    }
 
     internal fun launchBackground(block: suspend CoroutineScope.() -> Unit) {
         scope.launch(block = block)
@@ -376,6 +387,7 @@ class GatewayApplication(
     private var channelHealthIndexJob: Job? = null
     val retentionSettingsRepository = RetentionSettingsRepository(databaseFactory.database)
     val modelTestSettingsRepository = ModelTestSettingsRepository(databaseFactory.database)
+    val upstreamModelSyncSettingsRepository = UpstreamModelSyncSettingsRepository(databaseFactory.database)
     val webSearchSettingsRepository = WebSearchSettingsRepository(databaseFactory.database, credentialCipher)
     val channelEgressSettingsRepository = ChannelEgressSettingsRepository(databaseFactory.database)
     val channelProxyHostAllowlist = ChannelProxyHostAllowlist(channelEgressSettingsRepository)

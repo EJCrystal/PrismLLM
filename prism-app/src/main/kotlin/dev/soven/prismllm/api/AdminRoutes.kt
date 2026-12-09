@@ -114,6 +114,8 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -377,6 +379,34 @@ fun Route.adminRoutes(app: GatewayApplication) {
             }
             app.modelTestSettingsRepository.save(prompt)
             call.respond(app.modelTestSettingsRepository.load().toResponse())
+        }
+
+        get("/upstream-model-sync-settings") {
+            call.requireAdmin(app)
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(
+                app.upstreamModelSyncSettingsRepository.load().toResponse(ZoneId.systemDefault().id),
+            )
+        }
+
+        put("/upstream-model-sync-settings") {
+            call.requireAdmin(app)
+            val request = call.receive<UpstreamModelSyncSettingsRequest>()
+            val cronExpression = request.cronExpression.trim()
+            if (cronExpression.isEmpty() || cronExpression.length > 100) {
+                throw badRequest("invalid_model_sync_cron", "cron 表达式长度必须在 1..100 之间")
+            }
+            val expression = try {
+                CronExpression.parse(cronExpression)
+            } catch (cause: IllegalArgumentException) {
+                throw badRequest("invalid_model_sync_cron", cause.message ?: "cron 表达式无效")
+            }
+            if (expression.nextAfter(ZonedDateTime.now()) == null) {
+                throw badRequest("invalid_model_sync_cron", "cron 表达式在未来 8 年内没有可执行时间")
+            }
+            val saved = app.upstreamModelSyncSettingsRepository.save(cronExpression)
+            app.requestUpstreamModelSyncReschedule()
+            call.respond(saved.toResponse(ZoneId.systemDefault().id))
         }
 
         get("/channels") {
