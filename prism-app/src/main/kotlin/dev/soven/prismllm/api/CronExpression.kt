@@ -93,7 +93,8 @@ internal class CronExpression private constructor(
                 daysOfMonth = parseField(fields[2], "日", 1, 31),
                 months = parseField(fields[3], "月", 1, 12),
                 daysOfWeek = parseField(fields[4], "周", 0, 7, normalize = { if (it == 7) 0 else it }),
-                // 标准 cron 只把字面以 * 开头的字段视为未限制：*/1、1-31、0-6 都算受限。
+                // 标准 cron 以字面写法决定日/周的组合方式：以 * 开头（含 */n）按交集，
+                // 1-31、0-6 这类显式范围虽覆盖全范围仍属受限写法，按并集。
                 dayOfMonthWildcard = fields[2].startsWith("*"),
                 dayOfWeekWildcard = fields[4].startsWith("*"),
             )

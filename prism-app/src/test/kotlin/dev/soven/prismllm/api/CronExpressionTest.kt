@@ -76,6 +76,12 @@ class CronExpressionTest {
         assertTrue(steppedWeek.matches(ZonedDateTime.of(2026, 1, 6, 0, 0, 0, 0, zone)), "周字段 */2 应每两周命中一次")
         assertFalse(steppedWeek.matches(ZonedDateTime.of(2026, 1, 7, 0, 0, 0, 0, zone)), "周字段 */2 不应每天命中")
 
+        // 星号步长与另一受限字段组合时，两者都必须匹配（交集）。
+        val steppedWithWeekday = CronExpression.parse("0 0 */2 * 1")
+        assertTrue(steppedWithWeekday.matches(ZonedDateTime.of(2026, 1, 5, 0, 0, 0, 0, zone)), "1 月 5 日既是奇数日又是周一")
+        assertFalse(steppedWithWeekday.matches(ZonedDateTime.of(2026, 1, 12, 0, 0, 0, 0, zone)), "1 月 12 日是周一但为偶数日")
+        assertFalse(steppedWithWeekday.matches(ZonedDateTime.of(2026, 1, 3, 0, 0, 0, 0, zone)), "1 月 3 日是奇数日但是周六")
+
         // 以 * 开头且无步长才是标准通配：日字段不限，只按周字段过滤。
         val plain = CronExpression.parse("0 0 * * 1")
         assertTrue(plain.matches(ZonedDateTime.of(2026, 1, 5, 0, 0, 0, 0, zone)))
