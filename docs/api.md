@@ -199,7 +199,7 @@ ChatGPT 和 OAuth 方式授权的 Antigravity 订阅账号可在「账号设置�
 模型目录同步计划通过管理台系统配置维护：
 
 - `GET /admin/api/upstream-model-sync-settings`：返回 `cronExpression`、服务器时区 `timeZone` 与 `updatedAt`。
-- `PUT /admin/api/upstream-model-sync-settings`：保存五段式 cron 表达式（分 时 日 月 周），默认 `*/5 * * * *`。支持 `*`、数字、列表、范围和步长；非法语法或未来 8 年内没有执行时间返回 400 `invalid_model_sync_cron`。保存后立即按新计划重新排期，不会立即触发一次同步。
+- `PUT /admin/api/upstream-model-sync-settings`：保存五段式 cron 表达式（分 时 日 月 周），默认 `*/5 * * * *`。支持 `*`、数字、列表、范围和步长；日与周按标准语义组合（字段以 `*` 开头视为未限制，两者都受限时取并集）；非法语法或未来 8 年内没有执行时间返回 400 `invalid_model_sync_cron`。保存后立即按新计划重新排期，不会立即触发一次同步。
 - 同一凭据正在同步时，立即同步接口返回 `409 model_sync_in_progress`；抓取期间配置变更时返回 `409 model_sync_source_changed`，不写入过期结果。
 
 #### 创建供应商时配置上游额度查询

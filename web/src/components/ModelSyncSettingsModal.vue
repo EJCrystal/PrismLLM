@@ -36,6 +36,11 @@ function validate(expression: string): string {
   return ''
 }
 
+function requestClose(): void {
+  if (saving.value) return
+  emit('close')
+}
+
 async function save(): Promise<void> {
   if (saving.value) return
   const expression = form.cronExpression.trim()
@@ -63,7 +68,7 @@ async function save(): Promise<void> {
 </script>
 
 <template>
-  <Modal title="模型目录同步" eyebrow="全局业务设置" @close="$emit('close')">
+  <Modal title="模型目录同步" eyebrow="全局业务设置" @close="requestClose">
     <form id="model-sync-settings-form" class="form-grid" @submit.prevent="save">
       <label class="field">
         <span>cron 表达式</span>
@@ -92,7 +97,7 @@ async function save(): Promise<void> {
     </form>
 
     <template #footer>
-      <button type="button" class="button ghost" :disabled="saving" @click="$emit('close')">取消</button>
+      <button type="button" class="button ghost" :disabled="saving" @click="requestClose">取消</button>
       <button type="submit" form="model-sync-settings-form" class="button primary" :disabled="loading || saving">
         {{ saving ? '保存中…' : '保存设置' }}
       </button>

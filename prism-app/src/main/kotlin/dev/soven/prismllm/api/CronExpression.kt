@@ -1,12 +1,14 @@
 package dev.soven.prismllm.api
 
 import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
 
 /**
  * 管理台使用的五段式 cron：分、时、日、月、周。
  *
  * 支持 `*`、数字、列表、范围和步长；周字段的 0 和 7 都表示周日。
- * 日与周同时受限时按标准 cron 语义取并集（任一匹配即可执行）。
+ * 日与周按标准 cron 语义组合：字段以 `*` 开头表示未限制，两者都受限时取并集（任一匹配即可执行），
+ * 只有一方受限时取交集。
  */
 internal class CronExpression private constructor(
     private val minutes: Set<Int>,
@@ -14,9 +16,9 @@ internal class CronExpression private constructor(
     private val daysOfMonth: Set<Int>,
     private val months: Set<Int>,
     private val daysOfWeek: Set<Int>,
+    private val dayOfMonthWildcard: Boolean,
+    private val dayOfWeekWildcard: Boolean,
 ) {
-    private val dayOfMonthWildcard = daysOfMonth.size == DAYS_OF_MONTH_RANGE
-    private val dayOfWeekWildcard = daysOfWeek.size == DAYS_OF_WEEK_RANGE
 
     fun matches(time: ZonedDateTime): Boolean =
         time.minute in minutes &&
@@ -41,7 +43,14 @@ internal class CronExpression private constructor(
                 continue
             }
             if (candidate.hour !in hours) {
-                candidate = candidate.withMinute(0).withSecond(0).withNano(0).plusHours(1)
+                // 调时区回拨时，按本地时间进位会折回同一个时间点（例如 01:30+10:30 反复不变），
+                // 因此按绝对时刻前进并强制严格单调，保证循环一定能越过 8 年上限而终止。
+                val previous = candidate
+                val nextHour = previous.truncatedTo(ChronoUnit.HOURS).toInstant().plus(1, ChronoUnit.HOURS)
+                candidate = nextHour.atZone(after.zone)
+                if (!candidate.isAfter(previous)) {
+                    candidate = previous.toInstant().plusSeconds(60).atZone(after.zone)
+                }
                 continue
             }
             if (candidate.minute !in minutes) {
@@ -63,8 +72,6 @@ internal class CronExpression private constructor(
     companion object {
         const val DEFAULT_EXPRESSION = "*/5 * * * *"
         private const val LOOKAHEAD_YEARS = 8L
-        private const val DAYS_OF_MONTH_RANGE = 31
-        private const val DAYS_OF_WEEK_RANGE = 7
 
         fun parse(expression: String): CronExpression {
             val fields = expression.trim().split(WHITESPACE)
@@ -77,6 +84,9 @@ internal class CronExpression private constructor(
                 daysOfMonth = parseField(fields[2], "日", 1, 31),
                 months = parseField(fields[3], "月", 1, 12),
                 daysOfWeek = parseField(fields[4], "周", 0, 7, normalize = { if (it == 7) 0 else it }),
+                // 标准 cron 只把字面以 * 开头的字段视为未限制：*/1、1-31、0-6 都算受限。
+                dayOfMonthWildcard = fields[2].startsWith("*"),
+                dayOfWeekWildcard = fields[4].startsWith("*"),
             )
         }
 
@@ -122,9 +132,9 @@ internal class CronExpression private constructor(
                     end = if (stepText != null) max else start
                 }
 
-                var value = start
+                var value = start.toLong()
                 while (value <= end) {
-                    values += normalize(value)
+                    values += normalize(value.toInt())
                     value += step
                 }
             }
