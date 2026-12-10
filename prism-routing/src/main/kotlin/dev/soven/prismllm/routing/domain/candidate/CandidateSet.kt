@@ -10,6 +10,7 @@ package dev.soven.prismllm.routing.domain.candidate
  * @param retryAt           凭据全部不可路由时的最早自动恢复时间；没有临时停用密钥时为 null。
  * @param accessDenied      已配置模型或其渠道/凭据不属于本次访问范围；不存在模型不会被标为拒绝。
  * @param modelAccessDenied 已配置模型的对外 ID 不在模型名单内，用于区分模型与路由授权拒绝。
+ * @param routeRevision     已保存模型路由的版本；缓存亲和用它识别管理员重排。
  * @author 文杰
  * @since 2026-11-09
  */
@@ -20,4 +21,5 @@ data class CandidateSet(
     val retryAt: Long?,
     val accessDenied: Boolean = false,
     val modelAccessDenied: Boolean = false,
+    val routeRevision: Long = 0,
 )

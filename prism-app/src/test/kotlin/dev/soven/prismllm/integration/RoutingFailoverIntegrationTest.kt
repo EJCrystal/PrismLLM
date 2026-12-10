@@ -6,6 +6,7 @@ import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.resilience.persistence.CooldownStateRepository
 import dev.soven.prismllm.channel.persistence.NewChannelKey
+import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.resilience.CooldownStateSnapshot
 import dev.soven.prismllm.resilience.FailureKind
 import io.ktor.client.request.header
@@ -460,6 +461,161 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(listOf(first.id, first.id), logs.map { it.channelId })
             assertEquals(2, fake.requests.size)
             logs.forEach { assertEquals(1, it.upstreamAttempts) }
+        }
+    }
+
+    @Test
+    fun `cache affinity keeps a session on the fallback after the primary recovers`() = runBlocking {
+        app.close()
+        app = GatewayApplication(config(cooldownTransientBaseMs = 300))
+        val primary = createChannelWithBaseUrl("affinity-primary", "${fake.baseUrl}/500/v1")
+        val backup = createChannelWithBaseUrl("affinity-backup", "${fake.baseUrl}/ok/v1")
+        exposeAsModel("affinity-model", primary to "m1", backup to "m2")
+        configureModelRoute("affinity-model", primary to primary.keys.single(), backup to backup.keys.single())
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send() = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("x-session-id", "affinity-session")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"affinity-model","messages":[]}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            val first = awaitRequestLog()
+            assertEquals(backup.id, first.channelId)
+            assertEquals(2, first.upstreamAttempts)
+
+            awaitCondition("primary cooldown to expire", timeoutMs = 5_000) {
+                !app.candidateCooldown.isBlocked(primary.id, primary.keys.single().id, "m1")
+            }
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitRequestLogCount(2)
+            val second = app.requestLogRepository.list(10).first()
+            assertEquals(backup.id, second.channelId)
+            assertEquals(1, second.upstreamAttempts)
+            assertEquals(listOf("500", "ok", "ok"), fake.requests.map { it.scenario })
+        }
+    }
+
+    @Test
+    fun `cache affinity uses an explicit prompt cache key without a session header`() = runBlocking {
+        app.close()
+        app = GatewayApplication(config(cooldownTransientBaseMs = 300))
+        val primary = createChannelWithBaseUrl("affinity-key-primary", "${fake.baseUrl}/500/v1")
+        val backup = createChannelWithBaseUrl("affinity-key-backup", "${fake.baseUrl}/ok/v1")
+        exposeAsModel("affinity-key-model", primary to "m1", backup to "m2")
+        configureModelRoute("affinity-key-model", primary to primary.keys.single(), backup to backup.keys.single())
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send() = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"affinity-key-model","prompt_cache_key":"cache-key-1","messages":[]}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            val first = awaitRequestLog()
+            assertEquals(backup.id, first.channelId)
+            assertEquals(2, first.upstreamAttempts)
+
+            awaitCondition("primary cooldown to expire", timeoutMs = 5_000) {
+                !app.candidateCooldown.isBlocked(primary.id, primary.keys.single().id, "m1")
+            }
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitRequestLogCount(2)
+            val second = app.requestLogRepository.list(10).first()
+            assertEquals(backup.id, second.channelId)
+            assertEquals(1, second.upstreamAttempts)
+        }
+    }
+
+    @Test
+    fun `cache affinity resets when the saved route revision changes`() = runBlocking {
+        app.close()
+        app = GatewayApplication(config())
+        val first = createChannelWithBaseUrl("affinity-first", "${fake.baseUrl}/ok/v1")
+        val second = createChannelWithBaseUrl("affinity-second", "${fake.baseUrl}/ok/v1")
+        exposeAsModel("affinity-revision", first to "m1", second to "m2")
+        configureModelRoute("affinity-revision", first to first.keys.single(), second to second.keys.single())
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send() = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("x-session-id", "affinity-revision-session")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"affinity-revision","messages":[]}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            assertEquals(first.id, awaitRequestLog().channelId)
+
+            // 管理员明确重排后，旧缓存键不能继续固定在旧首选。
+            configureModelRoute("affinity-revision", second to second.keys.single(), first to first.keys.single())
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitRequestLogCount(2)
+            val secondLog = app.requestLogRepository.list(10).first()
+            assertEquals(second.id, secondLog.channelId)
+            assertEquals(1, secondLog.upstreamAttempts)
+        }
+    }
+
+    @Test
+    fun `local admission denial moves the affinity only after the fallback succeeds`() = runBlocking {
+        app.close()
+        app = GatewayApplication(config())
+        val home = app.channelRepository.create(
+            name = "affinity-home",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "home-key",
+                    credential = app.credentialCipher.encrypt("home-secret"),
+                    models = listOf("m1"),
+                    rateLimit = ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1),
+                ),
+            ),
+            authType = "bearer",
+            protocols = GatewayProtocol.default,
+            enabled = true,
+            modelMappings = mappingsOf("m1"),
+        )
+        val backup = createChannelWithBaseUrl("affinity-backup", "${fake.baseUrl}/ok/v1")
+        exposeAsModel("affinity-admission", home to "m1", backup to "m2")
+        configureModelRoute("affinity-admission", home to home.keys.single(), backup to backup.keys.single())
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send() = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("x-session-id", "affinity-admission-session")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"affinity-admission","messages":[]}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            assertEquals(home.id, awaitRequestLog().channelId)
+
+            // home 的本地 RPM 已耗尽：本次由 fallback 承接，不产生 home 的上游失败记录。
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitRequestLogCount(2)
+            val fallback = app.requestLogRepository.list(10).first()
+            assertEquals(backup.id, fallback.channelId)
+            assertEquals(1, fallback.upstreamAttempts)
+
+            // fallback 成功后成为新 home，下一次请求不再先试已限流的原 home。
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitRequestLogCount(3)
+            val sticky = app.requestLogRepository.list(10).first()
+            assertEquals(backup.id, sticky.channelId)
+            assertEquals(1, sticky.upstreamAttempts)
         }
     }
 

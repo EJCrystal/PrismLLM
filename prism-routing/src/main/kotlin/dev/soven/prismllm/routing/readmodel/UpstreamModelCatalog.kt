@@ -152,6 +152,7 @@ class UpstreamModelCatalog(
             retryAt = retryAt,
             accessDenied = accessDenied,
             modelAccessDenied = modelAccessDenied,
+            routeRevision = route?.revision ?: 0,
         )
     }
 

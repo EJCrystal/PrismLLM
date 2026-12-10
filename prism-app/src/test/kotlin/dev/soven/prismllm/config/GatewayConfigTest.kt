@@ -45,6 +45,34 @@ class GatewayConfigTest {
     }
 
     @Test
+    fun routingAffinityDefaultsToEnabledWithFifteenMinuteStickiness() {
+        val affinity = GatewayConfig.fromEnv(requiredEnv).routingAffinity
+
+        assertTrue(affinity.enabled)
+        assertEquals(900_000L, affinity.ttlMs)
+        assertEquals(20_000, affinity.maxEntries)
+    }
+
+    @Test
+    fun routingAffinityCanBeDisabledAndValidatesBounds() {
+        val disabled = GatewayConfig.fromEnv(requiredEnv + mapOf(
+            "ROUTING_AFFINITY_ENABLED" to "false",
+            "ROUTING_AFFINITY_TTL_MS" to "60000",
+            "ROUTING_AFFINITY_MAX_ENTRIES" to "500",
+        )).routingAffinity
+        assertFalse(disabled.enabled)
+        assertEquals(60_000L, disabled.ttlMs)
+        assertEquals(500, disabled.maxEntries)
+
+        assertFailsWith<IllegalArgumentException> {
+            GatewayConfig.fromEnv(requiredEnv + ("ROUTING_AFFINITY_TTL_MS" to "999"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            GatewayConfig.fromEnv(requiredEnv + ("ROUTING_AFFINITY_MAX_ENTRIES" to "99"))
+        }
+    }
+
+    @Test
     fun connectionTimeoutCanBeOverridden() {
         val config = GatewayConfig.fromEnv(requiredEnv + ("CONNECT_TIMEOUT_MS" to "60000"))
 

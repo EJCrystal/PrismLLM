@@ -199,6 +199,8 @@ UA 删除有特殊处理：`userAgent:""` 或 `headers:{"User-Agent":null}` 都�
 
 这样仅在调用方和 `body` 补丁均未设置该字段时补充会话键。若确实需要覆盖已有值，使用 `{"!prompt_cache_key":"${sessionId}"}`。
 
+网关选路也会使用请求体中显式提供的 `prompt_cache_key`，或在没有它时使用稳定会话标识（显式会话头或按首条用户消息派生的调用方会话）；只由 `extraBody` 注入的字面键不参与选路。两者通常都指向同一个 `${sessionId}`，因此缓存亲和与上游缓存键能保持一致。
+
 ## reasoning_content 与 developer 角色（自动处理，无配置项）
 
 这两项曾经是可选的渠道级策略，现在与 magpie 一致，由网关按上游自动判断，不再出现在请求覆盖配置里。
