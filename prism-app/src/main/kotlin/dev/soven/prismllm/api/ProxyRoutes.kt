@@ -860,7 +860,11 @@ private suspend fun handleProxyRequest(
             val error = admitAndAttempt(candidate, failOpen = false)
             if (error == null) {
                 // 返回 null 只表示响应处理结束；提交后以 response.failed 等方式失败的流仍设置了 errorCode。
-                if (state.errorCode == null) app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
+                if (state.errorCode == null) {
+                    app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
+                } else {
+                    app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+                }
                 return
             }
             // 本地准入拦截（冷却、窗口、额度、并发）不是凭据故障，不失效 home。
@@ -882,7 +886,11 @@ private suspend fun handleProxyRequest(
             if (upstreamAttempts >= app.config.maxAttempts) break
             val error = admitAndAttempt(candidate, failOpen = true)
             if (error == null) {
-                if (state.errorCode == null) app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
+                if (state.errorCode == null) {
+                    app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
+                } else {
+                    app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+                }
                 return
             }
             if (error.code != "no_candidate") {

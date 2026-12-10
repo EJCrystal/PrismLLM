@@ -620,6 +620,62 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `post-commit stream failure invalidates the affinity home`() = runBlocking {
+        app.close()
+        app = GatewayApplication(config(cooldownTransientBaseMs = 300))
+        val failing = createChannelWithBaseUrl(
+            "affinity-post-commit",
+            "${fake.baseUrl}/responses-failed/v1",
+            protocols = listOf(GatewayProtocol.RESPONSES),
+            modelMappings = mappingsOf("m1"),
+        )
+        val backup = createChannelWithBaseUrl(
+            "affinity-post-commit-backup",
+            "${fake.baseUrl}/ok/v1",
+            protocols = listOf(GatewayProtocol.RESPONSES),
+            modelMappings = mappingsOf("m1"),
+        )
+        exposeAsModel("affinity-post-commit-model", failing to "m1", backup to "m1")
+        configureModelRoute(
+            "affinity-post-commit-model",
+            failing to failing.keys.single(),
+            backup to backup.keys.single(),
+        )
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send() = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("x-session-id", "affinity-post-commit-session")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"affinity-post-commit-model","input":[],"stream":true}""")
+            }
+
+            // 原生 Responses 流先输出内容（已提交）再发送 response.failed：不故障转移，但 home 必须失效。
+            val failed = send()
+            assertEquals(HttpStatusCode.OK, failed.status)
+            assertTrue(failed.bodyAsText().contains("event: response.failed"))
+            assertEquals(failing.id, awaitRequestLog().channelId)
+
+            awaitCondition("failing channel cooldown to expire", timeoutMs = 5_000) {
+                !app.candidateCooldown.isBlocked(failing.id, failing.keys.single().id, "m1")
+            }
+            // 让原 home 的在途负载高于备用渠道：home 未失效时请求仍会先试它，失效后才会按负载改选备用。
+            val slot = app.upstreamOccupancy.begin(failing.id, failing.keys.single().id, "m1")
+            try {
+                assertEquals(HttpStatusCode.OK, send().status)
+                awaitRequestLogCount(2)
+                val second = app.requestLogRepository.list(10).first()
+                assertEquals(backup.id, second.channelId)
+                assertEquals(1, second.upstreamAttempts)
+            } finally {
+                app.upstreamOccupancy.end(slot)
+            }
+        }
+    }
+
+    @Test
     fun `omitted credentials are never attempted during retries or fail open`() = runBlocking {
         val selectedCredential = UUID.randomUUID().toString()
         val omittedKeyCredential = UUID.randomUUID().toString()

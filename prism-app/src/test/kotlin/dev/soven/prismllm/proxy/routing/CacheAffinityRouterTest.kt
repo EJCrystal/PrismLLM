@@ -164,6 +164,38 @@ class CacheAffinityRouterTest {
     }
 
     @Test
+    fun `single candidate fallback can replace an unavailable home`() {
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val first = candidate("channel-a", "key-a")
+        val second = candidate("channel-b", "key-b")
+        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+
+        router.recordSuccess(key, null, first)
+        // 原 home 本地不可用、只剩 second：排序仍要带上观察到的 home 版本，成功后才能接管。
+        val single = router.order(key, listOf(second)) { 0L }
+        assertNotNull(single.version)
+        router.recordSuccess(key, single.version, second)
+
+        assertEquals(second, router.order(key, listOf(first, second)) { 0L }.candidates.first())
+    }
+
+    @Test
+    fun `versionless success cannot overwrite a home written concurrently`() {
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val first = candidate("channel-a", "key-a")
+        val second = candidate("channel-b", "key-b")
+        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+
+        // 排序时没有 home（单候选），不产生可校验版本；期间另一个请求已把 second 立为 home。
+        val single = router.order(key, listOf(first)) { 0L }
+        assertNull(single.version)
+        router.recordSuccess(key, null, second)
+        router.recordSuccess(key, single.version, first)
+
+        assertEquals(second, router.order(key, listOf(first, second)) { 0L }.candidates.first())
+    }
+
+    @Test
     fun `disabled affinity leaves candidates untouched`() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(enabled = false), ManualTicker())
         val first = candidate("channel-a", "key-a")

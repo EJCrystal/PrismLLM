@@ -85,8 +85,10 @@ class CacheAffinityRouter(
         candidates: List<RouteCandidate>,
         loadScore: (RouteCandidate) -> Long,
     ): Order {
-        if (!policy.enabled || affinityKey == null || candidates.size < 2) return Order(candidates, null)
+        if (!policy.enabled || affinityKey == null) return Order(candidates, null)
         val cached = homes.getIfPresent(affinityKey)
+        // 单候选也要带上观察到的 home 版本：调用方仍会回写成功，不能绕过迟到结果保护。
+        if (candidates.size < 2) return Order(candidates, cached?.version)
         if (cached != null) {
             val homeAvailable = candidates.any { it.credentialKey() == cached.credential }
             // home 只是暂时不可用（冷却/窗口/额度）时保留原亲和，不把临时回退固化成新 home。
@@ -106,7 +108,8 @@ class CacheAffinityRouter(
      * 同一 home 成功时只保留原 TTL；fallback 成功后把 fallback 记为新的 home。
      *
      * 只有本次排序观察到的 home 版本仍是最新时才能替换：并发请求中较早开始、较晚结束的尝试
-     * 不能把 home 改回刚失败的凭据。home 为空（刚失效）时首个成功者成为新 home。
+     * 不能把 home 改回刚失败的凭据。home 为空（刚失效）时首个成功者成为新 home；
+     * 没有观察版本时只能建立 home，不能覆盖已存在的不同 home。
      */
     fun recordSuccess(affinityKey: String?, version: Long?, candidate: RouteCandidate) {
         if (!policy.enabled || affinityKey == null) return
@@ -114,7 +117,7 @@ class CacheAffinityRouter(
         homes.asMap().compute(affinityKey) { _, current ->
             when {
                 current?.credential == key -> current
-                current != null && version != null && version != current.version -> current
+                current != null && (version == null || version != current.version) -> current
                 else -> Home(key, versions.incrementAndGet())
             }
         }
