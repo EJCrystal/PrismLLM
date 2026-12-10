@@ -7,6 +7,7 @@ import dev.soven.prismllm.config.RoutingAffinityConfig
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 进程内缓存亲和表。
@@ -24,11 +25,27 @@ class CacheAffinityRouter(
         val credentialId: String,
     )
 
-    private val homes: Cache<String, CredentialKey> = CacheBuilder.newBuilder()
+    /** home 及其写入版本；回写时据此识别"请求开始后 home 已被别人替换"，避免迟到结果覆盖新 home。 */
+    private data class Home(
+        val credential: CredentialKey,
+        val version: Long,
+    )
+
+    /**
+     * 一次排序的结果：调整后的候选，以及当时 home 的版本。
+     * 成功回写必须带上该版本；没有稳定键或候选不足两个时版本为 null，表示本次没有做亲和决策。
+     */
+    data class Order(
+        val candidates: List<RouteCandidate>,
+        val version: Long?,
+    )
+
+    private val homes: Cache<String, Home> = CacheBuilder.newBuilder()
         .maximumSize(policy.maxEntries.toLong())
         .expireAfterAccess(policy.ttlMs, TimeUnit.MILLISECONDS)
         .ticker(ticker)
         .build()
+    private val versions = AtomicLong()
 
     val enabled: Boolean get() = policy.enabled
 
@@ -61,37 +78,59 @@ class CacheAffinityRouter(
      *
      * 没有 home 时选择当前负载最低的候选；负载相同时保留模型路由顺序，让低并发流量
      * 集中在一个账号复用缓存，负载上升后再自然分流。
+     * 同一凭据的多个上游模型别名整体提前并保持相邻，不与其它凭据交错。
      */
     fun order(
         affinityKey: String?,
         candidates: List<RouteCandidate>,
         loadScore: (RouteCandidate) -> Long,
-    ): List<RouteCandidate> {
-        if (!policy.enabled || affinityKey == null || candidates.size < 2) return candidates
+    ): Order {
+        if (!policy.enabled || affinityKey == null || candidates.size < 2) return Order(candidates, null)
         val cached = homes.getIfPresent(affinityKey)
-        val home = cached?.let { key -> candidates.firstOrNull { it.credentialKey() == key } }
-        if (home != null) return listOf(home) + candidates.filter { it !== home }
-        // home 只是暂时不可用（冷却/窗口/额度）时保留原亲和，不把临时回退固化成新 home。
-        if (cached != null) return candidates
+        if (cached != null) {
+            val homeAvailable = candidates.any { it.credentialKey() == cached.credential }
+            // home 只是暂时不可用（冷却/窗口/额度）时保留原亲和，不把临时回退固化成新 home。
+            if (!homeAvailable) return Order(candidates, cached.version)
+            return Order(promote(cached.credential, candidates), cached.version)
+        }
 
         val scores = candidates.map { it to loadScore(it) }
-        val minimum = scores.minOfOrNull { it.second } ?: return candidates
-        val chosen = scores.firstOrNull { it.second == minimum }?.first ?: return candidates
-        homes.put(affinityKey, chosen.credentialKey())
-        return listOf(chosen) + candidates.filter { it !== chosen }
+        val minimum = scores.minOfOrNull { it.second } ?: return Order(candidates, null)
+        val chosen = scores.firstOrNull { it.second == minimum }?.first ?: return Order(candidates, null)
+        val version = versions.incrementAndGet()
+        homes.put(affinityKey, Home(chosen.credentialKey(), version))
+        return Order(promote(chosen.credentialKey(), candidates), version)
     }
 
-    /** 同一 home 成功时只保留原 TTL；fallback 成功后立即把 fallback 记为新的 home。 */
-    fun recordSuccess(affinityKey: String?, candidate: RouteCandidate) {
+    /**
+     * 同一 home 成功时只保留原 TTL；fallback 成功后把 fallback 记为新的 home。
+     *
+     * 只有本次排序观察到的 home 版本仍是最新时才能替换：并发请求中较早开始、较晚结束的尝试
+     * 不能把 home 改回刚失败的凭据。home 为空（刚失效）时首个成功者成为新 home。
+     */
+    fun recordSuccess(affinityKey: String?, version: Long?, candidate: RouteCandidate) {
         if (!policy.enabled || affinityKey == null) return
         val key = candidate.credentialKey()
-        if (homes.getIfPresent(affinityKey) != key) homes.put(affinityKey, key)
+        homes.asMap().compute(affinityKey) { _, current ->
+            when {
+                current?.credential == key -> current
+                current != null && version != null && version != current.version -> current
+                else -> Home(key, versions.incrementAndGet())
+            }
+        }
     }
 
-    /** 当前 home 失败时立即失效，下一次请求重新选择；其他候选失败不影响 home。 */
+    /** 当前 home 失败时立即失效；其他候选失败不影响 home。比较与删除原子完成，不误删并发写入的新 home。 */
     fun recordFailure(affinityKey: String?, candidate: RouteCandidate) {
         if (!policy.enabled || affinityKey == null) return
-        if (homes.getIfPresent(affinityKey) == candidate.credentialKey()) homes.invalidate(affinityKey)
+        val current = homes.getIfPresent(affinityKey) ?: return
+        if (current.credential != candidate.credentialKey()) return
+        homes.asMap().remove(affinityKey, current)
+    }
+
+    private fun promote(credential: CredentialKey, candidates: List<RouteCandidate>): List<RouteCandidate> {
+        val (aliases, others) = candidates.partition { it.credentialKey() == credential }
+        return aliases + others
     }
 
     private fun MessageDigest.updatePart(value: String) {

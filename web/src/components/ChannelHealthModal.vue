@@ -273,7 +273,7 @@ function tryClose() {
             </div>
           </template>
           <template v-else>
-            <p class="muted small">成功请求用量 · 不参与健康度判定</p>
+            <p class="muted small">请求用量 · 不参与健康度判定</p>
             <div class="health-window-tabs health-dimension-tabs" role="group" aria-label="缓存统计维度">
               <button v-for="option in ([{ id: 'byChannelKey', label: '按渠道密钥' }, { id: 'byModel', label: '按模型' }] as const)" :key="option.id" type="button" :aria-pressed="cacheDimension === option.id" :class="{ active: cacheDimension === option.id }" @click="cacheDimension = option.id">{{ option.label }}</button>
             </div>
@@ -288,14 +288,14 @@ function tryClose() {
             <div v-if="cacheRows.length" v-scroll-hint class="table-scroll health-table-wrap">
               <table class="data-table health-responsive-table health-cache-table">
                 <thead><tr><th scope="col">{{ cacheDimension === 'byChannelKey' ? '渠道密钥 / 账号' : '模型' }}</th><th scope="col">缓存命中率</th><th scope="col">缓存读 / 输入 token</th><th scope="col">缓存写 token</th></tr></thead>
-                <tbody><tr v-for="row in cacheRows" :key="row.id"><td class="health-row-name" data-label="名称">{{ row.name }}</td><td data-label="缓存命中率"><strong>{{ row.rate }}</strong></td><td data-label="缓存读 / 输入 token">{{ formatTokensCompact(row.cachedTokens) }} / {{ formatTokensCompact(row.inputTokens) }}</td><td data-label="缓存写 token">{{ formatTokensCompact(row.cachedWriteTokens) }}</td></tr></tbody>
+                <tbody><tr v-for="row in cacheRows" :key="row.id"><td class="health-row-name" data-label="名称">{{ row.name }}<small v-if="cacheDimension === 'byChannelKey' && !row.id.startsWith('__')" class="muted" :title="row.id"> #{{ row.id.slice(0, 8) }}</small></td><td data-label="缓存命中率"><strong>{{ row.rate }}</strong></td><td data-label="缓存读 / 输入 token">{{ formatTokensCompact(row.cachedTokens) }} / {{ formatTokensCompact(row.inputTokens) }}</td><td data-label="缓存写 token">{{ formatTokensCompact(row.cachedWriteTokens) }}</td></tr></tbody>
               </table>
             </div>
             <details class="health-explanation">
               <summary>缓存统计口径</summary>
               <div class="health-explanation-body muted small">
-                <p>口径与用量报表一致：缓存读 ÷ 输入 token，输入已包含缓存读与缓存写；上游未上报缓存用量时按 0 统计，只含成功请求。</p>
-                <p>可切换按渠道密钥或按上游模型拆分，命中率各自计算，按输入 token 从多到少排列。按渠道密钥更适合核对缓存亲和是否把同一会话稳定留在同一账号；来自请求日志，与按上游尝试统计的性能口径不同。</p>
+                <p>口径与用量报表一致：缓存读 ÷ 输入 token，输入已包含缓存读与缓存写；上游未上报缓存用量时按 0 统计。已上报用量但随后失败或中断的请求同样计入，因此不是“仅成功请求”口径。</p>
+                <p>可切换按渠道密钥或按上游模型拆分，命中率各自计算，按输入 token 从多到少排列。按渠道密钥可查看各账号承载的缓存用量；这是账号级汇总，不能单独证明某个会话始终留在同一账号。来自请求日志，与按上游尝试统计的性能口径不同。</p>
               </div>
             </details>
           </template>

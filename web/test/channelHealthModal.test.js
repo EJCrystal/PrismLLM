@@ -189,7 +189,7 @@ describe('channel health detail dashboard', () => {
       state.dimension.value = 'byProtocol'
       state.detailView.value = 'cache'
       assert.equal(state.cacheHitText.value, '50.0%')
-      // 默认先看账号维度：能直接核对缓存亲和是否把会话留在同一凭据。
+      // 默认先看账号维度：展示各账号承载的缓存用量。
       assert.equal(state.cacheDimension.value, 'byChannelKey')
       assert.deepEqual(state.cacheRows.value.map(row => row.id), ['key-1', 'key-2'])
       state.cacheDimension.value = 'byModel'
@@ -200,6 +200,14 @@ describe('channel health detail dashboard', () => {
       assert.deepEqual([healthCalls.length, usageCalls.length], requests)
     } })
     assert.match(document.querySelector('.health-breakdown').textContent, /Responses/)
+  })
+
+  it('renders channel key ids so same-named historical rows stay distinguishable', async () => {
+    const { document } = await render({ interact: state => { state.detailView.value = 'cache' } })
+    const names = [...document.querySelectorAll('.health-cache-table tbody td[data-label="名称"]')]
+    assert.equal(names.length, 2)
+    assert.match(names[0].textContent, /#key-1/)
+    assert.match(names[1].textContent, /#key-2/)
   })
 
   it('keeps cache usage separate and renders its loading, failure and empty states', async () => {
