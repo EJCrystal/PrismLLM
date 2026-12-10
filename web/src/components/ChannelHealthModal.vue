@@ -19,6 +19,7 @@ const loading = ref(false)
 const error = ref('')
 const dimension = ref<'byModel' | 'byProtocol' | 'byKey'>('byModel')
 const detailView = ref<'performance' | 'cache'>('performance')
+const cacheDimension = ref<'byChannelKey' | 'byModel'>('byChannelKey')
 const selectedBucket = ref<number | null>(null)
 const hasCooldownCleared = ref(false)
 const hasManualRefreshed = ref(false)
@@ -40,6 +41,7 @@ async function load(timeoutMs = 15_000) {
   detail.value = null
   usage.value = null
   usageState.value = 'idle'
+  cacheDimension.value = 'byChannelKey'
   selectedBucket.value = null
   const timer = setTimeout(() => { controller.abort() }, timeoutMs)
   try {
@@ -101,7 +103,9 @@ const windowLabel = computed(() => HEALTH_WINDOWS.find(option => option.id === w
 const metrics = computed(() => summary.value?.metrics)
 const warnings = computed(() => summary.value && detail.value ? healthMetricWarnings(summary.value.state, summary.value.metrics, detail.value.report) : null)
 const cacheHitText = computed(() => healthCacheHitText(usage.value?.total, usageState.value === 'loading'))
-const cacheRows = computed(() => healthCacheRows(usage.value?.byModel))
+const cacheRows = computed(() => healthCacheRows(
+  cacheDimension.value === 'byChannelKey' ? usage.value?.byChannelKey : usage.value?.byModel,
+))
 const rows = computed<HealthBreakdown[]>(() => detail.value?.[dimension.value] || [])
 const activeBucket = computed(() => selectedBucket.value == null ? null : detail.value?.trend[selectedBucket.value])
 type AvailabilityRow = ChannelHealthDetail['availability'][number]
@@ -269,7 +273,10 @@ function tryClose() {
             </div>
           </template>
           <template v-else>
-            <p class="muted small">成功请求用量 · 不参与健康度判定</p>
+            <p class="muted small">请求用量 · 不参与健康度判定</p>
+            <div class="health-window-tabs health-dimension-tabs" role="group" aria-label="缓存统计维度">
+              <button v-for="option in ([{ id: 'byChannelKey', label: '按渠道密钥' }, { id: 'byModel', label: '按模型' }] as const)" :key="option.id" type="button" :aria-pressed="cacheDimension === option.id" :class="{ active: cacheDimension === option.id }" @click="cacheDimension = option.id">{{ option.label }}</button>
+            </div>
             <div class="health-request-summary health-cache-summary">
               <div><span>缓存命中率</span><strong>{{ cacheHitText }}</strong></div>
               <div><span>缓存读 / 输入 token</span><strong>{{ formatTokensCompact(usage?.total.cachedTokens) }} / {{ formatTokensCompact(usage?.total.inputTokens) }}</strong></div>
@@ -280,15 +287,15 @@ function tryClose() {
             <p v-else-if="usage && usage.total.requests === 0" class="muted small">此时间范围没有可统计的用量。</p>
             <div v-if="cacheRows.length" v-scroll-hint class="table-scroll health-table-wrap">
               <table class="data-table health-responsive-table health-cache-table">
-                <thead><tr><th scope="col">模型</th><th scope="col">缓存命中率</th><th scope="col">缓存读 / 输入 token</th><th scope="col">缓存写 token</th></tr></thead>
-                <tbody><tr v-for="row in cacheRows" :key="row.id"><td class="health-row-name" data-label="模型">{{ row.name }}</td><td data-label="缓存命中率"><strong>{{ row.rate }}</strong></td><td data-label="缓存读 / 输入 token">{{ formatTokensCompact(row.cachedTokens) }} / {{ formatTokensCompact(row.inputTokens) }}</td><td data-label="缓存写 token">{{ formatTokensCompact(row.cachedWriteTokens) }}</td></tr></tbody>
+                <thead><tr><th scope="col">{{ cacheDimension === 'byChannelKey' ? '渠道密钥 / 账号' : '模型' }}</th><th scope="col">缓存命中率</th><th scope="col">缓存读 / 输入 token</th><th scope="col">缓存写 token</th></tr></thead>
+                <tbody><tr v-for="row in cacheRows" :key="row.id"><td class="health-row-name" data-label="名称">{{ row.name }}<small v-if="cacheDimension === 'byChannelKey' && !row.id.startsWith('__')" class="muted" :title="row.id"> #{{ row.id.slice(0, 8) }}</small></td><td data-label="缓存命中率"><strong>{{ row.rate }}</strong></td><td data-label="缓存读 / 输入 token">{{ formatTokensCompact(row.cachedTokens) }} / {{ formatTokensCompact(row.inputTokens) }}</td><td data-label="缓存写 token">{{ formatTokensCompact(row.cachedWriteTokens) }}</td></tr></tbody>
               </table>
             </div>
             <details class="health-explanation">
               <summary>缓存统计口径</summary>
               <div class="health-explanation-body muted small">
-                <p>口径与用量报表一致：缓存读 ÷ 输入 token，输入已包含缓存读与缓存写；上游未上报缓存用量时按 0 统计，只含成功请求。</p>
-                <p>按上游模型拆分，命中率各自计算，按输入 token 从多到少排列。来自请求日志，与按上游尝试统计的性能口径不同。</p>
+                <p>口径与用量报表一致：缓存读 ÷ 输入 token，输入已包含缓存读与缓存写；上游未上报缓存用量时按 0 统计。已上报用量但随后失败或中断的请求同样计入，因此不是“仅成功请求”口径。</p>
+                <p>可切换按渠道密钥或按上游模型拆分，命中率各自计算，按输入 token 从多到少排列。按渠道密钥可查看各账号承载的缓存用量；这是账号级汇总，不能单独证明某个会话始终留在同一账号。来自请求日志，与按上游尝试统计的性能口径不同。</p>
               </div>
             </details>
           </template>

@@ -42,7 +42,14 @@ describe('channel health detail dashboard', () => {
     byKey: [{ id: 'key-1', name: '主密钥', metrics: { ...metrics } }],
     availability: [{ ...active }], errors: [{ code: 'responses_failed', count: 5, lastAt: timestamp }],
   })
-  const usageFixture = () => ({ total: { requests: 90, inputTokens: 1000, cachedTokens: 500, cachedWriteTokens: 20 }, byModel: [{ id: 'model', name: 'long-provider-model-name', inputTokens: 1000, cachedTokens: 500, cachedWriteTokens: 20 }] })
+  const usageFixture = () => ({
+    total: { requests: 90, inputTokens: 1000, cachedTokens: 500, cachedWriteTokens: 20 },
+    byModel: [{ id: 'model', name: 'long-provider-model-name', inputTokens: 1000, cachedTokens: 500, cachedWriteTokens: 20 }],
+    byChannelKey: [
+      { id: 'key-1', name: '主密钥', inputTokens: 700, cachedTokens: 420, cachedWriteTokens: 10 },
+      { id: 'key-2', name: '备用账号', inputTokens: 300, cachedTokens: 80, cachedWriteTokens: 10 },
+    ],
+  })
 
   before(async () => {
     const modalId = '\0health-test-modal'
@@ -182,12 +189,25 @@ describe('channel health detail dashboard', () => {
       state.dimension.value = 'byProtocol'
       state.detailView.value = 'cache'
       assert.equal(state.cacheHitText.value, '50.0%')
+      // 默认先看账号维度：展示各账号承载的缓存用量。
+      assert.equal(state.cacheDimension.value, 'byChannelKey')
+      assert.deepEqual(state.cacheRows.value.map(row => row.id), ['key-1', 'key-2'])
+      state.cacheDimension.value = 'byModel'
+      assert.deepEqual(state.cacheRows.value.map(row => row.id), ['model'])
       state.detailView.value = 'performance'
       await nextTick()
       assert.equal(state.dimension.value, 'byProtocol')
       assert.deepEqual([healthCalls.length, usageCalls.length], requests)
     } })
     assert.match(document.querySelector('.health-breakdown').textContent, /Responses/)
+  })
+
+  it('renders channel key ids so same-named historical rows stay distinguishable', async () => {
+    const { document } = await render({ interact: state => { state.detailView.value = 'cache' } })
+    const names = [...document.querySelectorAll('.health-cache-table tbody td[data-label="名称"]')]
+    assert.equal(names.length, 2)
+    assert.match(names[0].textContent, /#key-1/)
+    assert.match(names[1].textContent, /#key-2/)
   })
 
   it('keeps cache usage separate and renders its loading, failure and empty states', async () => {

@@ -70,8 +70,8 @@ export function healthCacheHitText(
 }
 
 /**
- * 缓存用量按模型拆分的展示行，只作诊断展示，不参与健康度判定。
- * 每行来自用量报表的 byModel，每行自行计算命中率，输入 token 为 0 的模型显示“—”。
+ * 缓存用量按模型或渠道密钥拆分的展示行，只作诊断展示，不参与健康度判定。
+ * 每行来自用量报表的 byModel / byChannelKey，每行自行计算命中率，输入 token 为 0 的分组显示“—”。
  */
 export function healthCacheRows(usage: UsageGroup[] | null | undefined): Array<{
   /** 后端分组 ID，直接用作列表 key。 */

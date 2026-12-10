@@ -1,0 +1,145 @@
+package dev.soven.prismllm.proxy.routing
+
+import com.google.common.base.Ticker
+import com.google.common.cache.Cache
+import com.google.common.cache.CacheBuilder
+import dev.soven.prismllm.config.RoutingAffinityConfig
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * 进程内缓存亲和表。
+ *
+ * 亲和键来自 `prompt_cache_key`、显式会话头，或网关按首条用户消息派生的调用方会话；
+ * 没有稳定键的请求继续严格按模型路由顺序尝试，避免一次性请求被随机分到不同上游。亲和只决定"先试谁"，
+ * 失败后仍按已解析候选顺序回退，且不扩大候选集合。
+ */
+class CacheAffinityRouter(
+    private val policy: RoutingAffinityConfig,
+    ticker: Ticker = Ticker.systemTicker(),
+) {
+    private data class CredentialKey(
+        val channelId: String,
+        val credentialId: String,
+    )
+
+    /** home 及其写入版本；回写时据此识别"请求开始后 home 已被别人替换"，避免迟到结果覆盖新 home。 */
+    private data class Home(
+        val credential: CredentialKey,
+        val version: Long,
+    )
+
+    /**
+     * 一次排序的结果：调整后的候选，以及当时 home 的版本。
+     * 成功回写必须带上该版本；没有稳定键或候选不足两个时版本为 null，表示本次没有做亲和决策。
+     */
+    data class Order(
+        val candidates: List<RouteCandidate>,
+        val version: Long?,
+    )
+
+    private val homes: Cache<String, Home> = CacheBuilder.newBuilder()
+        .maximumSize(policy.maxEntries.toLong())
+        .expireAfterAccess(policy.ttlMs, TimeUnit.MILLISECONDS)
+        .ticker(ticker)
+        .build()
+    private val versions = AtomicLong()
+
+    val enabled: Boolean get() = policy.enabled
+
+    /**
+     * 生成稳定的亲和键：调用方 + 对外模型 + 路由 revision + 显式缓存键/会话。
+     * 路由 revision 变化时键随之变化，管理员保存的新顺序立即生效。
+     */
+    fun affinityKey(
+        clientKeyId: String,
+        model: String,
+        routeRevision: Long,
+        promptCacheKey: String?,
+        sessionId: String?,
+    ): String? {
+        if (!policy.enabled) return null
+        val source = promptCacheKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: sessionId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.updatePart("cache-affinity-v1")
+        digest.updatePart(clientKeyId)
+        digest.updatePart(model)
+        digest.updatePart(routeRevision.toString())
+        digest.updatePart(source)
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    /**
+     * 把亲和 home 提前到候选首位，其余候选保持传入顺序。
+     *
+     * 没有 home 时选择当前负载最低的候选；负载相同时保留模型路由顺序，让低并发流量
+     * 集中在一个账号复用缓存，负载上升后再自然分流。
+     * 同一凭据的多个上游模型别名整体提前并保持相邻，不与其它凭据交错。
+     */
+    fun order(
+        affinityKey: String?,
+        candidates: List<RouteCandidate>,
+        loadScore: (RouteCandidate) -> Long,
+    ): Order {
+        if (!policy.enabled || affinityKey == null) return Order(candidates, null)
+        val cached = homes.getIfPresent(affinityKey)
+        // 单候选也要带上观察到的 home 版本：调用方仍会回写成功，不能绕过迟到结果保护。
+        if (candidates.size < 2) return Order(candidates, cached?.version)
+        if (cached != null) {
+            val homeAvailable = candidates.any { it.credentialKey() == cached.credential }
+            // home 只是暂时不可用（冷却/窗口/额度）时保留原亲和，不把临时回退固化成新 home。
+            if (!homeAvailable) return Order(candidates, cached.version)
+            return Order(promote(cached.credential, candidates), cached.version)
+        }
+
+        val scores = candidates.map { it to loadScore(it) }
+        val minimum = scores.minOfOrNull { it.second } ?: return Order(candidates, null)
+        val chosen = scores.firstOrNull { it.second == minimum }?.first ?: return Order(candidates, null)
+        val version = versions.incrementAndGet()
+        homes.put(affinityKey, Home(chosen.credentialKey(), version))
+        return Order(promote(chosen.credentialKey(), candidates), version)
+    }
+
+    /**
+     * 同一 home 成功时只保留原 TTL；fallback 成功后把 fallback 记为新的 home。
+     *
+     * 只有本次排序观察到的 home 版本仍是最新时才能替换：并发请求中较早开始、较晚结束的尝试
+     * 不能把 home 改回刚失败的凭据。home 为空（刚失效）时首个成功者成为新 home；
+     * 没有观察版本时只能建立 home，不能覆盖已存在的不同 home。
+     */
+    fun recordSuccess(affinityKey: String?, version: Long?, candidate: RouteCandidate) {
+        if (!policy.enabled || affinityKey == null) return
+        val key = candidate.credentialKey()
+        homes.asMap().compute(affinityKey) { _, current ->
+            when {
+                current?.credential == key -> current
+                current != null && (version == null || version != current.version) -> current
+                else -> Home(key, versions.incrementAndGet())
+            }
+        }
+    }
+
+    /** 当前 home 失败时立即失效；其他候选失败不影响 home。比较与删除原子完成，不误删并发写入的新 home。 */
+    fun recordFailure(affinityKey: String?, candidate: RouteCandidate) {
+        if (!policy.enabled || affinityKey == null) return
+        val current = homes.getIfPresent(affinityKey) ?: return
+        if (current.credential != candidate.credentialKey()) return
+        homes.asMap().remove(affinityKey, current)
+    }
+
+    private fun promote(credential: CredentialKey, candidates: List<RouteCandidate>): List<RouteCandidate> {
+        val (aliases, others) = candidates.partition { it.credentialKey() == credential }
+        return aliases + others
+    }
+
+    private fun MessageDigest.updatePart(value: String) {
+        update(value.toByteArray(Charsets.UTF_8))
+        update(0.toByte())
+    }
+
+    private fun RouteCandidate.credentialKey() = CredentialKey(channel.id, credential.id)
+}

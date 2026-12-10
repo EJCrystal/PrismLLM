@@ -351,6 +351,18 @@ private suspend fun handleProxyRequest(
                 availability.retryAt?.let { it - System.currentTimeMillis() }?.takeIf { it > 0 },
             )
         }
+        val conversation = call.attributes[UPSTREAM_CONVERSATION]
+        val affinityKey = app.cacheAffinityRouter.affinityKey(
+            clientKeyId = clientKey.id,
+            model = alias,
+            routeRevision = availability.routeRevision,
+            promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)
+                ?.takeIf { it.isString }
+                ?.content
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() },
+            sessionId = conversation.threadId.takeIf { conversation.stable },
+        )
         // 搜索准备只在目录已完成存在性和授权分类、且存在授权候选后执行。
         // 搜索设置每次请求读取一次：管理台保存后立即生效，未保存时沿用环境变量默认值。
         // 读取失败只代表搜索不可用，不能影响本来可以透传的请求；也不回退环境变量，避免意外重新开启搜索。
@@ -443,6 +455,33 @@ private suspend fun handleProxyRequest(
                 continue
             }
             ordered.add(candidate)
+        }
+
+        // 只在显式缓存键/稳定会话下启用亲和；没有稳定键的请求继续严格按保存顺序尝试。
+        val activeByCredential = if (affinityKey != null) {
+            app.upstreamOccupancy.snapshot().entries.groupBy { it.key.channelId to it.key.keyId }
+                .mapValues { (_, entries) -> entries.sumOf { it.value } }
+        } else {
+            emptyMap()
+        }
+        val oauthHints = if (affinityKey != null) {
+            app.oauthAccountScheduler.routingHints(ordered.mapNotNull { it.oauthAccount })
+        } else {
+            emptyMap()
+        }
+        val routed = app.cacheAffinityRouter.order(affinityKey, ordered) { candidate ->
+            val hint = candidate.oauthAccount?.let { oauthHints[it.id] }
+            val active = hint?.activeRequests
+                ?: activeByCredential[candidate.channel.id to candidate.credential.id]
+                ?: 0
+            val windowLimit = candidate.oauthAccount?.policy?.windowLimit
+            val windowPercent = if (windowLimit != null && windowLimit > 0) {
+                (hint?.windowUsed ?: 0).toLong() * 100 / windowLimit
+            } else {
+                0L
+            }
+            // 在途优先决定新键去向；账号窗口用量作为次级信号，避免把新会话分给快用满的账号。
+            active.toLong() * 1_000_000L + windowPercent
         }
 
         /**
@@ -816,11 +855,23 @@ private suspend fun handleProxyRequest(
             }
 
         var index = 0
-        while (index < ordered.size && upstreamAttempts < app.config.maxAttempts) {
-            val candidate = ordered[index++]
+        while (index < routed.candidates.size && upstreamAttempts < app.config.maxAttempts) {
+            val candidate = routed.candidates[index++]
             val error = admitAndAttempt(candidate, failOpen = false)
-            if (error == null) return
-            if (error.code != "no_candidate") lastError = error
+            if (error == null) {
+                // 返回 null 只表示响应处理结束；提交后以 response.failed 等方式失败的流仍设置了 errorCode。
+                if (state.errorCode == null) {
+                    app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
+                } else {
+                    app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+                }
+                return
+            }
+            // 本地准入拦截（冷却、窗口、额度、并发）不是凭据故障，不失效 home。
+            if (error.code != "no_candidate") {
+                app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+                lastError = error
+            }
             if (state.committed || call.response.isCommitted) throw error
             if (error.code == "no_candidate") continue
             if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
@@ -834,8 +885,18 @@ private suspend fun handleProxyRequest(
             if (candidate !in blockedSet) continue
             if (upstreamAttempts >= app.config.maxAttempts) break
             val error = admitAndAttempt(candidate, failOpen = true)
-            if (error == null) return
-            if (error.code != "no_candidate") lastError = error
+            if (error == null) {
+                if (state.errorCode == null) {
+                    app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
+                } else {
+                    app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+                }
+                return
+            }
+            if (error.code != "no_candidate") {
+                app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+                lastError = error
+            }
             if (state.committed || call.response.isCommitted) throw error
             if (error.code == "no_candidate") continue
             if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error

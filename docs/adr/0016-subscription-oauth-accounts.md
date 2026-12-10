@@ -41,7 +41,7 @@
 - 账号级窗口/并发/冷却属于硬限制，不进入 fail-open。当全部候选都被账号级限制拦下时返回 429 `subscription_account_rate_limited`，并带上最早可重试的 `Retry-After`。
 - 内存态是权威来源，`oauth_account_windows` 只保存重启恢复所需的快照（窗口命中、冷却截止时间、连续 429 次数）。快照按账号合并写透，最多每秒发布一次；关闭时强制刷新。
 - 修改窗口策略不会重置已有命中；窗口缩小后旧命中按时间自然滑出，期间可能持续拒绝。
-- `oauth_accounts.priority` 和对应 API 字段继续保留以兼容旧客户端，但不影响模型请求顺序。`OAUTH_ROUTING` 已弃用，仍接受 `round_robin`、`drain`、`least_used` 与 `pace`，不再触发任何运行时重排。`prompt_cache_key` 只作为请求字段转发；OAuth 身份与静态身份严格按管理员保存的模型路由列表尝试。
+- `oauth_accounts.priority` 和对应 API 字段继续保留以兼容旧客户端，但不影响模型请求顺序。`OAUTH_ROUTING` 已弃用，仍接受 `round_robin`、`drain`、`least_used` 与 `pace`，不再触发任何运行时重排。`prompt_cache_key` 作为请求字段转发，并可作为进程内缓存亲和键；OAuth 身份与静态身份以管理员保存的模型路由列表为基础，亲和只调整显式缓存键/稳定会话的首个候选。
 - 账号级窗口、并发、额度与鉴权控制继续生效；候选冷却的 fail-open 只限该模型显式选择的身份，不能引入未配置账号。未配置模型路由显示 revision `0`、空 `entries`，不做运行时回退；保存空 `entries` 会停止该模型。
 - V74 只对迁移时启用渠道的当前模型及符合资格的静态/OAuth 凭据做一次性 seed，后续新增账号、凭据和模型必须显式选入模型路由。
 

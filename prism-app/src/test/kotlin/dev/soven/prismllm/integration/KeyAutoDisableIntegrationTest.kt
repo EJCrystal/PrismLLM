@@ -6,6 +6,7 @@ import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitDecision
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
+import dev.soven.prismllm.config.RoutingAffinityConfig
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
@@ -103,8 +104,16 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
     fun keyAutoDisableDefaultsFailOverAndPersistAudit() = runBlocking {
         val channel = createAutoDisablePool()
         val key = createClientKey()
+        // 本用例验证逐请求的主备回退与停用计数；关闭缓存亲和，避免同一会话在首次回退后固定到备份密钥。
         // 本用例需要 1ms 的鉴权失败冷却；使用独立实例，避免关闭并替换基类共享的 app。
-        val policyApp = GatewayApplication(config().let { it.copy(cooldown = it.cooldown.copy(authFailureMs = 1)) })
+        val policyApp = GatewayApplication(
+            config().let {
+                it.copy(
+                    cooldown = it.cooldown.copy(authFailureMs = 1),
+                    routingAffinity = RoutingAffinityConfig(enabled = false),
+                )
+            },
+        )
         try {
             testApplication {
                 application { policyApp.install(this) }

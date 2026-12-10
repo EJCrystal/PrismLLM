@@ -28,6 +28,8 @@ data class GatewayConfig(
     val idleTimeoutMs: Long,
     val totalTimeoutMs: Long,
     val maxAttempts: Int,
+    /** 显式缓存键/会话的进程内亲和；不影响没有稳定键的请求。 */
+    val routingAffinity: RoutingAffinityConfig = RoutingAffinityConfig(),
     val drainTimeoutMs: Long,
     val staticDir: Path,
     val cookieSecure: Boolean,
@@ -182,6 +184,7 @@ data class GatewayConfig(
                 idleTimeoutMs = longValue("IDLE_TIMEOUT_MS", 60_000),
                 totalTimeoutMs = longValue("TOTAL_TIMEOUT_MS", 600_000),
                 maxAttempts = maxAttempts,
+                routingAffinity = RoutingAffinityConfig.fromEnv(env),
                 drainTimeoutMs = longValue("DRAIN_TIMEOUT_MS", 30_000),
                 staticDir = Path.of(value("STATIC_DIR", "web/dist")),
                 cookieSecure = value("COOKIE_SECURE", "false").toBooleanStrictOrNull()

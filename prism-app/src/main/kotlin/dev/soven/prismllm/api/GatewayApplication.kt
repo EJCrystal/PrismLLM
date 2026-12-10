@@ -26,6 +26,7 @@ import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.proxy.isGeminiRequestPath
 import dev.soven.prismllm.requestlog.infra.RequestLogWriter
 import dev.soven.prismllm.proxy.UpstreamOccupancy
+import dev.soven.prismllm.proxy.routing.CacheAffinityRouter
 import dev.soven.prismllm.pricing.persistence.ModelPriceRepository
 import dev.soven.prismllm.pricing.persistence.ModelDefaultPriceRepository
 import dev.soven.prismllm.pricing.domain.ModelPricingService
@@ -600,6 +601,8 @@ class GatewayApplication(
             modelCredentialRouteRepository,
         ),
     )
+    /** 显式缓存键/会话的进程内亲和；路由 revision 变化会立即失效。 */
+    val cacheAffinityRouter = CacheAffinityRouter(config.routingAffinity)
     val oauthTokenProviders = OAuthTokenProviderRegistry(buildOAuthTokenProviders(config.oauth))
     val oauthTokenService = OAuthTokenService(oauthAccountRepository, credentialCipher, oauthTokenProviders, config.oauth)
     /** 交互式 OAuth 登录：PKCE 会话只保存在内存，单次使用。 */

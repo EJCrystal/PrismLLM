@@ -166,7 +166,7 @@ defineExpose({ getValue, getSnapshot })
           <small>普通顶层键仅补不存在的字段，已有空串或 null 也保留；!字段名强制替换整个顶层值，null 是显式值，不删除。</small>
           <small>全局通用 → 全局协议 → 渠道通用 → 渠道协议，按去除 ! 和首尾空格后的字段名合并，高层规则优先；所有 body 补丁完成后再应用 extraBody。</small>
           <small>对象、数组内的字符串值递归支持 ${sessionId}、${threadId}、${subagentId}；变量不会在管理面展开，无配置不补充字段。</small>
-          <small>prompt_cache_key 是 body 字段，不是请求头。建议在 Responses 范围的 extraBody 配置 {"prompt_cache_key":"${sessionId}"}。</small>
+          <small>prompt_cache_key 是 body 字段，不是请求头。建议在 Responses 范围的 extraBody 配置 {"prompt_cache_key":"${sessionId}"}；显式请求体自带该字段时，网关也会用它做缓存亲和选路。</small>
           <small>字段名不能为空或规范化后重复；不能设置 model、stream、messages、input、contents、system、systemInstruction、system_instruction、instructions、tools。最多嵌套 32 层，整体请求覆盖配置最多 64KB。</small>
         </label>
       </div>

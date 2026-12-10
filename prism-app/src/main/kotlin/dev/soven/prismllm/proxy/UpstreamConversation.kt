@@ -14,6 +14,8 @@ data class UpstreamConversation(
     val sessionId: String,
     val threadId: String = sessionId,
     val subagentId: String = "",
+    /** 是否有可复用的稳定标识；只有完全无线索的一次性会话为 false。 */
+    val stable: Boolean = true,
 ) {
     fun expand(value: String, header: Boolean = false): String = PLACEHOLDERS.replace(value) { match ->
         val replacement = when (match.value) {
@@ -37,18 +39,27 @@ data class UpstreamConversation(
             "x-claude-code-session-id", "x-conversation-id", "conversation-id", "x-deepseek-harness-session-id",
         )
 
-        fun own(prefix: String = "prismllm-"): UpstreamConversation = UpstreamConversation(prefix + UUID.randomUUID())
+        fun own(prefix: String = "prismllm-"): UpstreamConversation =
+            UpstreamConversation(prefix + UUID.randomUUID(), stable = false)
+
+        /** 调用方显式提供的会话标识；没有时返回 null，不在这里派生。 */
+        fun explicitSessionId(header: (String) -> String?): String? =
+            SESSION_HEADERS.firstNotNullOfOrNull { name ->
+                header(name)?.trim()?.takeIf(String::isNotEmpty)?.take(128)
+            }
 
         /** Like Magpie, prefer the agent's session; hash the first user turn only when none is named. */
         fun fromRequest(header: (String) -> String?, body: JsonObject, callerId: String): UpstreamConversation {
             fun named(name: String) = header(name)?.trim()?.takeIf(String::isNotEmpty)?.take(128)
-            val session = SESSION_HEADERS.firstNotNullOfOrNull(::named) ?: run {
-                val opening = firstUserTurn(body) ?: return@run own().sessionId
+            val explicitSession = explicitSessionId(header)
+            val opening = firstUserTurn(body)
+            val session = explicitSession ?: run {
+                val first = opening ?: return@run own().sessionId
                 // A shared gateway must not merge different callers with identical opening messages.
                 val digest = MessageDigest.getInstance("SHA-256")
                 digest.update(callerId.toByteArray(Charsets.UTF_8))
                 digest.update(0.toByte())
-                val hash = digest.digest(openingIdentity(opening).toString().toByteArray(Charsets.UTF_8))
+                val hash = digest.digest(openingIdentity(first).toString().toByteArray(Charsets.UTF_8))
                 "prismllm-" + hash.take(12).joinToString("") { "%02x".format(it) }
             }
             val clientMetadata = body["client_metadata"] as? JsonObject
@@ -57,10 +68,16 @@ data class UpstreamConversation(
             val metadata = turn?.takeIf { it.length <= 8192 }?.let {
                 runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull()
             }
-            val thread = (metadata?.get("thread_id") as? JsonPrimitive)
+            val metadataThread = (metadata?.get("thread_id") as? JsonPrimitive)
                 ?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.length in 1..128 }
-                ?: named("thread-id") ?: session
-            return UpstreamConversation(session, thread, named("x-claude-code-agent-id").orEmpty())
+            val headerThread = named("thread-id")
+            val thread = metadataThread ?: headerThread ?: session
+            return UpstreamConversation(
+                session,
+                thread,
+                named("x-claude-code-agent-id").orEmpty(),
+                stable = explicitSession != null || metadataThread != null || headerThread != null || opening != null,
+            )
         }
 
         /** Hash user content, not protocol-specific message envelopes or JSON member order. */

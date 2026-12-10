@@ -95,4 +95,13 @@ class UpstreamConversationTest {
         assertTrue(first.sessionId.startsWith("prismllm-test-"))
         assertNotEquals(first.sessionId, UpstreamConversation.own("prismllm-test-").sessionId)
     }
+
+    @Test
+    fun `stable marks explicit or derived sessions and rejects dead end ones`() {
+        assertTrue(UpstreamConversation.fromRequest({ if (it == "x-session-id") "s1" else null }, json("{}"), "caller").stable)
+        assertTrue(UpstreamConversation.fromRequest({ null }, json("""{"input":"hello"}"""), "caller").stable)
+        assertTrue(UpstreamConversation.fromRequest({ null }, json("""{"client_metadata":{"x-codex-turn-metadata":"{\"thread_id\":\"t1\"}"}}"""), "caller").stable)
+        assertFalse(UpstreamConversation.fromRequest({ null }, json("{}"), "caller").stable)
+        assertFalse(UpstreamConversation.own().stable)
+    }
 }
