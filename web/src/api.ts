@@ -1,8 +1,5 @@
 import { ApiError } from './types/api'
 import type {
-  AntigravityAgyAccounts,
-  AntigravityAgyLogin,
-  AntigravityAgySettings,
   RequestLogPageOptions,
   RequestLogFilterOptions,
   AdminAuditLog,
@@ -20,7 +17,6 @@ import type {
   ChannelQuotaSnapshot,
   QuotaProvider,
   ChannelModelTestRequest,
-  OAuthModelTestJob,
   ChannelModelTestResult,
   ChannelModelsResponse,
   ChannelKeyDisablePolicyRequest,
@@ -73,18 +69,6 @@ import type {
   NotificationTestResponse,
   WebSearchSettings,
   WebSearchSettingsRequest,
-  OAuthAccount,
-  OAuthAccountChannelsRequest,
-  OAuthAccountModelsRequest,
-  OAuthAccountSettingsRequest,
-  OAuthAccountPolicyRequest,
-  OAuthLoginCompleteRequest,
-  OAuthLoginStart,
-  OAuthLoginStartRequest,
-  OAuthProviderInfo,
-  OAuthProviderModelsResponse,
-  OAuthProviderModelMappingsResponse,
-  OAuthProviderModelMappingsUpdateRequest,
   PageOptions,
   ProtocolProbeResponse,
   RequestLog,
@@ -245,81 +229,6 @@ export const api = {
   updateChannel: (id: string, payload: ChannelRequest) =>
     request<Channel>(`/channels/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteChannel: (id: string) => request<null>(`/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  listOAuthProviders: () => requestList<OAuthProviderInfo>('/oauth-providers'),
-  updateOAuthProviderEnabled: (provider: string, enabled: boolean) =>
-    request<Channel>(`/oauth-providers/${encodeURIComponent(provider)}/enabled`, {
-      method: 'PUT',
-      body: JSON.stringify({ enabled }),
-    }),
-  getOAuthProviderModelMappings: (provider: string) =>
-    request<OAuthProviderModelMappingsResponse>(`/oauth-providers/${encodeURIComponent(provider)}/model-mappings`),
-  updateOAuthProviderModelMappings: (provider: string, payload: OAuthProviderModelMappingsUpdateRequest) =>
-    request<OAuthProviderModelMappingsResponse>(`/oauth-providers/${encodeURIComponent(provider)}/model-mappings`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  refreshOAuthAccountModels: (id: string) =>
-    request<OAuthProviderModelsResponse>(`/oauth-accounts/${encodeURIComponent(id)}/models/refresh`, {
-      method: 'POST',
-    }),
-  listOAuthAccounts: () => requestList<OAuthAccount>('/oauth-accounts'),
-  deleteOAuthAccount: (id: string) =>
-    request<null>(`/oauth-accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  updateOAuthAccountSettings: (id: string, payload: OAuthAccountSettingsRequest) =>
-    request<OAuthAccount>(`/oauth-accounts/${encodeURIComponent(id)}/settings`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  updateOAuthAccountChannels: (id: string, payload: OAuthAccountChannelsRequest) =>
-    request<OAuthAccount>(`/oauth-accounts/${encodeURIComponent(id)}/channels`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  updateOAuthAccountModels: (id: string, payload: OAuthAccountModelsRequest) =>
-    request<OAuthAccount>(`/oauth-accounts/${encodeURIComponent(id)}/models`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  updateOAuthAccountPolicy: (id: string, payload: OAuthAccountPolicyRequest) =>
-    request<OAuthAccount>(`/oauth-accounts/${encodeURIComponent(id)}/policy`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  refreshOAuthAccount: (id: string) =>
-    request<OAuthAccount>(`/oauth-accounts/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
-  refreshOAuthAccountQuota: (id: string) =>
-    request<OAuthAccount>(`/oauth-accounts/${encodeURIComponent(id)}/quota/refresh`, { method: 'POST' }),
-  startOAuthLogin: (payload: OAuthLoginStartRequest) =>
-    request<OAuthLoginStart>('/oauth-login/start', { method: 'POST', body: JSON.stringify(payload) }),
-  listAntigravityAgyAccounts: () => request<AntigravityAgyAccounts>('/antigravity/agy/accounts'),
-  getAntigravityAgySettings: () => request<AntigravityAgySettings>('/antigravity-agy-settings'),
-  updateAntigravityAgySettings: (payload: {
-    enabled: boolean
-    proxy: string
-    username?: string | null
-    password?: string | null
-    clearAuthentication?: boolean
-  }) =>
-    request<AntigravityAgySettings>('/antigravity-agy-settings', { method: 'PUT', body: JSON.stringify(payload) }),
-  deleteAntigravityAgyAccount: (profileId: string) =>
-    request<void>(`/antigravity/agy/accounts/${encodeURIComponent(profileId)}`, { method: 'DELETE' }),
-  startAntigravityAgyLogin: (payload: { name?: string; sourceAccountId?: string | null; accountId?: string | null }) =>
-    request<AntigravityAgyLogin>('/antigravity/agy/logins', { method: 'POST', body: JSON.stringify(payload) }),
-  getAntigravityAgyLogin: (loginId: string) =>
-    request<AntigravityAgyLogin>(`/antigravity/agy/logins/${encodeURIComponent(loginId)}`),
-  submitAntigravityAgyCode: (loginId: string, code: string) =>
-    request<AntigravityAgyLogin>(`/antigravity/agy/logins/${encodeURIComponent(loginId)}/code`, {
-      method: 'POST', body: JSON.stringify({ code }),
-    }),
-  cancelAntigravityAgyLogin: (loginId: string) =>
-    request<void>(`/antigravity/agy/logins/${encodeURIComponent(loginId)}`, { method: 'DELETE' }),
-  completeOAuthLogin: (loginId: string, payload: OAuthLoginCompleteRequest) =>
-    request<OAuthAccount>(`/oauth-login/${encodeURIComponent(loginId)}/complete`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  clearOAuthAccountCooldown: (id: string) =>
-    request<null>(`/oauth-accounts/${encodeURIComponent(id)}/cooldown/clear`, { method: 'POST' }),
   listChannelModels: (id: string) => request<ChannelModelsResponse>(`/channels/${encodeURIComponent(id)}/models`),
   discoverChannelModels: (payload: ModelDiscoveryRequest) =>
     request<ChannelModelsResponse>('/channels/model-discovery', { method: 'POST', body: JSON.stringify(payload) }),
@@ -337,21 +246,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  testOAuthAccountModel: (id: string, payload: ChannelModelTestRequest, options: { signal?: AbortSignal } = {}) =>
-    request<ChannelModelTestResult>(`/oauth-accounts/${encodeURIComponent(id)}/model-test`, {
-      ...options,
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  startOAuthAccountModelTest: (id: string, payload: ChannelModelTestRequest, jobId: string, options: { signal?: AbortSignal } = {}) =>
-    request<OAuthModelTestJob>(`/oauth-accounts/${encodeURIComponent(id)}/model-test`, {
-      ...options,
-      method: 'POST',
-      headers: { Prefer: 'respond-async', 'X-Model-Test-Id': jobId },
-      body: JSON.stringify(payload),
-    }),
-  getOAuthAccountModelTest: (id: string, jobId: string, options: { signal?: AbortSignal } = {}) =>
-    request<OAuthModelTestJob>(`/oauth-accounts/${encodeURIComponent(id)}/model-tests/${encodeURIComponent(jobId)}`, options),
   listIqQuestions: async (): Promise<IqQuestion[]> => {
     const questions: IqQuestion[] = []
     for (let offset = 0; ; offset += 200) {

@@ -4,7 +4,6 @@ import dev.soven.prismllm.channel.domain.key.ChannelKeyDisableMode
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.shared.crypto.EncryptedCredential
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 
@@ -82,7 +81,6 @@ data class ChannelKeyRecord(
     val autoSyncModels: Boolean = false,
     val modelsSyncedAt: Long? = null,
 ) : UpstreamCredential {
-    override val isOAuth: Boolean get() = false
 
     override val enabled: Boolean get() = state == ChannelKeyState.ACTIVE
     val credentialSet: Boolean get() = credentialCiphertext.isNotBlank()
@@ -126,17 +124,12 @@ data class ChannelRecord(
     val priority: Int = 0,
     val keys: List<ChannelKeyRecord> = emptyList(),
     val egressProxies: List<ChannelEgressProxy> = emptyList(),
-    /** 通过 oauth_account_channels 关联到本渠道的订阅账号。 */
-    val oauthAccounts: List<UpstreamCredential> = emptyList(),
     val requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
     val quota: ChannelQuotaSettings = ChannelQuotaSettings(),
     /** 仅供额度插件使用，不加入模型转发密钥集合。 */
     val quotaCredential: EncryptedCredential? = null,
     /** Optional per-protocol overrides; an absent entry inherits [authType]. */
     val protocolAuthTypes: Map<String, String> = emptyMap(),
-    /** custom: 用户自建；provider: 系统按订阅 provider 置备。 */
-    val kind: ChannelKind = ChannelKind.CUSTOM,
-    val provider: OAuthProvider? = null,
     /** 渠道级密钥自动禁用策略的形态：继承全局、自定义（未命中回落全局）或关闭。 */
     val keyDisableMode: ChannelKeyDisableMode = ChannelKeyDisableMode.INHERIT,
     /** 共享模型映射的独立乐观锁版本，不受渠道基础配置更新影响。 */
@@ -145,13 +138,9 @@ data class ChannelRecord(
     /** 是否配置了渠道级策略；只有继承全局时为 false。 */
     val keyDisablePolicySet: Boolean get() = keyDisableMode != ChannelKeyDisableMode.INHERIT
 
-    val isProviderChannel: Boolean get() = kind == ChannelKind.PROVIDER
     val models: List<String> get() = modelMappings.filter { it.catalogActive }.map { it.upstreamModel }
 
     /** 展示用授权范围，不受短暂冷却、额度或渠道总开关影响，也不裁剪完整目录。 */
-    fun modelsForEnabledCredentials(credentials: List<UpstreamCredential>): List<String> = models.filter { model ->
-        credentials.any { it.enabled && it.supports(model) }
-    }
 
     /**
      * 支持指定上游模型的可路由密钥，按密钥优先级、名称和 id 稳定排序。
@@ -163,23 +152,16 @@ data class ChannelRecord(
         .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
         .toList()
 
-    /** 支持指定上游模型的可路由凭据，静态密钥与订阅账号一起参与排序。 */
     fun credentialsFor(upstreamModel: String, now: Long = System.currentTimeMillis()): List<UpstreamCredential> =
-        (keys + oauthAccounts)
+        keys
             .asSequence()
             .filter { it.isRoutable(now) && it.supports(upstreamModel) }
             .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
             .toList()
 
-    /**
-     * 当前可路由、且至少支持一个已授权模型的凭据数（静态密钥 + 订阅账号）。
-     *
-     * 渠道启用只表达运营意图：凭据全部不可路由时渠道接不到任何请求，健康度据此展示。
-     * [oauthAccounts] 未加载时只统计静态密钥，调用方需自行保证数据完整。
-     */
     fun routableCredentialCount(now: Long = System.currentTimeMillis()): Int {
         val authorized = models.toSet()
-        return (keys + oauthAccounts).count { credential ->
+        return keys.count { credential ->
             credential.isRoutable(now) && authorized.any(credential::supports)
         }
     }

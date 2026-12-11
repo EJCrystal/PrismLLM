@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { ApiError } from '../types/api'
 import type { ClientKey, ClientKeyAccessPolicy, ModelRouteCredential, ModelRouteDetail, ModelRouteIdentity, ModelRouteSummary } from '../types/api'
-import { channelAllowedByPolicy, oauthEffective, staticKeyEffective } from '../utils/clientKeyAccessTree'
+import { channelAllowedByPolicy, staticKeyEffective } from '../utils/clientKeyAccessTree'
 import { notify } from '../toast'
 import ErrorState from './ErrorState.vue'
 import Icon from './Icon.vue'
@@ -88,7 +88,7 @@ const unavailableReasons: Record<string, string> = {
   protocol_unsupported: '渠道与凭据没有共同支持的协议。',
 }
 function unavailableReason(entry: ModelRouteCredential): string {
-  return entry.reason ? unavailableReasons[entry.reason] || entry.reason : '凭据当前不可用，请在渠道或订阅账号中检查配置。'
+  return entry.reason ? unavailableReasons[entry.reason] || entry.reason : '凭据当前不可用，请在渠道中检查配置。'
 }
 function modelStatus(model: ModelRouteSummary): string {
   if (!model.configured) return '待配置'
@@ -145,8 +145,7 @@ function credentialScopeReason(entry: ModelRouteCredential): string {
     if (staticKeyEffective(policy, { channelId: entry.channelId, keyId: entry.credentialId })) return ''
     return policy.channelKeys.mode === 'allowlist' ? '调用方未允许该静态密钥' : '调用方静态密钥黑名单'
   }
-  if (oauthEffective(policy, entry.channelId, entry.credentialId)) return ''
-  return policy.channelKeys.mode === 'allowlist' ? '调用方未允许该 OAuth 账号' : '调用方 OAuth 账号黑名单'
+  return '路由凭据不可用'
 }
 
 /** 视角预览读取已保存路由；若已拉取冲突最新版则优先使用，避免把旧版本标成“全局”。 */
@@ -659,7 +658,7 @@ onBeforeUnmount(() => {
       <ErrorState v-if="listError" :message="listError" title="模型列表读取失败" :busy="listLoading" @retry="loadModels" />
       <p v-if="listLoading" class="route-empty muted" role="status">正在读取模型…</p>
       <template v-else-if="!listError">
-        <p v-if="!models.length" class="route-empty muted" role="status">{{ query.trim() ? '没有匹配的模型，请调整搜索。' : '还没有对外模型，请先在渠道或订阅账号中授权模型。' }}</p>
+        <p v-if="!models.length" class="route-empty muted" role="status">{{ query.trim() ? '没有匹配的模型，请调整搜索。' : '还没有对外模型，请先在渠道中授权模型。' }}</p>
         <ul v-else class="route-model-list" aria-label="对外模型列表">
           <li v-for="model in sortedModels" :key="model.modelId">
             <button type="button" class="route-model" :class="{ 'is-selected': selectedModelId === model.modelId, 'is-scope-denied': !!modelScopeReason(model.modelId) }" :aria-current="selectedModelId === model.modelId ? 'true' : undefined" :disabled="saving || conflictLoading" :data-model-id="model.modelId" @click="selectModel(model.modelId)">
@@ -775,7 +774,7 @@ onBeforeUnmount(() => {
                     <div class="route-credential-title">
                       <strong>{{ entry.credentialName || entry.credentialId }}</strong>
                       <span class="route-channel-tag muted small">{{ entry.channelName || entry.channelId }}</span>
-                      <span class="badge neutral">{{ entry.credentialType === 'oauth' ? '订阅账号' : '静态密钥' }}</span>
+                      <span class="badge neutral">静态密钥</span>
                       <span class="badge" :class="entry.selectable ? 'success' : 'warning'">{{ entry.selectable ? '可用' : '不可用' }}</span>
                       <span v-if="perspectiveActive && credentialScopeReason(entry)" class="badge warning">调用方排除</span>
                     </div>
@@ -806,14 +805,14 @@ onBeforeUnmount(() => {
               </label>
             </div>
             <label class="search-box route-credential-search"><Icon name="search" :size="16" /><input v-model="credentialQuery" type="search" aria-label="搜索可添加凭据" placeholder="搜索渠道、凭据或上游模型" autocomplete="off" /></label>
-            <p v-if="!availableCredentials.length" class="muted small" role="status">{{ credentialQuery.trim() || onlySelectableAvailable ? '没有匹配的凭据。' : remainingCount ? '没有匹配的凭据。' : '没有更多凭据。可在渠道或订阅账号中配置并授权此模型。' }}</p>
+            <p v-if="!availableCredentials.length" class="muted small" role="status">{{ credentialQuery.trim() || onlySelectableAvailable ? '没有匹配的凭据。' : remainingCount ? '没有匹配的凭据。' : '没有更多凭据。可在渠道中配置并授权此模型。' }}</p>
             <ul v-else class="route-available-list" aria-label="可添加凭据">
               <li v-for="entry in availableCredentials" :key="entryKey(entry)" class="route-available" :data-available-credential="entryKey(entry)">
                 <div class="route-available-head">
                   <div class="route-credential-title">
                     <strong>{{ entry.credentialName || entry.credentialId }}</strong>
                     <span class="route-channel-tag muted small">{{ entry.channelName || entry.channelId }}</span>
-                    <span class="badge neutral">{{ entry.credentialType === 'oauth' ? '订阅账号' : '静态密钥' }}</span>
+                    <span class="badge neutral">静态密钥</span>
                     <span v-if="!entry.selectable" class="badge warning">不可用</span>
                   </div>
                   <button type="button" class="button subtle mini route-available-add" :aria-label="'添加 ' + credentialLabel(entry)" :title="entry.selectable ? '添加到顺序末尾' : unavailableReason(entry)" :disabled="editorBusy || !entry.selectable" @click="addEntry(entry)"><Icon name="plus" :size="14" />添加</button>

@@ -1,5 +1,7 @@
 # V65 订阅账号授权时间
 
+> 历史记录：Antigravity / ChatGPT 订阅账号功能已于 2026-12-11 移除。本文仅保留迁移与决策背景，不代表现行能力。见 [移除说明](../subscription-account-removal.md)。
+
 V65 只做一件事：给 `oauth_accounts` 增加 `authorized_at`，记录 refresh token 的获取时间。
 
 | 列 | 用途 |

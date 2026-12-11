@@ -25,12 +25,6 @@ import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import java.sql.ResultSet
 
-/**
- * 只读的健康度观测。时间窗口按完成时间计算，区间为 [from, to)。
- *
- * 渠道目录与订阅账号名称由 [ChannelHealthDirectory] 端口提供；
- * 本模块只读取请求日志与尝试明细。
- */
 class ChannelHealthRepository(
     private val database: Database,
     private val healthPolicy: HealthPolicy,
@@ -98,7 +92,6 @@ class ChannelHealthRepository(
         cooldown: ChannelCooldownSummary? = null,
         routableCredentials: Int? = null,
     ): ChannelHealthDetail {
-        val oauthNames = directory.oauthAccountNames(channel.id)
         return suspendTransaction(database) {
             val report = buildReport(
                 window, mapOf(channel.id to channel.enabled), retentionDays, now, channel.id,
@@ -126,7 +119,7 @@ class ChannelHealthRepository(
                 breakdown("coalesce(upstream_protocol, '未知协议')"),
                 breakdown(
                     "coalesce(channel_key_id, '未知密钥')",
-                    channel.keyNames + oauthNames,
+                    channel.keyNames,
                 ), errors, availability,
             )
         }

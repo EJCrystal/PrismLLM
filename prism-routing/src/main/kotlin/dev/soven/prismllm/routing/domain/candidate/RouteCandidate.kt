@@ -3,15 +3,6 @@ package dev.soven.prismllm.routing.domain.candidate
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 
-/**
- * 解析后的路由候选，只包含数据面需要的字段。
- *
- * 路由上下文不反向引用订阅账号等其它上下文的实现类型；调用方需要账号或被自动禁用的
- * 静态密钥时，在自己的模块里对 [credential] 做类型投影。
- *
- * @author 文杰
- * @since 2026-10-21
- */
 data class RouteCandidate(
     val channel: ChannelRecord,
     val credential: UpstreamCredential,

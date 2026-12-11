@@ -137,7 +137,7 @@ onMounted(load)
         <fieldset class="prompt-rule-body" :disabled="saving">
           <label class="field">
             <span>规则名称</span>
-            <input v-model="rule.name" maxlength="100" placeholder="例如：Antigravity 编码助手">
+            <input v-model="rule.name" maxlength="100" placeholder="例如：编码助手">
           </label>
           <div class="prompt-fields">
             <label class="field">

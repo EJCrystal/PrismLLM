@@ -1,8 +1,5 @@
 package dev.soven.prismllm.api
 
-import dev.soven.prismllm.channel.domain.ProviderEndpoints
-
-import dev.soven.prismllm.oauth.domain.OAuthAccountAuthMethod
 import dev.soven.prismllm.shared.error.GatewayError
 import dev.soven.prismllm.shared.error.badRequest
 import dev.soven.prismllm.shared.error.notFound
@@ -33,21 +30,8 @@ import dev.soven.prismllm.proxy.validateUpstreamRequestOverrides
 import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.pricing.domain.BILLING_CURRENCY
 import dev.soven.prismllm.pricing.domain.ModelPriceTier
-import dev.soven.prismllm.oauth.domain.OAuthAccountPolicy
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import dev.soven.prismllm.pricing.domain.PricingMode
-import dev.soven.prismllm.channel.domain.UpstreamEnvelope
-import dev.soven.prismllm.channel.domain.upstreamEnvelope
 import dev.soven.prismllm.channel.domain.authTypeFor
-import dev.soven.prismllm.oauth.OAuthLoginResult
-import dev.soven.prismllm.oauth.ProviderModelMappingChange
-import dev.soven.prismllm.oauth.ModelMappingRevisionChangedException
-import dev.soven.prismllm.oauth.OAuthLoginStartResult
-import dev.soven.prismllm.oauth.OAuthQuotaResult
-import dev.soven.prismllm.oauth.infra.OAuthRefreshException
-import dev.soven.prismllm.oauth.OAuthRefreshResult
-import dev.soven.prismllm.oauth.OAuthUnavailableReason
-import dev.soven.prismllm.oauth.infra.proxyAddress
 import dev.soven.prismllm.proxy.CatalogModel
 import dev.soven.prismllm.config.GatewayConfig
 import dev.soven.prismllm.proxy.IqBenchmark
@@ -71,7 +55,6 @@ import dev.soven.prismllm.proxy.resolveSavedCredential
 import dev.soven.prismllm.proxy.ModelConnectivityTestResult
 import dev.soven.prismllm.proxy.resolveTimeoutMs
 import dev.soven.prismllm.proxy.testChannelModelConnectivity
-import dev.soven.prismllm.proxy.testOAuthAccountModelConnectivity
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
 import dev.soven.prismllm.channel.persistence.NewChannelKey
@@ -148,7 +131,6 @@ fun Route.adminRoutes(app: GatewayApplication) {
     val channelUpdateMutex = Mutex()
     route("/admin/api") {
         adminEventRoutes(app)
-        antigravityAgyAdminRoutes(app)
         modelCredentialRoutes(app)
         notificationRoutes(app)
         post("/login") {
@@ -411,9 +393,8 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         get("/channels") {
             call.requireAdmin(app)
-            val oauthByChannel = app.oauthAccountDirectory.listByChannel()
             call.respond(app.channelRepository.list().map { channel ->
-                channel.toResponse(oauthByChannel[channel.id].orEmpty())
+                channel.toResponse()
             })
         }
 
@@ -616,13 +597,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
         get("/channels/{id}/models") {
             call.requireAdmin(app)
             val id = call.requiredParam("id", "缺少渠道 id")
-            val channel = app.channelRepository.find(id)?.let { channelWithCredentials(app, it) }
+            val channel = app.channelRepository.find(id)
                 ?: throw notFound("channel_not_found", "渠道不存在")
             val credential = resolveChannelCredential(channel, call.request.queryParameters["keyId"])
             val mappingByUpstream = channel.modelMappings.associateBy { it.upstreamModel }
             val models = withUpstreamClient(app, channelEgressProxy(app, channel, credential)) { egressClient ->
                 fetchUpstreamModels(
-                    channel, credential, app.oauthTokenService, egressClient, authorizedOnly = false,
+                    channel, credential, app.channelCredentials, egressClient, authorizedOnly = false,
                     globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
                     headerProfiles = app.upstreamHeaderCatalogService.profiles(),
                 )
@@ -669,16 +650,16 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val saved = request.channelId
                 ?.takeIf { it.isNotBlank() }
                 ?.let { channelId ->
-                    app.channelRepository.find(channelId)?.let { channelWithCredentials(app, it) }
+                    app.channelRepository.find(channelId)
                         ?: throw notFound("channel_not_found", "渠道不存在")
                 }
             val savedCredential = saved?.let { channel ->
                 request.keyId?.takeIf { it.isNotBlank() }?.let { keyId ->
-                    (channel.keys + channel.oauthAccounts).firstOrNull { it.id == keyId }?.also { credential ->
+                    channel.keys.firstOrNull { it.id == keyId }?.also { credential ->
                         if (!credential.isRoutable()) throw credentialUnavailable(credential)
                     }
-                        ?: throw notFound("channel_key_not_found", "渠道密钥或订阅账号不存在")
-                } ?: (channel.keys + channel.oauthAccounts).filter { it.isRoutable() }
+                        ?: throw notFound("channel_key_not_found", "渠道密钥不存在")
+                } ?: channel.keys.filter { it.isRoutable() }
                     .minWithOrNull(compareBy({ it.priority }, { it.name }, { it.id }))
             }
             val authType = request.authType ?: saved?.authType ?: "bearer"
@@ -694,7 +675,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         throw badRequest("invalid_channel", "基础地址已变更，请重新输入上游凭据")
                     }
                     val target = savedCredential ?: throw badRequest("invalid_channel", "渠道没有可用上游凭据")
-                    resolveSavedCredential(app.oauthTokenService, target)
+                    resolveSavedCredential(app.channelCredentials, target)
                 }
                 ?: throw badRequest("invalid_channel", "发现上游模型需要提供凭据")
             val authorizationCredential = savedCredential.takeIf { request.credential.isNullOrBlank() }
@@ -729,7 +710,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         id = it.id,
                         name = it.name,
                         ownedBy = it.ownedBy,
-                        authorized = (authorizationCredential?.isOAuth == true && authorizationCredential.models.isEmpty()) || it.id in authorized,
+                        authorized = it.id in authorized,
                         canonicalModelId = mapping?.canonicalModelId,
                         mappingSource = mapping?.mappingSource,
                     )
@@ -740,36 +721,30 @@ fun Route.adminRoutes(app: GatewayApplication) {
         post("/channels/{id}/probe-protocols") {
             call.requireAdmin(app)
             val id = call.requiredParam("id", "缺少渠道 id")
-            val channel = app.channelRepository.find(id)?.let { channelWithCredentials(app, it) }
+            val channel = app.channelRepository.find(id)
                 ?: throw notFound("channel_not_found", "渠道不存在")
             val request = call.receive<ProtocolProbeRequest>()
             val credential = resolveChannelCredential(channel, request.keyId)
             val globalOverrides = app.upstreamRequestSettingsRepository.load().overrides
             val headerProfiles = app.upstreamHeaderCatalogService.profiles()
-            val model = request.model?.takeIf { it.isNotBlank() }?.trim() ?: if (channel.isProviderChannel) {
-                channel.models.firstOrNull { credential.supports(it) }
-                    ?: throw badRequest("model_not_authorized", "系统端点渠道或账号没有可探测的 active 模型")
-            } else run {
+            val model = request.model?.takeIf { it.isNotBlank() }?.trim() ?: run {
                 val models = withUpstreamClient(app, channelEgressProxy(app, channel, credential)) { egressClient ->
                     fetchUpstreamModels(
-                        channel, credential, app.oauthTokenService, egressClient,
+                        channel, credential, app.channelCredentials, egressClient,
                         globalOverrides = globalOverrides,
                         headerProfiles = headerProfiles,
                     )
                 }
-                models.firstOrNull { !channel.isProviderChannel || (it.id in channel.models && credential.supports(it.id)) }?.id ?: throw GatewayError(
+                models.firstOrNull()?.id ?: throw GatewayError(
                     HttpStatusCode.BadGateway,
                     "no_upstream_models",
                     "上游没有返回模型，无法探测协议",
                     "api_error",
                 )
             }
-            if (channel.isProviderChannel && (model !in channel.models || !credential.supports(model))) {
-                throw badRequest("model_not_authorized", "系统端点渠道或账号未授权该 active 模型")
-            }
             val results = withUpstreamClient(app, channelEgressProxy(app, channel, credential)) { egressClient ->
                 probeUpstreamProtocols(
-                    channel, credential, model, app.oauthTokenService, egressClient,
+                    channel, credential, model, app.channelCredentials, egressClient,
                     globalOverrides = globalOverrides,
                     headerProfiles = headerProfiles,
                 )
@@ -794,7 +769,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
         post("/channels/{id}/model-test") {
             call.requireAdmin(app)
             val channelId = call.requiredParam("id", "缺少渠道 id")
-            val channel = app.channelRepository.find(channelId)?.let { channelWithCredentials(app, it) }
+            val channel = app.channelRepository.find(channelId)
                 ?: throw notFound("channel_not_found", "渠道不存在")
             val request = call.receive<ChannelModelTestRequest>()
             val model = request.model.trim()
@@ -822,7 +797,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     model = model,
                     protocol = protocol,
                     prompt = prompt,
-                    credentials = app.oauthTokenService,
+                    credentials = app.channelCredentials,
                     httpClient = egressClient,
                     globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
                     headerProfiles = app.upstreamHeaderCatalogService.profiles(),
@@ -961,7 +936,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             }
             val channelId = request.channelId.trim()
             if (channelId.isEmpty()) throw badRequest("invalid_fingerprint_test", "缺少渠道 id")
-            val channel = app.channelRepository.find(channelId)?.let { channelWithCredentials(app, it) }
+            val channel = app.channelRepository.find(channelId)
                 ?: throw notFound("channel_not_found", "渠道不存在")
             val model = request.model.trim()
             if (model.isEmpty() || model.length > 200) {
@@ -1122,9 +1097,6 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val updated = channelUpdateMutex.withLock {
                 val existing = app.channelRepository.find(id)
                     ?: throw notFound("channel_not_found", "渠道不存在")
-                if (existing.isProviderChannel) {
-                    throw badRequest("provider_channel_readonly", "系统置备的订阅端点渠道不可编辑")
-                }
                 val revision = request.expectedModelMappingRevision
                 if (revision != null && revision != existing.modelMappingRevision) throw ChannelModelsChangedException()
                 val sameName = app.channelRepository.findByName(request.name)
@@ -1140,9 +1112,6 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     }
                 val keys = normalizeUpdatedKeys(app, existing, request, modelMappings, encrypted)
                 val autoSyncKeyIds = existing.keys.filter { it.autoSyncModels }.map { it.id }.toSet()
-                if (keys.orEmpty().any { it.autoSyncModels == true && it.id !in autoSyncKeyIds } &&
-                    app.channelRepository.inTransaction { app.oauthAccountRepository.hasChannelBindingsInTransaction(id) }
-                ) throw badRequest("channel_model_sync_unavailable", "关联了订阅账号的自建渠道不支持密钥定时同步模型")
                 withContext(NonCancellable) {
                     val updated = app.channelRepository.update(
                         id = existing.id,
@@ -1228,695 +1197,11 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val id = call.requiredParam("id", "缺少渠道 id")
             channelUpdateMutex.withLock {
                 val channel = app.channelRepository.find(id) ?: throw notFound("channel_not_found", "渠道不存在")
-                if (channel.isProviderChannel) {
-                    throw badRequest("provider_channel_readonly", "系统置备的订阅端点渠道不可删除")
-                }
                 withContext(NonCancellable) {
                     if (!app.channelRepository.delete(id)) throw notFound("channel_not_found", "渠道不存在")
                     channel.keys.forEach { app.channelKeyRateLimiter.clearKey(channel.id, it.id) }
                 }
             }
-            call.respond(HttpStatusCode.NoContent)
-        }
-
-        get("/oauth-providers") {
-            call.requireAdmin(app)
-            val configured = app.oauthTokenProviders.available()
-            val providerChannels = app.channelRepository.list()
-                .filter { it.isProviderChannel && it.provider != null }
-                .associateBy { it.provider!! }
-            call.respond(
-                OAuthProvider.entries.map { provider ->
-                    val endpoint = ProviderEndpoints.of(provider)
-                    OAuthProviderResponse(
-                        id = provider.value,
-                        label = OAUTH_PROVIDER_LABELS[provider] ?: provider.value,
-                        configured = if (provider == OAuthProvider.ANTIGRAVITY) app.antigravityAgyLogin != null else provider in configured,
-                        managedChannel = endpoint.servable,
-                        channelId = providerChannels[provider]?.id,
-                        baseUrl = endpoint.baseUrl,
-                        protocols = endpoint.protocols.map { it.value },
-                    )
-                },
-            )
-        }
-
-        put("/oauth-providers/{provider}/enabled") {
-            call.requireAdmin(app)
-            val provider = OAuthProvider.fromValue(call.requiredParam("provider", "缺少 provider").trim().lowercase())
-                ?: throw badRequest("invalid_oauth_provider", "provider 仅支持 chatgpt 或 antigravity")
-            val request = call.receive<OAuthProviderEnabledRequest>()
-            val updated = app.providerChannelProvisioner.setProviderEnabled(provider, request.enabled)
-                ?: throw notFound("oauth_provider_not_provisioned", "该提供方尚未置备系统端点渠道")
-            val oauthByChannel = app.oauthAccountDirectory.listByChannel()
-            call.markAdminAuditDetails(buildJsonObject {
-                put("provider", provider.value)
-                put("channelId", updated.id)
-                put("enabled", updated.enabled)
-            })
-            call.respond(updated.toResponse(oauthByChannel[updated.id].orEmpty()))
-        }
-
-        get("/oauth-providers/{provider}/model-mappings") {
-            call.requireAdmin(app)
-            val provider = OAuthProvider.fromValue(call.requiredParam("provider", "缺少 provider").trim().lowercase())
-                ?: throw badRequest("invalid_oauth_provider", "provider 仅支持 chatgpt 或 antigravity")
-            val shared = app.providerChannelProvisioner.modelMappings(provider)
-            call.response.headers.append("Cache-Control", "no-store")
-            // 网关全局省略 null；共享资源的三个 nullable 字段却是合同中的必有键。
-            call.respond(encodeOAuthProviderModelMappings(shared))
-        }
-
-        put("/oauth-providers/{provider}/model-mappings") {
-            call.requireAdmin(app)
-            val provider = OAuthProvider.fromValue(call.requiredParam("provider", "缺少 provider").trim().lowercase())
-                ?: throw badRequest("invalid_oauth_provider", "provider 仅支持 chatgpt 或 antigravity")
-            val payload = call.receive<JsonObject>()
-            val request = try {
-                GatewayApplication.gatewayJson.decodeFromJsonElement<OAuthProviderModelMappingsUpdateRequest>(payload)
-            } catch (cause: kotlinx.serialization.SerializationException) {
-                throw badRequest("invalid_oauth_model_mapping", "共享模型映射请求格式无效")
-            }
-            payload["changes"]?.takeIf { it != JsonNull }?.jsonArray?.forEach { value ->
-                val change = value.jsonObject
-                val mode = change["mode"]?.jsonPrimitive?.content
-                if (mode in setOf("auto", "upstream") && "canonicalModelId" in change) {
-                    throw badRequest("invalid_oauth_model_mapping", "auto/upstream 模式不能指定 canonicalModelId")
-                }
-            }
-            val updated = try {
-                app.providerChannelProvisioner.updateModelMappings(
-                    provider = provider,
-                    changes = request.changes.map {
-                        ProviderModelMappingChange(it.upstreamModel, it.mode, it.canonicalModelId)
-                    },
-                    expectedRevision = request.expectedRevision,
-                )
-            } catch (cause: ModelMappingRevisionChangedException) {
-                throw conflict("model_mapping_revision_changed", cause.message ?: "共享模型映射已变化")
-            } catch (cause: IllegalArgumentException) {
-                throw badRequest("invalid_oauth_model_mapping", cause.message ?: "共享模型映射无效")
-            }
-            call.markAdminAuditDetails(buildJsonObject {
-                put("provider", provider.value)
-                put("changeCount", request.changes.size)
-                put("revision", updated.revision)
-            })
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(encodeOAuthProviderModelMappings(updated))
-        }
-
-        put("/oauth-providers/{provider}/models") {
-            call.requireAdmin(app)
-            val provider = OAuthProvider.fromValue(
-                call.requiredParam("provider", "缺少 provider").trim().lowercase(),
-            ) ?: throw badRequest("invalid_oauth_provider", "provider 仅支持 chatgpt 或 antigravity")
-            val request = call.receive<OAuthProviderModelsRequest>()
-            val models = request.models.map(String::trim).filter(String::isNotEmpty).distinct()
-            val stored = try {
-                app.providerChannelProvisioner.setProviderModels(provider, models)
-            } catch (cause: IllegalArgumentException) {
-                throw badRequest("invalid_oauth_models", cause.message ?: "模型目录无效")
-            }
-            if (!stored) throw badRequest("oauth_provider_not_servable", "该提供方的上游协议尚未实现: " + provider.value)
-            call.markAdminAuditDetails(buildJsonObject {
-                put("provider", provider.value)
-                put("modelCount", models.size)
-            })
-            call.respond(HttpStatusCode.NoContent)
-        }
-
-        post("/oauth-accounts/{id}/models/refresh") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            // 必须加载账号自身的授权与目录：目录按账号隔离，不能用别的账号或共享渠道代替。
-            val account = app.oauthAccountRepository.findDetailed(accountId)
-                ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            val entries = if (account.autoSyncModels) {
-                syncFollowingOAuthModels(app, account)
-            } else {
-                val channelId = app.providerChannelProvisioner.ensure(account.provider)
-                    ?: throw badRequest(
-                        "oauth_provider_not_servable",
-                        "该提供方的上游协议尚未实现: " + account.provider.value,
-                    )
-                val channel = app.channelRepository.find(channelId)
-                    ?: throw notFound("channel_not_found", "系统端点渠道不存在")
-                val fetched = fetchOAuthModelCatalog(app, account, channel)
-                val synced = app.providerChannelProvisioner.syncModelCatalog(
-                    account.id, fetched.entries, expectedAutoSyncModels = account.autoSyncModels,
-                )
-                if (!synced) {
-                    // 抓取期间同步模式可能被改成定时同步：旧结果不能按手动语义裁剪显式授权。
-                    val latest = app.oauthAccountRepository.findDetailed(account.id)
-                    if (latest != null && latest.autoSyncModels != account.autoSyncModels) {
-                        throw conflict("oauth_sync_mode_changed", "自动同步设置已变更，请重试")
-                    }
-                    throw notFound("oauth_account_not_found", "订阅账号不存在")
-                }
-                fetched.entries
-            }
-            call.markAdminAuditDetails(buildJsonObject {
-                put("accountId", account.id)
-                put("provider", account.provider.value)
-                put("models", entries.joinToString(",") { it.upstreamModel })
-            })
-            call.respond(
-                OAuthProviderModelsResponse(
-                    models = entries.map { entry ->
-                        // name 返回目录的展示语义：优先上游 display_name，其次 canonical 家族 id；
-                        // 与 upstreamModel 相同时置空，避免 UI 出现重复标签。
-                        val name = (entry.displayName ?: entry.canonicalModelId)
-                            ?.takeIf { it != entry.upstreamModel }
-                        OAuthProviderModelResponse(entry.upstreamModel, name)
-                    },
-                ),
-            )
-        }
-
-        get("/oauth-accounts") {
-            call.requireAdmin(app)
-            call.response.headers.append("Cache-Control", "no-store")
-            val channelsById = app.channelRepository.list().associateBy { it.id }
-            val accounts = app.oauthAccountRepository.listAll().map { account ->
-                account.toResponse(
-                    channels = account.channelIds.sorted().mapNotNull { channelId ->
-                        channelsById[channelId]?.let { channel -> OAuthAccountChannelResponse(channel.id, channel.name) }
-                    },
-                    policy = account.policy,
-                    runtime = app.oauthAccountScheduler.runtimeState(account.id, account.policy),
-                )
-            }
-            call.respond(accounts)
-        }
-
-        delete("/oauth-accounts/{id}") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            val existing = app.oauthAccountRepository.findDetailed(accountId)
-                ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            if (!app.providerChannelProvisioner.deleteAccount(accountId)) {
-                throw notFound("oauth_account_not_found", "订阅账号不存在")
-            }
-            clearOAuthAccountCooldown(app, existing)
-            call.markAdminAuditDetails(buildJsonObject { put("accountId", accountId) })
-            call.respond(HttpStatusCode.NoContent)
-        }
-
-        put("/oauth-accounts/{id}/settings") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            // 保留字段是否实际出现：auto/upstream 连显式 null canonical 字段也不接受。
-            val payload = call.receive<JsonObject>()
-            val request = try {
-                GatewayApplication.gatewayJson.decodeFromJsonElement<OAuthAccountSettingsRequest>(payload)
-            } catch (cause: kotlinx.serialization.SerializationException) {
-                throw badRequest("invalid_oauth_settings", "账号设置请求格式无效")
-            }
-            payload["modelMappingChanges"]?.takeIf { it != JsonNull }?.jsonArray?.forEach { value ->
-                val change = value.jsonObject
-                val mode = change["mode"]?.jsonPrimitive?.content
-                if (mode in setOf("auto", "upstream") && "canonicalModelId" in change) {
-                    throw badRequest("invalid_oauth_model_mapping", "auto/upstream 模式不能指定 canonicalModelId")
-                }
-            }
-            if (request.priority != null && request.priority !in 1..1000) {
-                throw badRequest("invalid_oauth_priority", "账号优先级必须在 1..1000 之间")
-            }
-            val proxyUrl = request.proxyUrl?.trim()?.takeIf { it.isNotEmpty() }
-            if (proxyUrl != null && proxyUrl.length > MAX_OAUTH_PROXY_CHARS) {
-                throw badRequest("invalid_oauth_proxy", "账号代理地址长度超出限制")
-            }
-            if (request.clearProxy && proxyUrl != null) {
-                throw badRequest("invalid_oauth_proxy", "不能同时更换和清除账号代理")
-            }
-            validateOAuthProxyUrl(app, proxyUrl)
-            val account = try {
-                app.providerChannelProvisioner.updateSettings(
-                    accountId = accountId,
-                    name = request.name?.trim()?.takeIf { it.isNotEmpty() },
-                    priority = request.priority,
-                    enabled = request.enabled,
-                    proxyUrl = proxyUrl,
-                    clearProxy = request.clearProxy,
-                    models = request.models,
-                    modelMappingChanges = request.modelMappingChanges?.map {
-                        ProviderModelMappingChange(it.upstreamModel, it.mode, it.canonicalModelId)
-                    },
-                    expectedModelMappingRevision = request.expectedModelMappingRevision,
-                    autoSyncModels = request.autoSyncModels,
-                )
-            } catch (cause: ModelMappingRevisionChangedException) {
-                throw conflict("model_mapping_revision_changed", cause.message ?: "共享模型映射已变化")
-            } catch (cause: IllegalArgumentException) {
-                throw badRequest("invalid_oauth_settings", cause.message ?: "账号设置无效")
-            } ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            call.markAdminAuditDetails(buildJsonObject {
-                put("accountId", accountId)
-                request.name?.let { put("name", it) }
-                request.priority?.let { put("priority", it) }
-                request.enabled?.let { put("enabled", it) }
-                request.models?.let { put("modelCount", it.size) }
-                request.autoSyncModels?.let { put("autoSyncModels", it) }
-                request.modelMappingChanges?.let { put("modelMappingChangeCount", it.size) }
-            })
-            call.respond(oauthAccountResponse(app, account))
-        }
-
-        put("/oauth-accounts/{id}/channels") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            val request = call.receive<OAuthAccountChannelsRequest>()
-            val existingAccount = app.oauthAccountRepository.find(accountId)
-                ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            if (app.providerChannelProvisioner.ensure(existingAccount.provider) != null) {
-                throw badRequest(
-                    "oauth_account_channel_managed",
-                    "订阅账号的端点渠道由系统维护，不能再手工关联渠道",
-                )
-            }
-            val channels = app.channelRepository.list()
-            val channelsById = channels.associateBy { it.id }
-            val channelIds = request.channelIds.map(String::trim).filter(String::isNotEmpty).distinct()
-            channelIds.firstOrNull { it !in channelsById }?.let { missing ->
-                throw badRequest("invalid_oauth_channels", "渠道不存在: $missing")
-            }
-            val account = app.oauthAccountRepository.setChannels(accountId, channelIds)
-                ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            call.markAdminAuditDetails(buildJsonObject {
-                put("accountId", accountId)
-                put("channels", channelIds.joinToString(","))
-            })
-            call.respond(
-                account.toResponse(
-                    channels = account.channelIds.sorted().mapNotNull { id ->
-                        channelsById[id]?.let { channel -> OAuthAccountChannelResponse(channel.id, channel.name) }
-                    },
-                    policy = account.policy,
-                    runtime = app.oauthAccountScheduler.runtimeState(account.id, account.policy),
-                ),
-            )
-        }
-
-        put("/oauth-accounts/{id}/models") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            val request = call.receive<OAuthAccountModelsRequest>()
-            val models = request.models.map(String::trim).filter(String::isNotEmpty).distinct()
-            val account = try {
-                app.providerChannelProvisioner.updateSettings(accountId, models = models)
-            } catch (cause: IllegalArgumentException) {
-                throw badRequest("invalid_oauth_models", cause.message ?: "模型授权无效")
-            } ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            call.markAdminAuditDetails(buildJsonObject {
-                put("accountId", accountId)
-                put("modelCount", models.size)
-            })
-            call.respond(oauthAccountResponse(app, account))
-        }
-
-        get("/oauth-accounts/{id}/model-tests/{jobId}") {
-            val session = call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            val jobId = call.requiredParam("jobId", "缺少测试 id")
-            val job = app.oauthModelTestJobs.find(session.username, accountId, jobId)
-                ?: throw notFound("model_test_not_found", "测试结果不存在、已过期或服务已重启；执行结果未确认，请勿自动重试")
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(job)
-        }
-
-        post("/oauth-accounts/{id}/model-test") {
-            val session = call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            // 必须加载模型授权：find() 的空模型列表表示“全部模型”，会绕开账号级限制。
-            val account = app.oauthAccountRepository.findDetailed(accountId)
-                ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            val request = call.receive<ChannelModelTestRequest>()
-            val model = request.model.trim()
-            if (model.isEmpty() || model.length > 200) {
-                throw badRequest("invalid_model_test", "模型名长度必须在 1..200 之间")
-            }
-            val modelAuthorized = account.supports(model) && (!account.isAgy || account.modelCatalog != null)
-            if (!modelAuthorized) {
-                throw badRequest("model_not_authorized", "账号「${account.name}」未授权模型「$model」")
-            }
-            val protocol = GatewayProtocol.fromValue(request.protocol.trim())
-                ?: throw badRequest("invalid_model_test_protocol", "测试协议无效")
-            val endpoint = ProviderEndpoints.of(account.provider)
-            if (protocol !in endpoint.protocols) {
-                throw badRequest("model_test_protocol_unsupported", "订阅账号不支持协议 ${protocol.value}")
-            }
-            // 端点渠道由系统置备，承载官方地址与请求覆盖；测试必须使用与数据面完全相同的配置。
-            val channelId = app.providerChannelProvisioner.ensure(account.provider)
-                ?: throw badRequest("oauth_provider_not_servable", "该提供方的上游协议尚未实现: " + account.provider.value)
-            val channel = app.channelRepository.find(channelId)
-                ?: throw notFound("channel_not_found", "系统端点渠道不存在")
-            if (model !in channel.models) {
-                throw badRequest("model_not_authorized", "系统端点渠道尚未配置模型「$model」")
-            }
-            val settings = app.modelTestSettingsRepository.load()
-            val prompt = request.prompt?.trim()?.takeIf { it.isNotEmpty() } ?: settings.defaultPrompt
-            if (prompt.length > MODEL_TEST_PROMPT_MAX) {
-                throw badRequest("invalid_model_test_prompt", "测试提示词不能超过 $MODEL_TEST_PROMPT_MAX 个字符")
-            }
-            // AGY 账号没有 OAuth token，测试必须走与数据面完全相同的官方 ACP 通道。
-            if (account.authMethod == OAuthAccountAuthMethod.AGY) {
-                val gateway = app.antigravityAgy
-                    ?: throw serviceUnavailable(
-                        "antigravity_agy_disabled",
-                        "官方 agy 已关闭或环境未就绪，不能测试；请先在 Antigravity 官方 agy 授权中开启并完成登录",
-                    )
-                val execute: suspend () -> ChannelModelTestResponse = {
-                    val startedAt = System.currentTimeMillis()
-                    val streamed = StringBuilder()
-                    val result = try {
-                        val completed = withTimeoutOrNull(45_000) {
-                            gateway.prompt(account, model, prompt) { chunk ->
-                                if (streamed.length < 16_000) streamed.append(chunk.take(16_000 - streamed.length))
-                            }
-                            true
-                        } == true
-                        ModelConnectivityTestResult(
-                            success = completed,
-                            statusCode = null,
-                            latencyMs = System.currentTimeMillis() - startedAt,
-                            responseText = streamed.toString().trim().ifBlank { null },
-                            errorMessage = if (completed) null else "测试超时（45 秒），已停止本次请求，未重试或回退",
-                            usage = null,
-                        )
-                    } catch (failure: GatewayError) {
-                        ModelConnectivityTestResult(
-                            success = false,
-                            statusCode = failure.status.value,
-                            latencyMs = System.currentTimeMillis() - startedAt,
-                            responseText = streamed.toString().trim().ifBlank { null },
-                            errorMessage = failure.message,
-                            usage = null,
-                        )
-                    }
-                    result.toResponse(model, protocol, account.id, account.name, prompt)
-                }
-                if (call.request.headers["Prefer"]?.split(',')?.any { it.trim().equals("respond-async", true) } == true) {
-                    val jobId = call.request.headers["X-Model-Test-Id"].orEmpty()
-                    if (!runCatching { java.util.UUID.fromString(jobId).toString() == jobId }.getOrDefault(false)) {
-                        throw badRequest("invalid_model_test_id", "异步测试必须提供有效的 X-Model-Test-Id UUID")
-                    }
-                    val job = app.oauthModelTestJobs.start(
-                        session.username, accountId, jobId, ChannelModelTestRequest(model, protocol.value, prompt = prompt), execute,
-                    )
-                    call.markAdminAuditDetails(buildJsonObject {
-                        put("accountId", accountId)
-                        put("model", model)
-                        put("protocol", protocol.value)
-                        put("jobId", jobId)
-                        put("status", job.status)
-                    })
-                    call.response.headers.append("Cache-Control", "no-store")
-                    call.response.headers.append("Preference-Applied", "respond-async")
-                    call.respond(HttpStatusCode.Accepted, job)
-                    return@post
-                }
-                val result = execute()
-                call.markAdminAuditDetails(buildJsonObject {
-                    put("accountId", accountId)
-                    put("model", model)
-                    put("protocol", protocol.value)
-                    put("success", result.success)
-                })
-                call.respond(result)
-                return@post
-            }
-            val proxy = try {
-                account.proxyUrl?.trim()?.takeIf { it.isNotEmpty() }
-                    ?.let { proxyAddress(it, app.config.oauth.proxyAllowedHosts) }
-            } catch (cause: OAuthRefreshException) {
-                throw badRequest("invalid_oauth_proxy", cause.message ?: "账号代理地址无效")
-            }
-            val token = try {
-                app.oauthTokenService.accessToken(account.id)
-            } catch (cause: CancellationException) {
-                throw cause
-            } catch (cause: Throwable) {
-                throw GatewayError(
-                    HttpStatusCode.BadGateway,
-                    "oauth_credential_unavailable",
-                    "读取账号凭据失败: " + (cause.message ?: cause::class.simpleName),
-                    "upstream_error",
-                    retryable = true,
-                )
-            } ?: throw badRequest("oauth_credential_unavailable", "账号还没有可用的 access token")
-            val project = if (channel.upstreamEnvelope == UpstreamEnvelope.CODE_ASSIST) {
-                withTimeoutOrNull(MODEL_TEST_PREPARE_TIMEOUT_MS) {
-                    app.codeAssistProjectResolver.context(account, token.accessToken, proxy)
-                }?.project
-            } else {
-                null
-            }
-            val result = testOAuthAccountModelConnectivity(
-                channel = channel,
-                accessToken = token.accessToken,
-                project = project,
-                model = model,
-                protocol = protocol,
-                prompt = prompt,
-                httpClient = upstreamClient(app, proxy),
-                codeAssistUserAgent = app.currentAntigravityUserAgent(),
-                globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
-                headerProfiles = app.upstreamHeaderCatalogService.profiles(),
-                systemPrompt = app.systemPromptSettingsRepository.load().replacementFor(channel.id, protocol),
-            )
-            call.markAdminAuditDetails(buildJsonObject {
-                put("accountId", accountId)
-                put("model", model)
-                put("protocol", protocol.value)
-                put("success", result.success)
-            })
-            call.respond(result.toResponse(model, protocol, account.id, account.name, prompt))
-        }
-
-        post("/oauth-login/start") {
-            call.requireAdmin(app)
-            val request = call.receive<OAuthLoginStartRequest>()
-            val provider = OAuthProvider.fromValue(request.provider.trim().lowercase())
-                ?: throw badRequest("invalid_oauth_provider", "provider 仅支持 chatgpt 或 antigravity")
-            if (provider == OAuthProvider.ANTIGRAVITY) {
-                throw badRequest("antigravity_agy_required", "Antigravity 必须通过官方 agy 登录，不再提供网关自建 OAuth 授权")
-            }
-            if (app.oauthTokenProviders.find(provider) == null) {
-                throw badRequest("oauth_provider_not_configured", "OAuth 提供方 ${provider.value} 未在网关内启用")
-            }
-            val target = request.accountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
-                app.oauthAccountRepository.findDetailed(accountId)
-                    ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            }
-            if (target != null && target.provider != provider) {
-                throw badRequest("invalid_oauth_provider", "重新授权不能修改账号的提供方")
-            }
-            // 新建表单不再填代理；重新授权时沿用账号已有的代理，避免换 token 后出口被清空。
-            val proxyUrl = request.proxyUrl?.trim()?.takeIf { it.isNotEmpty() } ?: target?.proxyUrl
-            if (proxyUrl != null && proxyUrl.length > MAX_OAUTH_PROXY_CHARS) {
-                throw badRequest("invalid_oauth_proxy", "账号代理地址长度超出限制")
-            }
-            validateOAuthProxyUrl(app, proxyUrl)
-            val existingChannelIds = app.channelRepository.list().map { it.id }.toSet()
-            val channelIds = request.channelIds.map(String::trim).filter(String::isNotEmpty).distinct()
-                .ifEmpty { target?.channelIds?.toList().orEmpty() }
-            channelIds.firstOrNull { it !in existingChannelIds }?.let { missing ->
-                throw badRequest("invalid_oauth_channels", "渠道不存在: $missing")
-            }
-            when (
-                val result = app.oauthLoginService.start(
-                    provider = provider,
-                    accountId = target?.id,
-                    name = request.name?.trim()?.takeIf { it.isNotEmpty() },
-                    channelIds = channelIds,
-                    proxyUrl = proxyUrl,
-                    credentialFingerprint = target?.credentialFingerprint(),
-                )
-            ) {
-                OAuthLoginStartResult.UnsupportedProvider -> throw badRequest(
-                    "oauth_login_unsupported",
-                    "该提供方未配置授权地址与回调地址，请检查该提供方的授权配置",
-                )
-                is OAuthLoginStartResult.Started -> {
-                    call.markAdminAuditDetails(buildJsonObject {
-                        target?.let { put("accountId", it.id) }
-                        put("provider", provider.value)
-                        put("channels", channelIds.joinToString(","))
-                        proxyUrl?.let { put("proxyUrl", it) }
-                    })
-                    call.response.headers.append("Cache-Control", "no-store")
-                    call.respond(
-                        OAuthLoginStartResponse(
-                            loginId = result.loginId,
-                            authorizeUrl = result.authorizeUrl,
-                            redirectUri = result.redirectUri,
-                            expiresAt = result.expiresAt,
-                        ),
-                    )
-                }
-            }
-        }
-
-        post("/oauth-login/{loginId}/complete") {
-            call.requireAdmin(app)
-            val loginId = call.requiredParam("loginId", "缺少登录会话 id")
-            val request = call.receive<OAuthLoginCompleteRequest>()
-            if (request.callbackUrl.length > MAX_OAUTH_CALLBACK_CHARS) {
-                throw badRequest("oauth_login_invalid_callback", "回调地址长度超出限制")
-            }
-            val result = try {
-                app.oauthLoginService.complete(loginId, request.callbackUrl)
-            } catch (cause: Throwable) {
-                if (isUniqueViolation(cause)) {
-                    throw conflict(
-                        "oauth_account_email_exists",
-                        "同一提供方下该邮箱已存在账号，删除原账号后可用同一登录会话重试",
-                    )
-                }
-                throw cause
-            }
-            when (result) {
-                OAuthLoginResult.Expired -> throw badRequest(
-                    "oauth_login_expired",
-                    "登录会话不存在或已过期，请重新生成登录链接",
-                )
-                is OAuthLoginResult.InvalidRequest -> throw badRequest("oauth_login_invalid_callback", result.reason)
-                OAuthLoginResult.StaleTarget -> {
-                    call.markAdminAuditDetails(buildJsonObject { put("result", "stale") })
-                    throw conflict("oauth_login_stale", "账号凭据在登录期间已被修改，请重新发起登录")
-                }
-                OAuthLoginResult.UnsupportedProvider -> throw badRequest(
-                    "oauth_login_unsupported",
-                    "该提供方未配置授权地址与回调地址，请检查该提供方的授权配置",
-                )
-                is OAuthLoginResult.Failed -> {
-                    call.markAdminAuditDetails(buildJsonObject {
-                        put("result", "failed")
-                        put("errorCode", result.errorCode)
-                    })
-                    throw GatewayError(
-                        HttpStatusCode.BadGateway,
-                        "oauth_login_failed",
-                        "登录换取 token 失败（${result.errorCode}），请重新发起登录",
-                        "api_error",
-                    )
-                }
-                is OAuthLoginResult.Completed -> {
-                    val account = attachProviderChannel(app, result.account)
-                    clearOAuthAccountCooldown(app, account)
-                    call.markAdminAuditDetails(buildJsonObject {
-                        put("accountId", account.id)
-                        put("provider", account.provider.value)
-                        put("result", "success")
-                    })
-                    call.response.headers.append("Cache-Control", "no-store")
-                    call.respond(oauthAccountResponse(app, account))
-                }
-            }
-        }
-
-        put("/oauth-accounts/{id}/policy") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            if (app.oauthAccountRepository.find(accountId) == null) {
-                throw notFound("oauth_account_not_found", "订阅账号不存在")
-            }
-            val request = call.receive<OAuthAccountPolicyRequest>()
-            val policy = try {
-                OAuthAccountPolicy(
-                    windowLimit = request.windowLimit,
-                    windowSeconds = request.windowSeconds,
-                    maxConcurrentRequests = request.maxConcurrentRequests,
-                )
-            } catch (cause: IllegalArgumentException) {
-                throw badRequest("invalid_oauth_policy", cause.message ?: "账号调度策略无效")
-            }
-            if (!app.oauthAccountRepository.updatePolicy(accountId, policy)) {
-                throw notFound("oauth_account_not_found", "订阅账号不存在")
-            }
-            call.markAdminAuditDetails(buildJsonObject {
-                put("accountId", accountId)
-                request.windowLimit?.let { put("windowLimit", it) }
-                put("windowSeconds", request.windowSeconds)
-                put("maxConcurrentRequests", request.maxConcurrentRequests)
-            })
-            val account = app.oauthAccountRepository.findDetailed(accountId)
-                ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            call.respond(oauthAccountResponse(app, account))
-        }
-
-        post("/oauth-accounts/{id}/refresh") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            when (val result = app.oauthTokenService.refreshNow(accountId)) {
-                OAuthRefreshResult.NotOAuthAccount -> throw notFound("oauth_account_not_found", "订阅账号不存在")
-                is OAuthRefreshResult.Failed -> {
-                    call.markAdminAuditDetails(buildJsonObject {
-                        put("accountId", accountId)
-                        put("result", "failed")
-                        result.errorCode?.let { put("errorCode", it) }
-                    })
-                    throw GatewayError(
-                        HttpStatusCode.BadGateway,
-                        "oauth_refresh_failed",
-                        when (result.reason) {
-                            OAuthUnavailableReason.REAUTH_REQUIRED -> "refresh token 已失效，请重新授权"
-                            OAuthUnavailableReason.PROVIDER_NOT_CONFIGURED -> "OAuth 提供方未配置"
-                            OAuthUnavailableReason.REFRESH_FAILED -> "刷新失败，请稍后重试"
-                        },
-                        "api_error",
-                    )
-                }
-                is OAuthRefreshResult.Refreshed -> {
-                    call.markAdminAuditDetails(buildJsonObject {
-                        put("accountId", accountId)
-                        put("result", "success")
-                    })
-                    call.respond(oauthAccountResponse(app, result.account))
-                }
-            }
-        }
-
-        post("/oauth-accounts/{id}/quota/refresh") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            when (val result = app.oauthQuotaService.refreshNow(accountId)) {
-                OAuthQuotaResult.NotFound -> throw notFound("oauth_account_not_found", "订阅账号不存在")
-                OAuthQuotaResult.NotSupported -> throw badRequest(
-                    "oauth_quota_unsupported",
-                    "该账号不支持额度查询，或还没有可用的 access token",
-                )
-                is OAuthQuotaResult.Failed -> {
-                    call.markAdminAuditDetails(buildJsonObject {
-                        put("accountId", accountId)
-                        put("result", "failed")
-                        put("errorCode", result.errorCode)
-                    })
-                    throw GatewayError(
-                        HttpStatusCode.BadGateway,
-                        "oauth_quota_failed",
-                        "额度读取失败（${result.errorCode}），请检查账号凭据与代理出口",
-                        "api_error",
-                    )
-                }
-                is OAuthQuotaResult.Refreshed -> {
-                    call.markAdminAuditDetails(buildJsonObject {
-                        put("accountId", accountId)
-                        put("result", "success")
-                    })
-                    call.respond(oauthAccountResponse(app, result.account))
-                }
-            }
-        }
-
-        post("/oauth-accounts/{id}/cooldown/clear") {
-            call.requireAdmin(app)
-            val accountId = call.requiredParam("id", "缺少账号 id")
-            val account = app.oauthAccountRepository.findDetailed(accountId)
-                ?: throw notFound("oauth_account_not_found", "订阅账号不存在")
-            clearOAuthAccountCooldown(app, account)
-            call.markAdminAuditDetails(buildJsonObject { put("accountId", accountId) })
             call.respond(HttpStatusCode.NoContent)
         }
 
@@ -2211,7 +1496,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.response.headers.append("Cache-Control", "no-store")
             val window = call.request.queryParameters["window"] ?: "24h"
             if (window !in healthWindows) throw badRequest("invalid_health_window", "时间范围仅支持 24h、7d、15d、30d")
-            val channel = channelWithCredentials(app, app.channelRepository.find(call.requiredParam("id", "缺少渠道 id"))
+            val channel = (app.channelRepository.find(call.requiredParam("id", "缺少渠道 id"))
                 ?: throw notFound("channel_not_found", "渠道不存在"))
             val availability = channel.keys.flatMap { key ->
                 key.models.distinct().map { model ->
@@ -2475,20 +1760,16 @@ private fun channelKeyUnavailable(key: ChannelKeyRecord): GatewayError =
         badRequest("channel_key_disabled", "渠道密钥已停用")
     }
 
-/** 静态密钥复用具体的停用错误码；订阅账号统一返回凭据停用。 */
 private fun credentialUnavailable(credential: UpstreamCredential): GatewayError =
     when (credential) {
         is ChannelKeyRecord -> channelKeyUnavailable(credential)
         else -> badRequest("channel_key_disabled", "渠道凭据已停用")
     }
 
-/** 可选的模型测试目标：渠道已授权模型及其可用凭据（静态密钥与订阅账号）。 */
 private suspend fun GatewayApplication.modelTestTargets(): List<IqTestTargetResponse> {
-    val accountsByChannel = oauthAccountRepository.listByChannel()
     return channelRepository.list().flatMap { channel ->
-        val hydrated = channel.copy(oauthAccounts = accountsByChannel[channel.id].orEmpty())
-        hydrated.models.mapNotNull { model ->
-            val credentials = hydrated.credentialsFor(model)
+        channel.models.mapNotNull { model ->
+            val credentials = channel.credentialsFor(model)
             if (credentials.isEmpty()) {
                 null
             } else {
@@ -2522,16 +1803,12 @@ private fun aggregateFingerprintUsage(results: List<ModelConnectivityTestResult>
     )
 }
 
-/** 管理面渠道操作需要同时看到静态密钥与关联订阅账号。 */
-private suspend fun channelWithCredentials(app: GatewayApplication, channel: ChannelRecord): ChannelRecord =
-    channel.copy(oauthAccounts = app.oauthAccountRepository.listByChannel()[channel.id].orEmpty())
-
 /** 选择显式指定的上游凭据（密钥或账号）；未指定时取优先级最高的可路由凭据。 */
 private fun resolveChannelCredential(channel: ChannelRecord, credentialId: String?): UpstreamCredential {
-    val credentials = channel.keys + channel.oauthAccounts
+    val credentials = channel.keys
     if (!credentialId.isNullOrBlank()) {
         val credential = credentials.firstOrNull { it.id == credentialId }
-            ?: throw notFound("channel_key_not_found", "渠道密钥或订阅账号不存在")
+            ?: throw notFound("channel_key_not_found", "渠道密钥不存在")
         if (!credential.isRoutable()) throw credentialUnavailable(credential)
         return credential
     }
@@ -2563,8 +1840,8 @@ private fun resolveChannelCredentialForModel(
     credentialId: String?,
 ): UpstreamCredential {
     if (!credentialId.isNullOrBlank()) {
-        val credential = (channel.keys + channel.oauthAccounts).firstOrNull { it.id == credentialId }
-            ?: throw notFound("channel_key_not_found", "渠道密钥或订阅账号不存在")
+        val credential = channel.keys.firstOrNull { it.id == credentialId }
+            ?: throw notFound("channel_key_not_found", "渠道密钥不存在")
         if (!credential.isRoutable()) throw credentialUnavailable(credential)
         if (model !in channel.models) {
             throw badRequest("model_not_authorized", "渠道「${channel.name}」尚未授权模型「$model」")
@@ -2859,9 +2136,6 @@ private fun normalizeChannelKeyRateLimit(
 
 private const val DEFAULT_CHANNEL_KEY_NAME = "默认密钥"
 
-/** 订阅账号连通性测试前的 project 发现预算；对话本身另有 45 秒上限。 */
-private const val MODEL_TEST_PREPARE_TIMEOUT_MS = 20_000L
-
 private fun normalizeModelMappings(request: ChannelRequest): List<ChannelModelRecord>? {
     val raw = when {
         request.modelMappings != null -> request.modelMappings.map {
@@ -3154,98 +2428,6 @@ private fun adminUnauthorized(message: String): GatewayError =
 private fun adminForbidden(code: String, message: String): GatewayError =
     GatewayError(HttpStatusCode.Forbidden, code, message, "permission_error")
 
-/** 管理面账号响应：把账号关联的渠道 ID 展开成名称，并带上实时调度状态。 */
-private suspend fun oauthAccountResponse(
-    app: GatewayApplication,
-    account: dev.soven.prismllm.oauth.domain.OAuthAccountRecord,
-): OAuthAccountResponse {
-    val channelsById = app.channelRepository.list().associateBy { it.id }
-    return account.toResponse(
-        channels = account.channelIds.sorted().mapNotNull { channelId ->
-            channelsById[channelId]?.let { channel -> OAuthAccountChannelResponse(channel.id, channel.name) }
-        },
-        policy = account.policy,
-        runtime = app.oauthAccountScheduler.runtimeState(account.id, account.policy),
-    )
-}
-
-/** 账号重新授权或管理员解除冷却后，同时清理各关联渠道下该账号的候选冷却。 */
-/**
- * 订阅账号只服务官方端点：导入后统一挂到系统置备的 provider 渠道。
- * provider 的上游协议尚未实现时保持账号原有的手工关联。
- */
-private suspend fun attachProviderChannel(
-    app: GatewayApplication,
-    account: dev.soven.prismllm.oauth.domain.OAuthAccountRecord,
-): dev.soven.prismllm.oauth.domain.OAuthAccountRecord {
-    return app.providerChannelProvisioner.attachAccount(account.id) ?: account
-}
-
-private suspend fun clearOAuthAccountCooldown(
-    app: GatewayApplication,
-    account: dev.soven.prismllm.oauth.domain.OAuthAccountRecord,
-) {
-    app.oauthAccountScheduler.clearCooldown(account.id)
-    if (account.channelIds.isEmpty()) return
-    val baselineSeq = app.cooldownStateWriter.currentSeq()
-    val cleared = account.channelIds.flatMap { channelId ->
-        app.candidateCooldown.clearKey(channelId, account.id)
-    }
-    if (!app.cooldownStateWriter.deleteNow(cleared.toSet(), baselineSeq, 5_000)) {
-        throw GatewayError(
-            HttpStatusCode.ServiceUnavailable,
-            "cooldown_persist_failed",
-            "冷却状态持久化失败，请重试",
-            "api_error",
-        )
-    }
-    app.candidateCooldown.confirmDeletions(cleared)
-}
-
-private fun validateOAuthProxyUrl(app: GatewayApplication, proxyUrl: String?) {
-    if (proxyUrl == null) return
-    try {
-        proxyAddress(proxyUrl, app.config.oauth.proxyAllowedHosts)
-    } catch (cause: OAuthRefreshException) {
-        throw badRequest("invalid_oauth_proxy", cause.message ?: "账号代理地址无效")
-    }
-}
-
-private val oauthProviderModelMappingsJson = kotlinx.serialization.json.Json {
-    encodeDefaults = true
-    explicitNulls = true
-}
-
-private fun encodeOAuthProviderModelMappings(
-    shared: dev.soven.prismllm.oauth.ProviderModelMappings,
-) = oauthProviderModelMappingsJson.encodeToJsonElement(
-    OAuthProviderModelMappingsResponse(
-        provider = shared.provider.value,
-        revision = shared.revision,
-        affectedAccountCount = shared.affectedAccountCount,
-        mappings = shared.mappings.map { row ->
-            OAuthProviderModelMappingResponse(
-                upstreamModel = row.mapping.upstreamModel,
-                canonicalModelId = row.mapping.canonicalModelId,
-                publicModelId = row.mapping.publicModelId,
-                automaticCanonicalModelId = row.automaticCanonicalModelId,
-                mode = row.mode,
-                mappingSource = row.mapping.mappingSource,
-                catalogActive = row.mapping.catalogActive,
-                enabled = row.enabled,
-            )
-        },
-    ),
-)
-
-private val OAUTH_PROVIDER_LABELS = mapOf(
-    OAuthProvider.CHATGPT to "ChatGPT",
-    OAuthProvider.ANTIGRAVITY to "Antigravity",
-)
-
-private const val MAX_OAUTH_PROXY_CHARS = 512
-private const val MAX_OAUTH_CALLBACK_CHARS = 4_096
-
 private const val MAX_MODEL_SUGGESTIONS = 500
 private const val MAPPING_SOURCE_MANUAL = "manual"
 private val MAPPING_SOURCES = setOf(MAPPING_SOURCE_MANUAL, "models_dev")
@@ -3277,7 +2459,7 @@ private suspend fun executeFingerprintTestJob(
                             model = model,
                             protocol = protocol,
                             prompt = challenge.prompt,
-                            credentials = app.oauthTokenService,
+                            credentials = app.channelCredentials,
                             httpClient = egressClient,
                             timeoutMs = FINGERPRINT_TIMEOUT_MS,
                             maxOutputTokens = FINGERPRINT_MAX_OUTPUT_TOKENS,
@@ -3423,7 +2605,7 @@ private suspend fun iqTestJobSpec(
         ?: throw badRequest("invalid_iq_benchmark", "智商检测题目无效")
     val channelId = request.channelId.trim()
     if (channelId.isEmpty()) throw badRequest("invalid_iq_test", "缺少渠道 id")
-    val channel = app.channelRepository.find(channelId)?.let { channelWithCredentials(app, it) }
+    val channel = app.channelRepository.find(channelId)
         ?: throw notFound("channel_not_found", "渠道不存在")
     val model = request.model.trim()
     if (model.isEmpty() || model.length > 200) {
@@ -3511,7 +2693,7 @@ private suspend fun runIqTest(app: GatewayApplication, spec: IqTestJobSpec): IqT
             model = spec.model,
             protocol = spec.protocol,
             prompt = spec.prompt,
-            credentials = app.oauthTokenService,
+            credentials = app.channelCredentials,
             httpClient = egressClient,
             timeoutMs = spec.timeoutMs,
             maxOutputTokens = spec.benchmark.maxOutputTokens,

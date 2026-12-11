@@ -99,7 +99,6 @@ class ChannelQuotaService(
         specificKey: Boolean,
         cacheable: AtomicBoolean,
     ): ChannelQuotaSnapshot {
-        // 凭据解析可能触发订阅账号刷新，必须在挂起上下文完成；阻塞线程只消费解析结果。
         val eligibleKeys = if (channel.quota.credentialSource == ChannelQuotaCredentialSource.DEDICATED) {
             emptyList()
         } else {

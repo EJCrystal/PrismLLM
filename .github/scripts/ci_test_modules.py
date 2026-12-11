@@ -14,7 +14,6 @@ CHANGE_FLAGS = (
     "channel",
     "routing",
     "resilience",
-    "oauth",
     "quota",
     "pricing",
     "requestlog",
@@ -26,7 +25,6 @@ DIRECT_MODULES = (
     ("protocol", "prism-protocol"),
     ("channel", "prism-channel"),
     ("resilience", "prism-resilience"),
-    ("oauth", "prism-subscription-oauth"),
     ("quota", "prism-quota"),
     ("pricing", "prism-pricing"),
     ("requestlog", "prism-request-log"),
@@ -41,13 +39,12 @@ ALL_UPSTREAM_MODULES = (
     "prism-channel",
     "prism-routing",
     "prism-resilience",
-    "prism-subscription-oauth",
     "prism-quota",
     "prism-pricing",
     "prism-request-log",
     "prism-admin",
 )
-FULL_APP_FLAGS = {"app", "routing", "resilience", "oauth", "quota", "pricing", "requestlog", "admin"}
+FULL_APP_FLAGS = {"app", "routing", "resilience", "quota", "pricing", "requestlog", "admin"}
 
 
 def resolve_modules(changes: Mapping[str, bool], full_regression: bool = False) -> dict[str, str]:

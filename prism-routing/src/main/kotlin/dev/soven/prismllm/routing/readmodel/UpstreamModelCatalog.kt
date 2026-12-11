@@ -56,7 +56,7 @@ class UpstreamModelCatalog(
                     .filter { it.channelId == channel.id }
                     .mapNotNull { credentials[it] }
                     .filter { it.isRoutable(now) && it.supports(mapping.upstreamModel) && scope.allowsCredential(channel.id, it) }
-                    .flatMap { credentialProtocols(channel, it, snapshot).asSequence() }
+                    .flatMap { channel.protocols.asSequence() }
                     .toSet()
                 if (protocols.isEmpty()) return@mapNotNull null
                 DirectModel(
@@ -111,7 +111,7 @@ class UpstreamModelCatalog(
         }
         val channelAccessDenied = globallyConfigured.isNotEmpty() && scopedEntries.isEmpty()
         val routeAccessDenied = globallyConfigured.isNotEmpty() && route?.entries?.takeIf { it.isNotEmpty() }?.none { identity ->
-            scope.allowsCredential(identity.channelId, identity.credentialId, identity.credentialType == CredentialRouteType.OAUTH)
+            scope.allowsCredential(identity.channelId, identity.credentialId)
         } == true
         val accessDenied = modelAccessDenied || channelAccessDenied || routeAccessDenied
 
@@ -186,26 +186,13 @@ class UpstreamModelCatalog(
         return route.entries.flatMapIndexed { position, identity ->
             val channel = channelsById[identity.channelId] ?: return@flatMapIndexed emptyList()
             val credential = credentials[identity] ?: return@flatMapIndexed emptyList()
-            val protocols = credentialProtocols(channel, credential, snapshot)
+            val protocols = channel.protocols
             channel.modelMappings.asSequence()
                 .filter { it.catalogActive && it.publicModelId == model && credential.supports(it.upstreamModel) }
                 .sortedBy { it.upstreamModel }
                 .map { mapping -> ConfiguredRouteCredential(position, channel, credential, mapping, protocols) }
                 .toList()
         }
-    }
-
-    private fun credentialProtocols(
-        channel: ChannelRecord,
-        credential: UpstreamCredential,
-        snapshot: RoutingConfigurationSnapshot,
-    ): List<GatewayProtocol> = when {
-        credential.nativeProtocols != null -> credential.nativeProtocols!!
-        credential.isOAuth -> {
-            val providerProtocols = snapshot.oauthProtocols[credential.id].orEmpty().toSet()
-            channel.protocols.filter { it in providerProtocols }
-        }
-        else -> channel.protocols
     }
 
     private fun supportsProtocol(requested: GatewayProtocol, available: List<GatewayProtocol>): Boolean =
@@ -215,7 +202,6 @@ class UpstreamModelCatalog(
         val index = HashMap<CredentialRouteIdentity, UpstreamCredential>()
         channels.forEach { channel ->
             channel.keys.forEach { index[CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, it.id)] = it }
-            channel.oauthAccounts.forEach { index[CredentialRouteIdentity(channel.id, CredentialRouteType.OAUTH, it.id)] = it }
         }
         return index
     }

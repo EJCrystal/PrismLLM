@@ -65,7 +65,7 @@ sealed interface CooldownKey {
 }
 
 /**
- * 上游失败的粗分类，作为冷却分类器的输入。凭证类型扩展（如订阅账号）时在此之上覆写分类。
+ * 上游失败的粗分类，作为冷却分类器的输入。
  */
 enum class FailureKind {
     /** 连接失败、超时、空流、首 token 后流中断。 */
@@ -83,8 +83,6 @@ enum class FailureKind {
     /** 上游返回 404，模型映射类错误，等时间没有用。 */
     MODEL_NOT_FOUND,
 
-    /** 订阅账号 token 刷新失败：瞬时错误，但只影响该账号，按密钥短冷却。 */
-    CREDENTIAL_TRANSIENT,
 }
 
 /**
@@ -105,7 +103,7 @@ sealed interface CooldownAction {
 }
 
 /**
- * 冷却分类器。把失败粗分类映射为冷却动作；订阅账号落地时按渠道凭证类型提供不同实现。
+ * 冷却分类器，把失败粗分类映射为冷却动作。
  */
 interface CooldownClassifier {
     fun classify(
@@ -129,7 +127,6 @@ class DefaultCooldownClassifier : CooldownClassifier {
         upstreamModel: String,
     ): CooldownAction = when (kind) {
         FailureKind.TRANSPORT, FailureKind.SERVER_ERROR -> CooldownAction.Transient(CooldownKey.Channel(channelId))
-        FailureKind.CREDENTIAL_TRANSIENT -> CooldownAction.Transient(CooldownKey.Key(channelId, keyId))
         FailureKind.RATE_LIMITED -> CooldownAction.RateLimited(CooldownKey.KeyCandidate(channelId, keyId, upstreamModel), retryAfterMs)
         FailureKind.AUTH_REJECTED -> CooldownAction.AuthFailure(CooldownKey.Key(channelId, keyId))
         FailureKind.MODEL_NOT_FOUND -> CooldownAction.None

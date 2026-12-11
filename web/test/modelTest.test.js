@@ -81,24 +81,20 @@ describe('modelTest: 渠道模型连通性测试', () => {
       statusCode: 404,
       errorMessage: 'Requested entity was not found.',
     })
-    assert.equal(view.title, '该账号无法调用这个模型')
+    assert.equal(view.title, '当前密钥无法调用这个模型')
     assert.equal(view.detail, 'Requested entity was not found.')
     assert.match(view.hint, /套餐|模型目录/)
   })
 
   it('鉴权与限流错误给出可执行的下一步', () => {
-    assert.equal(modelTestErrorView({ statusCode: 401, errorMessage: 'Unauthorized' }).title, '账号凭据已失效')
-    assert.equal(modelTestErrorView({ statusCode: 403, errorMessage: 'Permission denied' }).title, '账号无权调用这个模型')
+    assert.equal(modelTestErrorView({ statusCode: 401, errorMessage: 'Unauthorized' }).title, 'API 密钥已失效')
+    assert.equal(modelTestErrorView({ statusCode: 403, errorMessage: 'Permission denied' }).title, '当前密钥无权调用这个模型')
     assert.equal(modelTestErrorView({ statusCode: 429, errorMessage: 'Rate limited' }).title, '上游限流')
     assert.equal(modelTestErrorView({ statusCode: 503, errorMessage: 'Unavailable' }).title, '上游暂时不可用')
   })
 
-  it('没有状态码时识别超时、项目缺失与网络错误', () => {
+  it('没有状态码时识别超时与网络错误', () => {
     assert.equal(modelTestErrorView({ statusCode: null, errorMessage: '测试超时（45 秒）' }).title, '测试超时')
-    assert.equal(
-      modelTestErrorView({ statusCode: null, errorMessage: '未获取到 Antigravity 项目，无法发起请求；请确认账号已完成开通' }).title,
-      '账号还没有 Antigravity 项目',
-    )
     assert.equal(modelTestErrorView({ statusCode: null, errorMessage: '无法连接上游：connect timeout' }).title, '无法连接上游')
     assert.equal(modelTestErrorView(null), null)
   })

@@ -13,7 +13,6 @@ PrismLLM 是 Maven 模块化单体：`prism-app` 负责组装运行时并承载 
 | `prism-channel` | 渠道及上游凭据相关模型与持久化。 |
 | `prism-routing` | 上游模型目录、路由配置读取与候选解析。 |
 | `prism-resilience` | 候选可用性、冷却及密钥自动禁用策略。 |
-| `prism-subscription-oauth` | 订阅账号 OAuth 接入与令牌生命周期。 |
 | `prism-quota` | 调用方额度、请求限制与用量结算。 |
 | `prism-pricing` | 模型价格解析与费用计算。 |
 | `prism-request-log` | 请求日志写入、查询及请求驱动的健康数据。 |

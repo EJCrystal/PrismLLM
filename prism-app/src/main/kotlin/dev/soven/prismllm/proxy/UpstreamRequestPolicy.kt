@@ -10,7 +10,6 @@ import dev.soven.prismllm.protocol.DeveloperRoleNormalizer
 import dev.soven.prismllm.protocol.MessagesThinkingNormalizer
 import dev.soven.prismllm.protocol.ToolSchemaNormalizer
 import dev.soven.prismllm.protocol.replaceSystemPrompt
-import dev.soven.prismllm.proxy.codeassist.antigravityUserAgent
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.http.HttpStatusCode
@@ -47,11 +46,6 @@ object UpstreamHeaderProfiles {
                 "User-Agent" to "google-genai-sdk/2.32.0",
                 "x-goog-api-client" to "google-genai-sdk/2.32.0",
             ), "npm:@google/genai",
-        ),
-        UpstreamHeaderProfile(
-            "antigravity", "Antigravity", "2.32.1", linkedMapOf(
-                "User-Agent" to antigravityUserAgent("2.32.1"),
-            ), "antigravity:hub",
         ),
     )
     val ids = defaults.map { it.id }.toSet() + setOf("auto", "none")

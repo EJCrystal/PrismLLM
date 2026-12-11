@@ -3,7 +3,6 @@ package dev.soven.prismllm.quota.domain
 /** 调用方凭据类型；旧 API/数据缺省为静态渠道密钥。 */
 enum class ClientKeyCredentialType(val value: String) {
     STATIC("static"),
-    OAUTH("oauth"),
     ;
 
     companion object {

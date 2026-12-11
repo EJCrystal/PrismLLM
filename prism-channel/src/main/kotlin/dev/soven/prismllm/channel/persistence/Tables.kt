@@ -24,9 +24,7 @@ object Channels : Table("channels") {
     val quotaCredentialKeyVersion = integer("quota_credential_key_version").default(1)
     val enabled = bool("enabled")
     val priority = integer("priority").default(1)
-    /** custom: 用户自建；provider: 系统按订阅 provider 置备，端点由代码常量固定。 */
     val kind = varchar("kind", 16).default("custom")
-    val provider = varchar("provider", 32).nullable()
     /** 渠道覆盖的密钥自动禁用策略 JSON；为空表示继承全局设置。 */
     val keyDisablePolicy = text("key_disable_policy").nullable()
     /** 渠道策略版本；每次写入递增，用于让该渠道下的旧计数失效。 */

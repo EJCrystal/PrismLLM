@@ -103,7 +103,7 @@ describe('创建供应商流程内的额度设置', () => {
     const saved = { id: 'created', name: '测试供应商', models: [], keys: [], protocols: ['chat_completions'], enabled: true, baseUrl: state.form.baseUrl }
     api.createChannel = async body => { requests.push(body); return saved }
     api.listChannels = async () => [saved]
-    api.listModelPrices = api.listModelDefaultPrices = api.listOAuthProviders = api.listOAuthAccounts = async () => []
+    api.listModelPrices = api.listModelDefaultPrices = async () => []
     api.getChannelHealth = async () => ({ channels: [] })
     api.updateChannelKeyQuota = api.queryChannelKeyQuota = async () => { assert.fail('创建流程不应逐个保存或查询额度') }
     await state.save()

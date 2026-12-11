@@ -12,12 +12,12 @@ import dev.soven.prismllm.routing.domain.candidate.RoutingAllowedChannelKey
 fun ClientKeyAccessPolicy.toRoutingAccessScope(): RoutingAccessScope = RoutingAccessScope(
     allowedChannelIds = allowedChannelIds?.toSet(),
     allowedChannelKeys = allowedChannelKeys?.map {
-        RoutingAllowedChannelKey(it.channelId, it.keyId, it.credentialType == ClientKeyCredentialType.OAUTH)
+        RoutingAllowedChannelKey(it.channelId, it.keyId)
     }?.toSet(),
     allowedModelIds = allowedModelIds?.toSet(),
     deniedChannelIds = deniedChannelIds?.toSet(),
     deniedChannelKeys = deniedChannelKeys?.map {
-        RoutingAllowedChannelKey(it.channelId, it.keyId, it.credentialType == ClientKeyCredentialType.OAUTH)
+        RoutingAllowedChannelKey(it.channelId, it.keyId)
     }?.toSet(),
     deniedModelIds = deniedModelIds?.toSet(),
 )

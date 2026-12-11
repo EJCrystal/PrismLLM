@@ -84,47 +84,40 @@ export function modelTestErrorView(
   const detail = message || null
   if (status === 404) {
     return {
-      title: '该账号无法调用这个模型',
+      title: '当前密钥无法调用这个模型',
       detail,
-      hint: '上游没有找到这个模型实体，通常是账号套餐不包含它，或目录同步自其他账号。请重新同步模型目录后再测试，或换一个模型。',
+      hint: '请检查上游模型 ID、模型映射及 API 密钥的授权范围，或重新同步模型目录。',
     }
   }
   if (status === 401) {
     return {
-      title: '账号凭据已失效',
+      title: 'API 密钥已失效',
       detail,
-      hint: 'access token 可能已过期且续期失败，请刷新 token 或重新授权后再试。',
+      hint: '请检查并更新渠道的 API 密钥后重试。',
     }
   }
   if (status === 403) {
     return {
-      title: '账号无权调用这个模型',
+      title: '当前密钥无权调用这个模型',
       detail,
-      hint: '确认当前套餐是否包含该模型；如果刚切换过套餐，请重新同步模型目录。',
+      hint: '确认当前 API 密钥是否获得该模型的调用权限。',
     }
   }
   if (status === 429) {
     return {
       title: '上游限流',
       detail,
-      hint: '稍后重试；如果持续出现，检查账号额度与冷却状态。',
+      hint: '稍后重试；如果持续出现，检查渠道额度与冷却状态。',
     }
   }
   if (status != null && status >= 500) {
     return { title: '上游暂时不可用', detail, hint: '稍后重试。' }
   }
   if (message.startsWith('测试超时')) {
-    return { title: '测试超时', detail: null, hint: '上游响应过慢，稍后重试；持续超时请检查账号代理与网络。' }
-  }
-  if (message.includes('未获取到 Antigravity 项目')) {
-    return {
-      title: '账号还没有 Antigravity 项目',
-      detail,
-      hint: '先用同一个 Google 账号登录一次 Antigravity 应用完成开通，再重新授权并测试。',
-    }
+    return { title: '测试超时', detail: null, hint: '上游响应过慢，稍后重试；持续超时请检查渠道出口代理与网络。' }
   }
   if (message.startsWith('无法连接上游')) {
-    return { title: '无法连接上游', detail, hint: '检查账号代理与网络连通性。' }
+    return { title: '无法连接上游', detail, hint: '检查渠道出口代理与网络连通性。' }
   }
   return { title: message || `上游返回 HTTP ${status}`, detail: null, hint: null }
 }

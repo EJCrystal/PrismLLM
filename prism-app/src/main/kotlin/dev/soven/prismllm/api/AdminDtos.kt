@@ -18,11 +18,6 @@ import dev.soven.prismllm.pricing.domain.ModelPriceTier
 import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.pricing.domain.DefaultModelPriceRecord
 import dev.soven.prismllm.channel.domain.ModelTestSettingsRecord
-import dev.soven.prismllm.oauth.domain.OAuthAccountPolicy
-import dev.soven.prismllm.oauth.domain.OAuthAccountRecord
-import dev.soven.prismllm.oauth.domain.OAuthAccountRuntimeState
-import dev.soven.prismllm.oauth.domain.OAuthQuotaSnapshot
-import dev.soven.prismllm.oauth.domain.OAuthQuotaWindow
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.channel.domain.UpstreamRequestSettingsRecord
@@ -240,40 +235,11 @@ data class ChannelResponse(
     val requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
     val protocolAuthTypes: Map<String, String> = emptyMap(),
     val quota: ChannelQuotaSettingsResponse = ChannelQuotaSettingsResponse(),
-    /** custom：用户自建；provider：系统按订阅 provider 置备。 */
-    val kind: String = "custom",
     val provider: String? = null,
     /** 是否配置了渠道级密钥自动禁用策略；false 表示继承全局设置。 */
     val keyDisablePolicySet: Boolean = false,
     /** inherit、custom 或 disabled，供渠道列表直接展示。 */
     val keyDisableMode: String = "inherit",
-    /** 渠道下订阅账号摘要，供访问范围树展示；不含任何凭据。 */
-    val oauthAccounts: List<ChannelOAuthAccountResponse> = emptyList(),
-    /** 订阅渠道列表的展示范围；models/modelMappings 仍保留完整目录供账号设置使用。 */
-    val enabledModels: List<String>? = null,
-)
-
-/**
- * 渠道订阅账号摘要。只含展示字段，凭据与令牌永不出管理面。
- *
- * @author 文杰
- * @since 2026-11-15
- */
-@Serializable
-data class ChannelOAuthAccountResponse(
-    val id: String,
-    val name: String,
-    val enabled: Boolean,
-    val authMethod: String = "oauth",
-    val models: List<String> = emptyList(),
-)
-
-fun UpstreamCredential.toOAuthAccountResponse() = ChannelOAuthAccountResponse(
-    id = id,
-    name = name,
-    enabled = enabled,
-    authMethod = (this as? OAuthAccountRecord)?.authMethod?.value ?: "oauth",
-    models = models,
 )
 
 @Serializable
@@ -400,7 +366,7 @@ data class ChannelModelMappingResponse(
     val mappingSource: String? = null,
 )
 
-fun ChannelRecord.toResponse(oauthAccounts: List<UpstreamCredential> = emptyList()) = ChannelResponse(
+fun ChannelRecord.toResponse() = ChannelResponse(
     id = id,
     name = name,
     baseUrl = baseUrl,
@@ -423,12 +389,8 @@ fun ChannelRecord.toResponse(oauthAccounts: List<UpstreamCredential> = emptyList
     keys = keys.map { it.toResponse() },
     egressProxies = egressProxies.map { it.toResponse() },
     modelMappingRevision = modelMappingRevision,
-    oauthAccounts = oauthAccounts.map { it.toOAuthAccountResponse() },
-    enabledModels = if (isProviderChannel) modelsForEnabledCredentials(oauthAccounts) else null,
     requestOverrides = requestOverrides,
     quota = ChannelQuotaSettingsResponse(quota.providerId, quota.config, quota.credentialSource, quotaCredential != null),
-    kind = kind.value,
-    provider = provider?.value,
     keyDisablePolicySet = keyDisablePolicySet,
     keyDisableMode = keyDisableMode.value,
 )
@@ -1725,296 +1687,6 @@ private fun iqVerdictLabel(verdict: String, benchmark: IqBenchmark?): String = w
     IqVerdict.FAILED.value -> "失败"
     else -> verdict
 }
-
-/**
- * 订阅账号导入/重新授权。refresh token 只在请求中出现一次，服务端加密后不再回显。
- *
- * @author 文杰
- * @since 2026-11-06
- */
-@Serializable
-data class OAuthLoginStartRequest(
-    val provider: String,
-    /** 为空表示新建账号；非空表示对已有账号重新授权。 */
-    val accountId: String? = null,
-    val name: String? = null,
-    val channelIds: List<String> = emptyList(),
-    val proxyUrl: String? = null,
-)
-
-@Serializable
-data class OAuthLoginStartResponse(
-    val loginId: String,
-    val authorizeUrl: String,
-    val redirectUri: String,
-    val expiresAt: Long,
-)
-
-@Serializable
-data class OAuthLoginCompleteRequest(
-    /** 浏览器最终停留的回调地址；只需包含 code 与 state。 */
-    val callbackUrl: String,
-)
-
-@Serializable
-data class OAuthAccountPolicyRequest(
-    val windowLimit: Int? = null,
-    val windowSeconds: Int = 10_800,
-    val maxConcurrentRequests: Int = 1,
-)
-
-@Serializable
-data class OAuthAccountSettingsRequest(
-    val name: String? = null,
-    val priority: Int? = null,
-    val enabled: Boolean? = null,
-    val proxyUrl: String? = null,
-    val clearProxy: Boolean = false,
-    /** null/省略保持原授权；[] 仍然表示全部目录。 */
-    val models: List<String>? = null,
-    val modelMappingChanges: List<OAuthModelMappingChangeRequest>? = null,
-    val expectedModelMappingRevision: Long? = null,
-    val autoSyncModels: Boolean? = null,
-)
-
-@Serializable
-data class OAuthModelMappingChangeRequest(
-    val upstreamModel: String,
-    val mode: String,
-    val canonicalModelId: String? = null,
-)
-
-@Serializable
-data class OAuthProviderModelMappingResponse(
-    val upstreamModel: String,
-    val canonicalModelId: String?,
-    val publicModelId: String,
-    val automaticCanonicalModelId: String?,
-    val mode: String,
-    val mappingSource: String?,
-    val catalogActive: Boolean,
-    /** 至少有一个启用账号授权且自身目录支持；与目录成员状态独立。 */
-    val enabled: Boolean = false,
-)
-
-@Serializable
-data class OAuthProviderModelMappingsResponse(
-    val provider: String,
-    val scope: String = "provider",
-    val revision: Long,
-    val affectedAccountCount: Int,
-    val mappings: List<OAuthProviderModelMappingResponse>,
-)
-
-@Serializable
-data class OAuthAccountChannelsRequest(
-    val channelIds: List<String>,
-)
-
-@Serializable
-data class OAuthAccountModelsRequest(
-    /** 空列表表示继承所关联渠道的全部模型。 */
-    val models: List<String>,
-)
-
-@Serializable
-data class OAuthAccountPolicyResponse(
-    val windowLimit: Int? = null,
-    val windowSeconds: Int,
-    val maxConcurrentRequests: Int,
-)
-
-@Serializable
-data class OAuthAccountRuntimeResponse(
-    val windowUsed: Int = 0,
-    val cooldownUntil: Long? = null,
-    val consecutiveRateLimits: Int = 0,
-    val activeRequests: Int = 0,
-    val quotaBlockedUntil: Long? = null,
-)
-
-@Serializable
-data class OAuthQuotaWindowResponse(
-    val usedPercent: Double,
-    val remainingPercent: Double,
-    val windowSeconds: Int? = null,
-    val resetsAt: Long? = null,
-)
-
-@Serializable
-data class OAuthQuotaResponse(
-    val primary: OAuthQuotaWindowResponse? = null,
-    val secondary: OAuthQuotaWindowResponse? = null,
-    val allowed: Boolean? = null,
-    val creditsBalance: Double? = null,
-    val creditsUnlimited: Boolean = false,
-    val resetCredits: Int? = null,
-    /** Antigravity 按模型家族分组的额度；ChatGPT 为空。 */
-    val groups: List<OAuthQuotaGroupResponse> = emptyList(),
-    val checkedAt: Long,
-    val error: String? = null,
-)
-
-@Serializable
-data class OAuthQuotaGroupResponse(
-    val name: String,
-    val windows: List<OAuthQuotaWindowResponse> = emptyList(),
-)
-
-@Serializable
-data class OAuthAccountResponse(
-    val id: String,
-    val name: String,
-    val provider: String,
-    val authMethod: String = "oauth",
-    val accountEmail: String? = null,
-    val accountPlan: String? = null,
-    val authState: String,
-    val enabled: Boolean,
-    val priority: Int,
-    /** 空列表表示继承所关联渠道的全部模型。 */
-    val models: List<String> = emptyList(),
-    /** 该账号自己的上游模型目录（upstream id）；null 表示尚未同步。 */
-    val modelCatalog: List<String>? = null,
-    val modelCatalogSyncedAt: Long? = null,
-    val autoSyncModels: Boolean = false,
-    val channelIds: List<String> = emptyList(),
-    val channels: List<OAuthAccountChannelResponse> = emptyList(),
-    val tokenType: String,
-    val scope: String? = null,
-    val accessTokenExpiresAt: Long? = null,
-    val lastRefreshedAt: Long? = null,
-    val refreshFailureCount: Int = 0,
-    val lastRefreshError: String? = null,
-    val proxyUrl: String? = null,
-    /** 上游账号 id；用于额度查询与多账号去重，不参与鉴权。 */
-    val chatgptAccountId: String? = null,
-    val quota: OAuthQuotaResponse? = null,
-    val createdAt: Long,
-    val updatedAt: Long,
-    /** refresh token 的获取时间；重新授权时更新，日常 token 刷新不改变。 */
-    val authorizedAt: Long,
-    val policy: OAuthAccountPolicyResponse,
-    val runtime: OAuthAccountRuntimeResponse,
-)
-
-@Serializable
-data class OAuthAccountChannelResponse(
-    val id: String,
-    val name: String,
-)
-
-@Serializable
-data class OAuthProviderModelsRequest(
-    val models: List<String> = emptyList(),
-)
-
-@Serializable
-data class OAuthProviderModelResponse(
-    val id: String,
-    val name: String? = null,
-)
-
-@Serializable
-data class OAuthProviderModelsResponse(
-    val models: List<OAuthProviderModelResponse> = emptyList(),
-)
-
-@Serializable
-data class OAuthProviderModelMappingsUpdateRequest(
-    val changes: List<OAuthModelMappingChangeRequest> = emptyList(),
-    val expectedRevision: Long,
-)
-
-@Serializable
-data class OAuthProviderEnabledRequest(
-    val enabled: Boolean,
-)
-
-@Serializable
-data class OAuthProviderResponse(
-    val id: String,
-    val label: String,
-    val configured: Boolean,
-    /** 该 provider 的官方端点渠道由系统置备，账号通过浏览器登录创建后自动关联。 */
-    val managedChannel: Boolean = false,
-    /** 系统已置备该 provider 端点渠道时的渠道 ID；尚未置备时为 null。 */
-    val channelId: String? = null,
-    val baseUrl: String = "",
-    val protocols: List<String> = emptyList(),
-)
-
-fun OAuthAccountPolicy.toResponse() = OAuthAccountPolicyResponse(
-    windowLimit = windowLimit,
-    windowSeconds = windowSeconds,
-    maxConcurrentRequests = maxConcurrentRequests,
-)
-
-fun OAuthQuotaWindow.toResponse() = OAuthQuotaWindowResponse(
-    usedPercent = usedPercent,
-    remainingPercent = remainingPercent,
-    windowSeconds = windowSeconds,
-    resetsAt = resetsAt,
-)
-
-fun OAuthQuotaSnapshot.toResponse() = OAuthQuotaResponse(
-    primary = primary?.toResponse(),
-    secondary = secondary?.toResponse(),
-    allowed = allowed,
-    creditsBalance = creditsBalance,
-    creditsUnlimited = creditsUnlimited,
-    resetCredits = resetCredits,
-    groups = groups.map { group ->
-        OAuthQuotaGroupResponse(
-            name = group.name,
-            windows = group.windows.map { it.toResponse() },
-        )
-    },
-    checkedAt = checkedAt,
-    error = error,
-)
-
-fun OAuthAccountRecord.toResponse(
-    channels: List<OAuthAccountChannelResponse>,
-    policy: OAuthAccountPolicy,
-    runtime: OAuthAccountRuntimeState?,
-) = OAuthAccountResponse(
-    id = id,
-    name = name,
-    provider = provider.value,
-    authMethod = authMethod.value,
-    accountEmail = accountEmail,
-    accountPlan = accountPlan,
-    authState = authState.value,
-    enabled = enabled,
-    priority = priority,
-    models = models,
-    modelCatalog = modelCatalog?.map { it.upstreamModel },
-    modelCatalogSyncedAt = modelCatalogSyncedAt,
-    autoSyncModels = autoSyncModels,
-    channelIds = channelIds.sorted(),
-    channels = channels,
-    tokenType = tokenType,
-    scope = scope,
-    accessTokenExpiresAt = accessTokenExpiresAt,
-    lastRefreshedAt = lastRefreshedAt,
-    refreshFailureCount = refreshFailureCount,
-    lastRefreshError = lastRefreshError,
-    proxyUrl = proxyUrl,
-    chatgptAccountId = chatgptAccountId,
-    quota = quota?.toResponse(),
-    createdAt = createdAt,
-    updatedAt = updatedAt,
-    authorizedAt = authorizedAt,
-    policy = policy.toResponse(),
-    runtime = OAuthAccountRuntimeResponse(
-        windowUsed = runtime?.windowUsed ?: 0,
-        cooldownUntil = runtime?.cooldownUntil,
-        consecutiveRateLimits = runtime?.consecutiveRateLimits ?: 0,
-        activeRequests = runtime?.activeRequests ?: 0,
-        quotaBlockedUntil = runtime?.quotaBlockedUntil,
-    ),
-)
 
 /** 指纹检测参考库信息；页面用它说明闭集规模和构建时间。 */
 @Serializable

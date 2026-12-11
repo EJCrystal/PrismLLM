@@ -9,13 +9,11 @@ import {
   keyRoutable,
   mergedAccessMode,
   modelAvailabilityMap,
-  oauthEffective,
   selectAllChannels,
   sameAccessKey,
   staticKeyEffective,
   toggleChannelSelection,
   toggleKeySelection,
-  toggleOAuthSelection,
   unifyMixedModePolicy,
   emptyAccessDimensionLabels,
 } from '../utils/clientKeyAccessTree'
@@ -82,9 +80,7 @@ const staleKeys = computed(() => props.modelValue.channelKeys.mode !== 'unrestri
   ? props.modelValue.channelKeys.keys.filter(pair => {
       const channel = channels.value.find(item => item.id === pair.channelId)
       if (!channel) return true
-      return pair.credentialType === 'oauth'
-        ? !(channel.oauthAccounts ?? []).some(account => account.id === pair.keyId)
-        : !channel.keys.some(key => key.id === pair.keyId)
+      return !channel.keys.some(key => key.id === pair.keyId)
     }) : [])
 const catalogModelIds = computed(() => routeOptions.value.map(route => route.modelId).sort())
 const missingModels = computed(() => props.modelValue.models.mode !== 'unrestricted'
@@ -144,7 +140,7 @@ interface RoutePreviewItem {
   key: string
   channelName: string
   credentialName: string
-  credentialType: 'static' | 'oauth'
+  credentialType: 'static'
   upstreamModels: string[]
   available: boolean
   reason: string
@@ -198,12 +194,6 @@ function routePreview(modelId: string): RoutePreviewItem[] {
       else if (!keyRoutable(key, Date.now())) reason = '静态密钥当前不可路由'
       else if (!staticKeyEffective(props.modelValue, { channelId: channel.id, keyId: key.id })) reason = '调用方范围排除了静态密钥'
       else available = true
-    } else {
-      const account = (channel.oauthAccounts ?? []).find(item => item.id === entry.credentialId)
-      if (!account) reason = '订阅账号已删除'
-      else if (!account.enabled) reason = '订阅账号已停用'
-      else if (!oauthEffective(props.modelValue, channel.id, entry.credentialId)) reason = '凭据白名单不包含该 OAuth 账号'
-      else available = true
     }
     return {
       key: `${entry.credentialType}:${entry.channelId}:${entry.credentialId}:${index}`,
@@ -229,9 +219,6 @@ function onToggleChannel(channelId: string): void {
 }
 function onToggleKey(pair: { channelId: string; keyId: string }, checked: boolean): void {
   emit('update:modelValue', toggleKeySelection(props.modelValue, channels.value, pair, checked))
-}
-function onToggleOAuth(pair: { channelId: string; accountId: string }, checked: boolean): void {
-  emit('update:modelValue', toggleOAuthSelection(props.modelValue, channels.value, pair, checked))
 }
 function onSelectAll(): void {
   emit('update:modelValue', selectAllChannels(props.modelValue, channels.value))
@@ -292,7 +279,7 @@ const missingScopes = computed(() => loaded.value ? [
         @update:model-value="onCardModeChange"
       />
       <p v-if="cardMode === 'unrestricted'" class="muted small unrestricted-hint">
-        默认允许所有可用渠道，并沿用各渠道下静态密钥与 OAuth 订阅账号的候选规则。
+        默认允许所有可用渠道，并沿用各渠道下静态密钥的候选规则。
       </p>
       <template v-else>
         <ClientKeyAccessTree
@@ -305,7 +292,6 @@ const missingScopes = computed(() => loaded.value ? [
           :stale-keys="staleKeys"
           @toggle-channel="onToggleChannel"
           @toggle-key="onToggleKey"
-          @toggle-oauth="onToggleOAuth"
           @select-all="onSelectAll"
           @clear="onClear"
         />
@@ -382,7 +368,7 @@ const missingScopes = computed(() => loaded.value ? [
                 <li v-for="(item, index) in routePreview(id)" :key="item.key">
                   <span class="route-index">{{ index + 1 }}</span>
                   <strong class="route-name">{{ item.credentialName }}</strong>
-                  <span class="badge neutral">{{ item.credentialType === 'oauth' ? '订阅账号' : '静态密钥' }}</span>
+                  <span class="badge neutral">静态密钥</span>
                   <span class="route-channel">{{ item.channelName }}</span>
                   <span class="route-status" :class="item.available ? 'is-ok' : 'is-off'">{{ item.reason }}</span>
                   <small v-if="item.upstreamModels.length" class="route-upstreams">{{ item.upstreamModels.join(' / ') }}</small>
@@ -419,7 +405,7 @@ const missingScopes = computed(() => loaded.value ? [
                 <li v-for="(item, index) in routePreview(id)" :key="item.key">
                   <span class="route-index">{{ index + 1 }}</span>
                   <strong class="route-name">{{ item.credentialName }}</strong>
-                  <span class="badge neutral">{{ item.credentialType === 'oauth' ? '订阅账号' : '静态密钥' }}</span>
+                  <span class="badge neutral">静态密钥</span>
                   <span class="route-channel">{{ item.channelName }}</span>
                   <span class="route-status" :class="item.available ? 'is-ok' : 'is-off'">{{ item.reason }}</span>
                   <small v-if="item.upstreamModels.length" class="route-upstreams">{{ item.upstreamModels.join(' / ') }}</small>

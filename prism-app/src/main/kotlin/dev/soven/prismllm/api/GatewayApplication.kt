@@ -1,8 +1,7 @@
 package dev.soven.prismllm.api
 
-import dev.soven.prismllm.antigravity.AntigravityAcpGateway
-import dev.soven.prismllm.antigravity.AntigravityAgyEnvironment
-import dev.soven.prismllm.antigravity.AntigravityAgyRuntime
+import dev.soven.prismllm.shared.domain.KeyCredentialResolver
+
 import dev.soven.prismllm.shared.error.AnthropicErrorBody
 import dev.soven.prismllm.shared.error.AnthropicErrorEnvelope
 import dev.soven.prismllm.shared.error.ErrorBody
@@ -15,7 +14,6 @@ import dev.soven.prismllm.shared.error.toEnvelope
 import dev.soven.prismllm.shared.error.toGeminiEnvelope
 
 import dev.soven.prismllm.config.GatewayConfig
-import dev.soven.prismllm.config.AntigravityAgyConfig
 import dev.soven.prismllm.config.TrustedProxyNetwork
 import dev.soven.prismllm.db.DatabaseFactory
 import dev.soven.prismllm.proxy.GatewayMetrics
@@ -30,7 +28,6 @@ import dev.soven.prismllm.proxy.routing.CacheAffinityRouter
 import dev.soven.prismllm.pricing.persistence.ModelPriceRepository
 import dev.soven.prismllm.pricing.persistence.ModelDefaultPriceRepository
 import dev.soven.prismllm.pricing.domain.ModelPricingService
-import dev.soven.prismllm.routing.readmodel.OAuthAccountDirectory
 import dev.soven.prismllm.routing.readmodel.UpstreamModelCatalog
 import dev.soven.prismllm.proxy.ModelPriceReferenceService
 import dev.soven.prismllm.proxy.UpstreamHeaderCatalogService
@@ -38,7 +35,6 @@ import dev.soven.prismllm.proxy.fingerprint.FingerprintDetector
 import dev.soven.prismllm.admin.persistence.AdminUserRepository
 import dev.soven.prismllm.admin.persistence.AdminAuditRepository
 import dev.soven.prismllm.repo.ChannelHealthDirectoryRepository
-import dev.soven.prismllm.repo.OAuthProviderChannelLookup
 import dev.soven.prismllm.repo.PricingChannelNames
 import dev.soven.prismllm.repo.RequestLogCurrentNames
 import dev.soven.prismllm.repo.ModelCredentialRouteRepository
@@ -49,22 +45,10 @@ import dev.soven.prismllm.quota.persistence.ClientKeyQuotaRepository
 import dev.soven.prismllm.resilience.persistence.CooldownStateRepository
 import dev.soven.prismllm.requestlog.persistence.RequestLogRepository
 import dev.soven.prismllm.requestlog.persistence.RetentionSettingsRepository
-import dev.soven.prismllm.oauth.infra.OAuthAccountScheduler
-import dev.soven.prismllm.oauth.OAuthLoginService
-import dev.soven.prismllm.oauth.OAuthQuotaService
-import dev.soven.prismllm.oauth.infra.OAuthTokenProviderRegistry
-import dev.soven.prismllm.oauth.OAuthTokenService
-import dev.soven.prismllm.oauth.ProviderChannelProvisioner
-import dev.soven.prismllm.proxy.codeassist.CodeAssistProjectResolver
-import dev.soven.prismllm.proxy.codeassist.CodeAssistModelCatalog
-import dev.soven.prismllm.proxy.codeassist.CodeAssistQuotaClient
-import dev.soven.prismllm.oauth.infra.OAuthWindowStateWriter
-import dev.soven.prismllm.oauth.buildOAuthTokenProviders
 import dev.soven.prismllm.channel.persistence.ModelTestSettingsRepository
 import dev.soven.prismllm.admin.persistence.WebSearchSettingsRepository
 import dev.soven.prismllm.admin.persistence.ChannelEgressSettingsRepository
 import dev.soven.prismllm.admin.persistence.SystemPromptSettingsRepository
-import dev.soven.prismllm.admin.persistence.AntigravityAgySettingsRepository
 import dev.soven.prismllm.admin.persistence.NotificationRepository
 import dev.soven.prismllm.admin.persistence.UpstreamModelSyncSettingsRepository
 import dev.soven.prismllm.channel.persistence.KeyStateObserver
@@ -73,8 +57,6 @@ import dev.soven.prismllm.notification.NotificationRuntime
 import dev.soven.prismllm.notification.NotificationTransport
 import dev.soven.prismllm.notification.SafeNotificationTransport
 import dev.soven.prismllm.notification.notificationEvent
-import dev.soven.prismllm.oauth.persistence.OAuthAccountRepository
-import dev.soven.prismllm.oauth.persistence.OAuthWindowRepository
 import dev.soven.prismllm.channel.persistence.UpstreamRequestSettingsRepository
 import dev.soven.prismllm.channel.persistence.UpstreamHeaderCatalogRepository
 import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
@@ -306,8 +288,6 @@ class GatewayApplication(
     val config: GatewayConfig,
     notificationTransport: NotificationTransport? = null,
     httpClientOverride: HttpClient? = null,
-    antigravityAgyPreparation: suspend (AntigravityAgyConfig, (String, List<String>) -> Unit, () -> Boolean) -> Unit =
-        AntigravityAgyEnvironment()::prepare,
 ) : AutoCloseable {
     init {
         // 协议组合缺失只会在对应请求到达时才暴露，放到启动阶段拦截。
@@ -317,7 +297,6 @@ class GatewayApplication(
     private val logger = LoggerFactory.getLogger(GatewayApplication::class.java)
     private val closed = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    internal val oauthModelTestJobs = OAuthModelTestJobs(scope)
     private var upstreamModelSyncJob: Job? = null
     internal val upstreamModelSyncInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val upstreamModelSyncWakeup = Channel<Unit>(Channel.CONFLATED)
@@ -335,9 +314,6 @@ class GatewayApplication(
     }
 
     internal val requestDrain = RequestDrain()
-    internal val antigravityAcp = config.antigravityAcp?.let(::AntigravityAcpGateway)
-    internal val antigravityAgyLogin get() = antigravityAgyRuntime.login
-    internal val antigravityAgy get() = antigravityAgyRuntime.gateway
     val shuttingDown: Boolean
         get() = requestDrain.shuttingDown
     /** 跨协议携带的 Responses 密封推理，按内容哈希暂存在进程内。 */
@@ -393,12 +369,6 @@ class GatewayApplication(
     val channelEgressSettingsRepository = ChannelEgressSettingsRepository(databaseFactory.database)
     val channelProxyHostAllowlist = ChannelProxyHostAllowlist(channelEgressSettingsRepository)
     val systemPromptSettingsRepository = SystemPromptSettingsRepository(databaseFactory.database)
-    internal val antigravityAgyRuntime = AntigravityAgyRuntime(
-        config.antigravityAgy,
-        AntigravityAgySettingsRepository(databaseFactory.database, credentialCipher),
-        onAuthenticated = { profile -> registerAgyProfile(profile) },
-        prepare = antigravityAgyPreparation,
-    )
     val iqTestRunRepository = dev.soven.prismllm.admin.persistence.IqTestRunRepository(databaseFactory.database)
     internal val iqTestJobRepository = dev.soven.prismllm.admin.persistence.IqTestJobRepository(databaseFactory.database)
 
@@ -538,105 +508,25 @@ class GatewayApplication(
         autoRefreshEnabled = config.upstreamHeaderRefreshEnabled,
         manifestUrl = config.upstreamHeaderCatalogUrl,
     )
-    /** 订阅账号 access token 解析与后台轮换；未配置任何 Provider 时后台任务不扫描。 */
-    val oauthAccountRepository = OAuthAccountRepository(databaseFactory.database, OAuthProviderChannelLookup())
-    /** 同一 Database 的共享写入编排：父 channel 锁 → account，目录和授权事务内协调。 */
-    val providerChannelProvisioner = ProviderChannelProvisioner(channelRepository, oauthAccountRepository)
-
-    init {
-        databaseFactory.beforeMigration("74") {
-            val migrationChannels = ChannelRepository(databaseFactory.database, credentialCipher, includeEgressConfiguration = false)
-            val migrationAccounts = OAuthAccountRepository(databaseFactory.database, OAuthProviderChannelLookup(), includeAgyColumns = false)
-            val migrationProvisioner = ProviderChannelProvisioner(migrationChannels, migrationAccounts)
-            runBlocking { migrationProvisioner.reconcileBeforeModelCredentialRouteMigration() }
-        }
-    }
-
-    /**
-     * Code Assist 的账号出口连接池：project 发现、目录与额度共用，
-     * 由应用统一关闭，避免关闭网关后遗留代理客户端。
-     */
-    private val codeAssistClients = dev.soven.prismllm.proxy.codeassist.CodeAssistClientPool(httpClient)
-    /**
-     * Code Assist 的管理请求也必须像 Antigravity 客户端一样带上 UA；
-     * 版本由全局请求头目录统一刷新，目录不可用时退回内置值。
-     */
-    private val antigravityUserAgent: () -> String = {
-        upstreamHeaderCatalogService.profiles()
-            .firstOrNull { it.id == "antigravity" }
-            ?.headers?.get("User-Agent")
-            ?.takeIf(String::isNotBlank)
-            ?: dev.soven.prismllm.proxy.codeassist.DEFAULT_ANTIGRAVITY_CODE_ASSIST_USER_AGENT
-    }
-    /** 当前 Antigravity 客户端 UA；管理面的连通性测试与数据面使用同一份目录版本。 */
-    fun currentAntigravityUserAgent(): String = antigravityUserAgent()
-
-    /** Antigravity 的 Code Assist project/tier 发现与缓存。 */
-    val codeAssistProjectResolver = CodeAssistProjectResolver(
-        oauthAccountRepository,
-        httpClient,
-        proxyAllowedHosts = config.oauth.proxyAllowedHosts,
-        clients = codeAssistClients,
-        userAgent = antigravityUserAgent,
-    )
-    /** Antigravity 的模型目录与家族/变体映射。 */
-    val codeAssistModelCatalog = CodeAssistModelCatalog(
-        httpClient,
-        clients = codeAssistClients,
-        userAgent = antigravityUserAgent,
-    )
-    /** Antigravity 的额度读取。 */
-    val codeAssistQuotaClient = CodeAssistQuotaClient(
-        httpClient,
-        clients = codeAssistClients,
-        userAgent = antigravityUserAgent,
-    )
-    /** 渠道 → 订阅账号投影，供管理面渠道列表使用。 */
-    val oauthAccountDirectory = OAuthAccountDirectory { oauthAccountRepository.listByChannel() }
     val modelCatalog = UpstreamModelCatalog(
         RoutingConfigurationSnapshotRepository(
             databaseFactory.database,
             channelRepository,
-            oauthAccountRepository,
             modelCredentialRouteRepository,
         ),
     )
     /** 显式缓存键/会话的进程内亲和；路由 revision 变化会立即失效。 */
     val cacheAffinityRouter = CacheAffinityRouter(config.routingAffinity)
-    val oauthTokenProviders = OAuthTokenProviderRegistry(buildOAuthTokenProviders(config.oauth))
-    val oauthTokenService = OAuthTokenService(oauthAccountRepository, credentialCipher, oauthTokenProviders, config.oauth)
-    /** 交互式 OAuth 登录：PKCE 会话只保存在内存，单次使用。 */
-    val oauthLoginService = OAuthLoginService(
-        oauthAccountRepository,
-        credentialCipher,
-        config.oauth,
-    )
     /** 额度插件仅在管理面查询阶段使用，不参与请求转发。 */
     val channelQuotaProviderRegistry = ChannelQuotaProviderRegistry(config.quotaPluginDir)
-    val channelQuotaService = ChannelQuotaService(channelQuotaProviderRegistry, credentialCipher, oauthTokenService)
-    /** 订阅账号级调度：账号级滑动窗口、单号并发与 429 冷却。内存态权威，快照异步落库。 */
-    val oauthWindowRepository = OAuthWindowRepository(databaseFactory.database)
-    val oauthWindowStateWriter = OAuthWindowStateWriter(oauthWindowRepository::upsert, scope)
-    val oauthAccountScheduler = OAuthAccountScheduler(
-        defaultCooldownMs = config.oauth.rateLimitDefaultMs,
-        maxCooldownMs = config.oauth.rateLimitMaxMs,
-        quotaMaxAgeMs = config.oauth.quotaMaxAgeMs,
-        onSnapshot = oauthWindowStateWriter::submit,
-    )
-    /** 上游额度观测：定时读取 ChatGPT 用量，同步给调度器做额度准入。 */
-    val oauthQuotaService = OAuthQuotaService(
-        repository = oauthAccountRepository,
-        tokenService = oauthTokenService,
-        config = config.oauth,
-        projectResolver = codeAssistProjectResolver,
-        antigravityQuota = codeAssistQuotaClient,
-        onQuota = oauthAccountScheduler::noteQuota,
-    )
-
+    val channelCredentials = KeyCredentialResolver { credential ->
+        val key = requireNotNull(credential as? dev.soven.prismllm.channel.domain.ChannelKeyRecord)
+        credentialCipher.decrypt(key.credentialCiphertext, key.credentialNonce)
+    }
+    val channelQuotaService = ChannelQuotaService(channelQuotaProviderRegistry, credentialCipher, channelCredentials)
     fun install(app: Application) {
         databaseFactory.migrate()
         runBlocking { fingerprintTestJobRepository.interruptRunning() }
-        runBlocking { antigravityAgyRuntime.start() }
         channelHealthIndexJob = dev.soven.prismllm.requestlog.infra.startChannelHealthIndexer(
             { cutoff -> requestLogRepository.indexHealthBatch(cutoff) },
             scope,
@@ -646,16 +536,8 @@ class GatewayApplication(
         runBlocking { upstreamHeaderCatalogService.initialize() }
         runBlocking { seedAdmin() }
         // 每次启动都处理 V54 留下的待搬迁账号；逐账号清除标记，上次失败的重启后继续。
-        runBlocking { providerChannelProvisioner.reconcile() }
         runBlocking { candidateCooldown.restore(cooldownStateRepository.loadAll()) }
-        runBlocking { oauthAccountScheduler.restore(oauthWindowRepository.loadAll()) }
         val resumedJobs = runBlocking { iqTestJobs.running() }
-        runBlocking {
-            // 上次运行留下的额度读数立即恢复，重启后不必等第一轮扫描才能拦截已用尽账号。
-            oauthAccountRepository.listAll().forEach { account ->
-                account.quota?.let { oauthAccountScheduler.noteQuota(account.id, it) }
-            }
-        }
         runBlocking {
             val storedCleanupEnabled = retentionSettingsRepository.loadCleanupEnabled()
             if (storedCleanupEnabled != null) {
@@ -821,8 +703,7 @@ class GatewayApplication(
         app.install(CallLogging) {
             level = Level.INFO
             filter { call ->
-                call.request.path().startsWith("/v1/") || call.request.path().startsWith("/v1beta/") ||
-                    call.request.path().startsWith("/antigravity/v1/")
+                call.request.path().startsWith("/v1/") || call.request.path().startsWith("/v1beta/")
             }
             disableDefaultColors()
             // Gemini accepts query credentials; keep the access-log contract independent of Ktor defaults.
@@ -844,7 +725,6 @@ class GatewayApplication(
         app.routing {
             healthRoutes(this@GatewayApplication)
             proxyRoutes(this@GatewayApplication)
-            antigravityAcpRoutes(this@GatewayApplication)
             adminRoutes(this@GatewayApplication)
             adminUi(this@GatewayApplication)
         }
@@ -854,9 +734,7 @@ class GatewayApplication(
         startKeyAutoRecovery()
         startChannelProxyAllowlistRefresh()
         runBlocking { notificationRuntime.start() }
-        oauthTokenService.start(scope)
         if (upstreamModelSyncJob == null) upstreamModelSyncJob = startUpstreamModelSync(this, scope)
-        oauthQuotaService.start(scope)
         runBlocking { syncLogRetentionJob() }
         resumeIqTestJobs(resumedJobs)
     }
@@ -972,26 +850,17 @@ class GatewayApplication(
         runBlocking { upstreamModelSyncJob?.cancelAndJoin() }
         runBlocking { requestLogWriter.closeAndDrain(5_000) }
         runBlocking { cooldownStateWriter.closeAndDrain(1_000) }
-        runBlocking {
-            oauthAccountScheduler.flushSnapshots()
-            oauthWindowStateWriter.closeAndDrain(2_000)
-        }
         runBlocking { logRetentionJob.getAndSet(null)?.cancelAndJoin() }
         runBlocking { keyAutoRecoveryJob.getAndSet(null)?.cancelAndJoin() }
         runBlocking { notificationRuntime.closeAndDrain() }
         (notificationSender as? AutoCloseable)?.close()
         runBlocking { channelHealthIndexJob?.cancelAndJoin() }
-        oauthQuotaService.close()
-        runBlocking { oauthModelTestJobs.close() }
-        antigravityAgyRuntime.close()
-        oauthTokenService.close()
         scope.cancel()
         metrics.close()
         iqJudgeService.close()
         iqJudgeRegistry.close()
         accountEgressClients.values.forEach { runCatching { it.close() } }
         accountEgressClients.clear()
-        codeAssistClients.close()
         httpClient.close()
         searchHttpClient.close()
         channelQuotaService.close()

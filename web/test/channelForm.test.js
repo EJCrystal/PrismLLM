@@ -415,15 +415,15 @@ describe('channelForm: 渠道保存请求体', () => {
     // 停用到期但探测租约未结束：后端不会路由，管理台也必须展示为无可用密钥。
     assert.equal(channelRoutingStatus({ enabled: true, keys: [{ state: 'AUTO_TEMPORARY', autoDisableUntil: 999, probeUntil: 1001 }] }, now), 'NO_ROUTABLE_KEYS')
     // 订阅账号不随渠道列表返回：零密钥渠道可能由账号支撑，不能据此判为不可用。
-    assert.equal(channelRoutingStatus({ enabled: true, keys: [] }, now), 'ACTIVE')
-    assert.equal(channelRoutingStatus({ enabled: true }, now), 'ACTIVE')
+    assert.equal(channelRoutingStatus({ enabled: true, keys: [] }, now), 'NO_ROUTABLE_KEYS')
+    assert.equal(channelRoutingStatus({ enabled: true }, now), 'NO_ROUTABLE_KEYS')
     assert.equal(channelRoutingStatus(null, now), 'DISABLED')
   })
 
-  it('channelRoutingHint 只描述已配置密钥全部停用，其余情况不提示', () => {
+  it('channelRoutingHint 区分未配置密钥与全部停用', () => {
     assert.equal(channelRoutingHint({ enabled: true, keys: [{ state: 'ACTIVE' }] }), '')
     assert.equal(channelRoutingHint({ enabled: false, keys: [] }), '')
-    assert.equal(channelRoutingHint({ enabled: true, keys: [] }), '')
+    assert.equal(channelRoutingHint({ enabled: true, keys: [] }), '未配置密钥')
     assert.equal(channelRoutingHint({ enabled: true, keys: [{ state: 'MANUAL_DISABLED' }] }), '密钥全部停用')
   })
 })

@@ -8,7 +8,7 @@ export const REQUEST_OVERRIDE_SCOPES = [
   { id: 'gemini', label: 'Gemini（仅该协议）', errorLabel: 'Gemini' },
 ]
 
-const PROFILES = new Set(['auto', 'none', 'claude', 'codex', 'google', 'antigravity'])
+const PROFILES = new Set(['auto', 'none', 'claude', 'codex', 'google'])
 const RESERVED_EXTRA_BODY_FIELDS = new Set([
   'model', 'stream', 'messages', 'input', 'contents', 'system', 'systemInstruction', 'system_instruction', 'instructions', 'tools',
 ])

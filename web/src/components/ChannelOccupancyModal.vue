@@ -1,32 +1,28 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Channel, ChannelOccupancy, OAuthAccount } from '../types/api'
+import type { Channel, ChannelOccupancy } from '../types/api'
 import { formatTime } from '../utils/format'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
 const props = withDefaults(defineProps<{
   channel: Channel
-  accounts?: OAuthAccount[]
   occupancy?: ChannelOccupancy | null
   sampledAt?: number
   refreshing?: boolean
   error?: string
   automaticRefresh?: boolean
   realtime?: boolean
-}>(), { accounts: () => [], occupancy: null, error: '', automaticRefresh: true })
+}>(), { occupancy: null, error: '', automaticRefresh: true })
 defineEmits<{ close: []; refresh: [] }>()
 
-const subscription = computed(() => props.channel.kind === 'provider')
 const groups = computed(() => (props.occupancy?.keys ?? [])
   .filter(key => key.concurrentRequests > 0)
   .map(key => {
-    const account = props.accounts.find(account => account.id === key.keyId)
     const channelKey = props.channel.keys.find(item => item.id === key.keyId)
     return {
       ...key,
-      name: channelKey?.name || account?.name || (subscription.value ? '未知订阅账号' : '未知密钥'),
-      isAccount: Boolean(account) || subscription.value,
+      name: channelKey?.name || '未知密钥',
       models: [...(key.models ?? [])]
         .filter(model => model.concurrentRequests > 0)
         .sort((left, right) => right.concurrentRequests - left.concurrentRequests || left.upstreamModel.localeCompare(right.upstreamModel))
@@ -58,13 +54,13 @@ const total = computed(() => props.sampledAt == null ? null : props.occupancy?.c
     </div>
     <template v-else-if="groups.length">
       <div class="occupancy-section-head">
-        <h3>{{ subscription ? '订阅账号与模型' : '密钥与模型' }}</h3>
-        <span>{{ groups.length }} 个{{ subscription ? '账号' : '密钥' }}有请求</span>
+        <h3>密钥与模型</h3>
+        <span>{{ groups.length }} 个密钥有请求</span>
       </div>
       <section v-for="group in groups" :key="group.keyId" class="occupancy-group" :aria-label="group.name">
         <header class="occupancy-group-head">
           <div class="occupancy-key-name" :title="group.keyId">
-            <Icon :name="group.isAccount ? 'users' : 'keys'" :size="16" />
+            <Icon name="keys" :size="16" />
             <strong>{{ group.name }}</strong>
           </div>
           <span class="occupancy-key-count">在途 <strong>{{ group.concurrentRequests }}</strong></span>

@@ -13,26 +13,11 @@ const vue = (await import('@vitejs/plugin-vue')).default
 const originalFetch = globalThis.fetch
 const unrestricted = () => ({ channels: { mode: 'unrestricted', ids: [] }, channelKeys: { mode: 'unrestricted', keys: [] }, models: { mode: 'unrestricted', ids: [] } })
 const catalog = [
-  {
-    id: 'channel-a', name: '渠道 A', enabled: true,
-    keys: [
-      { id: 'key-1', name: '静态凭据 A', state: 'ACTIVE', credentialSet: true, models: ['upstream-a'] },
-      { id: 'key-2', name: '静态凭据 A2', state: 'ACTIVE', credentialSet: true, models: ['upstream-a'] },
-    ],
-    models: ['upstream-a'],
-    modelMappings: [{ upstreamModel: 'upstream-a', canonicalModelId: 'Model-A' }],
-    oauthAccounts: [{ id: 'oauth-1', name: 'oauth-a@example.com', enabled: true, models: ['upstream-a'] }],
-  },
-  {
-    id: 'channel-b', name: '渠道 B', enabled: false,
-    keys: [{ id: 'key-1', name: '静态凭据 B', state: 'MANUAL_DISABLED', credentialSet: true, models: ['upstream-b', 'plain-model'] }],
-    models: ['upstream-b', 'plain-model'],
-    modelMappings: [{ upstreamModel: 'upstream-b', canonicalModelId: 'model-b' }, { upstreamModel: 'plain-model', canonicalModelId: null }],
-    oauthAccounts: [],
-  },
+  {id: 'channel-a',name: '渠道 A',enabled: true,keys: [{ id: 'key-1', name: '静态凭据 A', state: 'ACTIVE', credentialSet: true, models: ['upstream-a'] },{ id: 'key-2', name: '静态凭据 A2', state: 'ACTIVE', credentialSet: true, models: ['upstream-a'] },{ id: 'key-3', name: '静态凭据 A3', state: 'ACTIVE', credentialSet: true, models: ['upstream-a'] }],models: ['upstream-a'],modelMappings: [{ upstreamModel: 'upstream-a', canonicalModelId: 'Model-A' }]},
+  {id: 'channel-b',name: '渠道 B',enabled: false,keys: [{ id: 'key-1', name: '静态凭据 B', state: 'MANUAL_DISABLED', credentialSet: true, models: ['upstream-b', 'plain-model'] }],models: ['upstream-b', 'plain-model'],modelMappings: [{ upstreamModel: 'upstream-b', canonicalModelId: 'model-b' }, { upstreamModel: 'plain-model', canonicalModelId: null }]},
 ]
 for (const channel of catalog) {
-  Object.assign(channel, { baseUrl: 'https://fixture.invalid', authType: 'bearer', protocolAuthTypes: {}, protocols: ['chat_completions'], credentialSet: true, createdAt: 1, updatedAt: 1, priority: 0, kind: 'custom', provider: null, requestOverrides: { inheritGlobal: true, headerProfile: null, userAgent: null, headers: {}, body: {}, protocols: {} }, quota: { providerId: '', config: {} } })
+  Object.assign(channel, { baseUrl: 'https://fixture.invalid', authType: 'bearer', protocolAuthTypes: {}, protocols: ['chat_completions'], credentialSet: true, createdAt: 1, updatedAt: 1, priority: 0, requestOverrides: { inheritGlobal: true, headerProfile: null, userAgent: null, headers: {}, body: {}, protocols: {} }, quota: { providerId: '', config: {} } })
   channel.modelMappings.forEach(mapping => { mapping.mappingSource = null })
   channel.keys.forEach(key => Object.assign(key, { priority: 0, rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null }, stateVersion: 0, autoDisableUntil: null, probeUntil: null, autoDisableReason: null }))
 }
@@ -44,7 +29,7 @@ const modelRoutes = {
       entries: [
         { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-1', selectable: true, reason: null },
         { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-2', selectable: true, reason: null },
-        { channelId: 'channel-a', credentialType: 'oauth', credentialId: 'oauth-1', selectable: true, reason: null },
+        { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-3', selectable: true, reason: null },
       ],
     },
     {
@@ -62,7 +47,7 @@ const modelRouteDetails = {
     entries: [
       { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-1', channelName: '渠道 A', credentialName: '静态凭据 A', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null },
       { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-1', channelName: '渠道 B', credentialName: '静态凭据 B', upstreamModels: ['upstream-b'], protocols: ['chat_completions'], selectable: false, reason: 'channel_disabled' },
-      { channelId: 'channel-a', credentialType: 'oauth', credentialId: 'oauth-1', channelName: '渠道 A', credentialName: 'oauth-a@example.com', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null },
+      { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-3', channelName: '渠道 A', credentialName: '静态凭据 A3', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null },
     ],
     availableCredentials: [],
   },
@@ -160,7 +145,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(document.querySelectorAll('[role="radiogroup"]').length, 2)
     assert.match(document.body.textContent, /模型来自已保存的模型路由/)
     assert.match(document.body.textContent, /默认允许所有可用渠道/)
-    assert.match(document.body.textContent, /当前生效密钥：2\/2/)
+    assert.match(document.body.textContent, /当前生效密钥：3\/3/)
     assert.equal(document.querySelector('.access-tree'), null)
     assert.equal(document.querySelector('[role="radiogroup"][aria-label="渠道与密钥模式"] input[value="unrestricted"]').checked, true)
   })
@@ -175,7 +160,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.match(pill.getAttribute('title'), /channel-a/)
     assert.match(channelRow('渠道 B').textContent, /0\/1 凭据/)
     await expandChannel('渠道 A')
-    assert.match(document.body.textContent, /OAuth 订阅/)
+    assert.match(document.body.textContent, /静态密钥/)
   })
 
   it('白名单勾选父渠道即渠道级放行，子密钥随渠道呈勾选态', async () => {
@@ -186,8 +171,8 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(state.value.channelKeys.mode, 'unrestricted')
     assert.deepEqual(state.value.channelKeys.keys, [])
     await expandChannel('渠道 A')
-    const selectedChildren = [...document.querySelectorAll('.tree-row.is-key:not(.is-stale):not(.is-oauth) input')].filter(node => node.checked).length
-    assert.equal(selectedChildren, 2)
+    const selectedChildren = [...document.querySelectorAll('.tree-row.is-key:not(.is-stale) input')].filter(node => node.checked).length
+    assert.equal(selectedChildren, 3)
     assert.match(channelRow('渠道 A').textContent, /全部凭据 \(3\)/)
   })
 
@@ -202,13 +187,13 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(parentInput.indeterminate, true)
     assert.match(channelRow('渠道 A').textContent, /已选 1\/3 凭据/)
     await chooseChannel('渠道 A')
-    assert.deepEqual(state.value.channelKeys.keys.map(pair => pair.keyId).sort(), ['key-1', 'key-2', 'oauth-1'])
+    assert.deepEqual(state.value.channelKeys.keys.map(pair => pair.keyId).sort(), ['key-1', 'key-2', 'key-3'])
     assert.match(channelRow('渠道 A').textContent, /全部凭据 \(3\)/)
     await chooseKey('静态凭据 A2', true)
-    assert.deepEqual(state.value.channelKeys.keys.map(pair => pair.keyId).sort(), ['key-1', 'oauth-1'])
+    assert.deepEqual(state.value.channelKeys.keys.map(pair => pair.keyId).sort(), ['key-1', 'key-3'])
     assert.equal(channelRow('渠道 A').querySelector('input[type="checkbox"]').indeterminate, true)
     await chooseChannel('渠道 A')
-    assert.deepEqual(state.value.channelKeys.keys.map(pair => pair.keyId).sort(), ['key-1', 'key-2', 'oauth-1'])
+    assert.deepEqual(state.value.channelKeys.keys.map(pair => pair.keyId).sort(), ['key-1', 'key-2', 'key-3'])
     await chooseChannel('渠道 A')
     assert.deepEqual(state.value.channels.ids, [])
     assert.deepEqual(state.value.channelKeys, { mode: 'unrestricted', keys: [] })
@@ -229,39 +214,6 @@ describe('真实调用方访问范围配置组件', () => {
     const disabledRow = [...document.querySelectorAll('.tree-row.is-key:not(.is-stale)')].find(node => node.textContent.includes('静态凭据 A'))
     assert.equal(disabledRow.querySelector('input').disabled, true)
     assert.match(document.body.textContent, /渠道已被整体排除/)
-  })
-
-  it('OAuth 行可单独勾选并参与凭据白名单', async () => {
-    await mount()
-    await cardMode('allowlist')
-    await expandChannel('渠道 A')
-    const oauthRow = [...document.querySelectorAll('.tree-row.is-key.is-oauth')].find(node => node.textContent.includes('oauth-a@example.com'))
-    assert.ok(oauthRow, '缺少 OAuth 订阅行')
-    const oauthInput = oauthRow.querySelector('input[type="checkbox"]')
-    assert.equal(oauthInput.checked, false)
-    oauthInput.click(); await settle()
-    assert.deepEqual(state.value.channels.ids, ['channel-a'])
-    assert.deepEqual(state.value.channelKeys.keys, [{ channelId: 'channel-a', keyId: 'oauth-1', credentialType: 'oauth' }])
-    await chooseKey('静态凭据 A', false)
-    assert.deepEqual(
-      state.value.channelKeys.keys.map(pair => `${pair.credentialType ?? 'static'}:${pair.keyId}`).sort(),
-      ['oauth:oauth-1', 'static:key-1'],
-    )
-    assert.equal(channelRow('渠道 A').querySelector('input[type="checkbox"]').indeterminate, true)
-  })
-
-  it('OAuth 行可在黑名单中单独排除', async () => {
-    await mount()
-    await cardMode('denylist')
-    await expandChannel('渠道 A')
-    const oauthRow = [...document.querySelectorAll('.tree-row.is-key.is-oauth')].find(node => node.textContent.includes('oauth-a@example.com'))
-    assert.ok(oauthRow)
-    oauthRow.querySelector('input[type="checkbox"]').click(); await settle()
-    assert.deepEqual(state.value.channels.ids, [])
-    assert.deepEqual(state.value.channelKeys.keys, [{ channelId: 'channel-a', keyId: 'oauth-1', credentialType: 'oauth' }])
-    const staticInput = [...document.querySelectorAll('.tree-row.is-key:not(.is-oauth)')]
-      .find(node => node.textContent.includes('静态凭据 A'))?.querySelector('input[type="checkbox"]')
-    assert.equal(staticInput?.checked, false)
   })
 
   it('全选与清空保持受限模式，清空后显示空名单拦截', async () => {
@@ -294,7 +246,7 @@ describe('真实调用方访问范围配置组件', () => {
 
   it('模型联动提示随卡片一勾选实时重算', async () => {
     await mount()
-    assert.match(document.body.textContent, /基于上方生效的 2 个渠道密钥，当前范围可调用 1 个已配置路由的模型/)
+    assert.match(document.body.textContent, /基于上方生效的 3 个渠道密钥，当前范围可调用 1 个已配置路由的模型/)
     assert.match(document.body.textContent, /可调用模型池：1 个/)
     await cardMode('denylist')
     await chooseChannel('渠道 A')
@@ -367,7 +319,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.match(rows[0].textContent, /当前范围可用/)
     assert.match(rows[1].textContent, /静态凭据 B/)
     assert.match(rows[1].textContent, /渠道已停用/)
-    assert.match(rows[2].textContent, /oauth-a@example.com/)
+    assert.match(rows[2].textContent, /静态凭据 A3/)
     assert.match(rows[2].textContent, /当前范围可用/)
     assert.equal(requests.filter(url => url.startsWith('/admin/api/model-routes/detail?')).length, 1)
     toggle.click(); await settle()
@@ -390,22 +342,6 @@ describe('真实调用方访问范围配置组件', () => {
     assert.match(rows[0].textContent, /调用方范围排除了渠道/)
     assert.match(rows[1].textContent, /渠道已停用/)
     assert.match(rows[2].textContent, /调用方范围排除了渠道/)
-  })
-
-  it('失效静态密钥与 OAuth 账号同 ID 时分别渲染', async () => {
-    const policy = unrestricted()
-    policy.channels = { mode: 'allowlist', ids: ['deleted-channel'] }
-    policy.channelKeys = {
-      mode: 'allowlist',
-      keys: [
-        { channelId: 'deleted-channel', keyId: 'same-id' },
-        { channelId: 'deleted-channel', keyId: 'same-id', credentialType: 'oauth' },
-      ],
-    }
-    await mount(policy)
-    const rows = [...document.querySelectorAll('.tree-row.is-stale')].filter(node => node.textContent.includes('same-id'))
-    assert.equal(rows.length, 2)
-    assert.match(rows.map(node => node.textContent).join(' '), /OAuth/)
   })
 
   it('模型黑名单失效 ID 保留展示，清空后触发空名单拦截', async () => {
@@ -485,15 +421,7 @@ describe('真实调用方访问范围配置组件', () => {
 
   it('多渠道模型行把模型 ID 与来源统计上下分行渲染，避免渠道名过长挤压模型名', async () => {
     const channelNames = ['AgentRouter', 'Grok', 'cssm', '鱼鱼API', 'Bizdecipher', '维云', 'A6API', '哈基米', 'Unseeyou']
-    const manyChannels = channelNames.map((name, index) => ({
-      ...structuredClone(catalog[0]),
-      id: `channel-multi-${index}`,
-      name,
-      keys: [{ ...structuredClone(catalog[0].keys[0]), id: `key-${index}`, models: ['deepseek-r1'] }],
-      models: ['deepseek-r1'],
-      modelMappings: [{ upstreamModel: 'deepseek-r1', canonicalModelId: 'deepseek-r1', mappingSource: null }],
-      oauthAccounts: [],
-    }))
+    const manyChannels = channelNames.map((name, index) => ({...structuredClone(catalog[0]),id: `channel-multi-${index}`,name,keys: [{ ...structuredClone(catalog[0].keys[0]), id: `key-${index}`, models: ['deepseek-r1'] }],models: ['deepseek-r1'],modelMappings: [{ upstreamModel: 'deepseek-r1', canonicalModelId: 'deepseek-r1', mappingSource: null }]}))
     const manyRoutes = {
       models: [{
         modelId: 'deepseek-r1',

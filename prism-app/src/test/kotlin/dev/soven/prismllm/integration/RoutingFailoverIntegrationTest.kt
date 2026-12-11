@@ -753,7 +753,6 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, listing.status, listing.bodyAsText())
             assertTrue(Json.parseToJsonElement(listing.bodyAsText()).jsonObject["data"]!!.jsonArray.isEmpty())
             assertTrue(fake.requests.isEmpty())
-            assertTrue(fake.tokenRequests.isEmpty())
         }
     }
 

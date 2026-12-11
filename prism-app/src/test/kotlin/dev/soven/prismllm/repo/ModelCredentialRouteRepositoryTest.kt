@@ -43,7 +43,7 @@ class ModelCredentialRouteRepositoryTest {
         val model = "repo/${java.util.UUID.randomUUID()}"
         assertNull(repository.find(model))
         val first = CredentialRouteIdentity("channel-a", CredentialRouteType.STATIC, "credential")
-        val second = CredentialRouteIdentity("channel-a", CredentialRouteType.OAUTH, "credential")
+        val second = CredentialRouteIdentity("channel-a", CredentialRouteType.STATIC, "second-credential")
         val saved = repository.save(model, 0, listOf(first, second))
         assertEquals(ModelCredentialRouteSnapshot(model, 1, listOf(first, second)), saved)
         assertEquals(saved, repository.find(model))
@@ -69,7 +69,7 @@ class ModelCredentialRouteRepositoryTest {
     fun `saved order survives a new repository instance`() = runBlocking {
         val model = "durable/${java.util.UUID.randomUUID()}"
         val entries = listOf(
-            CredentialRouteIdentity("channel-b", CredentialRouteType.OAUTH, "account"),
+            CredentialRouteIdentity("channel-b", CredentialRouteType.STATIC, "second-key"),
             CredentialRouteIdentity("channel-a", CredentialRouteType.STATIC, "key"),
         )
         val saved = repository.save(model, 0, entries)

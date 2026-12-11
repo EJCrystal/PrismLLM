@@ -47,10 +47,6 @@ object ModelCredentialRouteEntries : Table("model_credential_route_entries") {
 
 class ModelCredentialRouteRevisionChangedException : RuntimeException("模型凭据顺序已变化，请刷新后再保存")
 
-/**
- * Durable ordered routes live in prism-app because they join channel and OAuth credential contexts.
- * Reads expose identity and order only; no credential material is selected by this repository.
- */
 class ModelCredentialRouteRepository(private val database: Database) : ModelCredentialRouteReader {
     override suspend fun find(modelId: String): ModelCredentialRouteSnapshot? = suspendTransaction(database) {
         findInTransaction(modelId)
@@ -143,7 +139,7 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
         val credentialId = row.getOrNull(ModelCredentialRouteEntries.credentialId) ?: return null
         return CredentialRouteIdentity(
             channelId = row[ModelCredentialRouteEntries.channelId],
-            credentialType = requireNotNull(CredentialRouteType.fromValue(row[ModelCredentialRouteEntries.credentialType])),
+            credentialType = CredentialRouteType.fromValue(row[ModelCredentialRouteEntries.credentialType]) ?: return null,
             credentialId = credentialId,
         )
     }
@@ -152,11 +148,5 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
         ModelCredentialRouteEntries.selectAll()
             .where { ModelCredentialRouteEntries.modelId eq modelId }
             .orderBy(ModelCredentialRouteEntries.position to SortOrder.ASC)
-            .map { row ->
-                CredentialRouteIdentity(
-                    channelId = row[ModelCredentialRouteEntries.channelId],
-                    credentialType = requireNotNull(CredentialRouteType.fromValue(row[ModelCredentialRouteEntries.credentialType])),
-                    credentialId = row[ModelCredentialRouteEntries.credentialId],
-                )
-            }
+            .mapNotNull(::identity)
 }

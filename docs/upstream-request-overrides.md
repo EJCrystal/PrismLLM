@@ -82,8 +82,6 @@
 | `responses` | `codex` | `codex_cli_rs/0.165.0 (Linux; x86_64)` |
 | `gemini` | `google`（Google Gen AI SDK） | `google-genai-sdk/2.32.0` |
 
-也可显式选择 `antigravity`，其当前 UA 为 `antigravity/hub/2.23.0 windows/amd64`。例如希望 Gemini 使用它，可在全局或渠道的 Gemini 范围选择 Antigravity，即设置 `protocols.gemini.headerProfile`。
-
 Claude 预设还提供 `x-app` 和 `x-stainless-*`；Codex 提供 `originator` / `version`；Google SDK 提供 `x-goog-api-client`。完整预设头可在管理面展开查看，也可从 `GET /admin/api/upstream-request-settings` 响应的 `profiles` 获取。
 
 网关每小时检查 Claude Code npm 包、Codex GitHub Release 和 Google Gen AI SDK npm 包的最新版本，并将版本写入完整请求头模板。刷新结果持久化到 PostgreSQL；远端失败时继续使用最近成功快照，进程重启后也不会丢失。当前请求只在开始时读取一次快照，因此同一请求的所有故障转移尝试使用同一组请求头。
@@ -96,22 +94,23 @@ Claude 预设还提供 `x-app` 和 `x-stainless-*`；Codex 提供 `originator` /
 | --- | --- | --- |
 | `UPSTREAM_HEADER_REFRESH_ENABLED` | `true` | 是否启动后台自动刷新 |
 | `UPSTREAM_HEADER_REFRESH_INTERVAL_MS` | `3600000` | 刷新间隔，范围 60000..604800000 毫秒 |
-| `UPSTREAM_HEADER_CATALOG_URL` | 空 | 可选的 HTTPS manifest，用于覆盖完整请求头，包括 Antigravity |
 
-manifest 格式如下。只接受已知的 `claude`、`codex`、`google`、`antigravity` ID；每个 profile 必须包含 `User-Agent`，且不能覆盖鉴权、Host、长度、编码、连接和 Trace 等网关管理头：
+| `UPSTREAM_HEADER_CATALOG_URL` | 空 | 可选的 HTTPS manifest，用于覆盖完整请求头 |
+
+manifest 格式如下。只接受已知的 `claude`、`codex`、`google` ID；每个 profile 必须包含 `User-Agent`，且不能覆盖鉴权、Host、长度、编码、连接和 Trace 等网关管理头：
 
 ```json
 {
   "schemaVersion": 1,
   "profiles": [
     {
-      "id": "antigravity",
-      "name": "Antigravity",
-      "version": "2.24.0",
+      "id": "codex",
+      "name": "Codex",
+      "version": "0.150.0",
       "headers": {
-        "User-Agent": "antigravity/hub/2.24.0 windows/amd64"
+        "User-Agent": "codex_cli_rs/0.150.0 (Linux; x86_64)"
       },
-      "source": "https://example.com/antigravity/releases"
+      "source": "github:openai/codex"
     }
   ]
 }
@@ -345,4 +344,4 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/channels \
 - 请求头不能覆盖鉴权、Cookie、Host、连接/长度/类型/编码头及 `traceparent`。`Content-Encoding` 和 `Accept-Encoding` 均禁止设置或删除：网关发送明文 JSON，并按明文解析上游 JSON/SSE，不支持通过覆盖请求头要求压缩。凭据通过渠道密钥配置，模型名通过模型映射配置。
 - 生成请求、连通性测试和协议探测均先完成所有 `body` 补丁，再应用合并后的 `extraBody`；模型列表只使用请求头规则。改写后的生成请求仍受请求体大小上限约束。
 - 模型发现支持尚未保存的渠道请求头规则；连通性测试和协议探测使用已保存规则，编辑后先保存再测试。输出预算仍分别限制为 128 / 1 token，包括 Chat 的 `max_completion_tokens`。
-- Google / Antigravity 预设只设置请求头，不实现订阅 OAuth 登录、自动续期或 Antigravity 内部请求封装。上游必须支持当前请求协议与配置的凭据类型。
+- 请求头预设只设置请求头；上游必须兼容当前请求协议与渠道配置的静态 API 密钥鉴权方式。

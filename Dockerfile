@@ -19,7 +19,6 @@ COPY prism-protocol/pom.xml ./prism-protocol/
 COPY prism-channel/pom.xml ./prism-channel/
 COPY prism-routing/pom.xml ./prism-routing/
 COPY prism-resilience/pom.xml ./prism-resilience/
-COPY prism-subscription-oauth/pom.xml ./prism-subscription-oauth/
 COPY prism-quota/pom.xml ./prism-quota/
 COPY prism-pricing/pom.xml ./prism-pricing/
 COPY prism-request-log/pom.xml ./prism-request-log/
@@ -35,7 +34,6 @@ COPY prism-protocol ./prism-protocol
 COPY prism-channel ./prism-channel
 COPY prism-routing ./prism-routing
 COPY prism-resilience ./prism-resilience
-COPY prism-subscription-oauth ./prism-subscription-oauth
 COPY prism-quota ./prism-quota
 COPY prism-pricing ./prism-pricing
 COPY prism-request-log ./prism-request-log
@@ -50,7 +48,5 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/prism-app/target/prism-llm-0.1.0-SNAPSHOT.jar app.jar
 COPY --from=web /web/dist /app/web/dist
-COPY scripts/antigravity_agy_admin.py scripts/antigravity_acp_pilot.py scripts/antigravity-acp-release.json /app/scripts/
-RUN install -d -m 0700 /app/data/antigravity-agy
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

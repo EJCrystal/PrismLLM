@@ -118,31 +118,21 @@ describe('渠道与密钥合并卡片映射', () => {
     channelKeys: { mode: 'unrestricted', keys: [] },
     models: { mode: 'unrestricted', ids: [] },
   })
-  const channelA = {
-    id: 'channel-a', name: '渠道 A', enabled: true,
-    keys: [{ id: 'key-a', name: 'keyA', state: 'ACTIVE', credentialSet: true, models: ['upstream-a'] }],
-    modelMappings: [{ upstreamModel: 'upstream-a', canonicalModelId: 'Model-A' }],
-    oauthAccounts: [{ id: 'oauth-a', name: 'oauth-a@example.com', enabled: true, models: ['upstream-a'] }],
-  }
-  const channelB = {
-    id: 'channel-b', name: '渠道 B', enabled: false,
-    keys: [{ id: 'key-b', name: 'keyB', state: 'ACTIVE', credentialSet: true, models: ['upstream-b'] }],
-    modelMappings: [{ upstreamModel: 'upstream-b', canonicalModelId: null }],
-    oauthAccounts: [],
-  }
+  const channelA = {id: 'channel-a',name: '渠道 A',enabled: true,keys: [{ id: 'key-a', name: 'keyA', state: 'ACTIVE', credentialSet: true, models: ['upstream-a'] },{ id: 'key-a2', name: 'keyA2', state: 'ACTIVE', credentialSet: true, models: ['upstream-a'] }],modelMappings: [{ upstreamModel: 'upstream-a', canonicalModelId: 'Model-A' }]}
+  const channelB = {id: 'channel-b',name: '渠道 B',enabled: false,keys: [{ id: 'key-b', name: 'keyB', state: 'ACTIVE', credentialSet: true, models: ['upstream-b'] }],modelMappings: [{ upstreamModel: 'upstream-b', canonicalModelId: null }]}
   const channels = [channelA, channelB]
   const routes = [
     {
       modelId: 'Model-A', revision: 1,
       entries: [
-        { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-a', selectable: true, reason: null },
-        { channelId: 'channel-a', credentialType: 'oauth', credentialId: 'oauth-a', selectable: true, reason: null },
+        { channelId: 'channel-a', credentialId: 'key-a', selectable: true, reason: null },
+        { channelId: 'channel-a', credentialId: 'key-a2', selectable: true, reason: null },
       ],
     },
     {
       modelId: 'upstream-b', revision: 1,
       entries: [
-        { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-b', selectable: true, reason: 'channel_disabled' },
+        { channelId: 'channel-b', credentialId: 'key-b', selectable: true, reason: 'channel_disabled' },
       ],
     },
   ]
@@ -164,14 +154,11 @@ describe('渠道与密钥合并卡片映射', () => {
   it('渠道行三态：渠道级全选、部分子密钥半选、黑名单整渠道排除', async () => {
     const { channelCheckInfo } = await tree()
     const allowChannelOnly = { ...unrestricted(), channels: { mode: 'allowlist', ids: ['channel-a'] } }
-    assert.deepEqual(channelCheckInfo(allowChannelOnly, channelA), {
-      state: 'checked', selectedKeys: 0, totalKeys: 1,
-      selectedOAuth: 0, totalOAuth: 1, selectedCredentials: 0, totalCredentials: 2,
-    })
+    assert.deepEqual(channelCheckInfo(allowChannelOnly, channelA), {state: 'checked',selectedKeys: 0,totalKeys: 2,selectedCredentials: 0,totalCredentials: 2})
     assert.equal(channelCheckInfo(allowChannelOnly, channelB).state, 'unchecked')
     const allowWithKeys = { ...unrestricted(), channels: { mode: 'allowlist', ids: ['channel-a'] }, channelKeys: { mode: 'allowlist', keys: [
       { channelId: 'channel-a', keyId: 'key-a' },
-      { channelId: 'channel-a', keyId: 'oauth-a', credentialType: 'oauth' },
+      { channelId: 'channel-a', keyId: 'key-a2' },
     ] } }
     assert.equal(channelCheckInfo(allowWithKeys, channelA).state, 'checked')
     const partial = { ...allowWithKeys, channelKeys: { mode: 'allowlist', keys: [] } }
@@ -193,7 +180,7 @@ describe('渠道与密钥合并卡片映射', () => {
     const rechecked = toggleChannelSelection({ ...engaged, channels: { mode: 'allowlist', ids: [] } }, channels, 'channel-a')
     assert.deepEqual(rechecked.channelKeys.keys, [
       { channelId: 'channel-a', keyId: 'key-a' },
-      { channelId: 'channel-a', keyId: 'oauth-a', credentialType: 'oauth' },
+      { channelId: 'channel-a', keyId: 'key-a2' },
     ])
     const unchecked = toggleChannelSelection(checked, channels, 'channel-a')
     assert.deepEqual(unchecked.channels.ids, [])
@@ -221,20 +208,20 @@ describe('渠道与密钥合并卡片映射', () => {
     assert.deepEqual(keyed.channels.ids, ['channel-a', 'channel-b'])
     assert.deepEqual(keyed.channelKeys.keys, [
       { channelId: 'channel-a', keyId: 'key-a' },
-      { channelId: 'channel-a', keyId: 'oauth-a', credentialType: 'oauth' },
+      { channelId: 'channel-a', keyId: 'key-a2' },
       { channelId: 'channel-b', keyId: 'key-b' },
     ])
   })
 
   it('取消覆盖态凭据展开渠道名单并排除该项，零选中渠道同步取消勾选', async () => {
-    const { toggleChannelSelection, toggleKeySelection, toggleOAuthSelection } = await tree()
+    const { toggleChannelSelection, toggleKeySelection } = await tree()
     const allowBase = () => ({ ...unrestricted(), channels: { mode: 'allowlist', ids: [] } })
     const checkedA = toggleChannelSelection(allowBase(), channels, 'channel-a')
     const uncheckedKey = toggleKeySelection(checkedA, channels, { channelId: 'channel-a', keyId: 'key-a' }, false)
-    // 取消唯一静态密钥后 OAuth 仍在白名单中，渠道不能移除。
+    // 取消一个密钥后另一个仍在白名单中，渠道不能移除。
     assert.deepEqual(uncheckedKey.channels.ids, ['channel-a'])
-    assert.deepEqual(uncheckedKey.channelKeys.keys, [{ channelId: 'channel-a', keyId: 'oauth-a', credentialType: 'oauth' }])
-    const emptiedA = toggleOAuthSelection(uncheckedKey, channels, { channelId: 'channel-a', accountId: 'oauth-a' }, false)
+    assert.deepEqual(uncheckedKey.channelKeys.keys, [{ channelId: 'channel-a', keyId: 'key-a2' }])
+    const emptiedA = toggleKeySelection(uncheckedKey, channels, { channelId: 'channel-a', keyId: 'key-a2' }, false)
     assert.deepEqual(emptiedA.channels.ids, [])
     assert.deepEqual(emptiedA.channelKeys, { mode: 'unrestricted', keys: [] })
     const multi = toggleChannelSelection(checkedA, channels, 'channel-b')
@@ -243,11 +230,11 @@ describe('渠道与密钥合并卡片映射', () => {
     assert.deepEqual(partial.channels.ids, ['channel-a'])
     assert.deepEqual(partial.channelKeys.keys, [
       { channelId: 'channel-a', keyId: 'key-a' },
-      { channelId: 'channel-a', keyId: 'oauth-a', credentialType: 'oauth' },
+      { channelId: 'channel-a', keyId: 'key-a2' },
     ])
     // 继续取消渠道 A 的全部凭据后名单清空，两个渠道都不能因渠道级残留而重新放行。
     const noKey = toggleKeySelection(partial, channels, { channelId: 'channel-a', keyId: 'key-a' }, false)
-    const emptied = toggleOAuthSelection(noKey, channels, { channelId: 'channel-a', accountId: 'oauth-a' }, false)
+    const emptied = toggleKeySelection(noKey, channels, { channelId: 'channel-a', keyId: 'key-a2' }, false)
     assert.deepEqual(emptied.channels.ids, [])
     assert.deepEqual(emptied.channelKeys, { mode: 'unrestricted', keys: [] })
   })
@@ -269,7 +256,7 @@ describe('渠道与密钥合并卡片映射', () => {
     const expandAll = selectAllChannels(engagedBase, channels)
     assert.deepEqual(expandAll.channelKeys.keys, [
       { channelId: 'channel-a', keyId: 'key-a' },
-      { channelId: 'channel-a', keyId: 'oauth-a', credentialType: 'oauth' },
+      { channelId: 'channel-a', keyId: 'key-a2' },
       { channelId: 'channel-b', keyId: 'key-b' },
     ])
     const denyAll = selectAllChannels({ ...unrestricted(), channels: { mode: 'denylist', ids: [] }, channelKeys: { mode: 'denylist', keys: [{ channelId: 'channel-a', keyId: 'key-a' }] } }, channels)
@@ -307,28 +294,6 @@ describe('渠道与密钥合并卡片映射', () => {
     const keysOnly = { channels: { mode: 'unrestricted', ids: [] }, channelKeys: { mode: 'denylist', keys: [{ channelId: 'channel-a', keyId: 'key-a' }] }, models: unrestricted().models }
     assert.equal(unifyMixedModePolicy(keysOnly).unified, false)
     assert.equal(unifyMixedModePolicy(unrestricted()).unified, false)
-  })
-
-  it('模型可用性按已保存路由、启用渠道与生效凭据计算，OAuth 仅受渠道与白名单密钥维度约束', async () => {
-    const { modelAvailabilityMap, effectiveStaticKeyCount, staticKeyEffective, oauthEffective } = await tree()
-    const all = modelAvailabilityMap(unrestricted(), channels, routes)
-    assert.deepEqual(all.get('Model-A'), { supported: true, staticKeyCount: 1, routeEntryCount: 2, availableCredentialCount: 2 })
-    assert.equal(all.get('upstream-b')?.supported, false)
-    const allowA = modelAvailabilityMap({ ...unrestricted(), channels: { mode: 'allowlist', ids: ['channel-a'] } }, channels, routes)
-    assert.deepEqual(allowA.get('Model-A'), { supported: true, staticKeyCount: 1, routeEntryCount: 2, availableCredentialCount: 2 })
-    const keysDenyA = { ...unrestricted(), channels: { mode: 'denylist', ids: [] }, channelKeys: { mode: 'denylist', keys: [{ channelId: 'channel-a', keyId: 'key-a' }] } }
-    assert.deepEqual(modelAvailabilityMap(keysDenyA, channels, routes).get('Model-A'), { supported: true, staticKeyCount: 0, routeEntryCount: 2, availableCredentialCount: 1 })
-    const keysAllowEmpty = { ...unrestricted(), channels: { mode: 'unrestricted', ids: [] }, channelKeys: { mode: 'allowlist', keys: [] } }
-    assert.equal(modelAvailabilityMap(keysAllowEmpty, channels, routes).get('Model-A').supported, false)
-    // 未保存路由的模型即使渠道映射存在也不可用。
-    assert.equal(modelAvailabilityMap(unrestricted(), channels, []).get('Model-A'), undefined)
-    // 渠道黑名单排除 key-a 后，唯一启用的渠道 A 无生效密钥；停用渠道 B 的密钥不可路由不计入。
-    assert.equal(effectiveStaticKeyCount(keysDenyA, channels), 0)
-    assert.equal(effectiveStaticKeyCount(unrestricted(), channels), 1)
-    assert.equal(oauthEffective(keysDenyA, 'channel-a'), true)
-    assert.equal(oauthEffective({ ...unrestricted(), channelKeys: { mode: 'allowlist', keys: [] } }, 'channel-a'), false)
-    assert.equal(staticKeyEffective(keysDenyA, { channelId: 'channel-a', keyId: 'key-a' }), false)
-    assert.equal(staticKeyEffective(keysDenyA, { channelId: 'channel-b', keyId: 'key-b' }), true)
   })
 
   it('空名单维度判定覆盖合并卡片两种受限模式', async () => {
@@ -388,40 +353,13 @@ describe('渠道与密钥合并卡片映射', () => {
     assert.equal(keyRoutable({ state: 'AUTO_TEMPORARY', autoDisableUntil: 1_100_000, probeUntil: null }, now), false)
     assert.equal(keyRoutable({ state: 'AUTO_TEMPORARY', autoDisableUntil: 900_000, probeUntil: 950_000 }, now), true)
     assert.equal(keyRoutable({ state: 'AUTO_TEMPORARY', autoDisableUntil: 900_000, probeUntil: 1_100_000 }, now), false)
-    const cooling = { ...channelA, oauthAccounts: [], keys: [{ ...channelA.keys[0], state: 'AUTO_TEMPORARY', autoDisableUntil: Date.now() + 60_000, probeUntil: null }] }
+    const cooling = {...channelA,keys: [{ ...channelA.keys[0], state: 'AUTO_TEMPORARY', autoDisableUntil: Date.now() + 60_000, probeUntil: null }]}
     const recovered = { ...channelA, keys: [{ ...channelA.keys[0], state: 'AUTO_TEMPORARY', autoDisableUntil: Date.now() - 60_000, probeUntil: null }] }
     assert.equal(effectiveStaticKeyCount(unrestricted(), [cooling, channelB]), 0)
     assert.equal(effectiveStaticKeyCount(unrestricted(), [recovered, channelB]), 1)
     const availability = modelAvailabilityMap(unrestricted(), [cooling], routes)
     assert.equal(availability.get('Model-A')?.supported, false)
     assert.equal(availability.get('Model-A')?.staticKeyCount, 0)
-  })
-
-  it('OAuth 可用性按已保存路由与启用账号判断', async () => {
-    const { modelAvailabilityMap } = await tree()
-    const withOAuth = {
-      ...channelA,
-      modelMappings: [
-        { upstreamModel: 'upstream-a', canonicalModelId: 'Model-A', mappingSource: null },
-        { upstreamModel: 'upstream-extra', canonicalModelId: null, mappingSource: null },
-      ],
-      keys: [],
-      oauthAccounts: [{ id: 'oauth-a', name: 'oauth-a@example.com', enabled: true, models: ['upstream-a'] }],
-    }
-    const oauthRoutes = [
-      { modelId: 'Model-A', revision: 1, entries: [{ channelId: 'channel-a', credentialType: 'oauth', credentialId: 'oauth-a', selectable: true, reason: null }] },
-      { modelId: 'upstream-extra', revision: 1, entries: [{ channelId: 'channel-a', credentialType: 'oauth', credentialId: 'oauth-a', selectable: false, reason: 'model_unsupported' }] },
-    ]
-    const availability = modelAvailabilityMap(unrestricted(), [withOAuth], oauthRoutes)
-    assert.deepEqual(availability.get('Model-A'), { supported: true, staticKeyCount: 0, routeEntryCount: 1, availableCredentialCount: 1 })
-    assert.equal(availability.get('upstream-extra')?.supported, false)
-    const openRoutes = oauthRoutes.map(route => ({ ...route, entries: route.entries.map(entry => ({ ...entry, selectable: true, reason: null })) }))
-    const openAccount = { ...withOAuth, oauthAccounts: [{ id: 'oauth-a', name: 'oauth-a@example.com', enabled: true, models: [] }] }
-    const openAvailability = modelAvailabilityMap(unrestricted(), [openAccount], openRoutes)
-    assert.deepEqual(openAvailability.get('Model-A'), { supported: true, staticKeyCount: 0, routeEntryCount: 1, availableCredentialCount: 1 })
-    assert.equal(openAvailability.get('upstream-extra')?.supported, true)
-    const disabledAccount = { ...withOAuth, oauthAccounts: [{ id: 'oauth-a', name: 'oauth-a@example.com', enabled: false, models: [] }] }
-    assert.equal(modelAvailabilityMap(unrestricted(), [disabledAccount], openRoutes).get('Model-A')?.supported, false)
   })
 
   it('密钥维度启用时取消父渠道，零选中渠道同步移出名单；纯渠道级操作不受影响', async () => {
@@ -431,7 +369,7 @@ describe('渠道与密钥合并卡片映射', () => {
       channels: { mode: 'allowlist', ids: ['channel-a', 'channel-b'] },
       channelKeys: { mode: 'allowlist', keys: [
         { channelId: 'channel-a', keyId: 'key-a' },
-        { channelId: 'channel-a', keyId: 'oauth-a', credentialType: 'oauth' },
+        { channelId: 'channel-a', keyId: 'key-a2' },
       ] },
     }
     // 渠道白名单 [A,B] + 凭据白名单仅 A：取消 A 的父渠道后凭据维度解除，B 不得以渠道级语义复活。

@@ -74,7 +74,7 @@ curl "http://localhost:8080/v1beta/models/gemini-2.5-flash:streamGenerateContent
 - `GET /v1/models`：以 OpenAI 标准格式返回符合路由、授权及目录规则的对外模型 ID，附带 `owned_by: "PrismLLM"`。
 - `GET /v1beta/models`：以 Gemini 格式返回模型列表。
 
-模型只有在**已保存路由中至少一条可路由凭据**（静态密钥或订阅账号）支持其活跃映射，且符合调用方访问范围及列表端点的原生协议规则时才会被列出。只有渠道映射、不配置路由或保存空路由都不会使模型进入列表；未选中的其他可用凭据也不会补入。模型列出后，请求仍需通过额度、账号窗口/并发等准入检查。
+模型只有在**已保存路由中至少一条可路由凭据**（静态密钥）支持其活跃映射，且符合调用方访问范围及列表端点的原生协议规则时才会被列出。只有渠道映射、不配置路由或保存空路由都不会使模型进入列表；未选中的其他可用凭据也不会补入。模型列出后，请求仍需通过额度、密钥 RPM/并发等准入检查。
 
 请求一个未列出的模型时，按原因返回不同状态：
 
@@ -183,18 +183,15 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 #### 定时同步上游模型
 
-默认关闭。自建渠道可在「密钥 → 管理模型」开启当前密钥的「定时同步上游模型」。系统按管理台「系统配置 → 模型目录同步」中的五段式 cron 表达式执行，默认 `*/5 * * * *`（每 5 分钟，按网关服务器时区）；每次用该密钥自己的鉴权和出口读取上游目录，成功后以返回的模型更新该密钥授权，其他密钥不受影响。关闭后保留当前授权供手动编辑。有关联订阅账号的自建渠道不支持此开关。
-
-ChatGPT 和 OAuth 方式授权的 Antigravity 订阅账号可在「账号设置」开启同步。账号目录独立刷新；选择「全部模型」的账号随目录变化，显式勾选的范围不变，只调度仍在该账号目录中的模型。
+默认关闭。自建渠道可在「密钥 → 管理模型」开启当前密钥的「定时同步上游模型」。系统按管理台「系统配置 → 模型目录同步」中的五段式 cron 表达式执行，默认 `*/5 * * * *`（每 5 分钟，按网关服务器时区）；每次用该密钥自己的鉴权和出口读取上游目录，成功后以返回的模型更新该密钥授权，其他密钥不受影响。关闭后保留当前授权供手动编辑。
 
 渠道或凭据停用时暂停；请求失败、超时、响应无效或空目录时保留上次结果。已配置的 Canonical 映射会保留，模型回归后可继续使用原映射和路由。同步不会创建新路由、修改调用方访问范围或配置价格；新模型进入目录后，需要在「模型路由」配置凭据才能对外调用。
 
-已启用并保存定时同步后，可在密钥的「管理模型」或订阅账号的「账号设置」点击「立即同步」。只刷新这条凭据，沿用定时同步的规则，不改动定时任务。自建渠道需要先保存未提交的编辑，同步使用已保存的地址、凭据和出口。相同凭据已在同步时不重复请求上游。
+已启用并保存定时同步后，可在密钥的「管理模型」点击「立即同步」。只刷新这条凭据，沿用定时同步的规则，不改动定时任务。自建渠道需要先保存未提交的编辑，同步使用已保存的地址、凭据和出口。相同凭据已在同步时不重复请求上游。
 
-渠道 API 在每个密钥对象接受可选 `autoSyncModels`；开启时允许初始模型列表为空。响应提供 `autoSyncModels`、`modelsSyncedAt`（最近成功同步的毫秒时间戳），渠道响应提供 `modelMappingRevision`；编辑时可提交 `expectedModelMappingRevision`，过期版本返回 `409 channel_models_changed`。订阅账号 settings 接口接受可选 `autoSyncModels`；账号响应提供该值与 `modelCatalogSyncedAt`。更新时省略开关字段保留原值。
+渠道 API 在每个密钥对象接受可选 `autoSyncModels`；开启时允许初始模型列表为空。响应提供 `autoSyncModels`、`modelsSyncedAt`（最近成功同步的毫秒时间戳），渠道响应提供 `modelMappingRevision`；编辑时可提交 `expectedModelMappingRevision`，过期版本返回 `409 channel_models_changed`。更新时省略开关字段保留原值。
 
 - `POST /admin/api/channels/{id}/keys/{keyId}/models/refresh`：立即同步一个已经启用定时同步的静态密钥，成功后返回最新渠道及模型版本，无需提交请求体。
-- `POST /admin/api/oauth-accounts/{id}/models/refresh`：已开启定时同步的账号使用同一套刷新规则，保留显式模型授权；未开启时保持既有手动刷新行为。成功后返回账号上游目录。
 
 模型目录同步计划通过管理台系统配置维护：
 
@@ -216,14 +213,13 @@ ChatGPT 和 OAuth 方式授权的 Antigravity 订阅账号可在「账号设置�
 
 #### 渠道出口代理
 
-在渠道编辑页的「密钥」中维护出口代理，并在每个静态密钥的「出口代理」下拉框中选择绑定。一个渠道最多配置 100 个代理；多个密钥可以共用同一代理，但一个密钥最多绑定一个，且不能引用其他渠道的代理。订阅 OAuth 账号仍使用其独立的账号代理，不继承静态密钥配置。
+在渠道编辑页的「密钥」中维护出口代理，并在每个静态密钥的「出口代理」下拉框中选择绑定。一个渠道最多配置 100 个代理；多个密钥可以共用同一代理，但一个密钥最多绑定一个，且不能引用其他渠道的代理。
 
 渠道创建、更新和查询增加 `egressProxies`，每项为 `{ "id": "proxy-us", "name": "美国出口", "url": "http://127.0.0.1:7897" }`。ID 在渠道内唯一且长度为 1..36，名称唯一且长度为 1..100；地址最多 500 个字符。密钥写入和查询增加可空标量 `egressProxyId`。
 
 - 创建时不配置代理或密钥不绑定代理，沿用网关现有出口；不会在渠道代理列表中自动选择或轮换。
 - 更新时省略 `egressProxies` 保持原代理列表；提交时完整替换。省略 `egressProxyId` 或传 `null` 保持原绑定；通过 `clearEgressProxy: true` 显式解除绑定，不能同时提交非空 `egressProxyId`。
 - 删除代理前必须解除或修改所有绑定，也可在同一次更新中解除绑定并删除代理。无效绑定或代理配置返回 `400 invalid_channel_proxy`，整个更新回滚。
-- 支持无认证或账号密码认证的 HTTP 正向代理（HTTP Basic，也可通过 CONNECT 访问 HTTPS 上游）和 SOCKS5 代理（RFC 1929 账号密码认证），例如 `http://127.0.0.1:7897`、`socks5://127.0.0.1:1080`。未指定端口时分别使用 80、1080。SOCKS5 的目标域名交给代理解析，不依赖网关本地 DNS；HTTP、SOCKS5 可在同一渠道并存，连接池按协议、代理地址及认证身份隔离，修改密码后不会复用旧凭据的连接池。不接受 SOCKS4、`socks5h://`、HTTPS 代理地址、路径、查询参数或片段。非回环代理主机须先放行：管理台「系统配置 → 渠道出口代理」对应 `GET/PUT /admin/api/channel-egress-settings`，保存后立即生效，无需重启。主机条目支持精确主机、IPv4 和 `*.example.com` 通配。`PUT` 可携带 `expectedRevision` 做乐观并发校验，版本不一致返回 `409 channel_egress_settings_conflict`；多实例部署时各实例每 30 秒刷新一次名单。未放行时保存返回 `400 channel_proxy_host_not_allowed`，管理台会提示一键放行并重试。例如 Docker 内访问宿主机代理须放行 `host.docker.internal`。该白名单独立于 OAuth 账号代理白名单。
 - 认证通过代理对象的 `username`、`password` 单独填写，不能嵌入 URL。账号和新密码各为 1..255 个 UTF-8 字节，不允许控制字符；HTTP 代理账号不能包含冒号。密码保留原始首尾空格，不自动裁剪。新启用认证必须同时提供账号、密码；更新时省略账号保留原账号，省略密码或传空字符串保留原密码。`clearAuthentication: true` 清除账号和密码，不能同时提交非空账号或密码。界面中关闭「账号密码认证」并保存即执行清除。
 - 查询代理只增加 `username`、`passwordSet`，不返回密码或密文。密码通过网关主密钥加密，并与代理 ID 绑定保存；管理面查询响应、审计元数据和连接池标识不包含明文密码。草稿模型发现也支持相同的账号密码字段；编辑已保存代理时可留空密码复用该渠道内同 ID 代理的已保存密码。HTTP Basic 和 SOCKS5 账号密码协商本身不提供链路加密，请使用可信代理或安全隧道。
 - 流式及非流式转发、模型目录读取、模型发现、连通性测试和协议探测都使用所选密钥的出口。代理配置无效或连接失败不会将同一密钥改为直连；原有模型路由仍可按保存顺序尝试其他凭据。
@@ -249,19 +245,17 @@ ChatGPT 和 OAuth 方式授权的 Antigravity 订阅账号可在「账号设置�
   "modelId": "team/chat",
   "expectedRevision": 3,
   "entries": [
-    { "channelId": "channel-b", "credentialType": "oauth", "credentialId": "account-1" },
     { "channelId": "channel-a", "credentialType": "static", "credentialId": "key-1" }
   ]
 }
 ```
 
-- `entries` 只提交身份：`channelId`、`credentialType`（严格为 `static` 或 `oauth`）和 `credentialId`。同一三元组不能重复；静态/OAuth 的同名 ID 是不同身份。不要回传名称、上游别名、协议或可用性元数据。
 - `modelId` 长度 `1..200`，不得有首尾空白或控制字符；`expectedRevision` 必须是有效非负版本。首次配置使用详情返回的 revision `0`。并发保存版本冲突返回 HTTP 409 `model_route_revision_changed`；应保留草稿、刷新状态并由管理员核对，不能自动覆盖。
 - 新选入的身份必须仍在该模型当前目录中且 `selectable=true`，否则返回 `400 invalid_model_route_credential`。已保存后停用、删除或失去模型资格的身份继续展示为不可用，可保留或移除；不会自动替换成其他凭据。
 - 当前目录模型尚未配置路由时返回 `configured=false`、revision `0`、`entries=[]`；读取不会创建路由，数据面也不回退到旧候选发现。显式保存 `entries=[]` 表示停止该模型，保留 `configured=true` 和新的 revision，不代表“全部凭据”。V74 seed 的已配置路由也可能为 revision `0`，应结合 `configured` 判断。
-- 列表顺序是基础尝试顺序，转换候选可以排在原生候选之前。同一身份的多个上游别名稳定、连续展开。请求带显式 `prompt_cache_key` 或稳定会话时，缓存亲和会把该键上次成功的凭据提前，失败后仍按列表回退；渠道/凭据 `priority`、轮询、OAuth 策略不重排，路由 revision 变化会清空旧亲和。
-- 渠道与凭据启停、OAuth 鉴权、模型目录/授权、调用方访问范围、额度、账号级窗口/并发与冷却控制继续生效。故障转移和候选冷却 fail-open 只限已配置身份，不能补入未选择的凭据。
-- V74 一次性为迁移时启用渠道的活跃公共模型建立路由，只 seed 当时已启用且满足模型/账号资格的凭据；后续新模型、新密钥和新 OAuth 账号都必须显式选择。优先级 API/存储字段仍兼容保留，运行时不使用它们排序。
+- 列表顺序是基础尝试顺序，转换候选可以排在原生候选之前。同一身份的多个上游别名稳定、连续展开。请求带显式 `prompt_cache_key` 或稳定会话时，缓存亲和会把该键上次成功的凭据提前，失败后仍按列表回退；渠道/凭据 `priority`、轮询不重排，路由 revision 变化会清空旧亲和。
+- 渠道与凭据启停、模型目录/授权、调用方访问范围、额度、密钥并发与冷却控制继续生效。故障转移和候选冷却 fail-open 只限已配置身份，不能补入未选择的凭据。
+- V74 一次性为迁移时启用渠道的活跃公共模型建立路由，只 seed 当时已启用且满足模型调用资格的凭据；后续新模型和新密钥都必须显式选择。优先级 API/存储字段仍兼容保留，运行时不使用它们排序。
 
 ### 3. 模型发现与协议探测
 
@@ -384,132 +378,11 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 - 渠道的 `concurrentRequests` 是该渠道下各密钥实际在途尝试数之和；仅在途数大于零的渠道和密钥出现在快照中。
 - 渠道密钥计数覆盖所有实际发往上游的尝试，与是否配置并发上限无关；它只用于展示，不改变限流判定。
-- 每个密钥的 `models` 按实际上游模型统计在途数，按在途数降序、模型名升序返回；模型计数之和等于密钥在途数。订阅渠道的 `keyId` 对应订阅账号 ID，管理台显示账号名称。旧响应缺少 `models` 时显示模型明细不可用，不推测模型。管理台点击在途数可查看分组明细，刷新失败保留旧快照并提示。
 - 未发往上游的请求不计入渠道在途数。密钥并发或 RPM 达到上限时尝试其他可用候选，全部候选受限时立即返回 429 与 `Retry-After`，不等待上游容量。
 - 调用方密钥计数从请求通过鉴权与额度检查开始，到响应结束、失败或客户端断开后释放。
 - 计数只保存在单实例进程内存中，进程重启或切换实例后归零，不做跨实例聚合。
 
-### 7. 订阅账号（OAuth）
-
-订阅账号是独立的上游凭据实体：账号拥有自己的 id、refresh/access token、代理、兼容性优先级字段、模型授权、账号级窗口/并发策略与额度，**不再依附于任何渠道密钥**。账号优先级不改变模型请求顺序；数据面按公共模型的显式路由列表选择账号。
-
-订阅凭据只能用于提供方自己的官方端点，因此端点由代码常量固定：网关为每个已实现上游协议的 provider 置备一条 kind=provider 的系统渠道，账号登录后自动关联到它，用户不再手工选择渠道。这类渠道不可编辑、不可删除，也不出现在渠道列表里。详细语义见 ADR 0016。
-
-- 查看可用的 OAuth 提供方：`GET /admin/api/oauth-providers`，返回 `id`、`label`、`configured` 与 `managedChannel`。`configured` 表示网关已注册该提供方的 token 刷新器；`chatgpt` 与 `antigravity` 都内置公开客户端参数，默认即为 `true`，不需要部署方预先申请。两者也都内置授权端点与回调地址，可以直接发起浏览器登录；`managedChannel=true` 表示账号的端点渠道由系统维护。
-- 维护官方模型列表：`PUT /admin/api/oauth-providers/{provider}/models`，请求体 `{"models":["..."]}`；更新系统端点渠道的活跃模型集合。已有手工 Canonical 映射保留，退出活跃集合的手工映射保留为休眠配置，不参与路由；旧列表保存不会直接重新激活已休眠的手工映射。
-- 查看共享模型映射：`GET /admin/api/oauth-providers/{provider}/model-mappings`，返回提供方共享的映射、版本与受影响账号数；只读取本地配置，不请求上游模型目录，也不创建尚不存在的系统渠道。配置入口位于「订阅账号 → 账号设置 → 模型授权与映射」，详细契约见下文。
-- 刷新账号自己的模型目录：`POST /admin/api/oauth-accounts/{id}/models/refresh`，目录按账号隔离并写回 `modelCatalog`，随后把系统端点渠道的模型收敛为各账号目录的并集。Antigravity 走 Code Assist 的 fetchAvailableModels（按当前 tier 与 `allowedTiers` 逐个尝试），ChatGPT 走 Codex 官方模型列表（`/backend-api/codex/models?client_version=...`，只保留 `visibility=list` 的模型）。目录请求与项目发现、额度查询一样经该账号的出口代理发出；账号代理无效时返回 `invalid_oauth_proxy`，账号没有可用 access token 时返回 `oauth_credential_unavailable`，上游没有返回可用模型时返回 `model_catalog_unavailable`。返回 `{"models":[{"id","name"}]}`。
-- 账号看板：`GET /admin/api/oauth-accounts`，返回账号 `id` / `name`、provider、授权状态、是否启用、兼容性优先级、授权模型、关联渠道（`channelIds` 与 `channels[{id,name}]`）、token 到期时间、上游额度读数、账号级窗口/并发策略与实时资格状态。响应不包含任何 token，且禁止缓存。优先级不决定模型路由顺序；路由顺序由「模型路由」管理。
-  - `models` 为空表示继承所关联渠道的全部模型。
-  - `authState=REAUTH_REQUIRED` 的账号仍保留为候选，但凭据解析会返回 `subscription_account_unavailable` 并继续尝试其他候选；不会把 refresh token 发给上游。
-  - `quota`：最近一次成功读取的上游额度快照，包含 5 小时与每周窗口的 `usedPercent` / `remainingPercent` / `windowSeconds` / `resetsAt`、`allowed`、credits 余额与可重置次数、`checkedAt` 与最近一次失败错误码。
-  - `runtime.quotaBlockedUntil`：额度读数未过期且某个窗口已用尽时的预计恢复时间；此时新请求会被拒绝。
-- 新建与重新授权账号：统一走浏览器登录（交互式授权），网关使用 PKCE + `state` 完成授权码交换，不需要先建渠道或密钥，也不需要手工粘贴 refresh token。
-
-  ```bash
-  curl -b cookies.txt -X POST http://localhost:8080/admin/api/oauth-login/start \
-    -H "X-CSRF-Token: <csrf>" -H "Content-Type: application/json" \
-    -d '{"provider":"chatgpt","name":"新账号"}'
-  ```
-
-  返回一次性 `loginId`、`authorizeUrl`（10 分钟内有效）与 `redirectUri`。在浏览器打开 `authorizeUrl` 完成登录后，把浏览器最终停留的完整回调地址提交给网关：
-
-  ```bash
-  curl -b cookies.txt -X POST http://localhost:8080/admin/api/oauth-login/<login-id>/complete \
-    -H "X-CSRF-Token: <csrf>" -H "Content-Type: application/json" \
-    -d '{"callbackUrl":"http://localhost:1455/auth/callback?code=<code>&state=<state>"}'
-  ```
-
-  - `provider` 仅支持 `chatgpt` 与 `antigravity`；两者的客户端参数都内置，直接可登录。
-  - 新建账号时不要传 `accountId`；对已有账号重新授权时传 `accountId`，可附带新的 `name` 与 `channelIds`。
-  - `channelIds` 通常不需要传：新建账号登录后自动关联系统端点渠道。启动时仍会校验提交的每个 ID 必须存在，不存在返回 `400 invalid_oauth_channels`；`managedChannel=true` 的提供方在登录完成后的关联处理里忽略该字段。
-  - `priority` 取值仍为 `1..1000`，默认 `1`，API 与存储继续兼容保留；它不参与模型请求排序，需通过「模型路由」调整已选择凭据的顺序。
-  - `proxyUrl` 可在「账号设置」里配置，只支持无认证的 `http://主机:端口`；目标主机默认为本机回环地址，其他主机需要服务端配置 `OAUTH_PROXY_ALLOWED_HOSTS`，否则返回 `400 invalid_oauth_proxy`。重新授权时不改动已有代理。
-  - `callbackUrl` 支持完整 URL、裸查询串或 `?查询串`，最长 4096 字符；必须是浏览器登录后真实产生的地址，不要手工拼接。
-  - 登录会话只存在于内存，10 分钟有效；授权码只能交换一次，绑定成功后会话立即失效。过期或重复提交返回 `400 oauth_login_expired`，`state` 不匹配返回 `400 oauth_login_invalid_callback`。
-  - 重新授权期间目标账号被删除或替换凭据时返回 `409 oauth_login_stale`，不会把授权结果写到新目标上。
-  - 换取 token 失败返回 `502 oauth_login_failed`；提供方未配置授权参数返回 `400 oauth_login_unsupported`；邮箱已存在返回 `409 oauth_account_email_exists`，删除原账号后可用同一 `loginId` 重试，不会再次请求 token 端点。
-  - 成功后账号立即写入关联渠道并清空冷却；响应不包含 token，长期凭据只以密文落库。
-
-- 修改账号设置：`PUT /admin/api/oauth-accounts/<account-id>/settings`，原有 `{name, priority, enabled, proxyUrl, clearProxy}` 字段保持兼容；可同时提交可选 `models`、`modelMappingChanges` 和 `expectedModelMappingRevision`，一次事务保存账号设置、授权及提供方共享映射。省略的字段保持原值；`enabled=false` 后账号不再参与路由，管理台列表内可直接切换。
-- 调整关联渠道：`PUT /admin/api/oauth-accounts/<account-id>/channels`，请求体 `{"channelIds":["..."]}`；整体替换关联集合。`managedChannel=true` 的提供方返回 `400 oauth_account_channel_managed`，关联由系统维护。
-- 调整模型授权：`PUT /admin/api/oauth-accounts/<account-id>/models`，请求体 `{"models":["..."]}`；传空数组表示继承所关联渠道的全部模型。
-- 删除账号：`DELETE /admin/api/oauth-accounts/<account-id>`；token、额度与调度状态一并删除，不影响渠道或静态密钥，并重算该提供方的活跃模型并集，保留手工映射配置。
-
-#### 提供方共享的 Canonical 映射
-
-`GET /admin/api/oauth-providers/{provider}/model-mappings` 的响应示例：
-
-```json
-{
-  "provider": "chatgpt",
-  "scope": "provider",
-  "revision": 3,
-  "affectedAccountCount": 2,
-  "mappings": [
-    {
-      "upstreamModel": "upstream-model",
-      "canonicalModelId": "team-chat",
-      "publicModelId": "team-chat",
-      "automaticCanonicalModelId": null,
-      "mode": "manual",
-      "mappingSource": "manual",
-      "catalogActive": true
-    }
-  ]
-}
-```
-
-- 映射身份是提供方端点渠道内的上游模型 ID。同提供方账号共享映射，但各自的目录和模型授权仍独立；不同上游模型共用同一个 Canonical ID 是合法的路由聚合。
-- `publicModelId` 是实际对外请求和模型列表使用的 ID。设置 canonical 后，该映射不再接受原上游名作为对外请求 ID，转发仍使用 `upstreamModel`。
-- `automaticCanonicalModelId` 表示目录的自动默认，null 表示自动沿用上游 ID。`mode` 是 `auto`、`manual` 或 `upstream`；`mappingSource` 表示来源，不替代模式。已有 `models_dev` 来源是显式确认的覆盖，不因同步或无关保存转换为自动；恢复自动后来源为 null。
-- `catalogActive=false` 的手工配置仅为休眠映射，不参与模型曝光、路由或模型测试。再次同步发现相同上游 ID 后恢复原映射。
-- 调用方密钥的模型白名单仍精确匹配当前对外 ID，并与渠道、凭据范围及账号自己的上游授权取交集。改变 Canonical 或切换映射模式不会自动改写调用方白名单；旧 ID 消失后返回 404，新 ID 未获准时返回 403。凭据维度使用 `credentialType` 区分静态密钥与 OAuth 账号，旧名单默认按静态密钥解释；休眠映射不会因白名单或未同步账号重新开放。
-- 账号响应中的 `modelCatalog` 继续为上游 ID 字符串数组；刷新目录响应的 `name` 是展示名，不是 Canonical 配置字段。
-
-通过账号 settings 接口保存增量映射，可与账号授权和其他设置一起原子提交：
-
-```json
-{
-  "models": ["upstream-model"],
-  "expectedModelMappingRevision": 3,
-  "modelMappingChanges": [
-    {
-      "upstreamModel": "upstream-model",
-      "mode": "manual",
-      "canonicalModelId": "team-chat"
-    }
-  ]
-}
-```
-
-- `modelMappingChanges` 只更新列出的模型；省略、null 或空数组不替换整个提供方目录，也不删除其他账号的模型。省略 `models` 不修改账号授权；显式 `models=[]` 仍表示全部。
-- `mode=manual` 要求 trimmed Canonical ID 长度为 1..200；`mode=upstream` 强制使用上游 ID，`mode=auto` 恢复自动，这两种模式不能同时提交 canonical。
-- 上游 ID 长度为 1..200，只能编辑已发现或已保存的映射；重复上游 ID、非法模式或未知模型会被拒绝，不能用映射编辑创建任意可路由模型。
-- 共享映射变更要求提供 GET 返回的 revision；保存时版本不符返回 HTTP 409 `model_mapping_revision_changed`，账号设置、授权与映射全部回滚。客户端应保留草稿，刷新共享状态并核对后再提交，不自动重试覆盖。
-- 成功响应保持为账号详情；重新 GET 共享映射取得最新 revision。模型目录同步保留手工映射，只更新自动默认及活跃状态。目录外显式授权仍按既有规则清理，全部落空时保留显式零授权状态，不扩大为全部模型。
-- Canonical 候选可复用 `POST /admin/api/model-suggestions` 的 `canonicalId`，也可以自由输入；参考目录不可用或未收录该 ID 不阻止保存。
-
-- 编辑账号级窗口/并发策略（资格限制，继续生效，不重排路由）：
-
-  ```bash
-  curl -b cookies.txt -X PUT http://localhost:8080/admin/api/oauth-accounts/<account-id>/policy \
-    -H "X-CSRF-Token: <csrf>" -H "Content-Type: application/json" \
-    -d '{"windowLimit":40,"windowSeconds":10800,"maxConcurrentRequests":1}'
-  ```
-
-  `windowLimit` 为 `null` 表示不限制窗口；`windowSeconds` 取值 60..604800；`maxConcurrentRequests` 取值 1..1000。
-
-- 手动刷新额度、刷新 token 与解除冷却：
-  - `POST /admin/api/oauth-accounts/<account-id>/quota/refresh`：立即读取一次上游额度并写入快照；失败保留上一次成功读数，返回 `502 oauth_quota_failed`，账号不支持或没有可用 access token 时返回 `400 oauth_quota_unsupported`。
-  - `POST /admin/api/oauth-accounts/<account-id>/refresh`：允许对 `REAUTH_REQUIRED` 账号再试一次；失败返回 `502 oauth_refresh_failed`。
-  - `POST /admin/api/oauth-accounts/<account-id>/cooldown/clear`：清除账号级冷却，并清理该账号在所有关联渠道下的候选冷却。
-- 以上写操作分别写入审计动作 `oauth_account.delete`、`oauth_account.settings.update`、`oauth_account.login.start`、`oauth_account.login`、`oauth_account.policy.update`、`oauth_account.quota.refresh`、`oauth_account.refresh` 与 `oauth_account.cooldown.clear`，只记录账号 id、provider、策略参数、渠道 id 与操作结果。
-- V74 为迁移时当前模型和符合资格的凭据做一次性有序路由初始化；后续新增模型、静态密钥和 OAuth 账号都需在模型路由中显式选择。`OAUTH_ROUTING` 已弃用但仍接受原值，不再产生运行时效果。
-
----
-
-### 8. 请求日志查询
+### 7. 请求日志查询
 
 `GET /admin/api/request-logs` 返回按记录 ID 倒序排列的日志数组，需管理员会话。所有筛选先在服务端执行，再应用游标与条数限制：
 
@@ -530,7 +403,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 ---
 
-### 9. 用量报表
+### 8. 用量报表
 
 `GET /admin/api/usage-report` 返回 `from` / `to` 毫秒时间戳范围内的请求、token、费用、趋势和维度聚合（当前接口两端均包含，最长 30 天）。可按 `clientKeyId`、`channelId`、`model`（上游模型）、`protocol` 精确筛选，并用 `timezoneOffsetMinutes` 指定趋势桶的本地时区偏移。
 

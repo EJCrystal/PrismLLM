@@ -290,7 +290,7 @@ class GracefulShutdownIntegrationTest : GatewayIntegrationTestBase() {
             .redirectErrorStream(true)
             .redirectOutput(output.toFile())
         builder.environment().apply {
-            // 白名单重建环境：不继承数据库、API/OAuth 密钥、代理或 JAVA_TOOL_OPTIONS 等用户值。
+            // 白名单重建环境：不继承数据库、API 密钥、代理或 JAVA_TOOL_OPTIONS 等用户值。
             clear()
             putAll(
                 mapOf(

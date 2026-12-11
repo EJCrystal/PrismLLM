@@ -5,10 +5,7 @@ import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
 import dev.soven.prismllm.channel.persistence.NewChannelKey
-import dev.soven.prismllm.oauth.domain.OAuthAccountModelCatalogEntry
-import dev.soven.prismllm.oauth.persistence.NewOAuthAccount
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.put
@@ -76,7 +73,7 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(updated, app.channelRepository.find(channel.id))
         }
         assertFalse(app.channelRepository.inTransaction {
-            app.channelRepository.syncKeyModelsInTransaction(channel, originalKey, setOf("late-model")) { false }
+            app.channelRepository.syncKeyModelsInTransaction(channel, originalKey, setOf("late-model"))
         })
         assertFailsWith<ChannelModelsChangedException> {
             app.channelRepository.update(
@@ -158,61 +155,6 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(listOf("discovered"), manual.models)
     }
 
-    @Test
-    fun refreshImmediatelyForAnOptedInSubscriptionPreservesExplicitAuthorization() = testApplication {
-        application { app.install(this) }
-        val provisioner = app.providerChannelProvisioner
-        val account = app.oauthAccountRepository.create(NewOAuthAccount(
-            name = "manual-subscription-sync", provider = OAuthProvider.CHATGPT,
-            refreshToken = app.credentialCipher.encrypt("fake-refresh"),
-            accessToken = app.credentialCipher.encrypt("test-access"),
-            accessTokenExpiresAt = System.currentTimeMillis() + 3_600_000,
-            models = listOf("pinned"),
-        ))
-        val attached = assertNotNull(provisioner.attachAccount(account.id))
-        val channel = assertNotNull(app.channelRepository.find(attached.channelIds.single()))
-        assertNotNull(app.channelRepository.update(
-            channel.id, channel.name, "${fake.baseUrl}/oauth-model-sync/v1", authType = null, enabled = true,
-        ))
-        assertTrue(provisioner.syncModelCatalog(account.id, listOf(OAuthAccountModelCatalogEntry("pinned"))))
-        assertNotNull(provisioner.updateSettings(account.id, autoSyncModels = true))
-        fake.modelListBodies["oauth-model-sync"] = """{"data":[{"id":"new-upstream"}]}"""
-
-        val session = app.sessions.create("admin")
-        val response = client.post("/admin/api/oauth-accounts/${account.id}/models/refresh") {
-            header(HttpHeaders.Cookie, "gw_session=${session.token}")
-            header("X-CSRF-Token", session.session.csrf)
-        }
-        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-        val synced = assertNotNull(app.oauthAccountRepository.findDetailed(account.id))
-        assertEquals(listOf("pinned"), synced.models)
-        assertEquals(listOf("new-upstream"), synced.modelCatalog?.map { it.upstreamModel })
-        assertFalse(synced.supports("new-upstream"))
-        assertEquals(listOf("Bearer test-access"), fake.modelRequests.map { it.authorization })
-    }
-
-    @Test
-    fun scheduledAccountSyncPreservesExplicitAuthorizationAndIgnoresStaleResults() = runBlocking {
-        val account = app.oauthAccountRepository.create(NewOAuthAccount(
-            name = "subscription", provider = OAuthProvider.CHATGPT,
-            refreshToken = app.credentialCipher.encrypt("fake-refresh"), models = listOf("pinned"),
-        ))
-        val provisioner = app.providerChannelProvisioner
-        assertFalse(account.autoSyncModels)
-        assertNotNull(provisioner.attachAccount(account.id))
-        assertTrue(provisioner.syncModelCatalog(account.id, listOf(OAuthAccountModelCatalogEntry("pinned"))))
-        val source = assertNotNull(provisioner.updateSettings(account.id, autoSyncModels = true))
-        val catalog = listOf(OAuthAccountModelCatalogEntry("new-upstream"))
-        assertTrue(provisioner.syncModelCatalog(account.id, catalog, scheduledSource = source))
-        val synced = assertNotNull(app.oauthAccountRepository.findDetailed(account.id))
-        assertEquals(listOf("pinned"), synced.models)
-        assertEquals(catalog, synced.modelCatalog)
-        assertFalse(synced.supports("pinned"))
-        assertFalse(synced.supports("new-upstream"))
-        assertNotNull(provisioner.updateSettings(account.id, autoSyncModels = false))
-        assertFalse(provisioner.syncModelCatalog(account.id, listOf(OAuthAccountModelCatalogEntry("pinned")), scheduledSource = synced))
-        assertEquals(catalog, app.oauthAccountRepository.findDetailed(account.id)?.modelCatalog)
-    }
 
     @Test
     fun existingKeyWithEmptyCatalogCanLeaveAutoSyncWhileNewManualKeyStillNeedsModels() = testApplication {

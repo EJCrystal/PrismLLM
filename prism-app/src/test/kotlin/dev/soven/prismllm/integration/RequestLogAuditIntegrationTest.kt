@@ -5,13 +5,11 @@ import dev.soven.prismllm.channel.domain.key.KeyDisablePolicy
 import dev.soven.prismllm.channel.domain.key.KeyDisableRule
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelRepository
-import dev.soven.prismllm.oauth.persistence.OAuthAccountRepository
 import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyAllowedChannelKey
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
 import dev.soven.prismllm.quota.persistence.ClientKeyRepository
-import dev.soven.prismllm.repo.OAuthProviderChannelLookup
 import dev.soven.prismllm.testsupport.db.TestDatabase
 import io.ktor.client.request.header
 import io.ktor.client.request.delete
@@ -1206,11 +1204,22 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 }
             }
 
-            // 账号表不在黑名单迁移范围内，Exposed 可在 V68 阶段安全读取，用于升级前后对比。
-            val savedAccounts = TestDatabase(migrationUrl, postgres.username, postgres.password).use { database ->
-                OAuthAccountRepository(database.database, OAuthProviderChannelLookup(), includeAgyColumns = false)
-                    .listAll().associateBy { it.id }
-            }
+            val accountColumns = mutableMapOf<String, List<String>>()
+            fun accountRows(): Map<String, List<List<String?>>> =
+                DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
+                    listOf("oauth_accounts", "oauth_account_models", "oauth_account_channels").associateWith { table ->
+                        connection.createStatement().use { statement ->
+                            val columns = accountColumns[table]?.joinToString(",") ?: "*"
+                            statement.executeQuery("select $columns from $table order by 1, 2").use { result ->
+                                accountColumns.putIfAbsent(table, (1..result.metaData.columnCount).map(result.metaData::getColumnName))
+                                buildList {
+                                    while (result.next()) add((1..result.metaData.columnCount).map(result::getString))
+                                }
+                            }
+                        }
+                    }
+                }
+            val savedAccounts = accountRows()
 
             migrateTo(migrationUrl)
 
@@ -1245,7 +1254,6 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
             }
             TestDatabase(migrationUrl, postgres.username, postgres.password).use { database ->
                 val clients = ClientKeyRepository(database.database)
-                val accounts = OAuthAccountRepository(database.database, OAuthProviderChannelLookup(), includeAgyColumns = false)
 
                 assertEquals(savedClients.associateBy { it.id }, clients.list().associateBy { it.id })
                 savedClients.forEach { saved ->
@@ -1255,23 +1263,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     assertFalse(current.accessPolicy.isUnrestricted, "caller 空白名单仍是 deny-all，不是 OAuth models=[] 的跟随语义")
                     assertTrue(current.ipPolicy.isUnrestricted, "V81 应独立保留旧 caller 的访问范围，不增加 IP 限制")
                 }
-                val migratedAccounts = accounts.listAll().associateBy { it.id }
-                assertEquals(savedAccounts, migratedAccounts, "账号的 upstream 授权、目录与关联不得改写")
-                savedAccounts.forEach { (id, saved) -> assertEquals(saved, accounts.findDetailed(id)) }
-                val all = migratedAccounts.getValue("v69-oauth-all")
-                val restricted = migratedAccounts.getValue("v69-oauth-restricted")
-                val none = migratedAccounts.getValue("v69-oauth-none")
-                assertTrue(all.models.isEmpty())
-                assertNull(all.modelCatalog)
-                assertEquals(listOf("Account-Upstream"), restricted.models)
-                assertTrue(restricted.supports("Account-Upstream"))
-                assertFalse(restricted.supports("Public-Account"), "账号授权仍以 upstream ID 匹配，不应改成 canonical ID")
-                assertFalse(restricted.supports("Suggested-Upstream"), "共享渠道映射不能放宽账号自己的显式授权")
-                assertEquals(listOf("(no models available)"), none.models)
-                for (upstream in listOf("Account-Upstream", "Suggested-Upstream", "Fallback-Upstream")) {
-                    assertTrue(all.supports(upstream), "OAuth models=[] 应继续跟随渠道全部模型")
-                    assertFalse(none.supports(upstream), "显式零授权哨兵不能被迁移清空后放权")
-                }
+                assertEquals(savedAccounts, accountRows())
             }
 
             DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
@@ -1418,16 +1410,31 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 }
             }
             migrateTo(migrationUrl, "74")
-            val expected = listOf(
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity("route-b", dev.soven.prismllm.routing.readmodel.CredentialRouteType.OAUTH, "shared-id"),
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity("route-b", dev.soven.prismllm.routing.readmodel.CredentialRouteType.STATIC, "key-b"),
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity("route-gemini", dev.soven.prismllm.routing.readmodel.CredentialRouteType.OAUTH, "oauth-gemini"),
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity("route-a", dev.soven.prismllm.routing.readmodel.CredentialRouteType.STATIC, "key-first"),
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity("route-a", dev.soven.prismllm.routing.readmodel.CredentialRouteType.OAUTH, "shared-id"),
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity("route-a", dev.soven.prismllm.routing.readmodel.CredentialRouteType.STATIC, "shared-id"),
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity("route-a", dev.soven.prismllm.routing.readmodel.CredentialRouteType.OAUTH, "oauth-inherited"),
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity("route-a", dev.soven.prismllm.routing.readmodel.CredentialRouteType.STATIC, "key-last"),
+            val expectedRows = listOf(
+                Triple("route-b", "oauth", "shared-id"),
+                Triple("route-b", "static", "key-b"),
+                Triple("route-gemini", "oauth", "oauth-gemini"),
+                Triple("route-a", "static", "key-first"),
+                Triple("route-a", "oauth", "shared-id"),
+                Triple("route-a", "static", "shared-id"),
+                Triple("route-a", "oauth", "oauth-inherited"),
+                Triple("route-a", "static", "key-last"),
             )
+            DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("select channel_id, credential_type, credential_id from model_credential_route_entries where model_id = 'public/family' order by position").use { result ->
+                        val rows = buildList {
+                            while (result.next()) add(Triple(result.getString(1), result.getString(2), result.getString(3)))
+                        }
+                        assertEquals(expectedRows, rows)
+                    }
+                }
+            }
+            val expected = expectedRows.filter { it.second == "static" }.map { (channelId, _, keyId) ->
+                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity(
+                    channelId, dev.soven.prismllm.routing.readmodel.CredentialRouteType.STATIC, keyId,
+                )
+            }
             TestDatabase(migrationUrl, postgres.username, postgres.password).use { database ->
                 val repository = dev.soven.prismllm.repo.ModelCredentialRouteRepository(database.database)
                 val route = assertNotNull(repository.find("public/family"))
@@ -1500,128 +1507,6 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
-    @Test
-    @Timeout(300)
-    fun `gateway reconciles pending oauth channel before v74 seeds credential routes`() = runBlocking {
-        val databaseName = createMigrationDatabase("migration_v74_pending_oauth")
-        val migrationUrl = migrationDatabaseUrl(databaseName)
-        val originalId = "legacy-oauth"
-        val publicModel = "migration-public/model"
-        val upstreamModel = "migration-upstream"
-        try {
-            migrateTo(migrationUrl, "71")
-            DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
-                connection.createStatement().use { statement ->
-                    statement.execute(
-                        """
-                        insert into channels (id, name, base_url, protocols, enabled, created_at, updated_at)
-                        values ('legacy-oauth-channel', 'legacy-oauth-channel', 'https://example.invalid/v1', 'responses', true, 1, 1)
-                        """.trimIndent(),
-                    )
-                    statement.execute(
-                        """
-                        insert into oauth_accounts (id, name, provider, refresh_token_ciphertext, refresh_token_nonce,
-                            refresh_token_key_version, enabled, auth_state, priority, model_catalog,
-                            provider_channel_pending, created_at, updated_at, authorized_at)
-                        values ('$originalId', 'legacy-pending', 'chatgpt', 'fixture-ciphertext', 'fixture-nonce', 1,
-                            true, 'ACTIVE', 1,
-                            '[{"upstreamModel":"$upstreamModel","canonicalModelId":"$publicModel"}]',
-                            true, 1, 1, 1)
-                        """.trimIndent(),
-                    )
-                    statement.execute(
-                        """
-                        insert into oauth_account_channels (account_id, channel_id, created_at)
-                        values ('$originalId', 'legacy-oauth-channel', 1)
-                        """.trimIndent(),
-                    )
-                    statement.execute(
-                        """
-                        insert into oauth_account_models (account_id, upstream_model, created_at)
-                        values ('$originalId', '$upstreamModel', 1)
-                        """.trimIndent(),
-                    )
-                }
-            }
-
-            val upgrade = dev.soven.prismllm.api.GatewayApplication(config().copy(databaseUrl = migrationUrl))
-            try {
-                DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
-                    connection.createStatement().use { statement ->
-                        statement.execute("alter table oauth_account_channels add constraint migration_v74_test_guard check (channel_id = 'legacy-oauth-channel')")
-                    }
-                }
-                assertTrue(runCatching { upgrade.databaseFactory.migrate() }.isFailure, "a reconciliation failure must block V74")
-                DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
-                    connection.createStatement().use { statement ->
-                        statement.executeQuery("select to_regclass('model_credential_routes')").use { result ->
-                            assertTrue(result.next())
-                            assertNull(result.getString(1), "the route seed must not run after a failed prerequisite")
-                        }
-                        statement.execute("alter table oauth_account_channels drop constraint migration_v74_test_guard")
-                    }
-                }
-                testApplication {
-                    application { upgrade.install(this) }
-                    startApplication()
-                    val providerChannel = assertNotNull(upgrade.channelRepository.findProviderChannel(dev.soven.prismllm.shared.domain.OAuthProvider.CHATGPT))
-                    val account = assertNotNull(upgrade.oauthAccountRepository.findDetailed(originalId))
-                    assertEquals(setOf(providerChannel.id), account.channelIds, "pending legacy association must be moved before route bootstrap")
-                    DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
-                        connection.createStatement().use { statement ->
-                            statement.executeQuery("select provider_channel_pending from oauth_accounts where id = '$originalId'").use { result ->
-                                assertTrue(result.next())
-                                assertFalse(result.getBoolean(1))
-                            }
-                        }
-                    }
-                    val route = assertNotNull(upgrade.modelCredentialRouteRepository.find(publicModel))
-                    val identity = dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity(
-                        providerChannel.id,
-                        dev.soven.prismllm.routing.readmodel.CredentialRouteType.OAUTH,
-                        originalId,
-                    )
-                    assertEquals(listOf(identity), route.entries, "V74 must seed the final provider-channel identity")
-                    val candidates = upgrade.modelCatalog.findCandidates(publicModel, dev.soven.prismllm.shared.domain.GatewayProtocol.RESPONSES)
-                    assertEquals(listOf(identity.channelId), candidates.map { it.channel.id })
-                    assertEquals(listOf(upstreamModel), candidates.map { it.upstreamModel })
-
-                    val laterAccount = upgrade.oauthAccountRepository.create(
-                        dev.soven.prismllm.oauth.persistence.NewOAuthAccount(
-                            name = "later-account",
-                            provider = dev.soven.prismllm.shared.domain.OAuthProvider.CHATGPT,
-                            refreshToken = upgrade.credentialCipher.encrypt(java.util.UUID.randomUUID().toString()),
-                            channelIds = listOf(providerChannel.id),
-                            models = listOf(upstreamModel),
-                        ),
-                    )
-                    assertEquals(listOf(identity), upgrade.modelCredentialRouteRepository.find(publicModel)!!.entries)
-
-                    val restarted = dev.soven.prismllm.api.GatewayApplication(config().copy(databaseUrl = migrationUrl))
-                    try {
-                        testApplication {
-                            application { restarted.install(this) }
-                            startApplication()
-                            val persisted = assertNotNull(restarted.modelCredentialRouteRepository.find(publicModel))
-                            assertEquals(listOf(identity), persisted.entries, "an already-applied V74 must not append later credentials on restart")
-                            assertFalse(persisted.entries.any { it.credentialId == laterAccount.id })
-                            val restartedCandidates = restarted.modelCatalog.findCandidates(
-                                publicModel,
-                                dev.soven.prismllm.shared.domain.GatewayProtocol.RESPONSES,
-                            )
-                            assertEquals(listOf(originalId), restartedCandidates.map { it.credential.id })
-                        }
-                    } finally {
-                        restarted.close()
-                    }
-                }
-            } finally {
-                upgrade.close()
-            }
-        } finally {
-            dropDatabaseQuietly(databaseName)
-        }
-    }
 
     @Test
     fun `admin can toggle request log cleanup and persists the setting`() = runBlocking {

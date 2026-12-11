@@ -16,27 +16,14 @@ class GatewayConfigTest {
         "ADMIN_PASSWORD" to "test-password",
     )
 
-    @Test
-    fun legacyAgyEnvironmentCannotOverrideManagedRuntimeDefaults() {
-        val legacy = mapOf(
-            "ANTIGRAVITY_AGY_SCRIPT" to "/legacy/antigravity_agy_admin.py",
-            "ANTIGRAVITY_AGY_STATE_DIR" to "/legacy/profiles",
-            "ANTIGRAVITY_AGY_PYTHON" to "invalid-relative-python",
-            "ANTIGRAVITY_AGY_PROXY" to "http://legacy.invalid:7897",
-        )
-        for (enabled in listOf("true", "false", "invalid")) {
-            val config = GatewayConfig.fromEnv(requiredEnv + legacy + ("ANTIGRAVITY_AGY_ENABLED" to enabled))
-            assertEquals(AntigravityAgyConfig.defaults(), config.antigravityAgy)
-        }
-    }
 
     @Test
     fun channelProxyAllowlistIsNotConfiguredThroughAnEnvironmentVariable() {
         val config = GatewayConfig.fromEnv(requiredEnv + mapOf(
             "CHANNEL_PROXY_ALLOWED_HOSTS" to "http://proxy.example:7897",
-            "OAUTH_PROXY_ALLOWED_HOSTS" to "oauth.example",
         ))
-        assertEquals(setOf("oauth.example"), config.oauth.proxyAllowedHosts)
+        val expected = GatewayConfig.fromEnv(requiredEnv)
+        assertEquals(expected, config.copy(masterKey = expected.masterKey))
     }
 
     @Test

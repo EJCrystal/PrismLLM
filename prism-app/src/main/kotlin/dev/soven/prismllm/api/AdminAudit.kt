@@ -139,22 +139,6 @@ internal fun auditAction(method: String, path: String): String = when {
     method == "PUT" && IQ_TEST_MANUAL_VERDICT_PATTERN.matches(path) -> "iq_test.manual_verdict"
     method == "POST" && CHANNEL_COOLDOWN_CLEAR_PATTERN.matches(path) -> "channel.cooldown.clear"
     method == "POST" && CHANNEL_KEY_MODELS_REFRESH_PATTERN.matches(path) -> "channel_key.models.refresh"
-    method == "PUT" && OAUTH_PROVIDER_ENABLED_PATTERN.matches(path) -> "oauth_provider.enabled.update"
-    method == "PUT" && OAUTH_PROVIDER_MODEL_MAPPINGS_PATTERN.matches(path) -> "oauth_provider.model_mappings.update"
-    method == "POST" && path == "/admin/api/oauth-login/start" -> "oauth_account.login.start"
-    method == "POST" && path == "/admin/api/antigravity/agy/logins" -> "antigravity.agy.login.start"
-    method == "PUT" && path == "/admin/api/antigravity-agy-settings" -> "antigravity.agy.settings.update"
-    method == "POST" && path.matches(Regex("^/admin/api/antigravity/agy/logins/[^/]+/code$")) -> "antigravity.agy.login.code"
-    method == "DELETE" && path.matches(Regex("^/admin/api/antigravity/agy/logins/[^/]+$")) -> "antigravity.agy.login.cancel"
-    method == "DELETE" && ANTIGRAVITY_AGY_ACCOUNT_PATTERN.matches(path) -> "antigravity.agy.profile.delete"
-    method == "POST" && OAUTH_LOGIN_COMPLETE_PATTERN.matches(path) -> "oauth_account.login"
-    method == "DELETE" && OAUTH_ACCOUNT_ITEM_PATTERN.matches(path) -> "oauth_account.delete"
-    method == "PUT" && OAUTH_ACCOUNT_SETTINGS_PATTERN.matches(path) -> "oauth_account.settings.update"
-    method == "PUT" && OAUTH_ACCOUNT_POLICY_PATTERN.matches(path) -> "oauth_account.policy.update"
-    method == "POST" && OAUTH_ACCOUNT_REFRESH_PATTERN.matches(path) -> "oauth_account.refresh"
-    method == "POST" && OAUTH_ACCOUNT_MODELS_REFRESH_PATTERN.matches(path) -> "oauth_account.models.refresh"
-    method == "POST" && OAUTH_ACCOUNT_QUOTA_REFRESH_PATTERN.matches(path) -> "oauth_account.quota.refresh"
-    method == "POST" && OAUTH_ACCOUNT_COOLDOWN_CLEAR_PATTERN.matches(path) -> "oauth_account.cooldown.clear"
     method == "POST" && path == "/admin/api/channels" -> "channel.create"
     method == "PUT" && CHANNEL_ITEM_PATTERN.matches(path) -> "channel.update"
     method == "DELETE" && CHANNEL_ITEM_PATTERN.matches(path) -> "channel.delete"
@@ -207,17 +191,6 @@ private val CHANNEL_COOLDOWN_CLEAR_PATTERN = Regex("^/admin/api/channels/[^/]+/c
 private val CHANNEL_KEY_MODELS_REFRESH_PATTERN = Regex("^/admin/api/channels/[^/]+/keys/[^/]+/models/refresh$")
 private val CHANNEL_ITEM_PATTERN = Regex("^/admin/api/channels/[^/]+$")
 private val CHANNEL_KEY_DISABLE_POLICY_PATTERN = Regex("^/admin/api/channels/[^/]+/key-disable-policy$")
-private val OAUTH_PROVIDER_ENABLED_PATTERN = Regex("^/admin/api/oauth-providers/[^/]+/enabled$")
-private val OAUTH_PROVIDER_MODEL_MAPPINGS_PATTERN = Regex("^/admin/api/oauth-providers/[^/]+/model-mappings$")
-private val ANTIGRAVITY_AGY_ACCOUNT_PATTERN = Regex("^/admin/api/antigravity/agy/accounts/[^/]+$")
-private val OAUTH_ACCOUNT_ITEM_PATTERN = Regex("^/admin/api/oauth-accounts/[^/]+$")
-private val OAUTH_ACCOUNT_SETTINGS_PATTERN = Regex("^/admin/api/oauth-accounts/[^/]+/(settings|channels|models)$")
-private val OAUTH_LOGIN_COMPLETE_PATTERN = Regex("^/admin/api/oauth-login/[^/]+/complete$")
-private val OAUTH_ACCOUNT_POLICY_PATTERN = Regex("^/admin/api/oauth-accounts/[^/]+/policy$")
-private val OAUTH_ACCOUNT_REFRESH_PATTERN = Regex("^/admin/api/oauth-accounts/[^/]+/refresh$")
-private val OAUTH_ACCOUNT_MODELS_REFRESH_PATTERN = Regex("^/admin/api/oauth-accounts/[^/]+/models/refresh$")
-private val OAUTH_ACCOUNT_QUOTA_REFRESH_PATTERN = Regex("^/admin/api/oauth-accounts/[^/]+/quota/refresh$")
-private val OAUTH_ACCOUNT_COOLDOWN_CLEAR_PATTERN = Regex("^/admin/api/oauth-accounts/[^/]+/cooldown/clear$")
 private val CLIENT_KEY_ITEM_PATTERN = Regex("^/admin/api/client-keys/[^/]+$")
 private val CLIENT_KEY_ROTATE_PATTERN = Regex("^/admin/api/client-keys/[^/]+/rotate$")
 private val CLIENT_KEY_REVOKE_PATTERN = Regex("^/admin/api/client-keys/[^/]+/revoke$")

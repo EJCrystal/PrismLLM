@@ -5,18 +5,15 @@ import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelEgressProxy
 import dev.soven.prismllm.channel.domain.ChannelEgressConfigurationException
 import dev.soven.prismllm.channel.domain.validateChannelEgress
-import dev.soven.prismllm.channel.domain.ChannelKind
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.ChannelQuotaSettings
 import dev.soven.prismllm.channel.domain.ChannelRecord
-import dev.soven.prismllm.channel.domain.ProviderEndpoints
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDisableMode
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDisablePolicyCodec
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.shared.crypto.CredentialCipher
 import dev.soven.prismllm.shared.crypto.EncryptedCredential
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -26,6 +23,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
+import org.jetbrains.exposed.v1.jdbc.andWhere
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -93,16 +91,16 @@ class ChannelRepository(
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns.filterNot { it == Channels.egressProxies }
 
-    private fun channelRows() = Channels.select(channelReadColumns)
+    private fun channelRows() = Channels.select(channelReadColumns).where { Channels.kind eq "custom" }
 
     /** Health overview needs only channel identities and enabled state, never credentials or relations. */
     suspend fun listHealthChannels(): Map<String, Boolean> = suspendTransaction(database) {
-        Channels.select(Channels.id, Channels.enabled).toList()
+        Channels.select(Channels.id, Channels.enabled).where { Channels.kind eq "custom" }.toList()
             .associate { row -> row[Channels.id] to row[Channels.enabled] }
     }
 
     suspend fun listNames(): Map<String, String> = suspendTransaction(database) {
-        Channels.select(Channels.id, Channels.name).associate { it[Channels.id] to it[Channels.name] }
+        Channels.select(Channels.id, Channels.name).where { Channels.kind eq "custom" }.associate { it[Channels.id] to it[Channels.name] }
     }
 
     suspend fun list(): List<ChannelRecord> = suspendTransaction(database) {
@@ -125,7 +123,7 @@ class ChannelRepository(
     }
 
     suspend fun find(id: String): ChannelRecord? = suspendTransaction(database) {
-        channelRows().where { Channels.id eq id }.singleOrNull()?.let(::toRecordWithRelations)
+        channelRows().andWhere { Channels.id eq id }.singleOrNull()?.let(::toRecordWithRelations)
     }
 
     /** 应用层跨仓储协调的唯一事务边界；InTransaction 方法不再开启嵌套事务。 */
@@ -137,74 +135,11 @@ class ChannelRepository(
 
     fun findInTransaction(id: String): ChannelRecord? {
         requireTransaction()
-        return channelRows().where { Channels.id eq id }.singleOrNull()?.let(::toRecordWithRelations)
-    }
-
-    fun findProviderChannelInTransaction(provider: OAuthProvider, lock: Boolean = false): ChannelRecord? {
-        requireTransaction()
-        val query = channelRows()
-            .where { (Channels.kind eq ChannelKind.PROVIDER.value) and (Channels.provider eq provider.value) }
-        if (lock) query.forUpdate()
-        return query.singleOrNull()?.let(::toRecordWithRelations)
-    }
-
-    /** PostgreSQL 事务锁解决跨实例首次置备；后续写入统一先锁 channel 父行。 */
-    fun ensureProviderChannelInTransaction(provider: OAuthProvider): ChannelRecord? {
-        requireTransaction()
-        val endpoint = ProviderEndpoints.of(provider)
-        if (!endpoint.servable) return null
-        TransactionManager.current().exec("SELECT pg_advisory_xact_lock(1347570253, ${provider.value.hashCode()})") {
-            it.next()
-        }
-        findProviderChannelInTransaction(provider, lock = true)?.let { return it }
-        val id = UUID.randomUUID().toString()
-        val now = System.currentTimeMillis()
-        Channels.insert {
-            it[Channels.id] = id
-            it[name] = endpoint.channelName
-            it[baseUrl] = endpoint.baseUrl
-            it[authType] = endpoint.authType
-            it[protocols] = endpoint.protocols.joinToString(",") { protocol -> protocol.value }
-            it[enabled] = true
-            it[priority] = 1
-            it[kind] = ChannelKind.PROVIDER.value
-            it[Channels.provider] = provider.value
-            it[createdAt] = now
-            it[updatedAt] = now
-        }
-        saveModels(id, endpoint.models.map { ChannelModelRecord(it) }, now)
-        return requireNotNull(findProviderChannelInTransaction(provider, lock = true))
-    }
-
-    fun saveModelMappingsInTransaction(
-        channelId: String,
-        mappings: List<ChannelModelRecord>,
-        automaticDefaultsChanged: Boolean = false,
-    ): ChannelRecord {
-        requireTransaction()
-        check(Channels.select(Channels.id).where { Channels.id eq channelId }.forUpdate().singleOrNull() != null)
-        saveModels(channelId, mappings, System.currentTimeMillis(), automaticDefaultsChanged)
-        return requireNotNull(findInTransaction(channelId))
-    }
-
-    fun setEnabledInTransaction(channelId: String, enabled: Boolean): ChannelRecord? {
-        requireTransaction()
-        Channels.select(Channels.id).where { Channels.id eq channelId }.forUpdate().singleOrNull() ?: return null
-        val now = System.currentTimeMillis()
-        Channels.update({ Channels.id eq channelId }) {
-            it[Channels.enabled] = enabled
-            it[updatedAt] = now
-        }
-        return requireNotNull(findInTransaction(channelId))
-    }
-
-    /** 按订阅 provider 查找系统置备的渠道。 */
-    suspend fun findProviderChannel(provider: OAuthProvider): ChannelRecord? = inTransaction {
-        findProviderChannelInTransaction(provider)
+        return channelRows().andWhere { Channels.id eq id }.singleOrNull()?.let(::toRecordWithRelations)
     }
 
     suspend fun findByName(name: String): ChannelRecord? = suspendTransaction(database) {
-        channelRows().where { Channels.name eq name }.singleOrNull()?.let(::toRecordWithRelations)
+        channelRows().andWhere { Channels.name eq name }.singleOrNull()?.let(::toRecordWithRelations)
     }
 
     suspend fun create(
@@ -220,8 +155,6 @@ class ChannelRepository(
         quota: ChannelQuotaSettings = ChannelQuotaSettings(),
         quotaCredential: EncryptedCredential? = null,
         protocolAuthTypes: Map<String, String> = emptyMap(),
-        kind: ChannelKind = ChannelKind.CUSTOM,
-        provider: OAuthProvider? = null,
         egressProxies: List<ChannelEgressProxy> = emptyList(),
     ): ChannelRecord = suspendTransaction(database) {
         validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
@@ -238,8 +171,6 @@ class ChannelRepository(
             it[Channels.protocols] = storedProtocols.joinToString(",") { protocol -> protocol.value }
             it[Channels.enabled] = enabled
             it[Channels.priority] = priority
-            it[Channels.kind] = kind.value
-            it[Channels.provider] = provider?.value
             it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
             it[Channels.egressProxies] = Json.encodeToString(egressProxies)
             it[Channels.quotaSettings] = Json.encodeToString(quota)
@@ -285,8 +216,8 @@ class ChannelRepository(
         expectedModelMappingRevision: Long? = null,
     ): ChannelRecord? = suspendTransaction(database) {
         val now = System.currentTimeMillis()
-        val existingChannel = Channels.selectAll()
-            .where { Channels.id eq id }
+        val existingChannel = channelRows()
+            .andWhere { Channels.id eq id }
             .forUpdate()
             .singleOrNull() ?: return@suspendTransaction null
         if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
@@ -302,9 +233,6 @@ class ChannelRepository(
             egressProxies ?: requestOverridesJson.decodeFromString<List<ChannelEgressProxy>>(existingChannel[Channels.egressProxies]),
             assignments,
         )
-        require(modelMappings == null || existingChannel[Channels.kind] != ChannelKind.PROVIDER.value) {
-            "provider models require shared write boundary"
-        }
         val updated = Channels.update({ Channels.id eq id }) {
             it[Channels.name] = name
             it[Channels.baseUrl] = baseUrl
@@ -340,16 +268,15 @@ class ChannelRepository(
         source: ChannelRecord,
         key: ChannelKeyRecord,
         fetchedModels: Set<String>,
-        channelHasOAuthAccounts: () -> Boolean,
     ): Boolean {
         requireTransaction()
         require(fetchedModels.isNotEmpty())
-        val channel = channelRows().where { Channels.id eq source.id }.forUpdate().singleOrNull()
+        val channel = channelRows().andWhere { Channels.id eq source.id }.forUpdate().singleOrNull()
             ?.let(::toRecordWithRelations) ?: return false
-        if (!channel.enabled || channel.isProviderChannel || channel.baseUrl != source.baseUrl ||
+        if (!channel.enabled || channel.baseUrl != source.baseUrl ||
             channel.protocols != source.protocols || channel.authType != source.authType ||
             channel.protocolAuthTypes != source.protocolAuthTypes || channel.requestOverrides != source.requestOverrides ||
-            channel.egressProxies != source.egressProxies || channelHasOAuthAccounts()
+            channel.egressProxies != source.egressProxies
         ) return false
         val row = ChannelKeys.selectAll().where { ChannelKeys.id eq key.id }.forUpdate().singleOrNull() ?: return false
         val current = channel.keys.firstOrNull { it.id == key.id } ?: return false
@@ -378,17 +305,15 @@ class ChannelRepository(
         return true
     }
 
-    /** 普通渠道可替换目录；provider 必须经应用层共享写入边界保留人工覆盖。 */
     suspend fun replaceModels(id: String, modelMappings: List<ChannelModelRecord>): Boolean = suspendTransaction(database) {
-        val channel = Channels.selectAll().where { Channels.id eq id }.forUpdate().singleOrNull()
+        val channel = channelRows().andWhere { Channels.id eq id }.forUpdate().singleOrNull()
             ?: return@suspendTransaction false
-        require(channel[Channels.kind] != ChannelKind.PROVIDER.value) { "provider models require shared write boundary" }
         saveModels(id, modelMappings, System.currentTimeMillis())
         true
     }
 
     suspend fun delete(id: String): Boolean = suspendTransaction(database) {
-        Channels.deleteWhere { Channels.id eq id } > 0
+        Channels.deleteWhere { (Channels.id eq id) and (Channels.kind eq "custom") } > 0
     }
 
     suspend fun updateQuota(
@@ -397,7 +322,7 @@ class ChannelRepository(
         credential: EncryptedCredential? = null,
         clearCredential: Boolean = false,
     ): ChannelRecord? = suspendTransaction(database) {
-        val changed = Channels.update({ Channels.id eq id }) {
+        val changed = Channels.update({ (Channels.id eq id) and (Channels.kind eq "custom") }) {
             it[quotaSettings] = Json.encodeToString(settings)
             it.setQuotaCredential(credential, clearCredential)
             it[updatedAt] = System.currentTimeMillis()
@@ -421,7 +346,7 @@ class ChannelRepository(
     ): ChannelRecord? = suspendTransaction(database) {
         require(credential == null || !clearCredential)
         // 与整渠道编辑共用父行锁，避免密钥删除/替换时留下悬空配置或覆盖其他账户。
-        val channel = Channels.selectAll().where { Channels.id eq channelId }.forUpdate().singleOrNull()
+        val channel = channelRows().andWhere { Channels.id eq channelId }.forUpdate().singleOrNull()
             ?: return@suspendTransaction null
         ChannelKeys.selectAll().where { (ChannelKeys.id eq keyId) and (ChannelKeys.channelId eq channelId) }
             .forUpdate().singleOrNull() ?: return@suspendTransaction null
@@ -664,8 +589,6 @@ class ChannelRepository(
         protocols = GatewayProtocol.parse(row[Channels.protocols]),
         enabled = row[Channels.enabled],
         priority = row[Channels.priority],
-        kind = ChannelKind.fromValue(row[Channels.kind]) ?: ChannelKind.CUSTOM,
-        provider = row[Channels.provider]?.let(OAuthProvider::fromValue),
         createdAt = row[Channels.createdAt],
         updatedAt = row[Channels.updatedAt],
         requestOverrides = requestOverridesJson.decodeFromString<UpstreamRequestOverrides>(row[Channels.requestOverrides]),

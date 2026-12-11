@@ -3,7 +3,6 @@ import { computed, ref } from 'vue'
 import {
   channelCheckInfo,
   keyChecked,
-  oauthChecked,
   shortId,
 } from '../utils/clientKeyAccessTree'
 import CopyButton from './CopyButton.vue'
@@ -32,7 +31,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   'toggle-channel': [channelId: string]
   'toggle-key': [pair: ClientKeyAllowedChannelKey, checked: boolean]
-  'toggle-oauth': [pair: { channelId: string; accountId: string }, checked: boolean]
   'select-all': []
   'clear': []
 }>()
@@ -49,7 +47,6 @@ const filteredChannels = computed(() => {
     if (channel.id.toLowerCase().includes(query)) return true
     if (shortId(channel.id).includes(query)) return true
     return channel.keys.some(key => key.name.toLowerCase().includes(query) || key.id.toLowerCase().includes(query))
-      || (channel.oauthAccounts ?? []).some(account => account.name.toLowerCase().includes(query))
   })
 })
 
@@ -97,25 +94,10 @@ function onKeyChange(channel: Channel, keyId: string, event: Event): void {
   emit('toggle-key', { channelId: channel.id, keyId }, target.checked)
 }
 
-function onOAuthChange(channel: Channel, accountId: string, event: Event): void {
-  const target = event.target as HTMLInputElement
-  emit('toggle-oauth', { channelId: channel.id, accountId }, target.checked)
-}
-
-/** 失效凭据按类型走对应删除路径，避免 OAuth 被误当成同 ID 静态密钥。 */
 function removeStaleCredential(pair: ClientKeyAllowedChannelKey): void {
-  if (pair.credentialType === 'oauth') {
-    emit('toggle-oauth', { channelId: pair.channelId, accountId: pair.keyId }, false)
-  } else {
-    emit('toggle-key', pair, false)
-  }
+  emit('toggle-key', pair, false)
 }
 
-function oauthHint(channel: Channel): string {
-  return props.mode === 'denylist' && props.policy.channels.ids.includes(channel.id) ? '渠道已被整体排除' : ''
-}
-
-/** 失效凭据行的稳定键：同渠道同 ID 的静态密钥与 OAuth 账号必须区分。 */
 function staleCredentialKey(pair: ClientKeyAllowedChannelKey): string {
   return `${pair.channelId}/${pair.credentialType ?? 'static'}/${pair.keyId}`
 }
@@ -178,7 +160,6 @@ function channelStatLabel(info: ReturnType<typeof channelCheckInfo>): string {
               @change="emit('toggle-channel', channel.id)"
             />
             <strong>{{ channel.name }}</strong>
-            <span v-if="channel.kind === 'provider'" class="tree-tag">系统</span>
             <CopyButton
               variant="subtle"
               class="tree-id-pill"
@@ -214,25 +195,6 @@ function channelStatLabel(info: ReturnType<typeof channelCheckInfo>): string {
             <small v-if="keyHint(channel, key.id)" class="tree-hint">{{ keyHint(channel, key.id) }}</small>
             <span class="tree-stat is-plain">关联 {{ key.models.length }} 个模型</span>
           </label>
-          <label
-            v-for="account in channel.oauthAccounts ?? []"
-            :key="account.id"
-            class="tree-row is-key is-oauth"
-            :class="{ 'is-selected': oauthChecked(policy, channel, account.id), 'is-disabled': keyDisabled(channel.id) }"
-          >
-            <input
-              type="checkbox"
-              :checked="oauthChecked(policy, channel, account.id)"
-              :disabled="keyDisabled(channel.id)"
-              :aria-label="`OAuth 账号 ${channel.name} / ${account.name}`"
-              @change="onOAuthChange(channel, account.id, $event)"
-            />
-            <Icon name="lock" :size="13" />
-            <span class="tree-name">{{ account.name }}</span>
-            <span class="tree-tag is-oauth-tag">OAuth 订阅</span>
-            <small v-if="oauthHint(channel)" class="tree-hint">{{ oauthHint(channel) }}</small>
-            <span class="tree-stat is-plain">关联 {{ account.models.length }} 个模型</span>
-          </label>
         </div>
       </template>
       <p v-if="loaded && filteredChannels.length === 0" class="tree-empty">
@@ -259,7 +221,7 @@ function channelStatLabel(info: ReturnType<typeof channelCheckInfo>): string {
           @change="removeStaleCredential(pair)"
         />
         <span class="tree-name">{{ unavailableLabel }}</span>
-        <span class="tree-tag">{{ pair.credentialType === 'oauth' ? 'OAuth' : '静态' }}</span>
+        <span class="tree-tag">静态</span>
         <code>{{ pair.channelId }} / {{ pair.keyId }}</code>
       </label>
     </div>
@@ -319,7 +281,6 @@ function channelStatLabel(info: ReturnType<typeof channelCheckInfo>): string {
   flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; font-size: 10px;
   border: 1px solid var(--line); color: var(--muted); background: var(--glass-bg);
 }
-.tree-tag.is-oauth-tag { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 35%, transparent); }
 .tree-hint { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
 .tree-id-pill {
   flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px;

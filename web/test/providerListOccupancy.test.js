@@ -4,11 +4,11 @@ import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { createSSRApp } from 'vue'
 import { renderToString } from '@vue/server-renderer'
-import { createMockOAuthChannels, createMockOAuthProviders } from './fixtures/oauth-accounts/accounts.js'
+import { createChannels } from './fixtures/channels.js'
 
-const CHATGPT = 'fixture-chatgpt-channel'
-const ANTIGRAVITY = 'fixture-antigravity-channel'
-const BASE_ORDER = [CHATGPT, ANTIGRAVITY, 'oauth:unprovisioned', 'custom-a', 'custom-z']
+const FIRST = 'fixture-first-channel'
+const SECOND = 'fixture-second-channel'
+const BASE_ORDER = [FIRST, SECOND, 'custom-a', 'custom-z']
 
 function snapshot(counts) {
   return {
@@ -53,16 +53,12 @@ describe('提供商列表实时在途与近期路由排序', () => {
         return state
       },
     }))
-    const [chatgpt, antigravity, custom] = createMockOAuthChannels()
+    const [first, second, custom] = createChannels()
     state.channels.value = [
-      chatgpt,
-      antigravity,
+      first,
+      second,
       { ...custom, id: 'custom-z', name: 'Zeta API' },
       { ...custom, id: 'custom-a', name: 'Alpha API' },
-    ]
-    state.oauthProviders.value = [
-      ...createMockOAuthProviders(),
-      { id: 'unprovisioned', label: '未置备订阅', configured: false, managedChannel: true },
     ]
     return state
   }
@@ -70,51 +66,50 @@ describe('提供商列表实时在途与近期路由排序', () => {
   it('首次无快照、缺少占用或在途数相同时保留原有顺序', async () => {
     const state = await setup()
     assert.deepEqual(displayedKeys(state), BASE_ORDER)
-    state.occupancy.value = snapshot({ [CHATGPT]: 0, 'custom-a': 0 })
+    state.occupancy.value = snapshot({ [FIRST]: 0, 'custom-a': 0 })
     assert.deepEqual(displayedKeys(state), BASE_ORDER)
-    state.occupancy.value = snapshot({ [CHATGPT]: 3, [ANTIGRAVITY]: 3, 'custom-a': 3, 'custom-z': 3 })
-    assert.deepEqual(displayedKeys(state), [CHATGPT, ANTIGRAVITY, 'custom-a', 'custom-z', 'oauth:unprovisioned'])
+    state.occupancy.value = snapshot({ [FIRST]: 3, [SECOND]: 3, 'custom-a': 3, 'custom-z': 3 })
+    assert.deepEqual(displayedKeys(state), [FIRST, SECOND, 'custom-a', 'custom-z'])
   })
 
   it('实时在途数优先，归零后按近期路由时间混排提供商', async () => {
     const state = await setup()
     const originalChannels = state.channels.value.map(channel => channel.id)
-    let counts = { [CHATGPT]: 2, [ANTIGRAVITY]: 5, 'custom-a': 1, 'custom-z': 9 }
+    let counts = { [FIRST]: 2, [SECOND]: 5, 'custom-a': 1, 'custom-z': 9 }
     api.getOccupancy = async () => snapshot(counts)
     await state.loadOccupancy()
-    assert.deepEqual(displayedKeys(state), ['custom-z', ANTIGRAVITY, CHATGPT, 'custom-a', 'oauth:unprovisioned'])
+    assert.deepEqual(displayedKeys(state), ['custom-z', SECOND, FIRST, 'custom-a'])
 
     const now = Date.now()
     state.healthReport.value = {
       window: '24h',
       channels: [
-        { channelId: ANTIGRAVITY, metrics: { lastObservedAt: now - 2_000 } },
+        { channelId: SECOND, metrics: { lastObservedAt: now - 2_000 } },
         { channelId: 'custom-z', metrics: { lastObservedAt: now - 1_000 } },
         { channelId: 'custom-a', metrics: { lastObservedAt: now - 3_000 } },
       ],
     }
-    counts = { [CHATGPT]: 8, 'custom-a': 12 }
+    counts = { [FIRST]: 8, 'custom-a': 12 }
     await state.loadOccupancy()
-    assert.deepEqual(displayedKeys(state), ['custom-a', CHATGPT, 'custom-z', ANTIGRAVITY, 'oauth:unprovisioned'])
+    assert.deepEqual(displayedKeys(state), ['custom-a', FIRST, 'custom-z', SECOND])
     assert.deepEqual(state.channels.value.map(channel => channel.id), originalChannels)
-    assert.deepEqual(state.providerItems.value.map(item => item.key), [CHATGPT, ANTIGRAVITY, 'oauth:unprovisioned', 'custom-z', 'custom-a'])
+    assert.deepEqual(state.providerItems.value.map(item => item.key), [FIRST, SECOND, 'custom-z', 'custom-a'])
   })
 
-  it('类型、状态、模型与名称筛选后的列表仍按在途数降序', async () => {
+  it('状态、模型与名称筛选后的列表仍按在途数降序', async () => {
     const state = await setup()
-    state.occupancy.value = snapshot({ [CHATGPT]: 2, [ANTIGRAVITY]: 5, 'custom-a': 1, 'custom-z': 9 })
-    state.providerKindFilter.value = 'custom'
+    state.occupancy.value = snapshot({ [FIRST]: 2, [SECOND]: 5, 'custom-a': 1, 'custom-z': 9 })
     state.channelStatusFilter.value = 'enabled'
     state.channelModelFilter.value = 'gpt-5'
     state.channelNameFilter.value = 'API'
-    assert.deepEqual(displayedKeys(state), ['custom-z', 'custom-a'])
+    assert.deepEqual(displayedKeys(state), ['custom-z', SECOND, FIRST, 'custom-a'])
     state.channelNameFilter.value = 'Alpha'
     assert.deepEqual(displayedKeys(state), ['custom-a'])
   })
 
   it('刷新失败保留上次在途数及顺序，恢复后重新排序', async () => {
     const state = await setup()
-    api.getOccupancy = async () => snapshot({ 'custom-z': 9, [CHATGPT]: 2 })
+    api.getOccupancy = async () => snapshot({ 'custom-z': 9, [FIRST]: 2 })
     await state.loadOccupancy()
     const previousOrder = displayedKeys(state)
     api.getOccupancy = async () => { throw new Error('网络异常') }
@@ -344,7 +339,7 @@ describe('提供商列表实时在途与近期路由排序', () => {
       ...component,
       setup(props, context) {
         const state = component.setup(props, context)
-        const custom = createMockOAuthChannels()[2]
+        const custom = createChannels()[2]
         state.loading.value = false
         state.channels.value = [{ ...custom, id: 'custom-z', name: 'Zeta API' }]
         state.occupancy.value = snapshot({ 'custom-z': 3 })
@@ -357,19 +352,5 @@ describe('提供商列表实时在途与近期路由排序', () => {
     assert.equal(html.match(/aria-label="Zeta API的在途请求明细"/g)?.length, 2)
   })
 
-  it('订阅渠道在桌面和手机上都能打开在途明细', async () => {
-    const html = await renderToString(createSSRApp({
-      ...component,
-      setup(props, context) {
-        const state = component.setup(props, context)
-        state.loading.value = false
-        state.channels.value = [createMockOAuthChannels()[0]]
-        state.oauthProviders.value = createMockOAuthProviders()
-        state.occupancy.value = snapshot({ [CHATGPT]: 2 })
-        return state
-      },
-    }))
-    assert.equal(html.match(/aria-label="ChatGPT 订阅渠道的在途请求明细"/g)?.length, 2)
-    assert.equal(html.match(/在途 2/g)?.length, 2)
-  })
+
 })

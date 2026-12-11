@@ -26,9 +26,9 @@ const vue = (await import('@vitejs/plugin-vue')).default
 const runtime = await import('vue')
 
 const staticA = { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-a', channelName: '渠道 A', credentialName: '主密钥', upstreamModels: ['upstream-a', 'alias-a'], protocols: ['chat_completions'], selectable: true, reason: null }
-const oauthB = { channelId: 'channel-b', credentialType: 'oauth', credentialId: 'account-b', channelName: '渠道 B', credentialName: '订阅账号 B', upstreamModels: ['upstream-b'], protocols: ['responses'], selectable: false, reason: '账号需要重新授权' }
+const staticB = { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-b', channelName: '渠道 B', credentialName: '备用密钥 B', upstreamModels: ['upstream-b'], protocols: ['responses'], selectable: false, reason: '密钥已停用' }
 const staticC = { channelId: 'channel-c', credentialType: 'static', credentialId: 'key-c', channelName: '渠道 C', credentialName: '备用密钥', upstreamModels: ['upstream-c'], protocols: ['messages'], selectable: true, reason: null }
-const oauthD = { channelId: 'channel-d', credentialType: 'oauth', credentialId: 'account-d', channelName: '渠道 D', credentialName: '不可选账号', upstreamModels: ['upstream-d'], protocols: ['responses'], selectable: false, reason: '模型未授权' }
+const staticD = { channelId: 'channel-d', credentialType: 'static', credentialId: 'key-d', channelName: '渠道 D', credentialName: '不可选密钥', upstreamModels: ['upstream-d'], protocols: ['responses'], selectable: false, reason: '模型未授权' }
 const clone = value => structuredClone(value)
 const modelA = 'a/vendor model'
 const modelB = 'b/model'
@@ -39,7 +39,7 @@ function createFixture() {
       { modelId: modelA, configured: true, entryCount: 2, availableCount: 4, revision: 5 },
     ],
     details: new Map([
-      [modelA, { modelId: modelA, revision: 5, configured: true, entries: [clone(staticA), clone(oauthB)], availableCredentials: [clone(staticA), clone(oauthB), clone(staticC), clone(oauthD)] }],
+      [modelA, { modelId: modelA, revision: 5, configured: true, entries: [clone(staticA), clone(staticB)], availableCredentials: [clone(staticA), clone(staticB), clone(staticC), clone(staticD)] }],
       [modelB, { modelId: modelB, revision: 0, configured: false, entries: [], availableCredentials: [clone(staticC)] }],
     ]),
     clientKeys: [
@@ -63,7 +63,7 @@ function createFixture() {
         id: 'caller-c', name: '调用方 C', keyPrefix: 'prism_c', enabled: true, revokedAt: null,
         accessPolicy: {
           channels: { mode: 'unrestricted', ids: [] },
-          channelKeys: { mode: 'denylist', keys: [{ channelId: 'channel-b', keyId: 'account-b', credentialType: 'oauth' }] },
+          channelKeys: { mode: 'denylist', keys: [{ channelId: 'channel-b', keyId: 'key-b', credentialType: 'static' }] },
           models: { mode: 'unrestricted', ids: [] },
         },
       },
@@ -297,10 +297,10 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.match(perspective, /只读视角/)
     assert.match(text(host.querySelector('.route-perspective-note')), /只读预览/)
     assert.ok(perspective.includes(`${modelA}：全局 2 条，当前视角可用 1 条`), perspective)
-    const denied = entryRow(keyFor(oauthB))
+    const denied = entryRow(keyFor(staticB))
     assert.match(text(denied), /调用方排除/)
     assert.match(text(denied), /调用方渠道黑名单/)
-    assert.equal(entryButton('remove', keyFor(oauthB)), null)
+    assert.equal(entryButton('remove', keyFor(staticB)), null)
     assert.equal(host.querySelector('.route-add-section'), null)
 
     await selectPerspective('caller-b')
@@ -309,23 +309,23 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.match(text(entryRow(keyFor(staticA))), /调用方模型黑名单/)
 
     await selectPerspective('caller-c')
-    assert.match(text(entryRow(keyFor(oauthB))), /调用方 OAuth 账号黑名单/)
+    assert.match(text(entryRow(keyFor(staticB))), /调用方静态密钥黑名单/)
 
     await selectPerspective('caller-d')
     assert.match(text(entryRow(keyFor(staticA))), /调用方静态密钥黑名单/)
 
     await selectPerspective('caller-e')
     assert.match(text(entryRow(keyFor(staticA))), /调用方未允许该静态密钥/)
-    assert.match(text(entryRow(keyFor(oauthB))), /调用方未允许该 OAuth 账号/)
+    assert.match(text(entryRow(keyFor(staticB))), /调用方未允许该静态密钥/)
 
     await selectPerspective('caller-f')
     assert.match(text(entryRow(keyFor(staticA))), /调用方未允许该模型/)
 
     await selectPerspective('caller-g')
-    assert.match(text(entryRow(keyFor(oauthB))), /调用方未允许该渠道/)
+    assert.match(text(entryRow(keyFor(staticB))), /调用方未允许该渠道/)
 
     await selectPerspective('')
-    assert.ok(entryButton('remove', keyFor(oauthB)))
+    assert.ok(entryButton('remove', keyFor(staticB)))
     assert.ok(host.querySelector('.route-add-section'))
   })
 
@@ -333,14 +333,14 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     await mount()
     entryButton('down', keyFor(staticA)).click()
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
 
     await selectPerspective('caller-a')
-    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(oauthB)])
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)])
     assert.match(text(host.querySelector('.route-perspective')), /全局 2 条，当前视角可用 1 条/)
 
     await selectPerspective('')
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
   })
 
   it('removes a caller key from the perspective selector when it expires after loading', async () => {
@@ -367,8 +367,8 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.deepEqual([...host.querySelectorAll('.route-model')].map(node => node.dataset.modelId), [modelA, modelB])
     assert.equal(text(host.querySelector(`[data-model-id="${modelB}"] .badge`)), '待配置')
     assert.match(text(host.querySelector('.route-entry-list')), /上游模型：upstream-a、alias-a/)
-    assert.match(text(entryRow(keyFor(oauthB))), /不可用.*账号需要重新授权/)
-    const unavailable = availableRow(keyFor(oauthD))
+    assert.match(text(entryRow(keyFor(staticB))), /不可用.*密钥已停用/)
+    const unavailable = availableRow(keyFor(staticD))
     assert.ok(unavailable)
     assert.equal(unavailable.querySelector('button').disabled, true)
     await search('搜索对外模型', 'b/model')
@@ -382,7 +382,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     first.focus()
     first.click()
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     assert.equal(document.activeElement?.getAttribute('aria-label'), '上移 渠道 A / 主密钥')
     button('保存路由').click()
     await settle()
@@ -390,7 +390,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
       modelId: modelA,
       expectedRevision: 5,
       entries: [
-        { channelId: 'channel-b', credentialType: 'oauth', credentialId: 'account-b' },
+        { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-b' },
         { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-a' },
       ],
     })
@@ -403,23 +403,23 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     availableRow(keyFor(staticC)).querySelector('button').click()
     await settle()
     const data = dragData()
-    assert.equal(entryRow(keyFor(oauthB)).draggable, true, 'Stored unavailable entries can still move')
+    assert.equal(entryRow(keyFor(staticB)).draggable, true, 'Stored unavailable entries can still move')
     dragEvent(entryRow(keyFor(staticA)), 'dragstart', data)
     assert.equal(data.effectAllowed, 'move')
     assert.equal(data.getData('text/plain'), keyFor(staticA))
     assert.equal(dragEvent(entryRow(keyFor(staticC)), 'dragover', data).defaultPrevented, true)
     dragEvent(entryRow(keyFor(staticC)), 'drop', data)
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticC), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticC), keyFor(staticA)])
     assert.match(text(host.querySelector('.sr-only[aria-live="polite"]')), /主密钥 已移至第 3 位/)
     assert.equal(host.querySelector('.is-dragging, .is-drag-over'), null)
 
     dragEvent(entryRow(keyFor(staticA)), 'dragstart', data)
     // Change the intervening order before dropping: no captured row index may be used.
-    entryButton('down', keyFor(oauthB)).click()
-    dragEvent(entryRow(keyFor(oauthB)), 'drop', data)
+    entryButton('down', keyFor(staticB)).click()
+    dragEvent(entryRow(keyFor(staticB)), 'drop', data)
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA), keyFor(oauthB)])
+    assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA), keyFor(staticB)])
     button('保存路由').click()
     await settle()
     assert.deepEqual(fixture.writes[0].entries.map(keyFor), entryIds())
@@ -442,16 +442,16 @@ describe('ModelRoutesView mounted credential-order editor', () => {
       const data = dragData()
       const start = dragEvent(entryRow(keyFor(staticA)), 'dragstart', data)
       assert.equal(start.defaultPrevented, true)
-      dragEvent(entryRow(keyFor(oauthB)), 'dragover', data)
-      dragEvent(entryRow(keyFor(oauthB)), 'drop', data)
+      dragEvent(entryRow(keyFor(staticB)), 'dragover', data)
+      dragEvent(entryRow(keyFor(staticB)), 'drop', data)
       await nextTick()
-      assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticA)])
+      assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     } finally {
       finishSave?.()
       await settle()
     }
     assert.ok(entries().every(node => node.draggable === true))
-    assert.deepEqual(fixture.writes[0].entries.map(keyFor), [keyFor(oauthB), keyFor(staticA)])
+    assert.deepEqual(fixture.writes[0].entries.map(keyFor), [keyFor(staticB), keyFor(staticA)])
   })
 
   it('adds selectable credentials, removes entries, and explicitly saves an empty order', async () => {
@@ -478,20 +478,20 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     await settle()
     const latest = fixture.details.get(modelA)
     latest.revision = 6
-    latest.entries = [clone(staticC), clone(staticA), clone(oauthB)]
+    latest.entries = [clone(staticC), clone(staticA), clone(staticB)]
     fixture.conflictNextWrite = true
     button('保存路由').click()
     await settle()
     assert.match(text(host.querySelector('.route-conflict')), /本次未保存/)
     assert.match(text(host.querySelector('.route-conflict')), /服务器版本 6/)
     assert.match(text(host.querySelector('.route-conflict-order')), /备用密钥/)
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     assert.equal(button('保存路由').disabled, true)
     assert.equal(fixture.writes.length, 1)
     button('已核对，保留草稿并采用版本 6').click()
     await settle()
     assert.equal(host.querySelector('.route-conflict'), null)
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     assert.equal(button('保存路由').disabled, false)
     button('保存路由').click()
     await settle()
@@ -543,7 +543,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     fixture.conflictNextWrite = true
     button('保存路由').click()
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     button('载入最新顺序，丢弃草稿').click()
     await settle()
     assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA)])
@@ -560,7 +560,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     button('保存路由').click()
     await settle()
     assert.match(text(host.querySelector('[role="alert"]')), /合成保存失败.*草稿已保留/)
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     assert.equal(button('保存路由').disabled, false)
     button('保存路由').click()
     await settle()
@@ -572,7 +572,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     await mount()
     availableRow(keyFor(staticC)).querySelector('button').click()
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(oauthB), keyFor(staticC)])
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB), keyFor(staticC)])
 
     // Double-click position 3 -> input 1 -> Enter moves staticC to #1 and shifts others down
     const posBadge = entryRow(keyFor(staticC)).querySelector('.route-position')
@@ -584,34 +584,34 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     posInput.dispatchEvent(new Event('input', { bubbles: true }))
     posInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA), keyFor(oauthB)])
+    assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA), keyFor(staticB)])
     assert.equal(text(entryRow(keyFor(staticC)).querySelector('.route-position')), '1')
     assert.equal(text(entryRow(keyFor(staticA)).querySelector('.route-position')), '2')
-    assert.equal(text(entryRow(keyFor(oauthB)).querySelector('.route-position')), '3')
+    assert.equal(text(entryRow(keyFor(staticB)).querySelector('.route-position')), '3')
 
     // Escape cancels editing without changing order
-    entryRow(keyFor(oauthB)).querySelector('.route-position').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    entryRow(keyFor(staticB)).querySelector('.route-position').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     await settle()
-    const cancelInput = entryRow(keyFor(oauthB)).querySelector('input[data-action="position-input"]')
+    const cancelInput = entryRow(keyFor(staticB)).querySelector('input[data-action="position-input"]')
     cancelInput.value = '1'
     cancelInput.dispatchEvent(new Event('input', { bubbles: true }))
     cancelInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA), keyFor(oauthB)])
+    assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA), keyFor(staticB)])
 
-    // Top button moves oauthB to #1
-    entryButton('top', keyFor(oauthB)).click()
+    // Top button moves staticB to #1
+    entryButton('top', keyFor(staticB)).click()
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(oauthB), keyFor(staticC), keyFor(staticA)])
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticC), keyFor(staticA)])
 
-    // Selectable-only checkbox hides unavailable oauthD from available list
-    assert.ok(availableRow(keyFor(oauthD)))
+    // Selectable-only checkbox hides unavailable staticD from available list
+    assert.ok(availableRow(keyFor(staticD)))
     const filterCheckbox = host.querySelector('.route-available-filter input[type="checkbox"]')
     assert.ok(filterCheckbox)
     filterCheckbox.checked = true
     filterCheckbox.dispatchEvent(new Event('change', { bubbles: true }))
     await settle()
-    assert.equal(availableRow(keyFor(oauthD)), undefined)
+    assert.equal(availableRow(keyFor(staticD)), undefined)
 
     // Narrow/mobile tabs toggle between selected pane and add pane
     const tabs = [...host.querySelectorAll('.route-mobile-tab')]
@@ -650,7 +650,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
   it('filters selected credentials while preserving global positions, editing, focus, and reset on model switch', async () => {
     await mount()
     const selectedStatus = () => host.querySelector('.route-selected-pane .route-section-head [role="status"]')
-    // Start with [staticA, oauthB], verify always-mounted status live region updates while input keeps focus
+    // Start with [staticA, staticB], verify always-mounted status live region updates while input keeps focus
     const selectedInput = host.querySelector('[aria-label="搜索已选凭据"]')
     const initialStatusNode = selectedStatus()
     assert.ok(initialStatusNode)
@@ -660,13 +660,13 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(document.activeElement, selectedInput)
     assert.equal(selectedStatus(), initialStatusNode)
     assert.equal(text(initialStatusNode), '匹配 1 / 2 个')
-    assert.deepEqual(entryIds(), [keyFor(oauthB)])
-    assert.equal(text(entryRow(keyFor(oauthB)).querySelector('.route-position')), '2')
+    assert.deepEqual(entryIds(), [keyFor(staticB)])
+    assert.equal(text(entryRow(keyFor(staticB)).querySelector('.route-position')), '2')
 
     // Adding a credential that does not match the active selected filter keeps focus in the add pane
     availableRow(keyFor(staticC)).querySelector('button').click()
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(oauthB)])
+    assert.deepEqual(entryIds(), [keyFor(staticB)])
     assert.equal(selectedStatus(), initialStatusNode)
     assert.equal(text(initialStatusNode), '匹配 1 / 3 个')
     assert.equal(document.activeElement?.getAttribute('aria-label'), '搜索可添加凭据')
@@ -696,15 +696,15 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     // Clicking clear restores remaining entries and keeps focus on the selected search input
     button('清除搜索').click()
     await settle()
-    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(oauthB)])
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)])
     assert.equal(document.activeElement?.getAttribute('aria-label'), '搜索已选凭据')
     assert.equal(text(selectedStatus()), '2 个')
 
     // Works in readonly caller perspective mode too, preserving global positions
     await selectPerspective('caller-a')
     await search('搜索已选凭据', '渠道 B')
-    assert.deepEqual(entryIds(), [keyFor(oauthB)])
-    assert.equal(text(entryRow(keyFor(oauthB)).querySelector('.route-position')), '2')
+    assert.deepEqual(entryIds(), [keyFor(staticB)])
+    assert.equal(text(entryRow(keyFor(staticB)).querySelector('.route-position')), '2')
     assert.equal(text(selectedStatus()), '匹配 1 / 2 个')
 
     // Switching models clears selectedQuery
@@ -743,7 +743,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     window.confirm = () => true
     host.querySelector(`[data-model-id="${modelA}"]`).click()
     await settle()
-    entryButton('remove', keyFor(oauthB)).click()
+    entryButton('remove', keyFor(staticB)).click()
     await settle()
     assert.deepEqual(entryIds(), [keyFor(staticA)])
     await search('搜索已选凭据', '渠道 A')

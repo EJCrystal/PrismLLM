@@ -1,5 +1,7 @@
 # V60 Antigravity 上游上下文
 
+> 历史记录：Antigravity / ChatGPT 订阅账号功能已于 2026-12-11 移除。本文仅保留迁移与决策背景，不代表现行能力。见 [移除说明](../subscription-account-removal.md)。
+
 V60 只做一件事：给 `oauth_accounts` 增加三列，保存 Code Assist 需要的账号级上下文。
 
 | 列 | 用途 |

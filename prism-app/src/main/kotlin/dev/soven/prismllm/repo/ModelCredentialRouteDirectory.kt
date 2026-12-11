@@ -1,21 +1,15 @@
 package dev.soven.prismllm.repo
 
-import dev.soven.prismllm.channel.domain.ProviderEndpoints
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelKeyModels
 import dev.soven.prismllm.channel.persistence.ChannelKeys
 import dev.soven.prismllm.channel.persistence.ChannelModels
 import dev.soven.prismllm.channel.persistence.Channels
-import dev.soven.prismllm.oauth.domain.OAuthAccountModelCatalogEntry
-import dev.soven.prismllm.oauth.domain.OAuthAuthState
-import dev.soven.prismllm.oauth.persistence.OAuthAccountChannels
-import dev.soven.prismllm.oauth.persistence.OAuthAccountModels
-import dev.soven.prismllm.oauth.persistence.OAuthAccounts
 import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
 import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import kotlinx.serialization.json.Json
+import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
@@ -46,11 +40,9 @@ internal data class ModelRouteCredential(
     val identity: CredentialRouteIdentity,
     val name: String,
     val active: Boolean,
-    val models: Set<String>?,
-    val catalog: Set<String>? = null,
-    val protocols: Set<GatewayProtocol>? = null,
+    val models: Set<String>,
 ) {
-    fun supports(model: String): Boolean = (models == null || model in models) && (catalog == null || model in catalog)
+    fun supports(model: String): Boolean = model in models
 }
 
 internal class ModelCredentialRouteDirectorySnapshot(
@@ -70,10 +62,6 @@ internal class ModelCredentialRouteDirectorySnapshot(
         val upstreamModels = channel?.mappings?.get(modelId).orEmpty()
             .filter { credential?.supports(it) == true }.distinct().sorted()
         val protocols = channel?.protocols.orEmpty()
-            .filter { protocol ->
-                val providerProtocols = credential?.protocols
-                providerProtocols == null || protocol in providerProtocols
-            }
             .map { it.value }
         val reason = when {
             channel == null -> "channel_missing"
@@ -96,7 +84,7 @@ internal class ModelCredentialRouteDirectorySnapshot(
     }
 }
 
-/** Cross-context metadata projection owned by the application, not the routing or OAuth modules. */
+/** Cross-context metadata projection owned by the application, not the routing module. */
 internal class ModelCredentialRouteDirectory(private val database: Database) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -111,14 +99,12 @@ internal class ModelCredentialRouteDirectory(private val database: Database) {
             ChannelKeys.select(ChannelKeys.id).where {
                 ChannelKeys.id inList lock.filter { it.credentialType == CredentialRouteType.STATIC }.map { it.credentialId }.sorted()
             }.orderBy(ChannelKeys.id).forUpdate().toList()
-            OAuthAccounts.select(OAuthAccounts.id).where {
-                OAuthAccounts.id inList lock.filter { it.credentialType == CredentialRouteType.OAUTH }.map { it.credentialId }.sorted()
-            }.orderBy(OAuthAccounts.id).forUpdate().toList()
         }
         val mappings = ChannelModels.select(
             ChannelModels.channelId, ChannelModels.upstreamModel, ChannelModels.canonicalModelId, ChannelModels.catalogActive,
         ).filter { it[ChannelModels.catalogActive] }.groupBy { it[ChannelModels.channelId] }
-        val channels = Channels.select(Channels.id, Channels.name, Channels.enabled, Channels.protocols).associate { row ->
+        val channels = Channels.select(Channels.id, Channels.name, Channels.enabled, Channels.protocols)
+            .where { Channels.kind eq "custom" }.associate { row ->
             val id = row[Channels.id]
             id to ModelRouteChannel(
                 id = id,
@@ -142,30 +128,6 @@ internal class ModelCredentialRouteDirectory(private val database: Database) {
                     models = keyModels[id].orEmpty().map { it[ChannelKeyModels.upstreamModel] }.toSet(),
                 )
             }.toMutableList()
-        val links = OAuthAccountChannels.select(OAuthAccountChannels.channelId, OAuthAccountChannels.accountId)
-            .groupBy { it[OAuthAccountChannels.accountId] }
-        val accountModels = OAuthAccountModels.selectAll().groupBy { it[OAuthAccountModels.accountId] }
-        OAuthAccounts.select(
-            OAuthAccounts.id, OAuthAccounts.name, OAuthAccounts.enabled, OAuthAccounts.authState,
-            OAuthAccounts.provider, OAuthAccounts.modelCatalog,
-        ).forEach { row ->
-            val id = row[OAuthAccounts.id]
-            val provider = OAuthProvider.fromValue(row[OAuthAccounts.provider])
-            val catalog = row[OAuthAccounts.modelCatalog]?.let { raw ->
-                runCatching { json.decodeFromString<List<OAuthAccountModelCatalogEntry>>(raw).map { it.upstreamModel }.toSet() }
-                    .getOrElse { emptySet() }
-            }
-            links[id].orEmpty().forEach { link ->
-                credentials += ModelRouteCredential(
-                    identity = CredentialRouteIdentity(link[OAuthAccountChannels.channelId], CredentialRouteType.OAUTH, id),
-                    name = row[OAuthAccounts.name],
-                    active = row[OAuthAccounts.enabled] && row[OAuthAccounts.authState] == OAuthAuthState.ACTIVE.value,
-                    models = accountModels[id]?.map { it[OAuthAccountModels.upstreamModel] }?.toSet(),
-                    catalog = catalog,
-                    protocols = provider?.let { ProviderEndpoints.of(it).protocols.toSet() } ?: emptySet(),
-                )
-            }
-        }
         return ModelCredentialRouteDirectorySnapshot(channels, credentials.associateBy { it.identity })
     }
 }

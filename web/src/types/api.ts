@@ -1,6 +1,6 @@
 export type ProtocolId = 'chat_completions' | 'responses' | 'messages' | 'gemini'
 
-export type ModelRouteCredentialType = 'static' | 'oauth'
+export type ModelRouteCredentialType = 'static'
 
 /** A credential is ordered once, even when it supports several upstream aliases. */
 export interface ModelRouteIdentity {
@@ -236,32 +236,17 @@ export interface Channel {
   createdAt: number
   updatedAt: number
   models: string[]
-  /** 订阅渠道列表的展示范围；完整目录仍由 models/modelMappings 提供。 */
-  enabledModels?: string[] | null
   modelMappings: ChannelModelMapping[]
   modelMappingRevision?: number
   priority: number
   keys: ChannelKey[]
   egressProxies?: ChannelEgressProxy[]
-  /** 渠道下订阅账号摘要，仅展示字段；访问范围树用它渲染 OAuth 行。 */
-  oauthAccounts?: ChannelOAuthAccount[]
   requestOverrides: UpstreamRequestOverrides
   quota: ChannelQuotaSettings
-  kind: 'custom' | 'provider'
-  provider?: string | null
   /** 是否配置了渠道级密钥自动禁用策略；false 表示继承全局设置。 */
   keyDisablePolicySet?: boolean
   /** 渠道策略形态：inherit（继承）、custom（自定义，未命中回落全局）、disabled（关闭）。 */
   keyDisableMode?: ChannelKeyDisableMode
-}
-
-/** 渠道订阅账号摘要；不含任何凭据。 */
-export interface ChannelOAuthAccount {
-  id: string
-  name: string
-  enabled: boolean
-  authMethod: 'oauth' | 'agy'
-  models: string[]
 }
 
 export interface ChannelQuotaSettings {
@@ -508,7 +493,7 @@ export interface ClientKeyIdScope {
   ids: string[]
 }
 
-export type ClientKeyCredentialType = 'static' | 'oauth'
+export type ClientKeyCredentialType = 'static'
 
 /** 渠道凭据身份；旧数据省略类型时按静态密钥处理。 */
 export interface ClientKeyAllowedChannelKey {
@@ -636,7 +621,6 @@ export interface CleanupResult {
   deleted: number
   cutoff: number
 }
-
 
 export interface AdminAuditLog {
   id: number
@@ -993,13 +977,6 @@ export interface ChannelModelTestRequest {
   reasoningEffort?: string | null
 }
 
-export interface OAuthModelTestJob {
-  jobId: string
-  status: 'running' | 'completed' | 'failed'
-  result?: ChannelModelTestResult | null
-  errorMessage?: string | null
-}
-
 export interface ChannelModelTestUsage {
   inputTokens: number | null
   outputTokens: number | null
@@ -1322,221 +1299,4 @@ export interface UsageReportQuery {
   model?: string | null
   protocol?: string | null
   timezoneOffsetMinutes?: number
-}
-
-export interface OAuthProviderInfo {
-  id: string
-  label: string
-  configured: boolean
-  managedChannel: boolean
-  /** 系统已置备该 provider 端点渠道时的渠道 ID；尚未置备时为 null。 */
-  channelId?: string | null
-  baseUrl?: string
-  protocols?: string[]
-}
-
-export interface OAuthProviderModelMappingsUpdateRequest {
-  changes: OAuthModelMappingChange[]
-  expectedRevision: number
-}
-
-export interface OAuthProviderModel {
-  id: string
-  name: string | null
-}
-
-export interface OAuthProviderModelsResponse {
-  models: OAuthProviderModel[]
-}
-
-export interface OAuthAccountPolicy {
-  windowLimit: number | null
-  windowSeconds: number
-  maxConcurrentRequests: number
-}
-
-export interface OAuthAccountRuntime {
-  windowUsed: number
-  cooldownUntil: number | null
-  consecutiveRateLimits: number
-  activeRequests: number
-  quotaBlockedUntil: number | null
-}
-
-export interface OAuthQuotaWindow {
-  usedPercent: number
-  remainingPercent: number
-  windowSeconds: number | null
-  resetsAt: number | null
-}
-
-export interface OAuthQuotaGroup {
-  name: string
-  windows: OAuthQuotaWindow[]
-}
-
-export interface OAuthQuota {
-  primary: OAuthQuotaWindow | null
-  secondary: OAuthQuotaWindow | null
-  allowed: boolean | null
-  creditsBalance: number | null
-  creditsUnlimited: boolean
-  resetCredits: number | null
-  /** Antigravity 按模型家族分组的额度；ChatGPT 为空。 */
-  groups: OAuthQuotaGroup[]
-  checkedAt: number
-  error: string | null
-}
-
-export type OAuthAuthState = 'ACTIVE' | 'REAUTH_REQUIRED'
-
-export interface OAuthAccount {
-  id: string
-  name: string
-  provider: string
-  authMethod: 'oauth' | 'agy'
-  accountEmail: string | null
-  accountPlan: string | null
-  authState: OAuthAuthState
-  enabled: boolean
-  priority: number
-  models: string[]
-  /** 该账号自己的上游模型目录（upstream id）；null 表示尚未同步。 */
-  modelCatalog: string[] | null
-  modelCatalogSyncedAt: number | null
-  autoSyncModels?: boolean
-  channelIds: string[]
-  channels: Array<{ id: string; name: string }>
-  tokenType: string
-  scope: string | null
-  accessTokenExpiresAt: number | null
-  lastRefreshedAt: number | null
-  refreshFailureCount: number
-  lastRefreshError: string | null
-  proxyUrl: string | null
-  chatgptAccountId: string | null
-  quota: OAuthQuota | null
-  createdAt: number
-  updatedAt: number
-  /** refresh token 的获取时间；重新授权时更新，日常 token 刷新不改变。 */
-  authorizedAt: number
-  policy: OAuthAccountPolicy
-  runtime: OAuthAccountRuntime
-}
-
-export interface OAuthLoginStartRequest {
-  provider: string
-  accountId?: string | null
-  name?: string | null
-  channelIds?: string[]
-  proxyUrl?: string | null
-}
-
-export interface OAuthLoginStart {
-  loginId: string
-  authorizeUrl: string
-  redirectUri: string
-  expiresAt: number
-}
-
-export interface OAuthLoginCompleteRequest {
-  callbackUrl: string
-}
-
-export interface AntigravityAgyAccount {
-  id: string
-  name: string
-  sourceAccountId: string | null
-  subscriptionTier: string | null
-  currentModelId: string | null
-  modelIds?: string[]
-  authorizedAt: number
-  routingEnabled: boolean
-  registered?: boolean
-  accountId?: string | null
-  enabled?: boolean
-  routeModels?: string[]
-  cleanupEligible?: boolean
-}
-
-export interface AntigravityAgyAccounts {
-  configured: boolean
-  accounts: AntigravityAgyAccount[]
-}
-
-export type AntigravityAgyEnvironmentStatus = 'DISABLED' | 'CHECKING' | 'INSTALLING' | 'PREPARING' | 'STOPPING' | 'READY' | 'FAILED'
-
-export interface AntigravityAgySettings {
-  enabled: boolean
-  proxy: string
-  username: string | null
-  hasAuthentication: boolean
-  status: AntigravityAgyEnvironmentStatus
-  missingDependencies: string[]
-  error: string | null
-  updatedAt: number
-}
-
-export interface AntigravityAgyLogin {
-  loginId: string
-  state: 'PREPARING' | 'AWAITING_CODE' | 'VERIFYING' | 'REGISTERING' | 'AUTHENTICATED' | 'FAILED' | 'CANCELLED' | 'EXPIRED'
-  expiresAt: number
-  authorizeUrl?: string | null
-  account?: AntigravityAgyAccount | null
-  error?: string | null
-}
-
-export type OAuthModelMappingMode = 'auto' | 'manual' | 'upstream'
-
-export interface OAuthProviderModelMapping {
-  upstreamModel: string
-  canonicalModelId: string | null
-  publicModelId: string
-  automaticCanonicalModelId: string | null
-  mode: OAuthModelMappingMode
-  mappingSource: string | null
-  catalogActive: boolean
-  /** 至少有一个启用账号授权且自身目录支持，不表示实时调度资格。 */
-  enabled: boolean
-}
-
-/** 映射按提供方共享，账号自己的 modelCatalog 与 models 仍是 upstream id。 */
-export interface OAuthProviderModelMappingsResponse {
-  provider: string
-  scope: 'provider'
-  revision: number
-  affectedAccountCount: number
-  mappings: OAuthProviderModelMapping[]
-}
-
-export interface OAuthModelMappingChange {
-  upstreamModel: string
-  mode: OAuthModelMappingMode
-  canonicalModelId?: string
-}
-
-export interface OAuthAccountSettingsRequest {
-  name?: string | null
-  priority?: number
-  enabled?: boolean
-  proxyUrl?: string | null
-  clearProxy?: boolean
-  models?: string[]
-  modelMappingChanges?: OAuthModelMappingChange[]
-  expectedModelMappingRevision?: number
-  autoSyncModels?: boolean
-}
-
-export interface OAuthAccountChannelsRequest {
-  channelIds: string[]
-}
-
-export interface OAuthAccountModelsRequest {
-  models: string[]
-}
-
-export interface OAuthAccountPolicyRequest {
-  windowLimit?: number | null
-  windowSeconds?: number
-  maxConcurrentRequests?: number
 }

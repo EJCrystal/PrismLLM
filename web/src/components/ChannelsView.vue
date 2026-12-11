@@ -7,7 +7,7 @@ import { clearUpstreamModelCache } from '../upstreamModelCache'
 import { ApiError } from '../types/api'
 import type { ChannelQuotaSettings, QuotaProvider } from '../types/api'
 import { createQuotaDraft, quotaDraftSignature, validateQuotaDraft } from '../utils/channelQuota'
-import type { Channel, ChannelHealthReport, ChannelKeyState, HealthWindow, ModelDefaultPrice, ModelPrice, OAuthAccount, OAuthProviderInfo, ProtocolProbeResult, RuntimeOccupancy, UpstreamRequestOverrides } from '../types/api'
+import type { Channel, ChannelHealthReport, ChannelKeyState, HealthWindow, ModelDefaultPrice, ModelPrice, ProtocolProbeResult, RuntimeOccupancy, UpstreamRequestOverrides } from '../types/api'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { useAnchoredPanel } from '../composables/useAnchoredPanel'
 import { useMediaQuery } from '../composables/useMediaQuery'
@@ -26,8 +26,6 @@ import ChannelKeyRateLimitModal from './ChannelKeyRateLimitModal.vue'
 import ChannelQuotaModal from './ChannelQuotaModal.vue'
 import ChannelOccupancyModal from './ChannelOccupancyModal.vue'
 import ChannelHealthModal from './ChannelHealthModal.vue'
-import OAuthProviderDrawer, { type OAuthProviderDrawerTab } from './OAuthProviderDrawer.vue'
-import OAuthAccountsView from './OAuthAccountsView.vue'
 import ChannelHealthSummary from './ChannelHealthSummary.vue'
 import ChannelModelPreview from './ChannelModelPreview.vue'
 import ChannelKeyEditor from './ChannelKeyEditor.vue'
@@ -47,14 +45,10 @@ import {
   channelDisplayModels,
   channelLandingUrl,
 } from '../utils/channelDisplay'
-import type { OAuthAccountStatusFilter } from '../utils/oauthAccount'
 import {
   buildProviderListItems,
   providerMatchesFilters,
   providerModelFilterOptions,
-  subscriptionModelEmptyLabel,
-  summarizeSubscriptionAlerts,
-  type ProviderKindFilter,
   type ProviderListItem,
 } from '../utils/providerDisplay'
 import type { ChannelFormDraft, OriginalModelMapping } from '../utils/channelForm'
@@ -117,32 +111,10 @@ interface RateLimitTarget {
   rule: ChannelKeyRateLimitDraft & Record<string, unknown>
 }
 
-type Settled<T> = { ok: true; value: T } | { ok: false; cause: unknown }
-
-function settled<T>(promise: Promise<T>): Promise<Settled<T>> {
-  return promise
-    .then((value) => ({ ok: true as const, value }))
-    .catch((cause: unknown) => ({ ok: false as const, cause }))
-}
+function canLeave(): boolean { return true }
+defineExpose({ canLeave })
 
 const channels = ref<Channel[]>([])
-const oauthDrawer = ref<InstanceType<typeof OAuthProviderDrawer> | null>(null)
-const oauthProviders = ref<OAuthProviderInfo[]>([])
-const oauthAccounts = ref<OAuthAccount[]>([])
-const oauthLoadError = ref('')
-const providerKindFilter = ref<ProviderKindFilter>('all')
-const providerConnection = ref<{ kind: ProviderListItem['kind'] | ''; providerId: string } | null>(null)
-const newOAuthAccountProvider = ref<string | null>(null)
-const canConnectProvider = computed(() => {
-  const draft = providerConnection.value
-  return draft?.kind === 'custom' || (draft?.kind === 'subscription'
-    && oauthProviders.value.some((provider) => provider.id === draft.providerId && provider.configured))
-})
-const activeOAuthDrawer = ref<{
-  providerId: string
-  tab: OAuthProviderDrawerTab
-  statusFilter: OAuthAccountStatusFilter
-} | null>(null)
 const relativeNow = ref(Date.now())
 const relativeRefreshMs = ref(60_000)
 const autoRefreshOptions = [
@@ -206,7 +178,6 @@ const occupancyLoading = ref(false)
 const occupancyError = ref('')
 let occupancyTrigger: HTMLElement | null = null
 let occupancyController: AbortController | null = null
-const occupancyAccounts = computed(() => providerItems.value.find(item => item.channel?.id === occupancyTarget.value?.id)?.accounts ?? [])
 const occupancyRefreshMs = ref(5_000)
 const activeOccupancyRefreshMs = computed(() => automaticRefreshEnabled.value && !realtimeConnected.value ? occupancyRefreshMs.value : 0)
 let occupancyRevision = 0
@@ -456,8 +427,7 @@ const channelStatusFilter = ref<ChannelStatusFilter>('all')
 const channelModelFilter = ref('')
 const channelNameFilter = ref('')
 const hasChannelFilters = computed(() =>
-  providerKindFilter.value !== 'all'
-  || channelStatusFilter.value !== 'all'
+  channelStatusFilter.value !== 'all'
   || !!channelModelFilter.value
   || !!channelNameFilter.value.trim(),
 )
@@ -466,7 +436,6 @@ const showForm = ref(false)
 const saving = ref(false)
 const editingId = ref<string | null>(null)
 const editingModelMappingRevision = ref<number>()
-const modelSyncAvailable = computed(() => !savedEditingChannel()?.oauthAccounts?.length)
 const syncingModelKeyId = ref<string | null>(null)
 /** 每次打开、切换或关闭渠道草稿时递增；异步放行重试只允许作用于原草稿。 */
 let channelDraftSession = 0
@@ -577,30 +546,17 @@ watch(
 )
 
 const providerItems = computed(() =>
-  buildProviderListItems(channels.value, oauthProviders.value, oauthAccounts.value, relativeNow.value),
+  buildProviderListItems(channels.value),
 )
-const subscriptionCount = computed(() => providerItems.value.filter((item) => item.kind === 'subscription').length)
-const customCount = computed(() => providerItems.value.filter((item) => item.kind === 'custom').length)
 const enabledCount = computed(() => providerItems.value.filter((item) => item.enabled).length)
 const totalStaticKeyCount = computed(() =>
-  channels.value.filter((channel) => channel.kind !== 'provider').reduce((sum, channel) => sum + (channel.keys?.length ?? 0), 0),
+  channels.value.reduce((sum, channel) => sum + (channel.keys?.length ?? 0), 0),
 )
 const routableStaticKeyCount = computed(() =>
   channels.value
-    .filter((channel) => channel.kind !== 'provider')
+
     .reduce((sum, channel) => sum + (channel.keys?.filter((key) => isKeyRoutable(key)).length ?? 0), 0),
 )
-const subscriptionAlerts = computed(() => summarizeSubscriptionAlerts(oauthAccounts.value, relativeNow.value))
-const schedulableOAuthAccountCount = computed(() =>
-  providerItems.value
-    .filter((item) => item.kind === 'subscription')
-    .reduce((sum, item) => sum + item.accountSummary.schedulable, 0),
-)
-const providerKindOptions = computed(() => [
-  { id: 'all' as const, label: '全部类型', count: providerItems.value.length },
-  { id: 'subscription' as const, label: '官方订阅', count: subscriptionCount.value },
-  { id: 'custom' as const, label: '自定义 API', count: customCount.value },
-])
 const channelStatusOptions = computed(() => [
   { id: 'all' as const, label: '全部', count: providerItems.value.length },
   { id: 'enabled' as const, label: '启用', count: enabledCount.value },
@@ -612,13 +568,11 @@ watch(channelModelOptions, (models) => {
 })
 const displayedProviders = computed(() => {
   const matched = providerItems.value.filter((item) =>
-    providerMatchesFilters(item, providerKindFilter.value, channelStatusFilter.value, channelModelFilter.value, channelNameFilter.value),
+    providerMatchesFilters(item, channelStatusFilter.value, channelModelFilter.value, channelNameFilter.value),
   )
-  const subscriptions = matched.filter((item) => item.kind === 'subscription')
   const customs = matched
-    .filter((item) => item.kind === 'custom')
     .sort((left, right) => left.displayName.localeCompare(right.displayName))
-  return [...subscriptions, ...customs].sort((left, right) => {
+  return customs.sort((left, right) => {
     const occupancyDifference = (right.channel ? channelConcurrent(right.channel.id) : 0)
       - (left.channel ? channelConcurrent(left.channel.id) : 0)
     if (occupancyDifference !== 0) return occupancyDifference
@@ -631,11 +585,6 @@ const displayedProviders = computed(() => {
       : 0
     return rightLastObservedAt - leftLastObservedAt
   })
-})
-const activeOAuthDrawerItem = computed(() => {
-  const target = activeOAuthDrawer.value
-  if (!target) return null
-  return providerItems.value.find((item) => item.kind === 'subscription' && item.providerId === target.providerId) ?? null
 })
 const priceSummaries = computed(() => channelPriceSummaries(
   providerItems.value.flatMap((item) => item.channel ? [item.channel] : []),
@@ -960,7 +909,6 @@ function savedEditingChannel(): Channel | null {
 }
 
 function modelSyncBlockedReason(key: ChannelKeyEditorDraft): string {
-  if (!modelSyncAvailable.value) return '此渠道不支持按密钥同步'
   if (!key.id || !editingId.value || isFormDirty.value) return '请先保存渠道配置'
   if (!form.enabled || key.state !== 'ACTIVE' || !key.autoSyncModels) return '请先启用渠道、密钥和定时同步'
   if (saving.value || key.modelsLoading) return '请等待当前操作完成'
@@ -1010,108 +958,6 @@ function closeTestDrawer(): void {
 
 const channelUpdateSavingIds = ref<string[]>([])
 
-function openOAuthDrawer(
-  providerId: string,
-  options: { tab?: OAuthProviderDrawerTab; statusFilter?: OAuthAccountStatusFilter } = {},
-): void {
-  activeOAuthDrawer.value = {
-    providerId,
-    tab: options.tab ?? 'accounts',
-    statusFilter: options.statusFilter ?? 'all',
-  }
-}
-
-function openSubscriptionAccounts(item: ProviderListItem): void {
-  if (!item.providerId) return
-  if (item.accountSummary.total > 0) {
-    openOAuthDrawer(item.providerId, { tab: 'accounts' })
-  } else if (item.configured) {
-    newOAuthAccountProvider.value = item.providerId
-  }
-}
-
-function openProviderConnect(): void {
-  providerConnection.value = { kind: '', providerId: '' }
-}
-
-function continueProviderConnect(): void {
-  const draft = providerConnection.value
-  if (!draft || !canConnectProvider.value) return
-  providerConnection.value = null
-  if (draft.kind === 'custom') {
-    openCreate()
-  } else {
-    newOAuthAccountProvider.value = draft.providerId
-  }
-}
-
-function observeOAuthAuthorization(request: Promise<OAuthAccount>): void {
-  void request.then(() => {
-    if (!listDisposed) void load()
-  }, () => {})
-}
-
-/** 订阅数据读取失败时保留上次快照，并单独暴露错误，避免把失败伪装成空列表。 */
-function applyOAuthSnapshot(
-  providers: Settled<OAuthProviderInfo[]>,
-  accounts: Settled<OAuthAccount[]>,
-): void {
-  if (providers.ok) oauthProviders.value = providers.value ?? []
-  if (accounts.ok) oauthAccounts.value = accounts.value ?? []
-  const failures: Array<{ label: string; cause: unknown }> = []
-  if (!providers.ok) failures.push({ label: '订阅提供方', cause: providers.cause })
-  if (!accounts.ok) failures.push({ label: '订阅账号', cause: accounts.cause })
-  oauthLoadError.value = failures.length
-    ? `${failures.map((item) => item.label).join('、')}读取失败：${errorMessage(failures[0].cause)}`
-    : ''
-}
-
-const oauthSnapshotRequests = createLatestRequestGuard()
-
-/** 轻量轮询订阅运行态，保证冷却/额度截止时间不会长期停留在旧快照。 */
-async function refreshOAuthSnapshot(): Promise<void> {
-  try {
-    const result = await oauthSnapshotRequests.run(async () => {
-      const [providersResult, accountsResult] = await Promise.all([
-        settled(api.listOAuthProviders()),
-        settled(api.listOAuthAccounts()),
-      ])
-      return { providersResult, accountsResult }
-    })
-    // 只提交最后发起的轮询，避免慢响应把更新的冷却状态覆盖回旧快照。
-    if (listDisposed || !result.isLatest) return
-    applyOAuthSnapshot(result.value.providersResult, result.value.accountsResult)
-  } catch {
-    // 轮询失败保留旧快照，下一次 tick 重试。
-  }
-}
-
-async function toggleSubscriptionProviderEnabled(item: ProviderListItem): Promise<void> {
-  if (!item.providerId) return
-  const savingKey = item.channel?.id ?? item.key
-  if (channelUpdateSavingIds.value.includes(savingKey)) return
-  channelUpdateSavingIds.value = [...channelUpdateSavingIds.value, savingKey]
-  channelToggleSavingIds.value = [...channelToggleSavingIds.value, savingKey]
-  const enabled = !item.enabled
-  try {
-    const updated = await api.updateOAuthProviderEnabled(item.providerId, enabled)
-    listRevision++
-    loading.value = false
-    const index = channels.value.findIndex((existing) => existing.id === updated.id)
-    if (index >= 0) channels.value[index] = updated
-    else channels.value = [...channels.value, updated]
-    clearUpstreamModelCache(updated.id)
-    if (!listDisposed) void loadHealth()
-    notify(`提供商「${item.displayName}」已${enabled ? '启用' : '停用'}`, 'success')
-  } catch (cause) {
-    notify(errorMessage(cause), 'error')
-    await load()
-  } finally {
-    channelUpdateSavingIds.value = channelUpdateSavingIds.value.filter((id) => id !== savingKey)
-    channelToggleSavingIds.value = channelToggleSavingIds.value.filter((id) => id !== savingKey)
-  }
-}
-
 async function toggleChannelEnabled(channel: Channel): Promise<void> {
   if (channelUpdateSavingIds.value.includes(channel.id)) return
   channelUpdateSavingIds.value = [...channelUpdateSavingIds.value, channel.id]
@@ -1140,21 +986,16 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
 
 async function load(): Promise<boolean> {
   const request = ++listRevision
-  // 全量加载会一并刷新订阅快照，使已发出的轮询结果失效，避免旧响应回写。
-  oauthSnapshotRequests.invalidate()
   loading.value = true
   error.value = ''
   try {
-    const [channelsData, pricesData, defaultPricesData, oauthProvidersResult, oauthAccountsResult] = await Promise.all([
+    const [channelsData, pricesData, defaultPricesData] = await Promise.all([
       api.listChannels(),
       api.listModelPrices(),
       api.listModelDefaultPrices(),
-      settled(api.listOAuthProviders()),
-      settled(api.listOAuthAccounts()),
     ])
     if (request !== listRevision) return false
     channels.value = channelsData ?? []
-    applyOAuthSnapshot(oauthProvidersResult, oauthAccountsResult)
     prices.value = pricesData ?? []
     defaultPrices.value = defaultPricesData ?? []
     // 关闭自动刷新时相对时间不会自动推进；数据加载后校准，避免“x 分钟前”停留在旧时钟。
@@ -1643,26 +1484,6 @@ async function remove(channel: Channel): Promise<void> {
   }
 }
 
-function subscriptionActionItems(item: ProviderListItem) {
-  const items: Array<{ id: string; label: string; icon?: string; disabled?: boolean }> = []
-  if (item.providerId) {
-    items.push({ id: 'accounts', label: '管理订阅账号', icon: 'users' })
-    items.push({ id: 'mappings', label: '配置共享模型映射', icon: 'list' })
-  }
-  if (item.channel) {
-    items.push({ id: 'prices', label: '配置模型单价', icon: 'price' })
-    items.push({ id: 'health', label: '查看健康详情', icon: 'chart' })
-  }
-  return items
-}
-
-function subscriptionAction(id: string, item: ProviderListItem) {
-  if (id === 'accounts' && item.providerId) openOAuthDrawer(item.providerId, { tab: 'accounts' })
-  if (id === 'mappings' && item.providerId) openOAuthDrawer(item.providerId, { tab: 'mappings' })
-  if (id === 'prices' && item.channel) openPrice(item.channel)
-  if (id === 'health' && item.channel) healthTarget.value = item.channel
-}
-
 function channelActionItems(channel: Channel) {
   const disableMode = channel.keyDisableMode ?? (channel.keyDisablePolicySet ? 'custom' : 'inherit')
   return [
@@ -1687,16 +1508,8 @@ function channelAction(id: string, channel: Channel) {
   if (id === 'delete') remove(channel)
 }
 
-/** 侧边栏切换/退出登录前的离开确认：映射抽屉有未保存草稿时先征询用户。 */
-function canLeave(): boolean {
-  if (oauthDrawer.value?.hasDirty() !== true) return true
-  return window.confirm('共享模型映射还有未保存的修改，离开页面将丢弃这些草稿。确定离开吗？')
-}
-
-defineExpose({ canLeave })
-
 const autoRefreshPaused = computed(() => Boolean(
-  showForm.value || providerConnection.value || activeOAuthDrawer.value || newOAuthAccountProvider.value
+  showForm.value
   || priceEditor.value || showDefaultPrices.value || testTarget.value || healthTarget.value
   || quotaTarget.value || keyDisablePolicyTarget.value || rateLimitTarget.value
   || channelUpdateSavingIds.value.length,
@@ -1730,7 +1543,6 @@ useAutoRefresh(listRefreshMs, () => { void refresh() }, () => loading.value || a
 useAutoRefresh(activeHealthRefreshMs, () => { void loadHealth() }, () => loading.value || healthLoading.value || document.hidden, { refreshOnVisible: true })
 useAutoRefresh(activeOccupancyRefreshMs, () => { void loadOccupancy() }, () => document.hidden, { refreshOnVisible: true })
 useAutoRefresh(activeRelativeRefreshMs, () => { relativeNow.value = Date.now() }, () => document.hidden, { refreshOnVisible: true })
-useAutoRefresh(activeRelativeRefreshMs, () => { void refreshOAuthSnapshot() }, () => loading.value || document.hidden, { refreshOnVisible: true })
 onMounted(() => {
   void load()
   void loadOccupancy()
@@ -1744,10 +1556,7 @@ onMounted(() => {
         <div><dt>提供商总数</dt><dd>{{ providerItems.length }}</dd></div>
         <div><dt>启用中</dt><dd class="text-success">{{ enabledCount }}</dd></div>
         <div><dt>API 密钥</dt><dd>{{ routableStaticKeyCount }} / {{ totalStaticKeyCount }}</dd></div>
-        <div>
-          <dt>可调度订阅账号</dt>
-          <dd :title="'已启用、凭据有效、未冷却且未被额度阻断的账号 / 全部订阅账号'">{{ schedulableOAuthAccountCount }} / {{ oauthAccounts.length }}</dd>
-        </div>
+
       </dl>
       <div class="section-head-actions channel-page-actions">
         <Menu as="div" class="logs-refresh-menu">
@@ -1779,7 +1588,7 @@ onMounted(() => {
           <Icon name="price" :size="16" />
           模型默认价
         </button>
-        <button type="button" class="button primary" @click="openProviderConnect">
+        <button type="button" class="button primary" @click="openCreate">
           <Icon name="plus" :size="17" />
           接入提供商
         </button>
@@ -1787,54 +1596,6 @@ onMounted(() => {
     </div>
 
     <ErrorState v-if="error" :message="error" :busy="loading" @retry="load" />
-
-    <div v-if="oauthLoadError" class="callout warning provider-alert-callout" role="alert">
-      <div>
-        <strong>订阅数据读取失败</strong>
-        <p>{{ oauthLoadError }}。已保留上次成功读取的数据；自定义提供商不受影响。</p>
-      </div>
-      <div class="channel-price-callout-actions">
-        <button type="button" class="button ghost mini" :disabled="loading" @click="load">
-          <Icon name="refresh" :size="14" />
-          重试
-        </button>
-      </div>
-    </div>
-
-    <div
-      v-if="subscriptionAlerts.reauthCount > 0 || subscriptionAlerts.coolingCount > 0 || subscriptionAlerts.quotaBlockedCount > 0"
-      class="callout warning provider-alert-callout"
-    >
-      <div>
-        <strong>订阅账号状态提醒</strong>
-        <p>
-          <template v-if="subscriptionAlerts.reauthCount > 0">{{ subscriptionAlerts.reauthCount }} 个账号需要重新授权</template>
-          <template v-if="subscriptionAlerts.reauthCount > 0 && subscriptionAlerts.coolingCount > 0"> · </template>
-          <template v-if="subscriptionAlerts.coolingCount > 0">{{ subscriptionAlerts.coolingCount }} 个账号冷却中</template>
-          <template v-if="subscriptionAlerts.quotaBlockedCount > 0"> · {{ subscriptionAlerts.quotaBlockedCount }} 个账号额度阻断</template>
-        </p>
-      </div>
-      <div class="channel-price-callout-actions">
-        <button
-          v-if="subscriptionAlerts.firstReauthProviderId"
-          type="button"
-          class="button primary mini"
-          @click="openOAuthDrawer(subscriptionAlerts.firstReauthProviderId, { tab: 'accounts', statusFilter: 'reauth' })"
-        >查看需重授权</button>
-        <button
-          v-else-if="subscriptionAlerts.firstCoolingProviderId"
-          type="button"
-          class="button ghost mini"
-          @click="openOAuthDrawer(subscriptionAlerts.firstCoolingProviderId, { tab: 'accounts', statusFilter: 'cooling' })"
-        >查看冷却账号</button>
-        <button
-          v-else-if="subscriptionAlerts.firstQuotaBlockedProviderId"
-          type="button"
-          class="button ghost mini"
-          @click="openOAuthDrawer(subscriptionAlerts.firstQuotaBlockedProviderId, { tab: 'accounts' })"
-        >查看额度阻断账号</button>
-      </div>
-    </div>
 
     <div v-if="pricePrompt" class="callout warning channel-price-callout">
       <div>
@@ -1851,13 +1612,13 @@ onMounted(() => {
       <div v-if="providerItems.length" class="channel-list-toolbar">
         <label class="search-box channel-name-search">
           <Icon name="search" :size="15" />
-          <input v-model="channelNameFilter" type="search" aria-label="按提供商或订阅账号名称筛选" placeholder="按名称或订阅账号筛选" autocomplete="off" />
+          <input v-model="channelNameFilter" type="search" aria-label="按提供商名称筛选" placeholder="按提供商名称筛选" autocomplete="off" />
         </label>
         <div class="channel-list-filters" role="group" aria-label="提供商筛选">
-          <FilterSelect v-model="providerKindFilter" label="类型" default-value="all" :options="providerKindOptions.map(option => ({ value: option.id, label: option.label + '（' + option.count + '）' }))" />
+
           <FilterSelect v-model="channelStatusFilter" label="状态" default-value="all" :options="channelStatusOptions.map(option => ({ value: option.id, label: option.label + '（' + option.count + '）' }))" />
           <FilterSelect v-model="channelModelFilter" label="模型" searchable :options="[{ value: '', label: '全部模型' }, ...channelModelOptions.map(model => ({ value: model, label: model }))]" />
-          <button v-if="hasChannelFilters" type="button" class="filter-reset" @click="providerKindFilter = 'all'; channelStatusFilter = 'all'; channelModelFilter = ''; channelNameFilter = ''">清除筛选</button>
+          <button v-if="hasChannelFilters" type="button" class="filter-reset" @click="channelStatusFilter = 'all'; channelModelFilter = ''; channelNameFilter = ''">清除筛选</button>
         </div>
       </div>
       <ErrorState v-if="healthError" title="健康度读取失败" :message="healthError" :busy="healthLoading" @retry="loadHealth" />
@@ -1869,9 +1630,9 @@ onMounted(() => {
         :empty="providerItems.length === 0"
         icon="channels"
         title="还没有提供商"
-        desc="先接入一个自定义 API 上游，或登录 ChatGPT / Antigravity 官方订阅账号。"
+        desc="先接入一个自定义 API 上游，并添加可用的 API 密钥。"
         action-text="接入提供商"
-        @action="openProviderConnect"
+        @action="openCreate"
       />
       <div v-else v-scroll-hint class="table-scroll table-scroll-paged channel-table-view">
         <table class="data-table channels-table">
@@ -1890,123 +1651,7 @@ onMounted(() => {
               <td colspan="6" class="channel-filter-empty muted">当前筛选条件下没有提供商</td>
             </tr>
             <template v-for="item in displayedProviders" :key="item.key">
-              <!-- 官方订阅提供商行 -->
-              <tr v-if="item.kind === 'subscription'" class="provider-subscription-row" :data-provider-id="item.providerId || item.key" :data-occupancy-region="item.channel?.id">
-                <td class="channel-name-col">
-                  <div class="channel-name-head channel-row-lead">
-                    <div class="primary-cell" :title="item.displayName">{{ item.displayName }}</div>
-                    <span class="badge info small provider-kind-badge">官方订阅</span>
-                    <button
-                      v-if="item.channel"
-                      type="button"
-                      class="channel-status-toggle"
-                      role="switch"
-                      :class="item.enabled ? 'is-enabled' : 'is-disabled'"
-                      :aria-checked="item.enabled"
-                      :aria-label="item.displayName + (item.enabled ? '：已启用，点击停用' : '：已停用，点击启用')"
-                      :title="item.enabled ? '点击停用该订阅提供商' : '点击启用该订阅提供商'"
-                      :disabled="channelUpdateSavingIds.includes(item.channel.id)"
-                      @click="toggleSubscriptionProviderEnabled(item)"
-                    >
-                      <span class="channel-status-track" aria-hidden="true"><span></span></span>
-                      <span class="channel-status-label">{{ item.enabled ? '启用' : '停用' }}</span>
-                    </button>
-                    <span v-else-if="!item.configured" class="badge warning small">{{ item.providerId === 'antigravity' ? '尚未部署 agy 登录服务' : '未配置 OAuth' }}</span>
-                  </div>
-                  <div v-if="item.channel" class="channel-id-cell">
-                    <span class="mono muted small channel-id-text" :title="item.channel.id">{{ item.channel.id }}</span>
-                    <CopyButton :text="item.channel.id" title="复制提供商 ID" :size="12" />
-                  </div>
-                  <div class="muted small" :title="'可调度 = 已启用、凭据有效、未冷却且未被额度阻断'">
-                    <template v-if="item.accountSummary.total > 0">
-                      {{ item.accountSummary.total }} 个订阅账号 · {{ item.accountSummary.schedulable }} 个可调度
-                    </template>
-                    <template v-else>0 个订阅账号 · 尚未接入</template>
-                  </div>
-                  <div v-if="item.accountSummary.reauth > 0 || item.accountSummary.cooling > 0 || item.accountSummary.quotaBlocked > 0" class="small provider-account-alerts">
-                    <span v-if="item.accountSummary.reauth > 0" class="text-danger">{{ item.accountSummary.reauth }} 个需重新授权</span>
-                    <span v-if="item.accountSummary.cooling > 0" class="text-warning">{{ item.accountSummary.cooling }} 个冷却中</span>
-                    <span v-if="item.accountSummary.quotaBlocked > 0" class="text-danger">{{ item.accountSummary.quotaBlocked }} 个额度阻断</span>
-                  </div>
-                </td>
-                <td class="channel-protocols-col">
-                  <div class="channel-row-lead"><ChannelProtocols :protocols="item.protocols" /></div>
-                </td>
-                <td>
-                  <template v-if="item.channel">
-                    <ChannelModelPreview v-if="item.channel.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
-                    <div v-else class="channel-row-lead"><span class="badge warning" title="仅展示启用账号实际支持的授权模型；请检查账号启用状态、授权范围和模型目录。">{{ subscriptionModelEmptyLabel(item.accounts) }}</span></div>
-                    <button
-                      v-if="priceSummary(item.channel).count > 0"
-                      type="button"
-                      class="channel-price-warning"
-                      title="点击配置模型计费单价"
-                      @click="configureChannelPrices(item.channel)"
-                    >
-                      <Icon name="price" :size="12" />
-                      {{ priceSummary(item.channel).count }} 个上游模型未定价
-                    </button>
-                  </template>
-                  <div v-else class="channel-row-lead"><span class="muted small">添加账号后自动置备</span></div>
-                </td>
-                <td class="channel-status-cell">
-                  <div v-if="item.channel" class="channel-status-stack">
-                    <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
-                    <button
-                      v-if="channelConcurrent(item.channel.id) > 0"
-                      type="button"
-                      class="channel-occupancy"
-                      :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
-                      :title="channelOccupancyTitle(item.channel)"
-                      :aria-label="item.displayName + '的在途请求明细'"
-                      aria-haspopup="dialog"
-                      :data-occupancy-channel="item.channel.id"
-                      @click="openOccupancy(item.channel, $event)"
-                    >
-                      <span class="channel-occupancy-dot" aria-hidden="true"></span>
-                      {{ channelOccupancyLabel(item.channel.id) }}
-                      <Icon name="chevron" :size="12" />
-                    </button>
-                  </div>
-                  <span v-else class="muted small">—</span>
-                </td>
-                <td class="muted channel-updated-cell" :title="item.updatedAt ? formatTime(item.updatedAt, { style: 'medium' }) : ''">
-                  <div class="channel-row-lead">{{ item.updatedAt ? formatRelativeTime(item.updatedAt, relativeNow) : '未置备' }}</div>
-                </td>
-                <td class="actions-col">
-                  <div class="row-actions channel-row-lead">
-                    <button
-                      v-if="item.providerId"
-                      type="button"
-                      class="button ghost mini"
-                      :disabled="!item.configured && item.accountSummary.total === 0"
-                      @click="openSubscriptionAccounts(item)"
-                    >
-                      {{ item.accountSummary.total > 0 ? '管理账号' : '添加账号' }}
-                    </button>
-                    <button
-                      v-if="item.providerId && item.channel"
-                      type="button"
-                      class="icon-button"
-                      title="共享模型映射"
-                      :aria-label="item.displayName + ' 共享模型映射'"
-                      @click="openOAuthDrawer(item.providerId, { tab: 'mappings' })"
-                    >
-                      <Icon name="list" :size="16" />
-                    </button>
-                    <ActionMenu
-                      v-if="subscriptionActionItems(item).length"
-                      :label="item.displayName + '的更多操作'"
-                      compact
-                      :items="subscriptionActionItems(item)"
-                      @select="subscriptionAction($event, item)"
-                    />
-                  </div>
-                </td>
-              </tr>
-
-              <!-- 自定义 API 提供商行 -->
-              <tr v-else-if="item.channel" :data-channel-id="item.channel.id" :data-occupancy-region="item.channel.id">
+              <tr :data-channel-id="item.channel.id" :data-occupancy-region="item.channel.id">
                 <td class="channel-name-col">
                   <div class="channel-name-head channel-row-lead">
                     <a
@@ -2106,99 +1751,7 @@ onMounted(() => {
       </div>
       <div v-if="(!loading || refreshing) && displayedProviders.length" class="channel-mobile-list">
         <template v-for="item in displayedProviders" :key="item.key">
-          <!-- 手机端：官方订阅提供商卡片 -->
-          <article v-if="item.kind === 'subscription'" class="channel-mobile-card" :data-occupancy-region="item.channel?.id">
-            <header class="channel-mobile-head">
-              <div class="channel-mobile-identity">
-                <div class="channel-mobile-name" :title="item.displayName">
-                  {{ item.displayName }}
-                  <span class="badge info small provider-kind-badge">官方订阅</span>
-                </div>
-                <div v-if="item.channel" class="channel-id-cell channel-mobile-id">
-                  <span class="mono muted small channel-id-text" :title="item.channel.id">{{ item.channel.id }}</span>
-                  <CopyButton :text="item.channel.id" title="复制提供商 ID" :size="12" />
-                </div>
-                <div class="muted small channel-mobile-keys" :title="'可调度 = 已启用、凭据有效、未冷却且未被额度阻断'">
-                  <template v-if="item.accountSummary.total > 0">
-                    {{ item.accountSummary.total }} 个账号 · {{ item.accountSummary.schedulable }} 个可调度
-                  </template>
-                  <template v-else>0 个账号 · 尚未接入</template>
-                  <template v-if="item.accountSummary.reauth"> · {{ item.accountSummary.reauth }} 个需重授权</template>
-                  <template v-if="item.accountSummary.cooling"> · {{ item.accountSummary.cooling }} 个冷却中</template>
-                </div>
-              </div>
-              <button
-                v-if="item.channel"
-                type="button"
-                class="channel-status-toggle"
-                role="switch"
-                :class="item.enabled ? 'is-enabled' : 'is-disabled'"
-                :aria-checked="item.enabled"
-                :aria-label="item.displayName + (item.enabled ? '：已启用，点击停用' : '：已停用，点击启用')"
-                :disabled="channelUpdateSavingIds.includes(item.channel.id)"
-                @click="toggleSubscriptionProviderEnabled(item)"
-              >
-                <span class="channel-status-track" aria-hidden="true"><span></span></span>
-                <span class="channel-status-label">{{ item.enabled ? '启用' : '停用' }}</span>
-              </button>
-            </header>
-
-            <div v-if="item.channel" class="channel-mobile-status">
-              <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
-              <button
-                v-if="channelConcurrent(item.channel.id) > 0"
-                type="button"
-                class="channel-occupancy"
-                :class="{ 'is-active': channelConcurrent(item.channel.id) > 0 }"
-                :title="channelOccupancyTitle(item.channel)"
-                :aria-label="item.displayName + '的在途请求明细'"
-                aria-haspopup="dialog"
-                :data-occupancy-channel="item.channel.id"
-                @click="openOccupancy(item.channel, $event)"
-              >
-                <span class="channel-occupancy-dot" aria-hidden="true"></span>
-                {{ channelOccupancyLabel(item.channel.id) }}
-                <Icon name="chevron" :size="12" />
-              </button>
-            </div>
-
-            <div class="channel-mobile-meta">
-              <ChannelProtocols :protocols="item.protocols" :size="20" />
-              <span class="channel-mobile-updated">{{ item.updatedAt ? formatRelativeTime(item.updatedAt, relativeNow) : '未置备' }}</span>
-            </div>
-            <ChannelModelPreview v-if="item.channel?.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-mobile-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
-            <span v-else-if="item.channel" class="badge warning" title="仅展示启用账号实际支持的授权模型；请检查账号启用状态、授权范围和模型目录。">{{ subscriptionModelEmptyLabel(item.accounts) }}</span>
-
-            <div class="channel-mobile-actions">
-              <button
-                v-if="item.providerId"
-                type="button"
-                class="button primary mini"
-                :disabled="!item.configured && item.accountSummary.total === 0"
-                @click="openSubscriptionAccounts(item)"
-              >
-                {{ item.accountSummary.total > 0 ? '管理账号' : '添加账号' }}
-              </button>
-              <button
-                v-if="item.providerId && item.channel"
-                type="button"
-                class="button ghost mini"
-                @click="openOAuthDrawer(item.providerId, { tab: 'mappings' })"
-              >
-                模型映射
-              </button>
-              <ActionMenu
-                v-if="subscriptionActionItems(item).length"
-                :label="item.displayName + '的更多操作'"
-                compact
-                :items="subscriptionActionItems(item)"
-                @select="subscriptionAction($event, item)"
-              />
-            </div>
-          </article>
-
-          <!-- 手机端：自定义 API 提供商卡片 -->
-          <article v-else-if="item.channel" class="channel-mobile-card" :data-occupancy-region="item.channel.id">
+          <article class="channel-mobile-card" :data-occupancy-region="item.channel.id">
             <header class="channel-mobile-head">
               <div class="channel-mobile-identity">
                 <a
@@ -2333,36 +1886,11 @@ onMounted(() => {
       <p v-else-if="(!loading || refreshing) && providerItems.length" class="channel-mobile-empty muted">当前筛选条件下没有提供商</p>
     </div>
 
-    <OAuthAccountsView
-      v-if="newOAuthAccountProvider"
-      :key="newOAuthAccountProvider"
-      :fixed-provider="newOAuthAccountProvider"
-      create-only
-      @close="newOAuthAccountProvider = null"
-      @authorization-submitted="observeOAuthAuthorization"
-    />
-
-    <OAuthProviderDrawer
-      v-if="activeOAuthDrawer && activeOAuthDrawerItem"
-      ref="oauthDrawer"
-      :key="activeOAuthDrawer.providerId"
-      :item="activeOAuthDrawerItem"
-      :channels="channels"
-      :initial-tab="activeOAuthDrawer.tab"
-      :initial-status-filter="activeOAuthDrawer.statusFilter"
-      :toggling-enabled="Boolean(activeOAuthDrawerItem.channel && channelUpdateSavingIds.includes(activeOAuthDrawerItem.channel.id))"
-      @close="activeOAuthDrawer = null"
-      @changed="load"
-      @toggle-enabled="toggleSubscriptionProviderEnabled"
-      @open-prices="openPrice($event)"
-      @open-health="healthTarget = $event"
-    />
-
     <ChannelHealthModal v-if="healthTarget" :key="healthTarget.id" :channel="healthTarget" :initial-window="healthWindow" :concurrent-requests="occupancy ? channelConcurrent(healthTarget.id) : undefined" @close="onCloseHealthModal" />
     <ChannelOccupancyModal
       v-if="occupancyTarget"
       :channel="occupancyTarget"
-      :accounts="occupancyAccounts"
+
       :occupancy="occupancyByChannel.get(occupancyTarget.id)"
       :sampled-at="occupancy?.sampledAt"
       :refreshing="occupancyLoading"
@@ -2380,35 +1908,6 @@ onMounted(() => {
       :initial-model="testTarget.model"
       @close="closeTestDrawer"
     />
-
-    <Modal v-if="providerConnection" title="接入提供商" eyebrow="提供商" @close="providerConnection = null">
-      <form id="provider-connect-form" class="form-grid" @submit.prevent="continueProviderConnect">
-        <fieldset class="provider-connect-options">
-          <legend class="muted small">接入方式</legend>
-          <label class="provider-connect-option">
-            <input v-model="providerConnection.kind" type="radio" name="provider-connect-kind" value="custom" />
-            <span><strong>自定义 API</strong><small class="muted">填写上游地址、协议和密钥。</small></span>
-          </label>
-          <label class="provider-connect-option">
-            <input v-model="providerConnection.kind" type="radio" name="provider-connect-kind" value="subscription" />
-            <span><strong>官方订阅</strong><small class="muted">通过 OAuth 授权，将账号加入所选平台的账号池。</small></span>
-          </label>
-        </fieldset>
-        <label v-if="providerConnection.kind === 'subscription'" class="field">
-          <span>订阅平台</span>
-          <select v-model="providerConnection.providerId" :disabled="!oauthProviders.length">
-            <option value="" disabled>{{ oauthProviders.length ? '请选择订阅平台' : loading ? '正在读取订阅平台…' : '暂无可接入的订阅平台' }}</option>
-            <option v-for="provider in oauthProviders" :key="provider.id" :value="provider.id" :disabled="!provider.configured">
-              {{ provider.label }}{{ provider.id === 'antigravity' ? provider.configured ? '（官方 agy）' : '（需部署官方 agy）' : provider.configured ? '' : '（未配置）' }}
-            </option>
-          </select>
-        </label>
-      </form>
-      <template #footer>
-        <button type="button" class="button ghost" @click="providerConnection = null">取消</button>
-        <button type="submit" form="provider-connect-form" class="button primary" :disabled="!canConnectProvider">继续</button>
-      </template>
-    </Modal>
 
     <Modal v-if="showForm" :title="editingId ? '编辑渠道' : '新建自定义提供商'" wide roomy mobile-fullscreen @close="closeChannelForm">
       <template #subhead>
@@ -2570,7 +2069,7 @@ onMounted(() => {
             <ChannelEgressProxyEditor :proxies="form.egressProxies" :keys="channelKeys" />
 
             <p v-if="channelKeys.length === 0" class="muted small">
-              当前渠道没有静态密钥。订阅账号请在「提供商」页的官方订阅提供商里统一管理，系统会自动把它作为路由凭据。
+              当前渠道没有密钥，请添加 API 密钥并授权模型后使用。
             </p>
 
             <div v-if="!isMobile" class="channel-key-workspace">
@@ -2615,7 +2114,6 @@ onMounted(() => {
                 <ChannelKeyEditor
                   :key="selectedChannelKey.localId"
                   :channel-key="selectedChannelKey"
-                  :model-sync-available="modelSyncAvailable"
                   :model-sync-blocked="modelSyncBlockedReason(selectedChannelKey)"
                   :model-syncing="syncingModelKeyId !== null && syncingModelKeyId === selectedChannelKey.id"
                   :egress-proxies="form.egressProxies"
@@ -2667,7 +2165,6 @@ onMounted(() => {
                   <ChannelKeyEditor
                     :key="key.localId"
                     :channel-key="key"
-                    :model-sync-available="modelSyncAvailable"
                     :model-sync-blocked="modelSyncBlockedReason(key)"
                     :model-syncing="syncingModelKeyId !== null && syncingModelKeyId === key.id"
                     :egress-proxies="form.egressProxies"
@@ -2866,12 +2363,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.provider-connect-options { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.provider-connect-options legend { margin-bottom: 8px; padding: 0; }
-.provider-connect-option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
-.provider-connect-option:has(input:checked) { border-color: var(--brand); }
-.provider-connect-option input { margin-top: 3px; }
-.provider-connect-option small { display: block; margin-top: 3px; }
 .channel-enabled-field { align-items: flex-start; }
 .channel-status-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; max-width: 100%; }
 .channel-status-stack > .channel-status-toggle,
@@ -2880,10 +2371,6 @@ onMounted(() => {
 .channel-status-stack > .channel-health-probe { margin-top: 0; }
 .channel-name-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px 6px; min-width: 0; margin-bottom: 3px; }
 .channel-name-head .primary-cell { flex: 0 1 auto; min-width: 0; }
-.provider-kind-badge { flex: 0 0 auto; font-size: 10.5px; padding: 1px 5px; }
-.provider-account-alerts { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; }
-.provider-alert-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
-.provider-alert-callout p { margin: 2px 0 0; }
 .channel-name-head .channel-status-toggle { flex: 0 0 auto; gap: 4px; margin-left: auto; }
 .channel-name-head .channel-status-track { width: 28px; height: 16px; }
 .channel-name-head .channel-status-track > span { left: 2px; width: 10px; height: 10px; }

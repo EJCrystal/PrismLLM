@@ -283,7 +283,7 @@ class GeminiNativeIntegrationTest : GatewayIntegrationTestBase() {
         val channel = createChannelWithBaseUrl(
             "gemini-sse", fake.baseUrl + "/ok/v1beta", listOf(GatewayProtocol.GEMINI),
             modelMappings = mappingsOf("gemini-2.5-pro"),
-            requestOverrides = UpstreamRequestOverrides(protocols = mapOf("gemini" to UpstreamProtocolOverrides(headerProfile = "antigravity"))),
+            requestOverrides = UpstreamRequestOverrides(protocols = mapOf("gemini" to UpstreamProtocolOverrides(headerProfile = "google"))),
         )
         exposeAsModel("fast-gemini", channel to "gemini-2.5-pro")
         val key = createClientKey()
@@ -301,7 +301,7 @@ class GeminiNativeIntegrationTest : GatewayIntegrationTestBase() {
             assertFalse(text.contains("[DONE]"))
             val sent = fake.requests.single()
             assertTrue(sent.uri!!.endsWith(":streamGenerateContent?alt=sse"))
-            assertTrue(sent.requestHeaders["user-agent"]!!.single().startsWith("antigravity/"))
+            assertTrue(sent.requestHeaders["user-agent"]!!.single().startsWith("google-genai-sdk/"))
             assertNull(sent.requestHeaders["originator"])
             assertEquals("Bearer upstream-secret", sent.authorization)
             val log = awaitRequestLog()

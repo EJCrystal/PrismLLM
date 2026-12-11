@@ -1,5 +1,7 @@
 # 独立订阅账号：OAuth 凭据、刷新与账号级资格控制
 
+> 历史记录：Antigravity / ChatGPT 订阅账号功能已于 2026-12-11 移除。本文仅保留迁移与决策背景，不代表现行能力。见 [移除说明](../subscription-account-removal.md)。
+
 ## 背景
 
 渠道密钥此前只支持静态 API Key：`channel_keys.credential_*` 保存一份长期凭据，请求时解密后直接作为 Bearer / `x-api-key` / `x-goog-api-key` 发送。ChatGPT 与 Antigravity 使用 OAuth：长期 `refresh_token` 需要定期交换短期 `access_token`，刷新可能轮换 `refresh_token`，且每个账号必须绑定固定的出口代理。

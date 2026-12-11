@@ -41,7 +41,6 @@ suspend fun validateClientKeyAccessPolicy(
     if (policy.isUnrestricted) return policy
 
     val channels = app.channelRepository.list().associateBy { it.id }
-    val oauthAccountsByChannel = app.oauthAccountRepository.listByChannel()
     val allowedChannels = policy.allowedChannelIds
     if ((policy.allowedChannelIds.orEmpty() + policy.deniedChannelIds.orEmpty()).any { it !in channels }) {
         throw badRequest("invalid_client_key_access_policy", "访问范围中的渠道不存在")
@@ -51,7 +50,6 @@ suspend fun validateClientKeyAccessPolicy(
             ?: throw badRequest("invalid_client_key_access_policy", "渠道凭据所属渠道不存在")
         val exists = when (key.credentialType) {
             ClientKeyCredentialType.STATIC -> channel.keys.any { it.id == key.keyId }
-            ClientKeyCredentialType.OAUTH -> oauthAccountsByChannel[key.channelId].orEmpty().any { it.id == key.keyId }
         }
         if (!exists) {
             throw badRequest("invalid_client_key_access_policy", "渠道凭据不存在或不属于指定渠道")
@@ -73,7 +71,7 @@ suspend fun validateClientKeyAccessPolicy(
 /** 验证显式模式，以及不限制模式的空数组约束。 */
 private fun ClientKeyAllowedChannelKeyDto.toDomain(): ClientKeyAllowedChannelKey {
     val type = ClientKeyCredentialType.fromValue(credentialType)
-        ?: throw badRequest("invalid_client_key_access_policy", "渠道凭据类型必须为 static 或 oauth")
+        ?: throw badRequest("invalid_client_key_access_policy", "渠道凭据类型必须为 static")
     return ClientKeyAllowedChannelKey(channelId, keyId, type)
 }
 

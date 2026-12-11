@@ -26,7 +26,6 @@ HTTP 状态、耗时、上游声明的模型名、token 用量和完整响应文
 
 - 页面接口：`GET /admin/api/model-tests/targets`
 - 运行接口：`POST /admin/api/channels/<channel-id>/model-test`
-- 订阅账号渠道同样支持从账号凭据发起测试，使用 `/admin/api/oauth-accounts/<id>/model-test`。
 
 ## 智商检测
 

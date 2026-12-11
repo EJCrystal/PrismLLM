@@ -41,10 +41,6 @@
         </dependency>
         <dependency>
             <groupId>dev.soven</groupId>
-            <artifactId>prism-subscription-oauth</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>dev.soven</groupId>
             <artifactId>prism-quota</artifactId>
         </dependency>
         <dependency>
