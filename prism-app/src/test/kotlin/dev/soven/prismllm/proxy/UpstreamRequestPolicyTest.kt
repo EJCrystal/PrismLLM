@@ -88,9 +88,9 @@ class UpstreamRequestPolicyTest {
         val builder = HttpRequestBuilder()
         UpstreamRequestPolicy(
             UpstreamRequestOverrides(headerProfile = "claude"),
-            UpstreamRequestOverrides(headerProfile = "antigravity"), GatewayProtocol.GEMINI, "bearer",
+            UpstreamRequestOverrides(headerProfile = "google"), GatewayProtocol.GEMINI, "bearer",
         ).applyHeaders(builder)
-        assertTrue(builder.headers["User-Agent"]!!.startsWith("antigravity/"))
+        assertTrue(builder.headers["User-Agent"]!!.startsWith("google-genai-sdk/"))
         assertNull(builder.headers["x-app"])
         assertNull(builder.headers["originator"])
     }

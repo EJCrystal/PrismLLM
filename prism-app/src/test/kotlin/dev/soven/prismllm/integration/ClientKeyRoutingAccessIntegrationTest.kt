@@ -8,9 +8,6 @@ import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.NewChannelKey
-import dev.soven.prismllm.oauth.ProviderModelMappingChange
-import dev.soven.prismllm.oauth.domain.OAuthAccountModelCatalogEntry
-import dev.soven.prismllm.oauth.persistence.NewOAuthAccount
 import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyAllowedChannelKey
 import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
@@ -18,7 +15,6 @@ import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -74,8 +70,6 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
                     requests.forEach { (path, body) -> assertRejected(client.send(callerKey, path, body), code) }
                 }
             assertEquals(0, fake.requests.size)
-            assertEquals(0, fake.tokenRequests.size)
-            assertEquals(0, fake.quotaRequests.size)
             assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
             assertEquals(14, app.requestLogRepository.list(30).size)
             assertTrue(app.requestLogRepository.list(30).all { it.upstreamAttempts == 0 && it.attempts.isEmpty() })
@@ -325,207 +319,8 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
-    @Test
-    fun `static key allowlist excludes canonical OAuth routes before refresh and upstream calls`() = runBlocking {
-        val channel = app.channelRepository.create(
-            name = "oauth-only", baseUrl = "${fake.baseUrl}/ok/v1",
-            keys = listOf(NewChannelKey("static", app.credentialCipher.encrypt("static"), models = listOf("m2"))), authType = "bearer",
-            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES), enabled = true, modelMappings = mappingsOf("m1", "m2"),
-        )
-        createOAuthAccount(channel, "scope@example.test")
-        exposeAsModel("oauth-public", channel to "m1")
-        configureModelRoute("m2", channel to channel.keys.single())
-        val key = scopedKey(ClientKeyAccessPolicy(
-            allowedChannelIds = setOf(channel.id),
-            allowedChannelKeys = setOf(ClientKeyAllowedChannelKey(channel.id, channel.keys.single().id)),
-            allowedModelIds = setOf("oauth-public", "m2"),
-        ))
-        testApplication {
-            application { app.install(this) }
-            assertMissing(client.chat(key, "m1"), key)
-            assertRejected(client.chat(key, "oauth-public"), "route_access_denied")
-            assertEquals(0, fake.requests.size)
-            assertEquals(0, fake.tokenRequests.size)
-            assertEquals(0, fake.quotaRequests.size)
-            assertEquals(listOf("m2"), client.publicModels(key))
-            val unrestricted = scopedKey(ClientKeyAccessPolicy())
-            assertEquals(listOf("m2", "oauth-public"), client.publicModels(unrestricted))
-        }
-    }
 
-    @Test
-    fun `inactive OAuth mapping is not found in every caller scope and restoration keeps disabled authorization diagnostics`() = runBlocking {
-        val channelId = assertNotNull(app.providerChannelProvisioner.ensure(OAuthProvider.CHATGPT))
-        val channel = assertNotNull(app.channelRepository.find(channelId))
-        app.channelRepository.update(channel.id, channel.name, "${fake.baseUrl}/ok/v1", authType = channel.authType, enabled = true)
-        val account = app.oauthAccountRepository.create(NewOAuthAccount(
-            name = "unsynchronized", provider = OAuthProvider.CHATGPT,
-            refreshToken = app.credentialCipher.encrypt("refresh-secret"),
-            accessToken = app.credentialCipher.encrypt("access-secret"),
-            accessTokenExpiresAt = System.currentTimeMillis() + 3_600_000, channelIds = listOf(channel.id),
-        ))
-        assertTrue(app.providerChannelProvisioner.setProviderModels(OAuthProvider.CHATGPT, listOf("upstream-variant")))
-        app.providerChannelProvisioner.updateSettings(account.id,
-            modelMappingChanges = listOf(ProviderModelMappingChange("upstream-variant", "manual", "canonical-family")),
-            expectedModelMappingRevision = app.providerChannelProvisioner.modelMappings(OAuthProvider.CHATGPT).revision)
-        configureModelRoute("canonical-family", channel to account)
-        val unrestricted = scopedKey(ClientKeyAccessPolicy())
-        val authorized = scopedKey(ClientKeyAccessPolicy(allowedChannelIds = setOf(channel.id), allowedModelIds = setOf("canonical-family")))
-        val modelDenied = scopedKey(ClientKeyAccessPolicy(allowedChannelIds = setOf(channel.id), allowedModelIds = emptySet()))
-        val routeDenied = scopedKey(ClientKeyAccessPolicy(allowedChannelIds = emptySet(), allowedModelIds = setOf("canonical-family")))
-        val callers = listOf(unrestricted, authorized, modelDenied, routeDenied)
-        testApplication {
-            application { app.install(this) }
-            assertEquals(listOf("canonical-family"), client.publicModels(authorized))
-            // 宿主已完成启动对账；未知账号支持上游名，但不能复活之后休眠的人工映射。
-            assertTrue(app.providerChannelProvisioner.setProviderModels(OAuthProvider.CHATGPT, emptyList()))
-            val unknown = assertNotNull(app.oauthAccountRepository.findDetailed(account.id))
-            assertNull(unknown.modelCatalog)
-            assertTrue(unknown.supports("upstream-variant"))
-            val dormant = app.providerChannelProvisioner.modelMappings(OAuthProvider.CHATGPT).mappings.single().mapping
-            assertFalse(dormant.catalogActive)
-            assertEquals("canonical-family", dormant.publicModelId)
-            callers.forEach { caller ->
-                assertTrue(client.publicModels(caller).isEmpty())
-                assertMissing(client.responses(caller, "canonical-family"), caller)
-            }
-            assertTrue(app.providerChannelProvisioner.syncModelCatalog(account.id,
-                listOf(OAuthAccountModelCatalogEntry("upstream-variant", "automatic-family"))))
-            assertTrue(app.providerChannelProvisioner.modelMappings(OAuthProvider.CHATGPT).mappings.single().mapping.catalogActive)
-            assertEquals(listOf("canonical-family"), client.publicModels(authorized))
-            assertEquals(listOf("canonical-family"), client.publicModels(unrestricted))
-            assertTrue(client.publicModels(modelDenied).isEmpty())
-            assertTrue(client.publicModels(routeDenied).isEmpty())
-            assertMissing(client.responses(authorized, "upstream-variant"), authorized)
-            assertRejected(client.responses(modelDenied, "canonical-family"), "model_access_denied")
-            assertRejected(client.responses(routeDenied, "canonical-family"), "route_access_denied")
-            val restored = client.responses(authorized, "canonical-family")
-            assertEquals(HttpStatusCode.OK, restored.status, restored.bodyAsText())
-            assertEquals("upstream-variant", Json.parseToJsonElement(fake.requests.single().body).jsonObject["model"]!!.jsonPrimitive.content)
-            assertEquals("Bearer access-secret", fake.requests.single().authorization)
-            assertNotNull(app.providerChannelProvisioner.updateSettings(account.id, enabled = false))
-            listOf(unrestricted, authorized).forEach { caller ->
-                val unavailable = client.responses(caller, "canonical-family")
-                assertEquals(HttpStatusCode.ServiceUnavailable, unavailable.status, unavailable.bodyAsText())
-                assertTrue(unavailable.bodyAsText().contains("model_credentials_unavailable"))
-                assertNull(unavailable.headers[HttpHeaders.RetryAfter])
-            }
-            assertRejected(client.responses(modelDenied, "canonical-family"), "model_access_denied")
-            assertRejected(client.responses(routeDenied, "canonical-family"), "route_access_denied")
-            callers.forEach { assertTrue(client.publicModels(it).isEmpty()) }
-            assertEquals(1, fake.requests.size)
-            assertEquals(0, fake.tokenRequests.size)
-            assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
-        }
-    }
 
-    @Test
-    fun `shared OAuth mapping mode changes require explicit caller grants and rejected admin edits roll back after policy roundtrip`() = runBlocking {
-        val channelId = assertNotNull(app.providerChannelProvisioner.ensure(OAuthProvider.CHATGPT))
-        val channel = assertNotNull(app.channelRepository.find(channelId))
-        app.channelRepository.update(channel.id, channel.name, "${fake.baseUrl}/ok/v1", authType = channel.authType, enabled = true)
-        val accounts = listOf("upstream-a", "upstream-b").map { upstream ->
-            app.oauthAccountRepository.create(NewOAuthAccount(
-                name = upstream, provider = OAuthProvider.CHATGPT,
-                refreshToken = app.credentialCipher.encrypt("refresh-$upstream"),
-                accessToken = app.credentialCipher.encrypt("access-$upstream"),
-                accessTokenExpiresAt = System.currentTimeMillis() + 3_600_000,
-                channelIds = listOf(channel.id), models = listOf(upstream),
-            ))
-        }
-        val catalog = listOf("upstream-a", "upstream-b").map { OAuthAccountModelCatalogEntry(it, "automatic-family") }
-        accounts.forEach { assertTrue(app.providerChannelProvisioner.syncModelCatalog(it.id, catalog)) }
-        app.providerChannelProvisioner.updateSettings(accounts.first().id,
-            modelMappingChanges = catalog.map { ProviderModelMappingChange(it.upstreamModel, "manual", "shared-public") },
-            expectedModelMappingRevision = app.providerChannelProvisioner.modelMappings(OAuthProvider.CHATGPT).revision)
-        val outside = accessChannel("outside-scope", models = listOf("outside-upstream"), protocols = listOf(GatewayProtocol.RESPONSES))
-        exposeAsModel("shared-public", outside to "outside-upstream")
-        configureModelRoute("shared-public", *accounts.map { channel to it }.toTypedArray(), outside to outside.keys.single())
-        testApplication {
-            application { app.install(this) }
-            val (cookie, csrf) = client.loginAdmin()
-            fun policy(model: String) = """{"channels":{"mode":"allowlist","ids":["${channel.id}"]},"channelKeys":{"mode":"unrestricted","keys":[]},"models":{"mode":"allowlist","ids":["$model"]}}"""
-            val initialPolicy = policy("shared-public")
-            val createdResponse = client.post("/admin/api/client-keys") {
-                header(HttpHeaders.Cookie, cookie); header("X-CSRF-Token", csrf); contentType(ContentType.Application.Json)
-                setBody("""{"name":"oauth-caller","maxConcurrentRequests":1,"accessPolicy":$initialPolicy}""")
-            }
-            assertEquals(HttpStatusCode.Created, createdResponse.status, createdResponse.bodyAsText())
-            val created = Json.parseToJsonElement(createdResponse.bodyAsText()).jsonObject
-            val keyId = created["id"]!!.jsonPrimitive.content
-            val key = created["key"]!!.jsonPrimitive.content
-            assertEquals(Json.parseToJsonElement(initialPolicy), created["accessPolicy"])
-            val listed = client.get("/admin/api/client-keys") { header(HttpHeaders.Cookie, cookie) }
-            assertEquals(HttpStatusCode.OK, listed.status, listed.bodyAsText())
-            assertEquals(created["accessPolicy"], Json.parseToJsonElement(listed.bodyAsText()).jsonArray.single().jsonObject["accessPolicy"])
-            assertEquals(listOf("shared-public"), client.publicModels(key))
-            val beforeAccount = assertNotNull(app.oauthAccountRepository.findDetailed(accounts.first().id))
-            val beforeMappings = app.providerChannelProvisioner.modelMappings(OAuthProvider.CHATGPT)
-            val beforeKey = assertNotNull(app.clientKeyRepository.find(keyId))
-            val rejectedEdits = listOf(
-                beforeMappings.revision to """[{"upstreamModel":"upstream-a","mode":"manual","canonicalModelId":" "}]""",
-                (beforeMappings.revision - 1) to """[{"upstreamModel":"upstream-a","mode":"manual","canonicalModelId":"must-not-save"}]""",
-            )
-            rejectedEdits.forEachIndexed { index, (revision, changes) ->
-                val rejected = client.put("/admin/api/oauth-accounts/${accounts.first().id}/settings") {
-                    header(HttpHeaders.Cookie, cookie); header("X-CSRF-Token", csrf); contentType(ContentType.Application.Json)
-                    setBody("""{"name":"must-not-save","priority":999,"enabled":false,"models":[],"expectedModelMappingRevision":$revision,"modelMappingChanges":$changes}""")
-                }
-                assertEquals(if (index == 0) HttpStatusCode.BadRequest else HttpStatusCode.Conflict, rejected.status, rejected.bodyAsText())
-                if (index == 1) assertTrue(rejected.bodyAsText().contains("model_mapping_revision_changed"))
-                assertEquals(beforeAccount, app.oauthAccountRepository.findDetailed(accounts.first().id))
-                assertEquals(beforeMappings, app.providerChannelProvisioner.modelMappings(OAuthProvider.CHATGPT))
-                assertEquals(beforeKey, app.clientKeyRepository.find(keyId))
-            }
-            listOf("upstream-a", "upstream-b").forEach { assertMissing(client.responses(key, it), key) }
-            suspend fun assertForwarded(model: String) {
-                val count = fake.requests.size
-                val response = client.responses(key, model)
-                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-                assertEquals(count + 1, fake.requests.size)
-                val request = fake.requests.last()
-                val authorizedUpstream = mapOf("Bearer access-upstream-a" to "upstream-a", "Bearer access-upstream-b" to "upstream-b")
-                val upstream = Json.parseToJsonElement(request.body).jsonObject["model"]!!.jsonPrimitive.content
-                assertEquals(assertNotNull(authorizedUpstream[assertNotNull(request.authorization)]), upstream)
-                if (model == "upstream-a") assertEquals(model, upstream)
-            }
-            assertForwarded("shared-public")
-            assertTrue(app.channelRepository.delete(outside.id))
-            var previousId = "shared-public"
-            listOf("upstream" to "upstream-a", "auto" to "automatic-family", "manual" to "renamed-public").forEach { (mode, publicId) ->
-                val previousPolicy = assertNotNull(app.clientKeyRepository.find(keyId)).accessPolicy
-                assertNotNull(app.providerChannelProvisioner.updateSettings(accounts.first().id,
-                    modelMappingChanges = catalog.map { ProviderModelMappingChange(it.upstreamModel, mode, if (mode == "manual") publicId else null) },
-                    expectedModelMappingRevision = app.providerChannelProvisioner.modelMappings(OAuthProvider.CHATGPT).revision))
-                assertEquals(previousPolicy, assertNotNull(app.clientKeyRepository.find(keyId)).accessPolicy)
-                configureModelRoutes()
-                assertTrue(client.publicModels(key).isEmpty())
-                val count = fake.requests.size
-                val obsolete = client.responses(key, previousId)
-                assertEquals(HttpStatusCode.NotFound, obsolete.status, obsolete.bodyAsText())
-                assertTrue(obsolete.bodyAsText().contains("model_not_found"))
-                assertRejected(client.responses(key, publicId), "model_access_denied")
-                assertEquals(count, fake.requests.size)
-                val updated = client.put("/admin/api/client-keys/$keyId") {
-                    header(HttpHeaders.Cookie, cookie); header("X-CSRF-Token", csrf); contentType(ContentType.Application.Json)
-                    setBody("""{"name":"oauth-caller","maxConcurrentRequests":1,"accessPolicy":${policy(publicId)}}""")
-                }
-                assertEquals(HttpStatusCode.OK, updated.status, updated.bodyAsText())
-                assertEquals(Json.parseToJsonElement(policy(publicId)), Json.parseToJsonElement(updated.bodyAsText()).jsonObject["accessPolicy"])
-                assertEquals(listOf(publicId), client.publicModels(key))
-                assertForwarded(publicId)
-                previousId = publicId
-            }
-            accounts.forEach { account ->
-                val current = assertNotNull(app.oauthAccountRepository.findDetailed(account.id))
-                assertEquals(account.models, current.models)
-                assertFalse(current.supports(if (account.models.single() == "upstream-a") "upstream-b" else "upstream-a"))
-            }
-            assertEquals(0, fake.tokenRequests.size)
-            assertEquals(0, fake.modelRequests.size)
-            assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
-        }
-    }
 
     @Test
     fun `search internal model rounds reuse the selected authorized candidate`() = runBlocking {
@@ -719,23 +514,6 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
-    @Test
-    fun `static denylist keeps OAuth candidates but channel denylist excludes both credential kinds`() = runBlocking {
-        val channel = accessChannel("oauth-deny", protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES))
-        createOAuthAccount(channel, "deny@example.test")
-        val static = ClientKeyAllowedChannelKey(channel.id, channel.keys.single().id)
-        testApplication {
-            application { app.install(this) }
-            val key = scopedKey(ClientKeyAccessPolicy(deniedChannelKeys = setOf(static)))
-            val response = client.get("/v1/models") { header(HttpHeaders.Authorization, "Bearer $key") }
-            assertEquals(listOf("m1"), Json.parseToJsonElement(response.bodyAsText()).jsonObject["data"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
-            val denied = scopedKey(ClientKeyAccessPolicy(deniedChannelIds = setOf(channel.id)))
-            assertRejected(client.chat(denied), "route_access_denied")
-            assertEquals(0, fake.requests.size)
-            assertEquals(0, fake.tokenRequests.size)
-            assertEquals(0, fake.quotaRequests.size)
-        }
-    }
 
     @Test
     fun `denylist normal retries and all cooling fallback never use excluded static keys`() = runBlocking {
@@ -881,8 +659,6 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(0, log.upstreamAttempts)
         assertTrue(log.attempts.isEmpty())
         assertEquals(0, fake.requests.size)
-        assertEquals(0, fake.tokenRequests.size)
-        assertEquals(0, fake.quotaRequests.size)
         assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
         val record = assertNotNull(app.clientKeyRepository.findByHash(ClientKeyHasher.hash(key)))
         val callerLease = app.requestLimitService.acquire(record)

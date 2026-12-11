@@ -1,5 +1,7 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.proxy.parseRateLimitResetMs
+
 import dev.soven.prismllm.admin.domain.SystemPromptSettingsRecord
 
 import dev.soven.prismllm.shared.error.GatewayError
@@ -14,28 +16,12 @@ import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.domain.channelKey
-import dev.soven.prismllm.domain.oauthAccount
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
-import dev.soven.prismllm.channel.domain.UpstreamEnvelope
-import dev.soven.prismllm.channel.domain.upstreamEnvelope
-import dev.soven.prismllm.proxy.codeassist.AntigravityModels
-import dev.soven.prismllm.proxy.codeassist.CodeAssistEnvelope
-import dev.soven.prismllm.proxy.codeassist.CodeAssistCloak
-import dev.soven.prismllm.proxy.codeassist.CodeAssistModelCatalog
-import dev.soven.prismllm.proxy.codeassist.CodeAssistSuspension
 import dev.soven.prismllm.channel.domain.authTypeFor
 import dev.soven.prismllm.domain.effective
-import dev.soven.prismllm.oauth.infra.OAuthAccountDecision
-import dev.soven.prismllm.oauth.infra.OAuthAccountDenyReason
-import dev.soven.prismllm.oauth.infra.OAuthRefreshException
-import dev.soven.prismllm.oauth.OAuthTokenUnavailableException
-import dev.soven.prismllm.oauth.OAuthUnavailableReason
-import dev.soven.prismllm.oauth.domain.parseCodexQuotaHeaders
-import dev.soven.prismllm.oauth.domain.parseRateLimitResetMs
-import dev.soven.prismllm.oauth.infra.proxyAddress
 import java.net.InetSocketAddress
 import java.net.ProxySelector
 import java.net.Proxy
@@ -47,7 +33,6 @@ import dev.soven.prismllm.quota.infra.RequestLimitLease
 import dev.soven.prismllm.protocol.ReasoningEffort
 import dev.soven.prismllm.protocol.ShapeRefusal
 import dev.soven.prismllm.shared.domain.TraceContextFactory
-import dev.soven.prismllm.proxy.applyCodeAssistIdentity
 import dev.soven.prismllm.proxy.applyUpstreamAuthentication
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.protocol.UsageParser
@@ -415,7 +400,6 @@ private suspend fun handleProxyRequest(
         var retryReason: String? = null
         var rateLimitRetryAfterMs: Long? = null
         var rateLimitReason: ChannelKeyRateLimitReason? = null
-        var oauthRateLimitReason: OAuthAccountDenyReason? = null
         val rateLimitedCandidates = mutableSetOf<RouteCandidate>()
         fun rememberRateLimitDenial(candidate: RouteCandidate, decision: ChannelKeyRateLimitDecision.Denied) {
             rateLimitedCandidates += candidate
@@ -423,16 +407,6 @@ private suspend fun handleProxyRequest(
             if (current == null || decision.retryAfterMs < current) {
                 rateLimitRetryAfterMs = decision.retryAfterMs
                 rateLimitReason = decision.reason
-                oauthRateLimitReason = null
-            }
-        }
-        fun rememberRateLimitDenial(candidate: RouteCandidate, decision: OAuthAccountDecision.Denied) {
-            rateLimitedCandidates += candidate
-            val current = rateLimitRetryAfterMs
-            if (current == null || decision.retryAfterMs < current) {
-                rateLimitRetryAfterMs = decision.retryAfterMs
-                oauthRateLimitReason = decision.reason
-                rateLimitReason = null
             }
         }
 
@@ -447,13 +421,6 @@ private suspend fun handleProxyRequest(
                 markSkipped(candidate, "cooldown")
                 continue
             }
-            val oauthDenial = candidate.oauthAccount?.let { app.oauthAccountScheduler.check(it) }
-            if (oauthDenial != null) {
-                app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, oauthDenial.reason.metricValue)
-                rememberRateLimitDenial(candidate, oauthDenial)
-                markSkipped(candidate, oauthDenial.reason.metricValue)
-                continue
-            }
             ordered.add(candidate)
         }
 
@@ -464,24 +431,8 @@ private suspend fun handleProxyRequest(
         } else {
             emptyMap()
         }
-        val oauthHints = if (affinityKey != null) {
-            app.oauthAccountScheduler.routingHints(ordered.mapNotNull { it.oauthAccount })
-        } else {
-            emptyMap()
-        }
         val routed = app.cacheAffinityRouter.order(affinityKey, ordered) { candidate ->
-            val hint = candidate.oauthAccount?.let { oauthHints[it.id] }
-            val active = hint?.activeRequests
-                ?: activeByCredential[candidate.channel.id to candidate.credential.id]
-                ?: 0
-            val windowLimit = candidate.oauthAccount?.policy?.windowLimit
-            val windowPercent = if (windowLimit != null && windowLimit > 0) {
-                (hint?.windowUsed ?: 0).toLong() * 100 / windowLimit
-            } else {
-                0L
-            }
-            // 在途优先决定新键去向；账号窗口用量作为次级信号，避免把新会话分给快用满的账号。
-            active.toLong() * 1_000_000L + windowPercent
+            (activeByCredential[candidate.channel.id to candidate.credential.id] ?: 0).toLong()
         }
 
         /**
@@ -572,7 +523,6 @@ private suspend fun handleProxyRequest(
             }
             return try {
                 app.keyAvailabilityGate.withReader(candidate.credential.id) {
-                    // 自动禁用与探测租约只属于静态渠道密钥；订阅账号由自身 authState 与冷却控制。
                     val channelKey = candidate.channelKey
                     if (channelKey != null) {
                         if (!app.keyAutoDisableRepository.isAvailable(channelKey)) {
@@ -652,7 +602,6 @@ private suspend fun handleProxyRequest(
                 recordAttempt(state.statusCode, null, state.committed, state.errorCode)
                 if (state.errorCode == null) {
                     resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
-                    app.oauthAccountScheduler.recordSuccess(candidate.credential.id)
                     recordKeyOutcome(app, candidate, KeyAttemptSignal.Success, requestId, resources.probeLease)
                 } else {
                     // 首 token 之后才出现的流异常不算凭据失效，只进入渠道冷却；
@@ -691,20 +640,6 @@ private suspend fun handleProxyRequest(
                 }
                 val resolvedError = applyRequestRuleAction(app, candidate, e, state)
                 app.metrics.upstreamError(candidate.channel.name, resolvedError.code)
-                val oauthAccount = candidate.oauthAccount
-                if (resolvedError.upstreamStatus == 429 && oauthAccount != null) {
-                    // 账号级 429 冷却：优先使用 Retry-After，其次解析响应体里的重置时间。
-                    app.oauthAccountScheduler.recordRateLimited(
-                        oauthAccount,
-                        resolvedError.retryAfterMs ?: parseRateLimitResetMs(resolvedError.upstreamErrorBody),
-                    )
-                }
-                if (resolvedError.upstreamStatus == 403 && oauthAccount != null &&
-                    CodeAssistSuspension.isSuspended(resolvedError.upstreamErrorBody)
-                ) {
-                    // Antigravity 封禁账号：不是鉴权故障，按两小时账号级冷却处理并继续换候选。
-                    app.oauthAccountScheduler.recordRateLimited(oauthAccount, CodeAssistSuspension.REST_MS)
-                }
                 val kind = classifyFailure(resolvedError)
                 if (kind != null) {
                     resources.recordCooldown { app.candidateCooldown.recordFailure(it, kind, resolvedError.retryAfterMs) }
@@ -799,7 +734,6 @@ private suspend fun handleProxyRequest(
             CandidateAttemptResources(
                 releaseCooldown = app.candidateCooldown::release,
                 releaseRateLimit = app.channelKeyRateLimiter::release,
-                releaseOAuth = app.oauthAccountScheduler::release,
                 releaseProbe = { app.keyAutoDisableRepository.releaseProbe(it) },
                 onReleaseFailure = { resource, cause ->
                     proxyLogger.error(
@@ -835,19 +769,6 @@ private suspend fun handleProxyRequest(
                     rememberRateLimitDenial(candidate, rateDecision)
                     return@use GatewayError(
                         HttpStatusCode.BadGateway, "no_candidate", "密钥准入被限流，请尝试其他候选", "api_error",
-                        retryable = true,
-                    )
-                }
-                val oauthDecision = resources.acquireOAuth {
-                    candidate.oauthAccount?.let { app.oauthAccountScheduler.acquire(it) }
-                        ?: OAuthAccountDecision.Allowed(null)
-                }
-                if (oauthDecision is OAuthAccountDecision.Denied) {
-                    // 账号级限制是硬限制：finally 归还并发，不进入 fail-open；窗口/RPM 不退。
-                    app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, oauthDecision.reason.metricValue)
-                    rememberRateLimitDenial(candidate, oauthDecision)
-                    return@use GatewayError(
-                        HttpStatusCode.BadGateway, "no_candidate", "账号准入被限流，请尝试其他候选", "api_error",
                         retryable = true,
                     )
                 }
@@ -908,14 +829,10 @@ private suspend fun handleProxyRequest(
             rateLimitRetryAfterMs != null &&
             rateLimitedCandidates.containsAll(candidates)
         ) {
-            val oauthReason = oauthRateLimitReason
             throw GatewayError(
                 HttpStatusCode.TooManyRequests,
-                if (oauthReason != null) "subscription_account_rate_limited" else "upstream_key_rate_limit_exceeded",
+                "upstream_key_rate_limit_exceeded",
                 when {
-                    oauthReason == OAuthAccountDenyReason.WINDOW -> "订阅账号请求窗口已用尽"
-                    oauthReason == OAuthAccountDenyReason.CONCURRENCY -> "订阅账号并发请求数已达上限"
-                    oauthReason == OAuthAccountDenyReason.COOLDOWN -> "订阅账号触发上游限流，冷却中"
                     rateLimitReason == ChannelKeyRateLimitReason.CONCURRENCY -> "上游密钥分组并发请求数已达上限"
                     else -> "上游密钥分组每分钟请求数已达上限"
                 },
@@ -1182,10 +1099,6 @@ private class CandidateUnavailableException : RuntimeException(null, null, false
  */
 private fun classifyFailure(e: GatewayError): FailureKind? = when (e.code) {
     "upstream_unreachable", "upstream_empty_stream", "upstream_timeout", "stream_interrupted" -> FailureKind.TRANSPORT
-    // 订阅账号需要重新授权：长冷却按密钥记键，修复靠管理员重新导入。
-    "subscription_account_unavailable" -> FailureKind.AUTH_REJECTED
-    // token 刷新失败：短冷却按密钥记键，不影响同渠道其他账号。
-    "subscription_account_refresh_failed" -> FailureKind.CREDENTIAL_TRANSIENT
     "upstream_error" -> {
         val upstreamStatus = e.upstreamStatus
         when (upstreamStatus) {
@@ -1564,7 +1477,7 @@ private suspend fun searchChatCaller(
     val upstreamProtocol = GatewayProtocol.CHAT_COMPLETIONS
     val upstreamUrl = upstreamRequestUrl(candidate.channel.baseUrl, upstreamProtocol, candidate.upstreamModel)
     val credential = decryptCredential(app, candidate)
-    val egressProxy = accountEgressProxy(app, candidate)
+    val egressProxy = channelEgressProxy(app, candidate.channel, candidate.credential)
     val authType = candidate.channel.authTypeFor(upstreamProtocol)
     val policy = UpstreamRequestPolicy(
         globalOverrides, candidate.channel.requestOverrides, upstreamProtocol, authType, headerProfiles,
@@ -1602,12 +1515,6 @@ private suspend fun searchChatCaller(
                     state.attemptFirstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
                     state.firstTokenMs = state.attemptFirstTokenMs
                 }
-                candidate.oauthAccount?.let { account ->
-                    app.oauthAccountScheduler.noteQuotaHeaders(
-                        account,
-                        parseCodexQuotaHeaders({ name -> response.headers[name] }, System.currentTimeMillis()),
-                    )
-                }
                 val text = readSearchResponseBody(response)
                 if (!response.status.isSuccess()) {
                     val rawError = upstreamException(
@@ -1631,156 +1538,8 @@ private suspend fun searchChatCaller(
     }
 }
 
-private fun agyChatRequest(
-    requestJson: JsonObject,
-    protocol: GatewayProtocol,
-    candidate: RouteCandidate,
-    stream: Boolean,
-    app: GatewayApplication,
-): AcpChatRequest {
-    if (requestJson.containsKey("stream_options")) {
-        throw badRequest("antigravity_agy_unsupported_option", "agy ACP 不支持 stream_options")
-    }
-    val converted = ProtocolConversion.convertRequest(
-        protocol,
-        GatewayProtocol.CHAT_COMPLETIONS,
-        requestJson,
-        candidate.upstreamModel,
-        carry = app.reasoningCarryCache.scoped(candidate.channel.id),
-    )
-    return parseAcpChatRequest(
-        JsonObject(converted - "stream_options" + ("stream" to JsonPrimitive(stream))),
-        candidate.upstreamModel,
-    )
-}
-
-private suspend fun proxyAgyJson(
-    app: GatewayApplication,
-    call: ApplicationCall,
-    requestJson: JsonObject,
-    alias: String,
-    candidate: RouteCandidate,
-    timeoutMs: Long,
-    state: ProxyState,
-    protocol: GatewayProtocol,
-) {
-    val gateway = app.antigravityAgy
-        ?: throw serviceUnavailable("antigravity_agy_unavailable", "官方 agy 数据面尚未启用")
-    val account = candidate.oauthAccount
-        ?: throw GatewayError(HttpStatusCode.Conflict, "antigravity_agy_account_missing", "agy 路由账号不存在")
-    val request = agyChatRequest(requestJson, protocol, candidate, stream = false, app)
-    val text = StringBuilder()
-    state.upstreamCallStarted = true
-    state.upstreamStatus = HttpStatusCode.OK.value
-    state.upstreamReportedModel = candidate.upstreamModel
-    val finishReason = withTimeout(timeoutMs) {
-        app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
-            gateway.prompt(account, candidate.upstreamModel, request.text) { text.append(it) }
-        }
-    }
-    val chatResponse = request.response(text.toString(), finishReason)
-    val response = ProtocolConversion.convertResponse(
-        protocol,
-        GatewayProtocol.CHAT_COMPLETIONS,
-        chatResponse,
-        alias,
-        carry = app.reasoningCarryCache.scoped(candidate.channel.id),
-    )
-    state.committed = true
-    state.statusCode = HttpStatusCode.OK.value
-    call.respondText(response.toString(), ContentType.Application.Json, HttpStatusCode.OK)
-}
-
-private suspend fun proxyAgyStream(
-    app: GatewayApplication,
-    call: ApplicationCall,
-    requestJson: JsonObject,
-    alias: String,
-    candidate: RouteCandidate,
-    permit: CooldownPermit,
-    startedAt: Long,
-    attemptStartedNanos: Long,
-    timeoutMs: Long,
-    state: ProxyState,
-    protocol: GatewayProtocol,
-    traceparent: String,
-) {
-    val gateway = app.antigravityAgy
-        ?: throw serviceUnavailable("antigravity_agy_unavailable", "官方 agy 数据面尚未启用")
-    val account = candidate.oauthAccount
-        ?: throw GatewayError(HttpStatusCode.Conflict, "antigravity_agy_account_missing", "agy 路由账号不存在")
-    val request = agyChatRequest(requestJson, protocol, candidate, stream = true, app)
-    val converter = ProtocolConversion.streamConverter(
-        protocol,
-        GatewayProtocol.CHAT_COMPLETIONS,
-        alias,
-        carry = app.reasoningCarryCache.scoped(candidate.channel.id),
-    )
-    state.upstreamCallStarted = true
-    state.upstreamStatus = HttpStatusCode.OK.value
-    state.upstreamReportedModel = candidate.upstreamModel
-    state.committed = true
-    state.statusCode = HttpStatusCode.OK.value
-    call.response.headers.append("X-Accel-Buffering", "no")
-    call.response.headers.append("traceparent", traceparent)
-    val responseJob = checkNotNull(currentCoroutineContext()[Job])
-    call.cancelOnClientDisconnect(responseJob).use {
-        call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
-        val writeLock = Mutex()
-        suspend fun emitLine(line: String) = writeLock.withLock { writeSseLine(line) }
-        fun convertedLines(payload: JsonObject): List<String> {
-            val source = "data: $payload"
-            return if (converter == null) {
-                listOf(source, "")
-            } else {
-                converter.feed(source) + converter.feed("")
-            }
-        }
-        try {
-            emitLine(": connected")
-            convertedLines(request.chunk(role = true)).forEach { emitLine(it) }
-            try {
-                val finishReason = withTimeout(timeoutMs) {
-                    app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
-                        gateway.prompt(account, candidate.upstreamModel, request.text) { chunk ->
-                            val line = "data: ${request.chunk(text = chunk)}"
-                            markFirstToken(
-                                line,
-                                GatewayProtocol.CHAT_COMPLETIONS,
-                                state,
-                                startedAt,
-                                attemptStartedNanos,
-                                app,
-                                alias,
-                                candidate,
-                                permit,
-                            )
-                            recordUsage(line, state, GatewayProtocol.CHAT_COMPLETIONS)
-                            if (converter?.failed != true) convertedLines(request.chunk(text = chunk)).forEach { emitLine(it) }
-                        }
-                    }
-                }
-                if (converter?.failed != true) {
-                    convertedLines(request.chunk(finishReason = finishReason)).forEach { emitLine(it) }
-                    (converter?.finish() ?: listOf("data: [DONE]", "")).forEach { emitLine(it) }
-                }
-            } catch (failure: GatewayError) {
-                state.streamError = failure
-                state.errorCode = failure.code
-                val lines = converter?.fail(failure.message)
-                    ?: listOf("data: ${Json.encodeToString(failure.toEnvelope())}", "")
-                lines.forEach { emitLine(it) }
-            }
-        } finally {
-            converter?.finish()?.forEach { emitLine(it) }
-        }
-        }
-    }
-}
-
 /** 流式与非流式上游调用共用的准备结果：URL、凭据、鉴权、请求头策略、请求体与出口代理。 */
 private data class PreparedUpstreamRequest(
-    val envelope: UpstreamEnvelope,
     val upstreamUrl: String,
     val upstreamModel: String,
     val credential: String,
@@ -1811,13 +1570,11 @@ private suspend fun prepareUpstreamRequest(
     clientKeyId: String?,
     stream: Boolean,
 ): PreparedUpstreamRequest {
-    val envelope = candidate.channel.upstreamEnvelope
     val upstreamUrl = upstreamRequestUrl(
         candidate.channel.baseUrl,
         upstreamProtocol,
         candidate.upstreamModel,
         stream = stream,
-        envelope = envelope,
     )
     val credential = decryptCredential(app, candidate)
     val authType = candidate.channel.authTypeFor(upstreamProtocol)
@@ -1845,56 +1602,12 @@ private suspend fun prepareUpstreamRequest(
         flaggedRequest
     }
     val bodyJson = policy.body(usageRequest, candidate.upstreamModel, app.config.requestBodyLimitBytes)
-    // 账号出口：OAuth 账号配置了 proxy_url 时，发现、目录与对话请求都必须走同一个代理。
-    val egressProxy = accountEgressProxy(app, candidate)
-    // 准备阶段（project 发现、目录补拉）与对话请求共用同一份剩余预算：
-    // 发现 + 目录合计最多花掉 min(剩余预算, 20s)，对话阶段只拿剩下的部分。
+    val egressProxy = channelEgressProxy(app, candidate.channel, candidate.credential)
     val callDeadlineNanos = System.nanoTime() + timeoutMs * 1_000_000
-    val preparationDeadlineNanos =
-        System.nanoTime() + preparationTimeoutMs(timeoutMs) * 1_000_000
-    val codeAssistContext = if (envelope == UpstreamEnvelope.CODE_ASSIST) {
-        withTimeoutOrNull(remainingMs(preparationDeadlineNanos)) {
-            app.codeAssistProjectResolver.context(candidate.oauthAccount!!, credential, egressProxy?.address() as? InetSocketAddress)
-        }
-    } else {
-        null
-    }
-    val codeAssistProject = codeAssistContext?.project
-    // 进程启动后第一次请求时补一次模型目录，避免重启后家族 id 失去变体映射。
-    // 目录按 project 缓存，不会跨账号串用。
-    val codeAssistCatalog = if (envelope == UpstreamEnvelope.CODE_ASSIST && codeAssistProject != null) {
-        val cached = app.codeAssistModelCatalog.cached(codeAssistProject, codeAssistContext?.tier)
-        cached ?: withTimeoutOrNull(remainingMs(preparationDeadlineNanos)) {
-            catalogOrNull {
-                app.codeAssistModelCatalog.fetchFor(
-                    credential,
-                    codeAssistProject,
-                    listOfNotNull(codeAssistContext?.tier),
-                    egressProxy?.address() as? InetSocketAddress,
-                )
-            }
-        }
-    } else {
-        null
-    }
-    val body = if (envelope == UpstreamEnvelope.CODE_ASSIST) {
-        codeAssistRequestBody(
-            bodyJson,
-            candidate,
-            alias,
-            call,
-            clientKeyId,
-            codeAssistProject,
-            codeAssistCatalog,
-            cloak = state.systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol) == null,
-        )
-    } else {
-        bodyJson
-    }
+    val body = bodyJson.toString()
     return PreparedUpstreamRequest(
-        envelope = envelope,
         upstreamUrl = upstreamUrl,
-        upstreamModel = if (envelope == UpstreamEnvelope.CODE_ASSIST) body.getValue("model").jsonPrimitive.content else candidate.upstreamModel,
+        upstreamModel = candidate.upstreamModel,
         credential = credential,
         authType = authType,
         policy = policy,
@@ -1923,23 +1636,6 @@ private suspend fun proxyStream(
     headerProfiles: List<UpstreamHeaderProfile>,
     clientKeyId: String? = null,
 ) {
-    if (candidate.oauthAccount?.isAgy == true) {
-        proxyAgyStream(
-            app,
-            call,
-            requestJson,
-            alias,
-            candidate,
-            permit,
-            startedAt,
-            attemptStartedNanos,
-            timeoutMs,
-            state,
-            protocol,
-            traceparent,
-        )
-        return
-    }
     val prepared = prepareUpstreamRequest(
         app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = true,
@@ -1965,30 +1661,18 @@ private suspend fun proxyStream(
                         anthropicBeta = call.request.headers["anthropic-beta"],
                     )
                     header("traceparent", traceparent)
-                    if (prepared.envelope != UpstreamEnvelope.CODE_ASSIST) {
-                        header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
-                    }
+                    header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
                     header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
                     prepared.policy.applyHeaders(this)
-                    if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) {
-                        // 客户端身份由全局请求头目录维护，避免把版本号写死在数据面。
-                        applyCodeAssistIdentity(app.currentAntigravityUserAgent())
-                    }
                     setBody(TextContent(prepared.body, ContentType.Application.Json))
                 }.execute { response ->
                     state.upstreamStatus = response.status.value
-                    candidate.oauthAccount?.let { account ->
-                        app.oauthAccountScheduler.noteQuotaHeaders(
-                            account,
-                            parseCodexQuotaHeaders({ name -> response.headers[name] }, System.currentTimeMillis()),
-                        )
-                    }
                     if (!response.status.isSuccess()) {
                         val errorText = response.bodyAsText()
                         val rawError = upstreamException(
                             response.status,
                             // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
-                            if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) CodeAssistEnvelope.errorBody(errorText) else errorText,
+                            errorText,
                             retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
                             upstreamProtocol,
                             allowNativeMessagesError = protocol == upstreamProtocol,
@@ -2002,7 +1686,7 @@ private suspend fun proxyStream(
                         withTimeout(app.config.firstTokenTimeoutMs) {
                             var found: String? = null
                             while (found == null) {
-                                val next = readProtocolLine(upstream, maxLineBytes, prepared.envelope) ?: break
+                                val next = readProtocolLine(upstream, maxLineBytes) ?: break
                                 prefixLines.add(next)
                                 recordReportedModel(next, state, upstreamProtocol)
                                 if (upstreamProtocol == GatewayProtocol.RESPONSES) {
@@ -2128,7 +1812,7 @@ private suspend fun proxyStream(
                                             while (true) {
                                                 val line = try {
                                                     withTimeout(app.config.idleTimeoutMs) {
-                                                        readProtocolLine(upstream, maxLineBytes, prepared.envelope)
+                                                        readProtocolLine(upstream, maxLineBytes)
                                                     }
                                                 } catch (e: TimeoutCancellationException) {
                                                     throw GatewayError(
@@ -2215,10 +1899,9 @@ private suspend fun proxyStream(
 internal suspend fun readProtocolLine(
     upstream: ByteReadChannel,
     maxLineBytes: Int,
-    envelope: UpstreamEnvelope = UpstreamEnvelope.NONE,
 ): String? = try {
     upstream.readUTF8Line(max = maxLineBytes)?.let { line ->
-        if (envelope == UpstreamEnvelope.CODE_ASSIST) CodeAssistEnvelope.unwrapSseLine(line) else line
+        line
     }
 } catch (_: TooLongLineException) {
     throw GatewayError(
@@ -2245,10 +1928,6 @@ private suspend fun proxyJson(
     headerProfiles: List<UpstreamHeaderProfile>,
     clientKeyId: String? = null,
 ) {
-    if (candidate.oauthAccount?.isAgy == true) {
-        proxyAgyJson(app, call, requestJson, alias, candidate, timeoutMs, state, protocol)
-        return
-    }
     val prepared = prepareUpstreamRequest(
         app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = false,
@@ -2269,25 +1948,15 @@ private suspend fun proxyJson(
                     header("traceparent", traceparent)
                     header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
                     prepared.policy.applyHeaders(this)
-                    if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) {
-                        // 客户端身份由全局请求头目录维护，避免把版本号写死在数据面。
-                        applyCodeAssistIdentity(app.currentAntigravityUserAgent())
-                    }
                     setBody(TextContent(prepared.body, ContentType.Application.Json))
                 }
                 state.upstreamStatus = response.status.value
-                candidate.oauthAccount?.let { account ->
-                    app.oauthAccountScheduler.noteQuotaHeaders(
-                        account,
-                        parseCodexQuotaHeaders({ name -> response.headers[name] }, System.currentTimeMillis()),
-                    )
-                }
                 val text = response.bodyAsText()
                 if (!response.status.isSuccess()) {
                     val rawError = upstreamException(
                         response.status,
                         // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
-                        if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) CodeAssistEnvelope.errorBody(text) else text,
+                        text,
                         retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
                         upstreamProtocol,
                         allowNativeMessagesError = protocol == upstreamProtocol,
@@ -2295,11 +1964,7 @@ private suspend fun proxyJson(
                     throw applyRequestRuleAction(app, candidate, rawError, state)
                 }
                 val rawJson = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
-                val json = if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST && rawJson != null) {
-                    CodeAssistEnvelope.unwrap(rawJson)
-                } else {
-                    rawJson
-                }
+                val json = rawJson
                 state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
                 state.usage = runCatching {
                     json ?: return@runCatching null
@@ -2311,11 +1976,7 @@ private suspend fun proxyJson(
                     }
                 }.getOrNull()
                 val clientBody = if (protocol == upstreamProtocol) {
-                    if (prepared.envelope == UpstreamEnvelope.CODE_ASSIST) {
-                        (json ?: throw transportFailure(false)).toString()
-                    } else {
-                        text
-                    }
+                    text
                 } else {
                     val parsed = json ?: throw transportFailure(false)
                     ProtocolConversion.convertResponse(
@@ -2362,14 +2023,6 @@ private fun protocolNotSupported(alias: String, protocol: GatewayProtocol): Gate
         "invalid_request_error",
     )
 
-/**
- * 数据面凭据解析：OAuth 账号取 access token，普通密钥解密静态凭据。
- * 账号不可用按可切换错误处理，让路由继续尝试其他候选，绝不回退到 refresh token。
- */
-/**
- * 账号出口：project 发现、模型目录与对话请求都要与 token 刷新走同一个代理。
- * 配置了 proxy_url 时改用按该代理创建的客户端，没有解析结果时沿用应用共享客户端。
- */
 internal fun upstreamClient(app: GatewayApplication, proxy: InetSocketAddress?): HttpClient =
     proxy?.let { address ->
         app.accountEgressClients.computeIfAbsent(address.hostString + ":" + address.port) { _ ->
@@ -2398,99 +2051,14 @@ internal suspend fun <Result> withUpstreamClient(app: GatewayApplication, proxy:
  * 调用方显式声明的会话标识。不能用 x-request-id / traceparent 这类每次请求都变的
  * 标识，否则多轮对话每轮都会换上游会话。
  */
-private fun clientSessionId(call: ApplicationCall): String? =
-    listOf("x-session-id", "x-conversation-id", "conversation-id", "session-id")
-        .firstNotNullOfOrNull { call.request.headers[it]?.trim()?.takeIf(String::isNotEmpty) }
-
-/**
- * Code Assist 信封的公共组装：流式/非流式共用，避免两侧的档位与目录字段漂移。
- * 会话 id 绑定客户端凭据、渠道、模型别名与调用方会话标识；不用请求正文派生。
- */
-private fun codeAssistRequestBody(
-    bodyJson: JsonObject,
-    candidate: RouteCandidate,
-    alias: String,
-    call: ApplicationCall,
-    clientKeyId: String?,
-    codeAssistProject: String?,
-    codeAssistCatalog: CodeAssistModelCatalog.Catalog?,
-    cloak: Boolean = true,
-): JsonObject {
-    val effort = ReasoningEffort.fromRequest(bodyJson, GatewayProtocol.GEMINI)
-    val sentModel = codeAssistCatalog?.sentId(candidate.upstreamModel, effort) ?: candidate.upstreamModel
-    val request = if (cloak) CodeAssistCloak.apply(bodyJson) else bodyJson
-    return CodeAssistEnvelope.wrap(
-        request,
-        sentModel,
-        codeAssistProject,
-        CodeAssistEnvelope.sessionScope(
-            alias,
-            candidate.channel.id,
-            clientKeyId,
-            clientSessionId(call),
-        ),
-        effort = AntigravityModels.effortOf(sentModel).ifEmpty { effort.orEmpty() },
-        maxOutputTokens = codeAssistCatalog?.outputLimit(sentModel),
-    )
-}
-
-/**
- * 目录补拉失败只降级为 null（请求照常发出），但协程取消必须原样抛出，
- * 否则已取消的请求还会继续占用连接与上游资源。
- */
-private suspend fun <T> catalogOrNull(block: suspend () -> T): T? = try {
-    block()
-} catch (cause: CancellationException) {
-    throw cause
-} catch (cause: Throwable) {
-    proxyLogger.warn("code assist model catalog fetch failed, error={}", cause::class.simpleName)
-    null
-}
-
 /** 对话阶段可用的剩余预算；准备阶段耗尽时立即按超时处理。 */
 private fun remainingMs(deadlineNanos: Long): Long =
     ((deadlineNanos - System.nanoTime()) / 1_000_000).coerceAtLeast(0)
 
-/** 准备阶段（project 发现、目录补拉）的上限：不超过对话请求本身的超时。 */
-private fun preparationTimeoutMs(timeoutMs: Long): Long = minOf(timeoutMs, PREPARATION_TIMEOUT_MS)
-
-private const val PREPARATION_TIMEOUT_MS = 20_000L
-
-/**
- * 账号代理配置无效时拒绝请求，绝不静默回落直连：那会绕过账号指定出口并暴露网关源 IP。
- * 按渠道配置错误处理，不切换到其他候选。
- */
-private fun accountEgressProxy(app: GatewayApplication, candidate: RouteCandidate): Proxy? {
-    if (!candidate.credential.isOAuth) return channelEgressProxy(app, candidate.channel, candidate.credential)
-    val proxyUrl = candidate.oauthAccount?.proxyUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return try {
-        proxyAddress(proxyUrl, app.config.oauth.proxyAllowedHosts)?.let { Proxy(Proxy.Type.HTTP, it) }
-    } catch (cause: OAuthRefreshException) {
-        proxyLogger.warn("invalid account proxy, channelId={}, errorCode={}", candidate.channel.id, cause.errorCode)
-        throw GatewayError(
-            HttpStatusCode.BadRequest,
-            "invalid_oauth_proxy",
-            "订阅账号代理配置无效: " + (cause.message ?: "账号代理地址无效"),
-            "invalid_request_error",
-        )
-    }
-}
-
 private suspend fun decryptCredential(app: GatewayApplication, candidate: RouteCandidate): String = try {
-    app.oauthTokenService.resolveCredential(candidate.credential)
+    app.channelCredentials.resolveCredential(candidate.credential)
 } catch (cause: CancellationException) {
     throw cause
-} catch (cause: OAuthTokenUnavailableException) {
-    throw GatewayError(
-        HttpStatusCode.BadGateway,
-        when (cause.reason) {
-            OAuthUnavailableReason.REFRESH_FAILED -> "subscription_account_refresh_failed"
-            else -> "subscription_account_unavailable"
-        },
-        cause.message ?: "订阅账号不可用",
-        "api_error",
-        retryable = true,
-    )
 } catch (cause: Throwable) {
     if (cause is VirtualMachineError) throw cause
     throw GatewayError(

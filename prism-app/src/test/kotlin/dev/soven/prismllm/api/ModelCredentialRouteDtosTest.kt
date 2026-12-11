@@ -10,18 +10,18 @@ import kotlin.test.assertFailsWith
 @Tag("unit")
 class ModelCredentialRouteDtosTest {
     @Test
-    fun `credential identity includes channel and type but not upstream model`() {
+    fun `credential identity includes channel and key but not upstream model`() {
         val request = SaveModelCredentialRouteRequest(
             modelId = "vendor/family",
             expectedRevision = 0,
             entries = listOf(
                 ModelCredentialRouteIdentityDto("channel-a", "static", "shared-id"),
-                ModelCredentialRouteIdentityDto("channel-a", "oauth", "shared-id"),
+                ModelCredentialRouteIdentityDto("channel-a", "static", "second-id"),
                 ModelCredentialRouteIdentityDto("channel-b", "static", "shared-id"),
             ),
         )
         assertEquals(3, request.identities().distinct().size)
-        assertEquals(CredentialRouteType.OAUTH, request.identities()[1].credentialType)
+        assertEquals(CredentialRouteType.STATIC, request.identities()[1].credentialType)
         assertEquals("vendor/family", validateModelRouteModelId(request.modelId))
     }
 
@@ -32,6 +32,7 @@ class ModelCredentialRouteDtosTest {
         listOf(
             base.copy(entries = listOf(entry, entry)),
             base.copy(entries = listOf(entry.copy(credentialType = "unknown"))),
+            base.copy(entries = listOf(entry.copy(credentialType = "oauth"))),
             base.copy(entries = listOf(entry.copy(channelId = " "))),
             base.copy(entries = listOf(entry.copy(credentialId = "x".repeat(37)))),
             base.copy(entries = listOf(entry.copy(credentialId = "credential\n"))),

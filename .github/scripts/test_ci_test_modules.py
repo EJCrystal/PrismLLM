@@ -25,7 +25,6 @@ MODULE_PATHS = {
     "channel": "prism-channel",
     "routing": "prism-routing",
     "resilience": "prism-resilience",
-    "oauth": "prism-subscription-oauth",
     "quota": "prism-quota",
     "pricing": "prism-pricing",
     "requestlog": "prism-request-log",
@@ -40,10 +39,10 @@ NO_TEST_MODULES = {"prism-db-migrations"}
 RUNNABLE_MODULES = tuple(module for module in REACTOR_MODULES if module not in NO_TEST_MODULES)
 ALL_UPSTREAM = (
     "prism-test-support,prism-shared,prism-protocol,prism-channel,prism-routing,prism-resilience,"
-    "prism-subscription-oauth,prism-quota,prism-pricing,prism-request-log,prism-admin"
+    "prism-quota,prism-pricing,prism-request-log,prism-admin"
 )
 MOVED_COMPONENT_OWNERS = {
-    "prism-request-log", "prism-admin", "prism-quota", "prism-subscription-oauth",
+    "prism-request-log", "prism-admin", "prism-quota",
 }
 PROTOCOL_CHANNEL_CASES = (
     (("protocol",), "prism-protocol,prism-routing,prism-request-log", "protocol"),
@@ -188,12 +187,12 @@ class ModuleSelectionTests(unittest.TestCase):
         )
 
     def test_other_upstreams_and_app_run_full_app_tests(self):
-        for flag in ("routing", "resilience", "oauth", "quota", "requestlog", "app"):
+        for flag in ("routing", "resilience", "quota", "requestlog", "app"):
             with self.subTest(flag=flag):
                 self.assert_selection((flag,), "" if flag == "app" else MODULE_PATHS[flag])
 
     def test_full_app_flags_disable_protocol_channel_trimming(self):
-        for flag in ("routing", "resilience", "oauth", "quota", "pricing", "requestlog", "admin", "app"):
+        for flag in ("routing", "resilience", "quota", "pricing", "requestlog", "admin", "app"):
             for upstreams, modules, _ in PROTOCOL_CHANNEL_CASES:
                 with self.subTest(flag=flag, upstreams=upstreams):
                     expected = set(modules.split(","))

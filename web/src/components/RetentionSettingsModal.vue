@@ -72,7 +72,7 @@ async function cleanup(): Promise<void> {
         <span class="switch"></span>
         <span>
           <strong>记录请求正文</strong>
-          <small>默认关闭。开启后，普通模型代理已鉴权并读取到的正文（包括解析失败的内容）会保存到日志详情，最多保留前 {{ bodyLogLimitKiB }} KiB；Antigravity ACP 等独立接口不采集。</small>
+          <small>默认关闭。开启后，普通模型代理已鉴权并读取到的正文（包括解析失败的内容）会保存到日志详情，最多保留前 {{ bodyLogLimitKiB }} KiB。</small>
         </span>
       </label>
 

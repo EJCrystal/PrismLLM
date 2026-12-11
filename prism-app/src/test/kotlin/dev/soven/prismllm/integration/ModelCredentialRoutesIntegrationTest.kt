@@ -6,10 +6,7 @@ import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.NewChannelKey
-import dev.soven.prismllm.oauth.persistence.AgyProfileRegistration
-import dev.soven.prismllm.oauth.persistence.NewOAuthAccount
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -51,6 +48,83 @@ import kotlin.test.assertTrue
 @Tag("shard-4")
 @Tag("channel")
 class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
+
+    @Test
+    fun subscriptionEndpointsAreNotRegistered() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            for (path in listOf(
+                "/admin/api/oauth-providers", "/admin/api/oauth-accounts", "/admin/api/oauth-login",
+                "/admin/api/antigravity/agy/status", "/admin/api/antigravity-agy-settings",
+            )) {
+                assertEquals(HttpStatusCode.NotFound, client.get(path) { header(HttpHeaders.Cookie, cookie) }.status, path)
+            }
+            for (path in listOf("/admin/api/oauth-login/start", "/admin/api/antigravity/agy/logins", "/antigravity/v1/chat/completions")) {
+                val response = client.post(path) {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("{}")
+                }
+                assertEquals(HttpStatusCode.NotFound, response.status, path)
+            }
+        }
+    }
+
+    @Test
+    fun legacyProviderChannelsAreExcludedFromEveryDirectory() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val channel = routeChannel("legacy-subscription", "legacy/model")
+            configureModelRoute("legacy/model", channel to channel.keys.single())
+            execute("update channels set kind = 'provider', provider = 'chatgpt' where id = ?", channel.id)
+
+            assertNull(app.channelRepository.find(channel.id))
+            assertTrue(app.channelRepository.listHealthChannels().isEmpty())
+            assertTrue(dev.soven.prismllm.repo.ChannelHealthDirectoryRepository(app.databaseFactory.database).overviews(System.currentTimeMillis()).isEmpty())
+            assertTrue(app.modelCatalog.listEnabledModels().isEmpty())
+            assertTrue(app.modelCatalog.findCandidates("legacy/model", null).isEmpty())
+            val listed = client.get("/admin/api/model-routes") { header(HttpHeaders.Cookie, cookie) }.payload()
+            assertEquals(0, listed["total"]!!.jsonPrimitive.int)
+        }
+    }
+
+    @Test
+    fun legacySubscriptionRoutesAreIgnoredWithoutRestoringAnEmptyRoute() = runBlocking {
+        val model = "legacy/routes"
+        val channel = routeChannel("ordinary-api", model)
+        val key = channel.keys.single()
+        configureModelRoute(model, channel to key)
+        execute("insert into model_credential_route_entries (model_id, position, channel_id, credential_type, credential_id) select model_id, 1, channel_id, 'oauth', 'legacy-account' from model_credential_route_entries where model_id = ?", model)
+        assertEquals(listOf(key.id), app.modelCredentialRouteRepository.find(model)!!.entries.map { it.credentialId })
+        execute("update model_credential_route_entries set credential_type = 'oauth' where model_id = ?", model)
+        val route = assertNotNull(app.modelCredentialRouteRepository.find(model))
+        assertTrue(route.configured)
+        assertTrue(route.entries.isEmpty())
+        assertTrue(app.modelCatalog.findCandidates(model, null).isEmpty())
+    }
+
+    @Test
+    fun emptyLegacyCredentialAllowlistRemainsDenyAll() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val model = "legacy/allowlist"
+            val channel = routeChannel("ordinary-api", model)
+            configureModelRoute(model, channel to channel.keys.single())
+            val key = createClientKey()
+            val caller = app.clientKeyRepository.list().single()
+            execute("update client_keys set access_channel_keys_restricted = true where id = ?", caller.id)
+            val policy = app.clientKeyRepository.find(caller.id)!!.accessPolicy
+            assertEquals(emptySet(), policy.allowedChannelKeys)
+            assertFalse(policy.isUnrestricted)
+            val response = client.requestModel(model, GatewayProtocol.RESPONSES, false, key)
+            assertEquals(HttpStatusCode.Forbidden, response.status, response.bodyAsText())
+            assertTrue(fake.requests.isEmpty())
+        }
+    }
+
     @Test
     fun `model list excludes unauthorized models before search and pagination`() = runBlocking {
         testApplication {
@@ -61,27 +135,11 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             routeChannel("no-credentials", "vendor/b-no-credentials", withKey = false)
             routeChannel("disabled-credential", "vendor/z-disabled", state = ChannelKeyState.MANUAL_DISABLED)
             routeChannel("disabled-channel", "vendor/c-disabled-channel", enabled = false)
-            val channel = app.channelRepository.create(
-                name = "authorized-oauth", baseUrl = "${fake.baseUrl}/ok/v1", authType = "bearer", enabled = true,
-                protocols = listOf(GatewayProtocol.GEMINI), keys = emptyList(),
-                modelMappings = listOf(
-                    ChannelModelRecord("authorized", "vendor/oauth"),
-                    ChannelModelRecord("authorization-denied", "vendor/d-unauthorized-oauth"),
-                    ChannelModelRecord("catalog-denied", "vendor/e-outside-catalog"),
-                ),
-            )
-            val account = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "restricted-oauth", provider = OAuthProvider.ANTIGRAVITY,
-                refreshToken = app.credentialCipher.encrypt(UUID.randomUUID().toString()),
-                channelIds = listOf(channel.id), models = listOf("authorized", "catalog-denied"),
-            ))
-            execute("""update oauth_accounts set model_catalog = '[{"upstreamModel":"authorized"},{"upstreamModel":"authorization-denied"}]' where id = ?""", account.id)
-
             val listed = client.get("/admin/api/model-routes") {
                 header(HttpHeaders.Cookie, cookie)
             }.payload()
-            assertEquals(3, listed["total"]!!.jsonPrimitive.int)
-            assertEquals(listOf("vendor/oauth", "vendor/static", "vendor/z-disabled"), listed["items"]!!.jsonArray.map {
+            assertEquals(2, listed["total"]!!.jsonPrimitive.int)
+            assertEquals(listOf("vendor/static", "vendor/z-disabled"), listed["items"]!!.jsonArray.map {
                 it.jsonObject["modelId"]!!.jsonPrimitive.content
             })
             assertEquals(0, listed["items"]!!.jsonArray.last().jsonObject["availableCount"]!!.jsonPrimitive.int)
@@ -91,8 +149,8 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
                 parameter("offset", 1)
                 parameter("limit", 1)
             }.payload()
-            assertEquals(3, page["total"]!!.jsonPrimitive.int)
-            assertEquals("vendor/static", page["items"]!!.jsonArray.single().jsonObject["modelId"]!!.jsonPrimitive.content)
+            assertEquals(2, page["total"]!!.jsonPrimitive.int)
+            assertEquals("vendor/z-disabled", page["items"]!!.jsonArray.single().jsonObject["modelId"]!!.jsonPrimitive.content)
             val unauthorized = client.get("/admin/api/model-routes") {
                 header(HttpHeaders.Cookie, cookie)
                 parameter("q", "unauthorized")
@@ -136,21 +194,13 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             application { app.install(this) }
             val (cookie, csrf) = client.loginAdmin()
             val staticSecret = UUID.randomUUID().toString()
-            val refreshSecret = UUID.randomUUID().toString()
-            val accessSecret = UUID.randomUUID().toString()
+            val secondSecret = UUID.randomUUID().toString()
             val model = "vendor/family"
             val channel = routeChannel("static", model, credential = staticSecret, aliases = listOf("alias-b", "alias-a"))
-            val oauthChannel = routeChannel("oauth", model, withKey = false)
-            val account = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "account", provider = OAuthProvider.CHATGPT,
-                refreshToken = app.credentialCipher.encrypt(refreshSecret),
-                accessToken = app.credentialCipher.encrypt(accessSecret),
-                accessTokenExpiresAt = System.currentTimeMillis() + 3_600_000,
-                channelIds = listOf(oauthChannel.id), models = listOf("upstream"),
-            ))
             routeChannel("other", "vendor/other")
             val static = ModelCredentialRouteIdentityDto(channel.id, "static", channel.keys.single().id)
-            val oauth = ModelCredentialRouteIdentityDto(oauthChannel.id, "oauth", account.id)
+            val secondChannel = routeChannel("second", model, credential = secondSecret)
+            val second = ModelCredentialRouteIdentityDto(secondChannel.id, "static", secondChannel.keys.single().id)
 
             assertEquals(HttpStatusCode.Unauthorized, client.get("/admin/api/model-routes").status)
             assertEquals(HttpStatusCode.Unauthorized, client.get("/admin/api/model-routes/options").status)
@@ -188,13 +238,13 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("vendor/other", listed["items"]!!.jsonArray.single().jsonObject["modelId"]!!.jsonPrimitive.content)
             assertNull(app.modelCredentialRouteRepository.find(model), "reads must not initialize future routes")
 
-            val saved = client.saveRoute(model, 0, listOf(oauth, static), cookie, csrf)
+            val saved = client.saveRoute(model, 0, listOf(second, static), cookie, csrf)
             assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
             assertEquals("no-store", saved.headers[HttpHeaders.CacheControl])
-            assertEquals(listOf(oauth.credentialId, static.credentialId), saved.payload().entryIds())
+            assertEquals(listOf(second.credentialId, static.credentialId), saved.payload().entryIds())
             assertEquals(1L, saved.payload()["revision"]!!.jsonPrimitive.long)
             assertTrue(saved.payload()["configured"]!!.jsonPrimitive.boolean)
-            listOf(staticSecret, refreshSecret, accessSecret, requireNotNull(account.refreshTokenCiphertext)).forEach { secret ->
+            listOf(staticSecret, secondSecret, channel.keys.single().credentialCiphertext).forEach { secret ->
                 assertFalse(saved.bodyAsText().contains(secret))
             }
             val metadataKeys = saved.payload()["entries"]!!.jsonArray.first().jsonObject.keys
@@ -204,17 +254,17 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, options.status, options.bodyAsText())
             assertEquals("no-store", options.headers[HttpHeaders.CacheControl])
             val option = options.payload()["models"]!!.jsonArray.single { it.jsonObject["modelId"]!!.jsonPrimitive.content == model }.jsonObject
-            assertEquals(listOf(oauth.credentialId, static.credentialId), option["entries"]!!.jsonArray.map { it.jsonObject["credentialId"]!!.jsonPrimitive.content })
+            assertEquals(listOf(second.credentialId, static.credentialId), option["entries"]!!.jsonArray.map { it.jsonObject["credentialId"]!!.jsonPrimitive.content })
             val optionKeys = option["entries"]!!.jsonArray.first().jsonObject.keys
             assertTrue(optionKeys.containsAll(setOf("channelId", "credentialType", "credentialId", "selectable")))
             assertTrue(optionKeys.all { it in setOf("channelId", "credentialType", "credentialId", "selectable", "reason") })
-            listOf(staticSecret, refreshSecret, accessSecret, requireNotNull(account.refreshTokenCiphertext)).forEach { secret ->
+            listOf(staticSecret, secondSecret, channel.keys.single().credentialCiphertext).forEach { secret ->
                 assertFalse(options.bodyAsText().contains(secret))
             }
 
-            val reordered = client.saveRoute(model, 1, listOf(static, oauth), cookie, csrf)
+            val reordered = client.saveRoute(model, 1, listOf(static, second), cookie, csrf)
             assertEquals(HttpStatusCode.OK, reordered.status, reordered.bodyAsText())
-            assertEquals(listOf(static.credentialId, oauth.credentialId), reordered.payload().entryIds())
+            assertEquals(listOf(static.credentialId, second.credentialId), reordered.payload().entryIds())
             val conflict = client.saveRoute(model, 1, emptyList(), cookie, csrf)
             assertEquals(HttpStatusCode.Conflict, conflict.status, conflict.bodyAsText())
             assertTrue(conflict.bodyAsText().contains("model_route_revision_changed"))
@@ -231,7 +281,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(model, audit.details!!["modelId"]!!.jsonPrimitive.content)
             assertEquals(3L, audit.details!!["revision"]!!.jsonPrimitive.long)
             assertEquals(0, audit.details!!["entryCount"]!!.jsonPrimitive.int)
-            listOf(staticSecret, refreshSecret, accessSecret).forEach { assertFalse(audit.details.toString().contains(it)) }
+            listOf(staticSecret, secondSecret).forEach { assertFalse(audit.details.toString().contains(it)) }
         }
         assertTrue(fake.requests.isEmpty())
     }
@@ -244,21 +294,17 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             val model = "retained/model"
             val channel = routeChannel("retained", model)
             val keyId = channel.keys.single().id
-            val account = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "retained-account", provider = OAuthProvider.CHATGPT,
-                refreshToken = app.credentialCipher.encrypt(UUID.randomUUID().toString()),
-                channelIds = listOf(channel.id),
-            ))
             val static = ModelCredentialRouteIdentityDto(channel.id, "static", keyId)
-            val oauth = ModelCredentialRouteIdentityDto(channel.id, "oauth", account.id)
-            assertEquals(HttpStatusCode.OK, client.saveRoute(model, 0, listOf(static, oauth), cookie, csrf).status)
+            val secondChannel = routeChannel("retained-second", model)
+            val second = ModelCredentialRouteIdentityDto(secondChannel.id, "static", secondChannel.keys.single().id)
+            assertEquals(HttpStatusCode.OK, client.saveRoute(model, 0, listOf(static, second), cookie, csrf).status)
             execute("update channel_keys set state = 'MANUAL_DISABLED' where id = ?", keyId)
-            execute("update oauth_accounts set auth_state = 'REAUTH_REQUIRED', enabled = false where id = ?", account.id)
-            val retained = client.saveRoute(model, 1, listOf(oauth, static), cookie, csrf)
+            execute("update channel_keys set state = 'MANUAL_DISABLED' where id = ?", second.credentialId)
+            val retained = client.saveRoute(model, 1, listOf(second, static), cookie, csrf)
             assertEquals(HttpStatusCode.OK, retained.status, retained.bodyAsText())
             assertTrue(retained.payload()["entries"]!!.jsonArray.all { !it.jsonObject["selectable"]!!.jsonPrimitive.boolean })
             assertEquals(HttpStatusCode.OK, client.saveRoute(model, 2, listOf(static), cookie, csrf).status)
-            val disabledAddition = client.saveRoute(model, 3, listOf(static, oauth), cookie, csrf)
+            val disabledAddition = client.saveRoute(model, 3, listOf(static, second), cookie, csrf)
             assertEquals(HttpStatusCode.BadRequest, disabledAddition.status, disabledAddition.bodyAsText())
             assertEquals(3L, app.modelCredentialRouteRepository.find(model)!!.revision)
 
@@ -290,30 +336,12 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             val noProtocol = routeChannel("no-protocol", model)
             execute("update channels set protocols = 'unknown' where id = ?", noProtocol.id)
             val noModels = routeChannel("no-models", model, aliases = listOf("upstream"), keyModels = emptyList())
-            val account = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "protocol-mismatch", provider = OAuthProvider.ANTIGRAVITY,
-                refreshToken = app.credentialCipher.encrypt(UUID.randomUUID().toString()), channelIds = listOf(channel.id),
-            ))
-            val restricted = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "authorization-mismatch", provider = OAuthProvider.CHATGPT,
-                refreshToken = app.credentialCipher.encrypt(UUID.randomUUID().toString()), channelIds = listOf(channel.id),
-                models = listOf("unrelated"),
-            ))
-            val catalogRestricted = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "catalog-mismatch", provider = OAuthProvider.CHATGPT,
-                refreshToken = app.credentialCipher.encrypt(UUID.randomUUID().toString()), channelIds = listOf(channel.id),
-            ))
-            execute("update oauth_accounts set model_catalog = '[]' where id = ?", catalogRestricted.id)
             fun static(target: ChannelRecord) = ModelCredentialRouteIdentityDto(target.id, "static", target.keys.single().id)
             val valid = static(channel)
             val invalid = listOf(
-                valid.copy(channelId = otherModel.id), valid.copy(credentialType = "oauth"),
+                valid.copy(channelId = otherModel.id),
                 valid.copy(credentialId = UUID.randomUUID().toString()),
                 static(disabled), static(temporary), static(otherModel), static(disabledChannel), static(noProtocol), static(noModels),
-                ModelCredentialRouteIdentityDto(channel.id, "oauth", account.id),
-                ModelCredentialRouteIdentityDto(channel.id, "oauth", restricted.id),
-                ModelCredentialRouteIdentityDto(channel.id, "oauth", catalogRestricted.id),
-                ModelCredentialRouteIdentityDto(otherModel.id, "oauth", account.id),
             )
             invalid.forEach { identity ->
                 val response = client.saveRoute(model, 0, listOf(identity), cookie, csrf)
@@ -356,33 +384,11 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             fake.requests.clear()
             execute("delete from channel_key_models where key_id = ?", static.id)
 
-            val restricted = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "restricted-oauth", provider = OAuthProvider.CHATGPT,
-                refreshToken = app.credentialCipher.encrypt(UUID.randomUUID().toString()),
-                channelIds = listOf(channel.id), models = listOf("unrelated"),
-            ))
-            val catalogRestricted = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "catalog-restricted-oauth", provider = OAuthProvider.ANTIGRAVITY,
-                refreshToken = app.credentialCipher.encrypt(UUID.randomUUID().toString()),
-                channelIds = listOf(channel.id),
-            ))
-            execute("update oauth_accounts set model_catalog = '[]' where id = ?", catalogRestricted.id)
-            val agy = app.oauthAccountRepository.create(NewOAuthAccount(
-                name = "restricted-agy", provider = OAuthProvider.ANTIGRAVITY,
-                refreshToken = app.credentialCipher.encrypt(UUID.randomUUID().toString()),
-                channelIds = listOf(channel.id), models = listOf("unrelated"),
-            )).let { account ->
-                app.oauthAccountRepository.registerAgyProfile(AgyProfileRegistration(
-                    profileId = UUID.randomUUID().toString(), sourceAccountId = account.id,
-                    name = account.name, subscriptionTier = "PRO", currentModelId = "upstream",
-                ))
-            }
-
-            for (credential in listOf<UpstreamCredential>(static, restricted, catalogRestricted, agy)) {
+            for (credential in listOf<UpstreamCredential>(static)) {
                 val revision = assertNotNull(app.modelCredentialRouteRepository.find(model)).revision
                 val cleared = client.saveRoute(model, revision, emptyList(), cookie, csrf)
                 assertEquals(HttpStatusCode.OK, cleared.status, cleared.bodyAsText())
-                val invalid = ModelCredentialRouteIdentityDto(channel.id, if (credential.isOAuth) "oauth" else "static", credential.id)
+                val invalid = ModelCredentialRouteIdentityDto(channel.id, "static", credential.id)
                 val rejected = client.saveRoute(model, revision + 1, listOf(invalid), cookie, csrf)
                 assertEquals(HttpStatusCode.BadRequest, rejected.status, rejected.bodyAsText())
                 assertTrue(rejected.bodyAsText().contains("invalid_model_route_credential"))

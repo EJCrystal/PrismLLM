@@ -7,6 +7,7 @@ import kotlinx.serialization.builtins.serializer
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
@@ -29,12 +30,14 @@ data class UpstreamHeaderCatalogRecord(
 class UpstreamHeaderCatalogRepository(private val database: Database) {
     suspend fun load(defaults: List<UpstreamHeaderProfile>): UpstreamHeaderCatalogRecord = suspendTransaction(database) {
         val allRows = UpstreamHeaderProfileVersions.selectAll()
+            .where { UpstreamHeaderProfileVersions.profileId inList DEFAULT_PROFILE_IDS }
             .orderBy(UpstreamHeaderProfileVersions.fetchedAt to SortOrder.DESC)
             .toList()
         val versions = allRows.mapNotNull(::toProfile)
         val hasCorruptRecords = versions.size < allRows.size
         val history = versions.groupBy { it.id }
-        val pins = UpstreamHeaderProfilePins.selectAll().associate {
+        val pins = UpstreamHeaderProfilePins.selectAll()
+            .where { UpstreamHeaderProfilePins.profileId inList DEFAULT_PROFILE_IDS }.associate {
             it[UpstreamHeaderProfilePins.profileId] to it[UpstreamHeaderProfilePins.version]
         }
         val latest = history.mapValues { (_, values) -> values.first() }
@@ -168,12 +171,14 @@ class UpstreamHeaderCatalogRepository(private val database: Database) {
 
     private fun loadInTransaction(): UpstreamHeaderCatalogRecord {
         val allRows = UpstreamHeaderProfileVersions.selectAll()
+            .where { UpstreamHeaderProfileVersions.profileId inList DEFAULT_PROFILE_IDS }
             .orderBy(UpstreamHeaderProfileVersions.fetchedAt to SortOrder.DESC)
             .toList()
         val versions = allRows.mapNotNull(::toProfile)
         val hasCorruptRecords = versions.size < allRows.size
         val history = versions.groupBy { it.id }
-        val pins = UpstreamHeaderProfilePins.selectAll().associate {
+        val pins = UpstreamHeaderProfilePins.selectAll()
+            .where { UpstreamHeaderProfilePins.profileId inList DEFAULT_PROFILE_IDS }.associate {
             it[UpstreamHeaderProfilePins.profileId] to it[UpstreamHeaderProfilePins.version]
         }
         val state = UpstreamHeaderCatalogState.selectAll()
@@ -218,6 +223,6 @@ class UpstreamHeaderCatalogRepository(private val database: Database) {
     private companion object {
         const val SINGLETON_ID = 1
         const val MAX_VERSIONS_PER_PROFILE = 20
-        val DEFAULT_PROFILE_IDS = listOf("claude", "codex", "google", "antigravity")
+        val DEFAULT_PROFILE_IDS = listOf("claude", "codex", "google")
     }
 }

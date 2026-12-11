@@ -3,8 +3,6 @@ package dev.soven.prismllm.proxy
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitLease
 import dev.soven.prismllm.channel.persistence.KeyProbeLease
-import dev.soven.prismllm.oauth.infra.OAuthAccountDecision
-import dev.soven.prismllm.oauth.infra.OAuthAccountLease
 import dev.soven.prismllm.resilience.CooldownPermit
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -15,7 +13,6 @@ import kotlinx.coroutines.withContext
 internal class CandidateAttemptResources(
     private val releaseCooldown: (CooldownPermit) -> Unit,
     private val releaseRateLimit: suspend (ChannelKeyRateLimitLease?) -> Unit,
-    private val releaseOAuth: suspend (OAuthAccountLease?) -> Unit,
     private val releaseProbe: suspend (KeyProbeLease) -> Unit,
     private val onReleaseFailure: (String, Throwable) -> Unit,
 ) {
@@ -24,7 +21,6 @@ internal class CandidateAttemptResources(
     var probeLease: KeyProbeLease? = null
         private set
     private var rateLimitLease: ChannelKeyRateLimitLease? = null
-    private var oauthLease: OAuthAccountLease? = null
     private var cooldownSettled = false
     private var closed = false
 
@@ -34,11 +30,6 @@ internal class CandidateAttemptResources(
     suspend fun acquireRateLimit(acquire: suspend () -> ChannelKeyRateLimitDecision): ChannelKeyRateLimitDecision =
         acquireAndRegister(acquire) { decision ->
             if (decision is ChannelKeyRateLimitDecision.Allowed) rateLimitLease = decision.lease
-        }
-
-    suspend fun acquireOAuth(acquire: suspend () -> OAuthAccountDecision): OAuthAccountDecision =
-        acquireAndRegister(acquire) { decision ->
-            if (decision is OAuthAccountDecision.Allowed) oauthLease = decision.lease
         }
 
     suspend fun claimProbe(claim: suspend () -> KeyProbeLease?): KeyProbeLease? =
@@ -74,7 +65,6 @@ internal class CandidateAttemptResources(
                 }
             }
             probeLease?.let { lease -> release("probe") { releaseProbe(lease) } }
-            release("oauth_concurrency") { releaseOAuth(oauthLease) }
             release("channel_key_concurrency") { releaseRateLimit(rateLimitLease) }
             if (!cooldownSettled) cooldownPermit?.let { permit ->
                 release("cooldown") { releaseCooldown(permit) }

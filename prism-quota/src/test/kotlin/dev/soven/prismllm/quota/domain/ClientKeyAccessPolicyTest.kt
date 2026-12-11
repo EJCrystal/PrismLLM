@@ -22,8 +22,7 @@ class ClientKeyAccessPolicyTest {
             ClientKeyAllowedChannelKey("channel-a", "key"),
             ClientKeyAllowedChannelKey("channel-b", "key"),
             ClientKeyAllowedChannelKey("channel-a", "key"),
-            ClientKeyAllowedChannelKey("channel-a", "key", ClientKeyCredentialType.OAUTH),
         )
-        assertEquals(3, keys.size)
+        assertEquals(2, keys.size)
     }
 }

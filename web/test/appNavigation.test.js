@@ -27,7 +27,7 @@ const runtime = await import('vue')
 
 const modelId = 'vendor/model'
 const entryA = { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-a', channelName: '渠道 A', credentialName: '主密钥', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null }
-const entryB = { channelId: 'channel-b', credentialType: 'oauth', credentialId: 'account-b', channelName: '渠道 B', credentialName: '订阅账号 B', upstreamModels: ['upstream-b'], protocols: ['responses'], selectable: true, reason: null }
+const entryB = { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-b', channelName: '渠道 B', credentialName: '备用密钥 B', upstreamModels: ['upstream-b'], protocols: ['responses'], selectable: true, reason: null }
 const clone = value => structuredClone(value)
 const entryKey = entry => JSON.stringify([entry.channelId, entry.credentialType, entry.credentialId])
 const makeFixture = () => ({

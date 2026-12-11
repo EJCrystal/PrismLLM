@@ -48,7 +48,7 @@ suspend fun fetchUpstreamModels(
     headerProfiles: List<UpstreamHeaderProfile> = UpstreamHeaderProfiles.defaults,
     strictCatalog: Boolean = false,
 ): List<UpstreamModel> {
-    if (authorizedOnly && credentialRef.models.isEmpty() && !credentialRef.isOAuth) return emptyList()
+    if (authorizedOnly && credentialRef.models.isEmpty()) return emptyList()
     val credential = resolveSavedCredential(credentials, credentialRef)
 
     val protocol = channel.modelListProtocol()

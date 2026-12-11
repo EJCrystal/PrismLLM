@@ -100,6 +100,6 @@ data class UpstreamAttemptRecord(
     val retryable: Boolean = false,
     /** 该条记录是路由阶段被跳过的候选，没有发起上游请求。 */
     val skipped: Boolean = false,
-    /** 跳过原因：cooldown 或 oauth_window / oauth_concurrency / oauth_cooldown。skipped=false 时为 null。 */
+
     val skipReason: String? = null,
 )

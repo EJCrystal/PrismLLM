@@ -112,7 +112,7 @@ describe('系统提示词配置弹窗', () => {
     assert.match(document.body.textContent, /当前已关闭/)
     await check(document.querySelector('form > label input'))
     button('添加规则').click(); await settle()
-    await input(field('规则名称'), 'Antigravity 助手')
+    await input(field('规则名称'), '编码助手')
     await input(field('作用域'), 'channel_protocols', 'change')
     await check(document.querySelector('input[value="gemini"]'))
     await check(document.querySelector('input[value="messages"]'))

@@ -112,7 +112,7 @@ internal fun SaveModelCredentialRouteRequest.identities(): List<CredentialRouteI
             throw badRequest("invalid_model_route", "渠道与凭据 ID 无效")
         }
         val type = CredentialRouteType.fromValue(entry.credentialType)
-            ?: throw badRequest("invalid_model_route", "凭据类型必须为 static 或 oauth")
+            ?: throw badRequest("invalid_model_route", "凭据类型必须为 static")
         CredentialRouteIdentity(entry.channelId, type, entry.credentialId)
     }
     if (identities.distinct().size != identities.size) {

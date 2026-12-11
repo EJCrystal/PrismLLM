@@ -33,13 +33,13 @@ describe('上游请求覆盖配置', () => {
     drafts.common.userAgent = 'global-UA'
     drafts.responses.bodyText = '{"reasoning":{"effort":"high"},"store":null}'
     drafts.messages.headersText = '{"anthropic-beta":"test-beta"}'
-    drafts.gemini.headerProfile = 'antigravity'
+    drafts.gemini.headerProfile = 'google'
     const value = buildRequestOverrides(drafts)
     assert.equal(value.userAgent, 'global-UA')
     assert.equal(value.protocols.responses.body.reasoning.effort, 'high')
     assert.equal(value.protocols.responses.body.store, null)
     assert.equal(value.protocols.messages.headers['anthropic-beta'], 'test-beta')
-    assert.equal(value.protocols.gemini.headerProfile, 'antigravity')
+    assert.equal(value.protocols.gemini.headerProfile, 'google')
     assert.equal(Object.hasOwn(value.protocols, 'chat_completions'), false)
   })
 

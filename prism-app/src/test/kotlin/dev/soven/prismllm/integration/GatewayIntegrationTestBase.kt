@@ -2,12 +2,9 @@ package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.config.GatewayConfig
-import dev.soven.prismllm.config.OAuthConfig
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.oauth.domain.OAuthAccountRecord
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.UpstreamCredential
@@ -16,7 +13,6 @@ import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.fake.FakeUpstream
 import dev.soven.prismllm.channel.persistence.NewChannelKey
-import dev.soven.prismllm.oauth.persistence.NewOAuthAccount
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.requestlog.domain.RetentionPolicy
@@ -116,8 +112,6 @@ abstract class GatewayIntegrationTestBase {
         fake.failingModels.clear()
         fake.keyStatuses.clear()
         fake.keyErrorBodies.clear()
-        fake.resetQuotaUsage()
-        fake.resetOAuthToken()
         fake.clearChatHold()
         consumedRequestIds.clear()
         app = GatewayApplication(config())
@@ -354,16 +348,6 @@ abstract class GatewayIntegrationTestBase {
         keyAutoRecoveryIntervalMs = keyAutoRecoveryIntervalMs,
         upstreamHeaderRefreshEnabled = false,
         upstreamHeaderRefreshIntervalMs = 3_600_000,
-        // 订阅账号的 token 刷新与额度查询都指向假上游，测试不访问真实 OAuth 端点。
-        oauth = OAuthConfig(
-            chatGpt = OAuthConfig().chatGpt.copy(
-                tokenEndpoint = fake.baseUrl + "/oauth/token",
-                usageUrl = fake.baseUrl + "/oauth/usage",
-            ),
-            antigravity = OAuthConfig().antigravity.copy(
-                tokenEndpoint = fake.baseUrl + "/oauth/token",
-            ),
-        ),
     )
 
     protected fun requestLog(requestId: String, createdAt: Long) = RequestLogRecord(
@@ -463,21 +447,6 @@ abstract class GatewayIntegrationTestBase {
     protected fun mappingsOf(vararg models: String): List<ChannelModelRecord> =
         models.map { ChannelModelRecord(upstreamModel = it) }
 
-    protected suspend fun createOAuthAccount(
-        channel: ChannelRecord,
-        email: String,
-        refreshToken: String = "oauth-refresh-token",
-        provider: OAuthProvider = OAuthProvider.CHATGPT,
-    ): OAuthAccountRecord = app.oauthAccountRepository.create(
-        NewOAuthAccount(
-            name = email,
-            provider = provider,
-            accountEmail = email,
-            refreshToken = app.credentialCipher.encrypt(refreshToken),
-            channelIds = listOf(channel.id),
-        ),
-    ).also { appendToModelRoutes(channel, listOf(it)) }
-
     protected suspend fun createChannelWithProtocols(
         name: String,
         scenario: String,
@@ -494,7 +463,6 @@ abstract class GatewayIntegrationTestBase {
 
     /** 测试显式初始化已有目录；生产代码不会自动配置新增模型或凭据。 */
     protected suspend fun configureModelRoutes() {
-        val accountsByChannel = app.oauthAccountRepository.listByChannel()
         val channels = app.channelRepository.list().sortedWith(compareBy({ it.createdAt }, { it.name }, { it.id }))
         val models = channels.flatMap { channel ->
             channel.modelMappings.filter { it.catalogActive }.map { it.publicModelId }
@@ -503,7 +471,7 @@ abstract class GatewayIntegrationTestBase {
             val entries = channels.flatMap { channel ->
                 val upstreamModels = channel.modelMappings.filter { it.catalogActive && it.publicModelId == modelId }
                     .map { it.upstreamModel }
-                (channel.keys + accountsByChannel[channel.id].orEmpty())
+                channel.keys
                     .filter { credential -> upstreamModels.any(credential::supports) }
                     .map { credential -> routeIdentity(channel, credential) }
             }.distinct()
@@ -523,7 +491,7 @@ abstract class GatewayIntegrationTestBase {
 
     private fun routeIdentity(channel: ChannelRecord, credential: UpstreamCredential) = CredentialRouteIdentity(
         channelId = channel.id,
-        credentialType = if (credential.isOAuth) CredentialRouteType.OAUTH else CredentialRouteType.STATIC,
+        credentialType = CredentialRouteType.STATIC,
         credentialId = credential.id,
     )
 
@@ -561,10 +529,9 @@ abstract class GatewayIntegrationTestBase {
                 priority = channel.priority,
             )
         }
-        val accountsByChannel = app.oauthAccountRepository.listByChannel()
         val entries = byChannel.flatMap { (channelId, upstreamModels) ->
             val channel = assertNotNull(app.channelRepository.find(channelId))
-            (channel.keys + accountsByChannel[channelId].orEmpty())
+            channel.keys
                 .filter { credential -> upstreamModels.any(credential::supports) }
                 .map { credential -> routeIdentity(channel, credential) }
         }.distinct()

@@ -222,7 +222,6 @@ class CacheAffinityRouterTest {
             override val priority: Int = 1
             override val models: List<String> = listOf(model)
             override val enabled: Boolean = true
-            override val isOAuth: Boolean = false
             override fun supports(upstreamModel: String): Boolean = upstreamModel == model
             override fun isRoutable(now: Long): Boolean = true
         }

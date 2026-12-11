@@ -1,9 +1,7 @@
 package dev.soven.prismllm.routing.readmodel
 
-/** 凭据类型是身份的一部分；静态密钥与订阅账号可以具有相同 ID。 */
 enum class CredentialRouteType(val value: String) {
     STATIC("static"),
-    OAUTH("oauth"),
     ;
 
     companion object {

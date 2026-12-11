@@ -4,12 +4,12 @@ import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from '@vue/server-renderer'
-import { createMockOAuthChannels } from './fixtures/oauth-accounts/accounts.js'
+import { createChannels } from './fixtures/channels.js'
 
 describe('在途请求的密钥与模型明细', () => {
   let server, component
   const channel = () => ({
-    ...createMockOAuthChannels()[2],
+    ...createChannels()[2],
     keys: [{ id: 'key-a', name: '主密钥', apiKey: 'secret-must-not-render' }, { id: 'key-b', name: '备用密钥' }],
     modelMappings: [{ upstreamModel: 'actual-model', canonicalModelId: 'public-model' }],
   })
@@ -51,18 +51,6 @@ describe('在途请求的密钥与模型明细', () => {
     assert.ok(!html.includes(channel().keys[0].apiKey))
     assert.equal(state.total.value, 5)
     assert.deepEqual(keys[0].models.map(model => model.upstreamModel), ['other-model'])
-  })
-
-  it('订阅凭据显示账号名称，而不是裸 ID 或未知密钥', async () => {
-    const { html, state } = await render({
-      channel: { ...channel(), kind: 'provider', keys: [] },
-      accounts: [{ id: 'account-a', name: '开发订阅账号' }],
-      occupancy: { concurrentRequests: 1, keys: [{ keyId: 'account-a', concurrentRequests: 1, models: [{ upstreamModel: 'gpt-5', concurrentRequests: 1 }] }] },
-    })
-    assert.equal(state.groups.value[0].name, '开发订阅账号')
-    assert.equal(state.groups.value[0].isAccount, true)
-    assert.ok(html.includes('订阅账号与模型'))
-    assert.ok(!html.includes('未知密钥'))
   })
 
   it('不显示空闲密钥，没有在途请求时展示空状态', async () => {

@@ -17,15 +17,7 @@ const originalFetch = globalThis.fetch
 async function settle() { await nextTick(); await delay(25); await nextTick() }
 const modelIds = () => [...document.querySelectorAll('.model-option-copy code')].map(element => element.textContent)
 
-const fixture = () => ({
-  id: 'subscription', name: '订阅提供商', kind: 'provider',
-  models: ['allowed-a', 'allowed-b', 'disabled-only', 'unauthorized'],
-  enabledModels: ['allowed-a', 'allowed-b'],
-  modelMappings: ['allowed-a', 'allowed-b', 'disabled-only', 'unauthorized', 'dormant-manual']
-    .map(upstreamModel => ({ upstreamModel, canonicalModelId: 'public/' + upstreamModel })),
-})
-
-describe('计费弹窗的订阅模型授权范围', () => {
+describe('计费弹窗的 API 渠道模型范围', () => {
   let server, modal, app, currentChannel, calls
 
   before(async () => {
@@ -53,7 +45,7 @@ describe('计费弹窗的订阅模型授权范围', () => {
   afterEach(() => { app?.unmount(); app = null; document.body.innerHTML = ''; globalThis.fetch = originalFetch })
   after(async () => { await server?.close(); dom.window.close() })
 
-  async function mount(channel = fixture(), prices = []) {
+  async function mount(channel, prices = []) {
     currentChannel = ref(channel)
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -63,37 +55,8 @@ describe('计费弹窗的订阅模型授权范围', () => {
     await settle()
   }
 
-  it('直接使用启用授权范围，不请求单个订阅账号的上游目录', async () => {
-    await mount()
-    assert.deepEqual(modelIds(), ['allowed-a', 'allowed-b'])
-    assert.deepEqual(calls, [])
-    assert.match(document.querySelector('.model-selected-bar').textContent, /allowed-a/)
-  })
-
-  it('全部账号停用后不展示完整目录，同时保留已保存单价的编辑入口', async () => {
-    await mount({ ...fixture(), enabledModels: [] }, [
-      { id: 'old-price', channelId: 'subscription', upstreamModel: 'disabled-only', currency: 'USD', pricingMode: 'token', inputPricePerMillion: '1', outputPricePerMillion: '2' },
-    ])
-    assert.deepEqual(modelIds(), [])
-    assert.deepEqual(calls, [])
-    assert.ok(document.querySelector('#price-upstream-model'))
-    document.querySelector('.price-configured-main').click()
-    await settle()
-    assert.equal(document.querySelector('#price-upstream-model').value, 'disabled-only')
-    assert.ok(document.querySelector('.price-configured-item.active'))
-  })
-
-  it('启用授权范围变化时移除候选，不从保留的完整映射中重新补回', async () => {
-    await mount()
-    currentChannel.value = { ...fixture(), enabledModels: ['allowed-b'] }
-    await settle()
-    assert.deepEqual(modelIds(), ['allowed-b'])
-    assert.match(document.querySelector('.model-selected-bar').textContent, /allowed-b/)
-    assert.deepEqual(calls, [])
-  })
-
   it('自定义 API 仍执行原有的上游发现并保留配置中缺失于发现结果的模型', async () => {
-    await mount({ id: 'custom', name: '自定义 API', kind: 'custom', models: ['allowed-a', 'configured-only'], modelMappings: [] })
+    await mount({ id: 'custom', name: '自定义 API', models: ['allowed-a', 'configured-only'], modelMappings: [] })
     assert.deepEqual(modelIds(), ['allowed-a', 'configured-only'])
     assert.deepEqual(calls, [{ url: '/admin/api/channels/custom/models', method: 'GET' }])
   })

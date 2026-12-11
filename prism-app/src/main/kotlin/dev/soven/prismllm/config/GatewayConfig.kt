@@ -56,12 +56,8 @@ data class GatewayConfig(
      */
     val iqTestTimeoutMs: Long? = null,
     val trustedProxyNetworks: List<TrustedProxyNetwork> = emptyList(),
-    /** 订阅账号 OAuth 的刷新参数与各 Provider 客户端配置。 */
-    val oauth: OAuthConfig = OAuthConfig(),
     /** Responses 内置 web_search 的网关代执行配置。 */
     val webSearch: WebSearchConfig = WebSearchConfig(),
-    val antigravityAcp: AntigravityAcpConfig? = null,
-    val antigravityAgy: AntigravityAgyConfig = AntigravityAgyConfig.defaults(),
 ) {
     companion object {
         /** 智商检测单次等待上游的硬上限；题目默认、环境变量与单次请求覆盖都不能超过它。 */
@@ -226,8 +222,6 @@ data class GatewayConfig(
                 iqTestTimeoutMs = iqTestTimeoutMs,
                 trustedProxyNetworks = runCatching { TrustedProxyNetwork.parseList(value("TRUSTED_PROXY_CIDRS", "")) }
                     .getOrElse { cause -> error("TRUSTED_PROXY_CIDRS 配置无效: ${cause.message}") },
-                oauth = OAuthConfig.fromEnv(env),
-                antigravityAcp = AntigravityAcpConfig.fromEnv(env),
                 webSearch = WebSearchConfig(
                     enabled = webSearchEnabled,
                     provider = webSearchProvider,

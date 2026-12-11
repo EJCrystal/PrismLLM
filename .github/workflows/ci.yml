@@ -31,7 +31,6 @@ jobs:
       channel: ${{ steps.filter.outputs.channel }}
       routing: ${{ steps.filter.outputs.routing }}
       resilience: ${{ steps.filter.outputs.resilience }}
-      oauth: ${{ steps.filter.outputs.oauth }}
       quota: ${{ steps.filter.outputs.quota }}
       pricing: ${{ steps.filter.outputs.pricing }}
       requestlog: ${{ steps.filter.outputs.requestlog }}
@@ -66,7 +65,6 @@ jobs:
               - 'prism-channel/**'
               - 'prism-routing/**'
               - 'prism-resilience/**'
-              - 'prism-subscription-oauth/**'
               - 'prism-quota/**'
               - 'prism-pricing/**'
               - 'prism-request-log/**'
@@ -90,8 +88,6 @@ jobs:
               - 'prism-routing/**'
             resilience:
               - 'prism-resilience/**'
-            oauth:
-              - 'prism-subscription-oauth/**'
             quota:
               - 'prism-quota/**'
             pricing:
@@ -244,7 +240,6 @@ jobs:
           CHANGED_CHANNEL: ${{ needs.changes.outputs.channel }}
           CHANGED_ROUTING: ${{ needs.changes.outputs.routing }}
           CHANGED_RESILIENCE: ${{ needs.changes.outputs.resilience }}
-          CHANGED_OAUTH: ${{ needs.changes.outputs.oauth }}
           CHANGED_QUOTA: ${{ needs.changes.outputs.quota }}
           CHANGED_PRICING: ${{ needs.changes.outputs.pricing }}
           CHANGED_REQUESTLOG: ${{ needs.changes.outputs.requestlog }}

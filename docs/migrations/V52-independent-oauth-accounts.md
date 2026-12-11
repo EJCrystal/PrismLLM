@@ -1,5 +1,7 @@
 # V52 / V53 订阅账号解耦升级说明
 
+> 历史记录：Antigravity / ChatGPT 订阅账号功能已于 2026-12-11 移除。本文仅保留迁移与决策背景，不代表现行能力。见 [移除说明](../subscription-account-removal.md)。
+
 V52 把订阅账号从 `channel_keys` 中拆出来：旧 OAuth 密钥的 `key_id` 直接复用为新账号 id，refresh token 从 `channel_keys.credential_*` 搬到 `oauth_accounts.refresh_token_*`，模型授权、渠道关联与窗口快照一并迁移，最后删除这些只用于承载 OAuth 账号的密钥，并 drop `channel_key_oauth_accounts` 与 `channel_key_oauth_windows`。
 
 V53 只新增 `oauth_accounts.quota_attempted_at`，用于额度扫描排队。

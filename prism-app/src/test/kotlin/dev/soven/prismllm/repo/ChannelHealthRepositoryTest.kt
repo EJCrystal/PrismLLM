@@ -9,13 +9,10 @@ import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.requestlog.domain.HealthMetrics
 import dev.soven.prismllm.requestlog.domain.HealthPolicy
-import dev.soven.prismllm.oauth.persistence.NewOAuthAccount
-import dev.soven.prismllm.oauth.persistence.OAuthAccountRepository
 import dev.soven.prismllm.requestlog.domain.HealthChannelSubject
 import dev.soven.prismllm.requestlog.infra.ChannelHealthRepository
 import dev.soven.prismllm.requestlog.persistence.RequestLogRepository
@@ -185,51 +182,20 @@ class ChannelHealthRepositoryTest {
         assertEquals("NO_CREDENTIALS", report.channels.single().state)
     }
 
-    @Test
-    fun overviewCountsOnlyRoutableOAuthAccounts() = runBlocking {
-        val cipher = CredentialCipher(ByteArray(32) { 7 })
-        val channels = ChannelRepository(factory.database, cipher)
-        val channel = channels.create(
-            name = "oauth-pool", baseUrl = "https://example.invalid/v1",
-            keys = listOf(NewChannelKey("key", cipher.encrypt("test-secret"), models = listOf("m1"))),
-            authType = "bearer", enabled = true, modelMappings = listOf(ChannelModelRecord("m1")),
-        )
-        val accounts = OAuthAccountRepository(factory.database, OAuthProviderChannelLookup())
-        fun account(name: String, models: List<String>, enabled: Boolean = true) = NewOAuthAccount(
-            name = name,
-            provider = OAuthProvider.ANTIGRAVITY,
-            refreshToken = cipher.encrypt("refresh-token"),
-            channelIds = listOf(channel.id),
-            models = models,
-            enabled = enabled,
-        )
-        accounts.create(account("inherits", emptyList()))
-        accounts.create(account("matching", listOf("m1")))
-        accounts.create(account("mismatched", listOf("m2")))
-        accounts.create(account("disabled", listOf("m1"), enabled = false))
-
-        // 1 个可路由静态密钥 + 继承渠道目录 + 显式包含 m1 的账号；不匹配与停用账号不计入。
-        assertEquals(3, health.listHealthChannelOverviews().single().routableCredentials)
-    }
 
     @Test
-    fun overviewExcludesDormantProviderMappingsForUnsynchronizedAccounts() = runBlocking {
+    fun overviewExcludesDormantChannelMappings() = runBlocking {
         val cipher = CredentialCipher(ByteArray(32) { 7 })
         val channels = ChannelRepository(factory.database, cipher)
         val channel = channels.create(
             name = "dormant-model", baseUrl = "https://example.invalid/v1",
-            keys = emptyList(), authType = "bearer", enabled = true,
-            modelMappings = listOf(ChannelModelRecord("m1", "canonical-m1", "manual", catalogActive = false)),
+            keys = listOf(NewChannelKey("key", cipher.encrypt("secret"), models = listOf("m1"))),
+            authType = "bearer", enabled = true,
+            modelMappings = listOf(ChannelModelRecord("m1", "canonical-m1", "manual")),
         )
-        val accounts = OAuthAccountRepository(factory.database, OAuthProviderChannelLookup())
-        accounts.create(NewOAuthAccount(
-            name = "unsynchronized", provider = OAuthProvider.CHATGPT,
-            refreshToken = cipher.encrypt("refresh-token"), channelIds = listOf(channel.id),
-        ))
-
+        sql("update channel_models set catalog_active = false where channel_id = '" + channel.id + "'")
         assertEquals(0, health.listHealthChannelOverviews().single().routableCredentials)
-        assertEquals(0, channels.find(channel.id)!!.copy(oauthAccounts = accounts.listByChannel()[channel.id].orEmpty())
-            .routableCredentialCount())
+        assertEquals(0, channels.find(channel.id)!!.routableCredentialCount())
         assertTrue(channels.replaceModels(channel.id, listOf(ChannelModelRecord("m1", "canonical-m1", "manual"))))
         assertEquals(1, health.listHealthChannelOverviews().single().routableCredentials)
     }

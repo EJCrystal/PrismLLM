@@ -177,11 +177,9 @@ class ClientKeyRepository(private val database: Database) {
     private fun saveAccessPolicy(id: String, policy: ClientKeyAccessPolicy) {
         ClientKeyAllowedChannels.deleteWhere { clientKeyId eq id }
         ClientKeyAllowedChannelKeys.deleteWhere { clientKeyId eq id }
-        ClientKeyAllowedOAuthAccounts.deleteWhere { clientKeyId eq id }
         ClientKeyAllowedModels.deleteWhere { clientKeyId eq id }
         ClientKeyDeniedChannels.deleteWhere { clientKeyId eq id }
         ClientKeyDeniedChannelKeys.deleteWhere { clientKeyId eq id }
-        ClientKeyDeniedOAuthAccounts.deleteWhere { clientKeyId eq id }
         ClientKeyDeniedModels.deleteWhere { clientKeyId eq id }
         policy.allowedChannelIds.orEmpty().forEach { channel ->
             ClientKeyAllowedChannels.insert {
@@ -190,19 +188,11 @@ class ClientKeyRepository(private val database: Database) {
             }
         }
         policy.allowedChannelKeys.orEmpty().forEach { key ->
-            if (key.credentialType == ClientKeyCredentialType.OAUTH) {
-                ClientKeyAllowedOAuthAccounts.insert {
-                    it[clientKeyId] = id
-                    it[accountId] = key.keyId
-                    it[channelId] = key.channelId
-                }
-            } else {
                 ClientKeyAllowedChannelKeys.insert {
                     it[clientKeyId] = id
                     it[channelId] = key.channelId
                     it[keyId] = key.keyId
                 }
-            }
         }
         policy.allowedModelIds.orEmpty().forEach { model ->
             ClientKeyAllowedModels.insert {
@@ -217,19 +207,11 @@ class ClientKeyRepository(private val database: Database) {
             }
         }
         policy.deniedChannelKeys.orEmpty().forEach { key ->
-            if (key.credentialType == ClientKeyCredentialType.OAUTH) {
-                ClientKeyDeniedOAuthAccounts.insert {
-                    it[clientKeyId] = id
-                    it[accountId] = key.keyId
-                    it[channelId] = key.channelId
-                }
-            } else {
                 ClientKeyDeniedChannelKeys.insert {
                     it[clientKeyId] = id
                     it[channelId] = key.channelId
                     it[keyId] = key.keyId
                 }
-            }
         }
         policy.deniedModelIds.orEmpty().forEach { model ->
             ClientKeyDeniedModels.insert {
@@ -255,16 +237,7 @@ class ClientKeyRepository(private val database: Database) {
             .groupBy({ it[ClientKeyAllowedChannelKeys.clientKeyId] }, {
                 ClientKeyAllowedChannelKey(it[ClientKeyAllowedChannelKeys.channelId], it[ClientKeyAllowedChannelKeys.keyId])
             })
-        val oauthKeys = if (keyIds.isEmpty()) emptyMap() else ClientKeyAllowedOAuthAccounts.selectAll()
-            .where { ClientKeyAllowedOAuthAccounts.clientKeyId inList keyIds }
-            .groupBy({ it[ClientKeyAllowedOAuthAccounts.clientKeyId] }, {
-                ClientKeyAllowedChannelKey(
-                    it[ClientKeyAllowedOAuthAccounts.channelId],
-                    it[ClientKeyAllowedOAuthAccounts.accountId],
-                    ClientKeyCredentialType.OAUTH,
-                )
-            })
-        val keys = (staticKeys.keys + oauthKeys.keys).associateWith { staticKeys[it].orEmpty() + oauthKeys[it].orEmpty() }
+        val keys = staticKeys
         val models = if (modelIds.isEmpty()) emptyMap() else ClientKeyAllowedModels.selectAll()
             .where { ClientKeyAllowedModels.clientKeyId inList modelIds }
             .groupBy({ it[ClientKeyAllowedModels.clientKeyId] }, { it[ClientKeyAllowedModels.modelId] })
@@ -276,18 +249,7 @@ class ClientKeyRepository(private val database: Database) {
             .groupBy({ it[ClientKeyDeniedChannelKeys.clientKeyId] }, {
                 ClientKeyAllowedChannelKey(it[ClientKeyDeniedChannelKeys.channelId], it[ClientKeyDeniedChannelKeys.keyId])
             })
-        val deniedOAuthKeys = if (deniedKeyIds.isEmpty()) emptyMap() else ClientKeyDeniedOAuthAccounts.selectAll()
-            .where { ClientKeyDeniedOAuthAccounts.clientKeyId inList deniedKeyIds }
-            .groupBy({ it[ClientKeyDeniedOAuthAccounts.clientKeyId] }, {
-                ClientKeyAllowedChannelKey(
-                    it[ClientKeyDeniedOAuthAccounts.channelId],
-                    it[ClientKeyDeniedOAuthAccounts.accountId],
-                    ClientKeyCredentialType.OAUTH,
-                )
-            })
-        val deniedKeys = (deniedStaticKeys.keys + deniedOAuthKeys.keys).associateWith {
-            deniedStaticKeys[it].orEmpty() + deniedOAuthKeys[it].orEmpty()
-        }
+        val deniedKeys = deniedStaticKeys
         val deniedModels = if (deniedModelIds.isEmpty()) emptyMap() else ClientKeyDeniedModels.selectAll()
             .where { ClientKeyDeniedModels.clientKeyId inList deniedModelIds }
             .groupBy({ it[ClientKeyDeniedModels.clientKeyId] }, { it[ClientKeyDeniedModels.modelId] })

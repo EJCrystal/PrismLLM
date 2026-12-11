@@ -347,9 +347,9 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(HttpStatusCode.OK, saved.status)
             val settings = Json.parseToJsonElement(saved.bodyAsText()).jsonObject
-            assertEquals(4, settings["profiles"]!!.jsonArray.size)
+            assertEquals(3, settings["profiles"]!!.jsonArray.size)
             val catalog = settings["headerCatalog"]!!.jsonObject
-            assertEquals(4, catalog["profiles"]!!.jsonArray.size)
+            assertEquals(3, catalog["profiles"]!!.jsonArray.size)
             assertFalse(catalog["autoRefreshEnabled"]!!.jsonPrimitive.boolean)
             app.upstreamHeaderCatalogRepository.saveRefresh(
                 UpstreamHeaderProfiles.defaults,
@@ -402,6 +402,29 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
             assertFalse(audit.contains("private-UA"))
             assertFalse(audit.contains("plaintext"))
         }
+    }
+
+    @Test
+    @Tag("upstream-request-overrides")
+    fun removedHeaderProfileDoesNotRemainInRuntimeCatalog() = runBlocking {
+        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeUpdate("""insert into upstream_header_profile_versions
+                    (profile_id, version, name, headers, source, fetched_at)
+                    values ('antigravity', '1.0.0', 'Legacy', '{}', 'builtin', 1)""")
+                statement.executeUpdate("""insert into upstream_header_profile_pins (profile_id, version, pinned_at)
+                    values ('antigravity', '1.0.0', 1)""")
+            }
+        }
+        val repository = UpstreamHeaderCatalogRepository(app.databaseFactory.database)
+        val loaded = repository.load(UpstreamHeaderProfiles.defaults)
+        assertEquals(setOf("claude", "codex", "google"), loaded.profiles.map { it.id }.toSet())
+        assertFalse(loaded.history.containsKey("antigravity"))
+        assertFalse(loaded.pins.containsKey("antigravity"))
+        assertFalse(loaded.hasCorruptRecords)
+        val refreshed = repository.saveRefresh(UpstreamHeaderProfiles.defaults, 2_000, 2_000, null)
+        assertFalse(refreshed.history.containsKey("antigravity"))
+        assertFalse(refreshed.pins.containsKey("antigravity"))
     }
 
     @Test

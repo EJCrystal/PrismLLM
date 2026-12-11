@@ -21,26 +21,21 @@ export interface ChannelCheckInfo {
   selectedKeys: number
   /** 该渠道下的静态密钥总数。 */
   totalKeys: number
-  /** 该渠道下已选中的订阅账号数。 */
-  selectedOAuth: number
-  /** 该渠道下的订阅账号总数。 */
-  totalOAuth: number
-  /** 静态密钥与订阅账号合计。 */
+
   selectedCredentials: number
   totalCredentials: number
 }
 
 function credentialTypeOf(pair: ClientKeyAllowedChannelKey): ClientKeyCredentialType {
-  return pair.credentialType === 'oauth' ? 'oauth' : 'static'
+  return pair.credentialType ?? 'static'
 }
 
-/** 统一的凭据身份；静态密钥保持旧的无类型对象，OAuth 显式带类型。 */
 export function credentialIdentity(
   channelId: string,
   keyId: string,
   credentialType: ClientKeyCredentialType,
 ): ClientKeyAllowedChannelKey {
-  return credentialType === 'oauth' ? { channelId, keyId, credentialType } : { channelId, keyId }
+  return { channelId, keyId }
 }
 
 export function sameAccessKey(left: ClientKeyAllowedChannelKey, right: ClientKeyAllowedChannelKey): boolean {
@@ -69,48 +64,32 @@ export function mergedAccessMode(policy: ClientKeyAccessPolicy): ClientKeyAccess
  */
 export function channelCheckInfo(policy: ClientKeyAccessPolicy, channel: Channel | undefined): ChannelCheckInfo {
   const keys = channel?.keys ?? []
-  const accounts = channel?.oauthAccounts ?? []
   const totalKeys = keys.length
-  const totalOAuth = accounts.length
   const selectedKeys = policy.channelKeys.mode === 'unrestricted'
     ? 0
     : keys.filter(key => policy.channelKeys.keys.some(pair =>
         sameAccessKey(pair, credentialIdentity(channel!.id, key.id, 'static')))).length
-  const selectedOAuth = policy.channelKeys.mode === 'unrestricted'
-    ? 0
-    : accounts.filter(account => policy.channelKeys.keys.some(pair =>
-        sameAccessKey(pair, credentialIdentity(channel!.id, account.id, 'oauth')))).length
-  const selectedCredentials = selectedKeys + selectedOAuth
-  const totalCredentials = totalKeys + totalOAuth
+  const selectedCredentials = selectedKeys
+  const totalCredentials = totalKeys
   const channelSelected = policy.channels.ids.includes(channel?.id ?? '')
   const merged = mergedAccessMode(policy)
 
   if (merged === 'allowlist') {
-    if (!channelSelected) return { state: selectedCredentials > 0 ? 'indeterminate' : 'unchecked', selectedKeys, totalKeys, selectedOAuth, totalOAuth, selectedCredentials, totalCredentials }
-    if (policy.channelKeys.mode === 'unrestricted') return { state: 'checked', selectedKeys, totalKeys, selectedOAuth, totalOAuth, selectedCredentials, totalCredentials }
-    if (selectedCredentials === 0) return { state: 'unchecked', selectedKeys, totalKeys, selectedOAuth, totalOAuth, selectedCredentials, totalCredentials }
-    return { state: selectedCredentials === totalCredentials ? 'checked' : 'indeterminate', selectedKeys, totalKeys, selectedOAuth, totalOAuth, selectedCredentials, totalCredentials }
+    if (!channelSelected) return { state: selectedCredentials > 0 ? 'indeterminate' : 'unchecked', selectedKeys, totalKeys, selectedCredentials, totalCredentials }
+    if (policy.channelKeys.mode === 'unrestricted') return { state: 'checked', selectedKeys, totalKeys, selectedCredentials, totalCredentials }
+    if (selectedCredentials === 0) return { state: 'unchecked', selectedKeys, totalKeys, selectedCredentials, totalCredentials }
+    return { state: selectedCredentials === totalCredentials ? 'checked' : 'indeterminate', selectedKeys, totalKeys, selectedCredentials, totalCredentials }
   }
   // 黑名单：渠道排除覆盖全部凭据；未排除渠道时按已选凭据数呈现半选。
-  if (channelSelected) return { state: 'checked', selectedKeys, totalKeys, selectedOAuth, totalOAuth, selectedCredentials, totalCredentials }
+  if (channelSelected) return { state: 'checked', selectedKeys, totalKeys, selectedCredentials, totalCredentials }
   return selectedCredentials === 0
-    ? { state: 'unchecked', selectedKeys, totalKeys, selectedOAuth, totalOAuth, selectedCredentials, totalCredentials }
-    : { state: 'indeterminate', selectedKeys, totalKeys, selectedOAuth, totalOAuth, selectedCredentials, totalCredentials }
+    ? { state: 'unchecked', selectedKeys, totalKeys, selectedCredentials, totalCredentials }
+    : { state: 'indeterminate', selectedKeys, totalKeys, selectedCredentials, totalCredentials }
 }
 
 /** 静态密钥行是否勾选：在密钥名单中，或渠道级选中（白名单 + 密钥维度未启用）时随渠道勾选。 */
 export function keyChecked(policy: ClientKeyAccessPolicy, channel: Channel | undefined, keyId: string): boolean {
   const identity = credentialIdentity(channel?.id ?? '', keyId, 'static')
-  if (policy.channelKeys.keys.some(pair => sameAccessKey(pair, identity))) return true
-  if (mergedAccessMode(policy) === 'allowlist' && policy.channelKeys.mode === 'unrestricted') {
-    return policy.channels.ids.includes(channel?.id ?? '')
-  }
-  return false
-}
-
-/** OAuth 行是否勾选：在凭据名单中，或渠道级选中（白名单 + 密钥维度未启用）时随渠道勾选。 */
-export function oauthChecked(policy: ClientKeyAccessPolicy, channel: Channel | undefined, accountId: string): boolean {
-  const identity = credentialIdentity(channel?.id ?? '', accountId, 'oauth')
   if (policy.channelKeys.keys.some(pair => sameAccessKey(pair, identity))) return true
   if (mergedAccessMode(policy) === 'allowlist' && policy.channelKeys.mode === 'unrestricted') {
     return policy.channels.ids.includes(channel?.id ?? '')
@@ -166,12 +145,10 @@ export function toggleChannelSelection(
   return selectChannel(policy, channels, channelId)
 }
 
-/** 渠道下的全部可寻址凭据：静态密钥 + 订阅账号。 */
 function channelCredentials(channel: Channel | undefined): ClientKeyAllowedChannelKey[] {
   if (!channel) return []
   return [
     ...channel.keys.map(key => credentialIdentity(channel.id, key.id, 'static')),
-    ...(channel.oauthAccounts ?? []).map(account => credentialIdentity(channel.id, account.id, 'oauth')),
   ]
 }
 
@@ -267,16 +244,6 @@ export function toggleKeySelection(
   checked: boolean,
 ): ClientKeyAccessPolicy {
   return toggleCredentialSelection(policy, channels, credentialIdentity(pair.channelId, pair.keyId, 'static'), checked)
-}
-
-/** 勾选/取消一个 OAuth 订阅账号。 */
-export function toggleOAuthSelection(
-  policy: ClientKeyAccessPolicy,
-  channels: Channel[],
-  pair: { channelId: string; accountId: string },
-  checked: boolean,
-): ClientKeyAccessPolicy {
-  return toggleCredentialSelection(policy, channels, credentialIdentity(pair.channelId, pair.accountId, 'oauth'), checked)
 }
 
 /** 全选：白名单选中全部渠道（密钥维度已启用时展开全部子密钥），黑名单排除全部渠道。 */
@@ -387,16 +354,6 @@ export function keyRoutable(
   return false
 }
 
-/** OAuth 凭据是否生效：渠道放行且该账号未被凭据名单排除；未指定账号时保留旧的整体判断。 */
-export function oauthEffective(policy: ClientKeyAccessPolicy, channelId: string, accountId?: string): boolean {
-  if (!channelAllowedByPolicy(policy, channelId)) return false
-  if (policy.channelKeys.mode === 'unrestricted') return true
-  if (!accountId) return policy.channelKeys.mode !== 'allowlist'
-  const identity = credentialIdentity(channelId, accountId, 'oauth')
-  const listed = policy.channelKeys.keys.some(item => sameAccessKey(item, identity))
-  return policy.channelKeys.mode === 'allowlist' ? listed : !listed
-}
-
 /** 当前策略下生效的静态密钥总数；停用渠道与不可路由密钥（人工停用、冷却中）不计入。 */
 export function effectiveStaticKeyCount(policy: ClientKeyAccessPolicy, channels: Channel[]): number {
   const now = Date.now()
@@ -441,9 +398,6 @@ export function modelAvailabilityMap(
         availableCredentialCount += 1
         continue
       }
-      const account = (channel.oauthAccounts ?? []).find(item => item.id === entry.credentialId)
-      if (!account?.enabled || !entry.selectable || !oauthEffective(policy, channel.id, entry.credentialId)) continue
-      availableCredentialCount += 1
     }
     availability.set(route.modelId, {
       supported: availableCredentialCount > 0,

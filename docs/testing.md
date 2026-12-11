@@ -15,7 +15,7 @@ CI 在同一个 job 中先编译、测试编译、安装当前 checkout 的模�
 ```bash
 mvn --batch-mode --no-transfer-progress -DskipTests install
 mvn --batch-mode --no-transfer-progress \
-  -pl prism-test-support,prism-shared,prism-protocol,prism-channel,prism-routing,prism-resilience,prism-subscription-oauth,prism-quota,prism-pricing,prism-request-log,prism-admin \
+  -pl prism-test-support,prism-shared,prism-protocol,prism-channel,prism-routing,prism-resilience,prism-quota,prism-pricing,prism-request-log,prism-admin \
   surefire:test -DfailIfNoTests=true
 mvn --batch-mode --no-transfer-progress -pl prism-app surefire:test -DfailIfNoTests=true
 ```
@@ -37,9 +37,8 @@ mvn --batch-mode --no-transfer-progress -pl prism-app surefire:test -DfailIfNoTe
 | `prism-request-log` | `RequestLogGroupedCostsTest` | 1 |
 | `prism-admin` | `WebSearchSettingsRepositoryTest` | 3 |
 | `prism-quota` | `ClientKeyQuotaRepositoryTest` | 6 |
-| `prism-subscription-oauth` | `OAuthWindowRepositoryTest` | 4 |
 
-迁移的是 OAuth **窗口**仓储测试，`OAuthAccountRepositoryTest` 等其余 app 仓储测试保留原位。迁移后的类使用共享测试基础设施，在真实 PostgreSQL 中执行**完整 Flyway schema**并克隆隔离数据库，不以缩减表结构或手工建表替代。数据库连接与仓储按类释放，共享容器只在同一个测试 JVM 内复用；不同模块的 Surefire JVM、不同 Maven 执行或 job 之间不共享容器。
+迁移后的类使用共享测试基础设施，在真实 PostgreSQL 中执行**完整 Flyway schema**并克隆隔离数据库，不以缩减表结构或手工建表替代。数据库连接与仓储按类释放，共享容器只在同一个测试 JVM 内复用；不同模块的 Surefire JVM、不同 Maven 执行或 job 之间不共享容器。
 
 ## app 测试分类
 

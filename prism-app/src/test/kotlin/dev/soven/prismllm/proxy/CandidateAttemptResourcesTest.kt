@@ -5,16 +5,9 @@ import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitLease
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimiter
-import dev.soven.prismllm.oauth.domain.OAuthAccountPolicy
-import dev.soven.prismllm.oauth.domain.OAuthAccountRecord
-import dev.soven.prismllm.oauth.infra.OAuthAccountDecision
-import dev.soven.prismllm.oauth.infra.OAuthAccountDenyReason
-import dev.soven.prismllm.oauth.infra.OAuthAccountLease
-import dev.soven.prismllm.oauth.infra.OAuthAccountScheduler
 import dev.soven.prismllm.resilience.CandidateCooldown
 import dev.soven.prismllm.resilience.CooldownPolicy
 import dev.soven.prismllm.resilience.FailureKind
-import dev.soven.prismllm.shared.domain.OAuthProvider
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -50,7 +43,6 @@ class CandidateAttemptResourcesTest {
             CandidateAttemptResources(
                 releaseCooldown = cooldown::release,
                 releaseRateLimit = limiter::release,
-                releaseOAuth = {},
                 releaseProbe = {},
                 onReleaseFailure = { _, cause -> throw AssertionError("unexpected release failure", cause) },
             ).use { resources ->
@@ -75,57 +67,15 @@ class CandidateAttemptResourcesTest {
         cooldown.release(assertNotNull(cooldown.acquire("channel", "key", "model")))
     }
 
-    @Test
-    fun `cancel during oauth lease delivery keeps window hit but returns concurrency`() = runTest {
-        val scheduler = OAuthAccountScheduler()
-        val policy = OAuthAccountPolicy(windowLimit = 2, maxConcurrentRequests = 1)
-        val account = oauthAccount(policy)
-        val acquired = CompletableDeferred<Unit>()
-        val deliver = CompletableDeferred<Unit>()
-        var enteredAttempt = false
-        var cooldownReleases = 0
-        val cooldown = CandidateCooldown(CooldownPolicy())
-        val job = launch {
-            CandidateAttemptResources(
-                releaseCooldown = { cooldown.release(it); cooldownReleases += 1 },
-                releaseRateLimit = {},
-                releaseOAuth = scheduler::release,
-                releaseProbe = {},
-                onReleaseFailure = { _, cause -> throw AssertionError("unexpected release failure", cause) },
-            ).use { resources ->
-                resources.acquireCooldown { cooldown.acquire("channel", "key", "model") }
-                resources.acquireOAuth {
-                    scheduler.acquire(account).also {
-                        acquired.complete(Unit)
-                        deliver.await()
-                    }
-                }
-                enteredAttempt = true
-            }
-        }
-        acquired.await()
-        job.cancel()
-        deliver.complete(Unit)
-        job.join()
-        assertEquals(false, enteredAttempt)
-        assertEquals(1, cooldownReleases)
-        val afterCancel = assertNotNull(scheduler.runtimeState(account.id, policy))
-        assertEquals(0, afterCancel.activeRequests)
-        assertEquals(1, afterCancel.windowUsed)
-        val next = assertIs<OAuthAccountDecision.Allowed>(scheduler.acquire(account))
-        scheduler.release(next.lease)
-        assertEquals(OAuthAccountDenyReason.WINDOW, assertIs<OAuthAccountDecision.Denied>(scheduler.acquire(account)).reason)
-    }
 
     @Test
     fun `admission exception and failing diagnostics preserve cause and release all held resources once`() = runTest {
-        val cause = IllegalStateException("oauth admission failed")
+        val cause = IllegalStateException("upstream attempt failed")
         val releases = mutableListOf<String>()
         val cooldown = CandidateCooldown(CooldownPolicy())
         val resources = CandidateAttemptResources(
             releaseCooldown = { cooldown.release(it); releases += "cooldown" },
             releaseRateLimit = { releases += "channel"; error("release diagnostic failure") },
-            releaseOAuth = { releases += "oauth" },
             releaseProbe = {},
             onReleaseFailure = { _, _ -> error("alarm failure") },
         )
@@ -135,13 +85,13 @@ class CandidateAttemptResourcesTest {
                 it.acquireRateLimit {
                     ChannelKeyRateLimitDecision.Allowed(ChannelKeyRateLimitLease("channel", "key", true))
                 }
-                it.acquireOAuth { throw cause }
+                throw cause
             }
         }
         assertEquals(cause.message, observed.message)
         // Coroutine stacktrace recovery may copy the exception but retains its original cause.
         assertSame(cause, observed.cause ?: observed)
-        assertEquals(listOf("oauth", "channel", "cooldown"), releases)
+        assertEquals(listOf("channel", "cooldown"), releases)
     }
 
     @Test
@@ -149,13 +99,11 @@ class CandidateAttemptResourcesTest {
         val cooldown = CandidateCooldown(CooldownPolicy())
         var cooldownReleases = 0
         var channelReleases = 0
-        var oauthReleases = 0
         val entered = CompletableDeferred<Unit>()
         val job = launch {
             CandidateAttemptResources(
                 releaseCooldown = { cooldownReleases += 1 },
                 releaseRateLimit = { channelReleases += 1 },
-                releaseOAuth = { oauthReleases += 1 },
                 releaseProbe = {},
                 onReleaseFailure = { _, _ -> },
             ).use { resources ->
@@ -163,7 +111,6 @@ class CandidateAttemptResourcesTest {
                 resources.acquireRateLimit {
                     ChannelKeyRateLimitDecision.Allowed(ChannelKeyRateLimitLease("channel", "key", true))
                 }
-                resources.acquireOAuth { OAuthAccountDecision.Allowed(OAuthAccountLease("account")) }
                 assertTrue(currentCoroutineContext()[Job]?.isActive == true)
                 resources.recordCooldown { cooldown.recordSuccess(it) }
                 entered.complete(Unit)
@@ -175,7 +122,6 @@ class CandidateAttemptResourcesTest {
         job.join()
         assertEquals(0, cooldownReleases)
         assertEquals(1, channelReleases)
-        assertEquals(1, oauthReleases)
     }
 
     private fun channelKey() = ChannelKeyRecord(
@@ -186,9 +132,4 @@ class CandidateAttemptResourcesTest {
         createdAt = 0, updatedAt = 0,
     )
 
-    private fun oauthAccount(policy: OAuthAccountPolicy) = OAuthAccountRecord(
-        id = "account", name = "account", provider = OAuthProvider.CHATGPT,
-        refreshTokenCiphertext = "ciphertext", refreshTokenNonce = "nonce", refreshTokenKeyVersion = 1,
-        priority = 0, createdAt = 0, updatedAt = 0, policy = policy,
-    )
 }
