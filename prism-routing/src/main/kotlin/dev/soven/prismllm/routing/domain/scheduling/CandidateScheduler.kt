@@ -54,7 +54,7 @@ class CandidateScheduler {
         val soft = respectPriority && policy.priorityMode == RoutingPriorityMode.SOFT &&
             (policy.strategy == RoutingStrategy.WEIGHTED || policy.strategy == RoutingStrategy.ADAPTIVE)
         return if (soft) {
-            orderSoft(model, candidates, policy, stats, occupancy, stream, seed)
+            scoredOrder(candidates, policy, seed) { softScore(it, candidates, stats, occupancy, stream) }
         } else {
             orderHard(model, candidates, policy, stats, occupancy, stream, seed, respectPriority)
         }
@@ -82,7 +82,7 @@ class CandidateScheduler {
             ordered += when (policy.strategy) {
                 RoutingStrategy.ORDERED -> items.sortedBy { it.position }
                 RoutingStrategy.WEIGHTED -> weightedOrder(stateKey, items)
-                RoutingStrategy.ADAPTIVE -> adaptiveOrder(model, items, policy, stats, occupancy, stream, seed)
+                RoutingStrategy.ADAPTIVE -> scoredOrder(items, policy, seed) { hardScore(it, items, stats, occupancy, stream) }
                 RoutingStrategy.ROUND_ROBIN -> roundRobinOrder(stateKey, items)
                 RoutingStrategy.LEAST_BUSY -> items.sortedWith(
                     compareBy({ occupancy[CandidateLoadKey(it.channel.id, it.credential.id)] ?: 0 }, { it.position }),
@@ -92,57 +92,29 @@ class CandidateScheduler {
         return ordered
     }
 
-    private fun orderSoft(
-        model: String,
-        candidates: List<RouteCandidate>,
-        policy: ModelRoutingPolicy,
-        stats: RouteCandidateStatsProvider,
-        occupancy: Map<CandidateLoadKey, Int>,
-        stream: Boolean,
-        seed: Long,
-    ): List<RouteCandidate> = when (policy.strategy) {
-        RoutingStrategy.WEIGHTED -> {
-            val scoredGroups = candidates.sortedBy { it.position }
-                .groupBy { it.channel.id to it.credential.id }
-                .values
-                .map { group ->
-                    group to group.map { softScore(it, candidates, stats, occupancy, stream) }.average()
-                }
-                .sortedWith(compareByDescending<Pair<List<RouteCandidate>, Double>> { it.second }.thenBy { it.first.first().position })
-            val groupsByRepresentative = scoredGroups.associate { (group, _) -> group.first().key() to group }
-            val representatives = scoredGroups.map { it.first.first() }
-            val scores = scoredGroups.associate { (group, score) -> group.first().key() to score }
-            weightedRandom(representatives, scores, policy.topK, seed)
-                .flatMap { groupsByRepresentative.getValue(it.key()) }
-        }
-        RoutingStrategy.ADAPTIVE -> adaptiveOrder(model, candidates, policy, stats, occupancy, stream, seed, soft = true)
-        else -> candidates.sortedBy { it.position }
-    }
+    private fun credentialGroups(candidates: List<RouteCandidate>) = candidates.sortedBy { it.position }
+        .groupBy { it.channel.id to it.credential.id }.values.toList()
 
-    private fun adaptiveOrder(
-        model: String,
+    private data class ScoredGroup(val candidates: List<RouteCandidate>, val score: Double)
+
+    private fun scoredOrder(
         candidates: List<RouteCandidate>,
         policy: ModelRoutingPolicy,
-        stats: RouteCandidateStatsProvider,
-        occupancy: Map<CandidateLoadKey, Int>,
-        stream: Boolean,
         seed: Long,
-        soft: Boolean = false,
+        score: (RouteCandidate) -> Double,
     ): List<RouteCandidate> {
-        val scored = candidates.map { it to if (soft) softScore(it, candidates, stats, occupancy, stream) else hardScore(it, candidates, stats, occupancy, stream) }
-            .sortedWith(compareByDescending<Pair<RouteCandidate, Double>> { it.second }.thenBy { it.first.position })
-        val topK = if (policy.topK <= 0) scored.size else policy.topK.coerceAtMost(scored.size)
-        val top = scored.take(topK)
-        val rest = scored.drop(topK).map { it.first }
-        return weightedRandom(top.map { it.first }, top.associate { it.first.key() to it.second }, topK, seed) + rest
+        val groups = credentialGroups(candidates)
+            .map { group -> ScoredGroup(group, group.map(score).average()) }
+            .sortedByDescending { it.score }
+        val draws = if (policy.topK <= 0) groups.size else policy.topK.coerceAtMost(groups.size)
+        val poolSize = if (policy.strategy == RoutingStrategy.ADAPTIVE) draws else groups.size
+        val ordered = weightedRandom(groups.take(poolSize), draws, seed) + groups.drop(poolSize)
+        return ordered.flatMap { it.candidates }
     }
 
     private fun weightedOrder(key: String, candidates: List<RouteCandidate>): List<RouteCandidate> {
         // 同一凭据的多个上游别名按凭据组成一组参与平滑加权轮询，避免别名数量放大凭据权重。
-        val groups = candidates.sortedBy { it.position }
-            .groupBy { it.channel.id to it.credential.id }
-            .values
-            .sortedBy { group -> group.first().position }
+        val groups = credentialGroups(candidates)
             .map { group ->
                 WeightedGroup(
                     id = "${group.first().channel.id}|${group.first().credential.id}",
@@ -170,10 +142,7 @@ class CandidateScheduler {
 
     private fun roundRobinOrder(key: String, candidates: List<RouteCandidate>): List<RouteCandidate> {
         // 同一凭据的多个上游别名保持相邻；只轮换凭据组，避免把别名拆散到不同候选之间。
-        val groups = candidates.sortedBy { it.position }
-            .groupBy { it.channel.id to it.credential.id }
-            .values
-            .sortedBy { group -> group.first().position }
+        val groups = credentialGroups(candidates)
         synchronized(lock) {
             val index = (roundRobinState[key] ?: 0) % groups.size
             roundRobinState[key] = (index + 1) % groups.size
@@ -240,19 +209,16 @@ class CandidateScheduler {
     }
 
     private fun weightedRandom(
-        candidates: List<RouteCandidate>,
-        scores: Map<String, Double>,
-        topK: Int,
+        groups: List<ScoredGroup>,
+        draws: Int,
         seed: Long,
-    ): List<RouteCandidate> {
-        if (candidates.isEmpty()) return candidates
-        val pool = candidates.toMutableList()
+    ): List<ScoredGroup> {
+        val pool = groups.toMutableList()
         val random = Random(seed)
-        val ordered = mutableListOf<RouteCandidate>()
-        val limit = if (topK <= 0 || topK >= pool.size) pool.size else topK
-        while (ordered.size < limit && pool.isNotEmpty()) {
-            val min = pool.minOf { scores[it.key()] ?: 1.0 }
-            val weights = pool.map { (scores[it.key()] ?: 1.0) - min + 1.0 }
+        val ordered = mutableListOf<ScoredGroup>()
+        repeat(draws) {
+            val min = pool.minOf { it.score }
+            val weights = pool.map { it.score - min + 1.0 }
             val total = weights.sum()
             var pick = random.nextDouble() * total
             var index = 0
@@ -268,5 +234,4 @@ class CandidateScheduler {
         return ordered + pool
     }
 
-    private fun RouteCandidate.key(): String = "${channel.id}|${credential.id}|$upstreamModel"
 }

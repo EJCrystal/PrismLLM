@@ -361,19 +361,7 @@ class GatewayApplication(
     )
     val requestLimitService = RequestLimitService(
         clientKeyQuotaService,
-        beforeAcquire = { replayPendingWrites() },
-        hasPendingSettlement = { keyId, period ->
-            durableWriteOutbox.pendingQuotaReceipts(keyId, period).any { receipt ->
-                try {
-                    !clientKeyQuotaRepository.hasQuotaReceipt(receipt)
-                } catch (cause: CancellationException) {
-                    throw cause
-                } catch (_: Exception) {
-                    // 收据暂时读不到时按待结算处理，避免放行尚未计入额度的用量。
-                    true
-                }
-            }
-        },
+        ensureSettled = ::ensureQuotaSettled,
     )
     val adminUserRepository = AdminUserRepository(databaseFactory.database)
     val adminAuditRepository = AdminAuditRepository(databaseFactory.database)
@@ -947,6 +935,30 @@ class GatewayApplication(
         }
     }
 
+    private suspend fun ensureQuotaSettled(clientKeyId: String, period: Long): Boolean {
+        try {
+            for (event in durableWriteOutbox.pendingQuotaEvents(clientKeyId, period)) {
+                if (!clientKeyQuotaRepository.hasQuotaReceipt(requireNotNull(event.quotaReceiptId))) {
+                    settleDurableQuota(event)
+                }
+            }
+            return true
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (_: Exception) {
+            metrics.requestSettlementFailed("quota")
+            return false
+        }
+    }
+
+    private suspend fun settleDurableQuota(payload: DurableWritePayload) {
+        val clientKeyId = payload.clientKeyId ?: return
+        val period = payload.period ?: return
+        val cost = BigDecimal(payload.usdCost)
+        if (payload.tokens <= 0 && cost.signum() <= 0) return
+        clientKeyQuotaRepository.addUsage(clientKeyId, period, payload.tokens, cost, requireNotNull(payload.quotaReceiptId))
+    }
+
     private suspend fun replayDurableWrite(payload: DurableWritePayload) {
         when (payload.kind) {
             "request" -> {
@@ -963,14 +975,7 @@ class GatewayApplication(
                 }
                 var quotaFailure: Exception? = null
                 try {
-                    val clientKeyId = payload.clientKeyId
-                    val period = payload.period
-                    if (clientKeyId != null && period != null && (payload.tokens > 0 || BigDecimal(payload.usdCost).signum() > 0)) {
-                        clientKeyQuotaRepository.addUsage(
-                            clientKeyId, period, payload.tokens, BigDecimal(payload.usdCost),
-                            requireNotNull(payload.quotaReceiptId),
-                        )
-                    }
+                    settleDurableQuota(payload)
                 } catch (cause: CancellationException) {
                     throw cause
                 } catch (cause: Exception) {

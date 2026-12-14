@@ -183,7 +183,7 @@ class DurableWriteOutboxTest {
     }
 
     @Test
-    fun pendingQuotaReceiptsIdentifyEventsThatStillNeedQuotaSettlement() = runBlocking {
+    fun pendingQuotaEventsIdentifyUsageForTheRequestedClientAndPeriod() = runBlocking {
         val outbox = DurableWriteOutbox(ByteArray(32) { 7 }, directory)
         try {
             outbox.append(
@@ -192,8 +192,9 @@ class DurableWriteOutboxTest {
                     quotaReceiptId = "quota-receipt-1",
                 ),
             )
-            assertEquals(listOf("quota-receipt-1"), outbox.pendingQuotaReceipts("client", 7))
-            assertTrue(outbox.pendingQuotaReceipts("client", 8).isEmpty())
+            assertEquals(listOf("quota-receipt-1"), outbox.pendingQuotaEvents("client", 7).map { it.quotaReceiptId })
+            assertTrue(outbox.pendingQuotaEvents("client", 8).isEmpty())
+            assertTrue(outbox.pendingQuotaEvents("other", 7).isEmpty())
         } finally {
             outbox.close()
         }

@@ -6,7 +6,12 @@ import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal
 import dev.soven.prismllm.quota.domain.dailyQuotaPeriod
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Tag
 import java.io.IOException
 import java.math.BigDecimal
@@ -297,6 +302,68 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun admissionOnlyRecoversTheCurrentClientAndQuotaPeriod() = runBlocking {
+        createClientKey()
+        val client = app.clientKeyRepository.list().single()
+        createClientKey()
+        val other = app.clientKeyRepository.list().single { it.id != client.id }
+        val now = System.currentTimeMillis()
+        val period = dailyQuotaPeriod(now)
+        val outbox = app.durableWriteOutbox
+        val unrelated = outbox.appendRequest(requestLog("other-client", now), other.id, period, 4, BigDecimal.ZERO)
+        val previous = outbox.appendRequest(requestLog("previous-day", now), client.id, period - 1, 3, BigDecimal.ZERO)
+        outbox.appendRequest(requestLog("current-day", now), client.id, period, 2, BigDecimal.ZERO)
+
+        val replay = launch(start = CoroutineStart.UNDISPATCHED) {
+            outbox.replay { awaitCancellation() }
+        }
+        try {
+            val lease = withTimeout(3_000) { app.requestLimitService.acquire(client) }
+            app.requestLimitService.release(lease)
+        } finally {
+            replay.cancelAndJoin()
+        }
+        assertEquals(2L, app.clientKeyQuotaRepository.usage(client.id, period).dailyTokens)
+        assertTrue(outbox.isPending(unrelated.id))
+        assertTrue(outbox.isPending(previous.id))
+        assertEquals(1, scalarInt("select count(*) from durable_quota_receipts"))
+        app.replayPendingWrites()
+        assertEquals(0, outbox.pendingCount())
+        assertEquals(3, scalarInt("select count(*) from durable_quota_receipts"))
+        assertEquals(2L, app.clientKeyQuotaRepository.usage(client.id, period).dailyTokens)
+    }
+
+    @Test
+    fun failedQuotaRecoveryRejectsAdmissionUntilTheSameReceiptCanCommit() = runBlocking {
+        createClientKey(quotas = dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits(requestsPerMinute = 1))
+        val client = app.clientKeyRepository.list().single()
+        val now = System.currentTimeMillis()
+        val period = dailyQuotaPeriod(now)
+        val event = app.durableWriteOutbox.appendRequest(
+            requestLog("failed-quota-admission", now), client.id, period, 3, BigDecimal.ZERO,
+        )
+        sql("alter table client_key_quota_usage add constraint reject_quota check (tokens < 0) not valid")
+        try {
+            val error = assertFailsWith<dev.soven.prismllm.shared.error.GatewayError> {
+                app.requestLimitService.acquire(client)
+            }
+            assertEquals("quota_settlement_pending", error.code)
+            assertEquals(503, error.status.value)
+            assertTrue(app.durableWriteOutbox.isPending(event.id))
+            assertEquals(0, scalarInt("select count(*) from durable_quota_receipts"))
+            assertTrue(app.requestLimitService.clientKeyOccupancy().isEmpty())
+        } finally {
+            sql("alter table client_key_quota_usage drop constraint if exists reject_quota")
+        }
+        val lease = app.requestLimitService.acquire(client)
+        app.requestLimitService.release(lease)
+        app.replayPendingWrites()
+        assertEquals(3L, app.clientKeyQuotaRepository.usage(client.id, period).dailyTokens)
+        assertEquals(1, scalarInt("select count(*) from durable_quota_receipts"))
+        assertEquals(0, app.durableWriteOutbox.pendingCount())
+    }
+
+    @Test
     fun admissionSettlesCompletedUsageBeforeGrantingTheNextRequest() = runBlocking {
         createClientKey(quotas = dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits(dailyTokens = 5))
         val clientKey = app.clientKeyRepository.list().single()
@@ -309,6 +376,11 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
             app.requestLimitService.acquire(clientKey)
         }
         assertEquals(io.ktor.http.HttpStatusCode.TooManyRequests, error.status)
+        assertEquals(5L, app.clientKeyQuotaRepository.usage(clientKey.id, period).dailyTokens)
+        assertEquals(0, scalarInt("select count(*) from request_logs"))
+        assertEquals(1, app.durableWriteOutbox.pendingCount())
+        app.replayPendingWrites()
+        assertEquals(1, scalarInt("select count(*) from request_logs"))
         assertEquals(5L, app.clientKeyQuotaRepository.usage(clientKey.id, period).dailyTokens)
         assertEquals(0, app.durableWriteOutbox.pendingCount())
     }

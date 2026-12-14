@@ -157,6 +157,28 @@ class CandidateSchedulerTest {
     }
 
     @Test
+    fun `adaptive gives each credential one draw even when it has multiple aliases`() {
+        val first = candidate("shared", "key-a", 0, upstreamModel = "alias-1")
+        val other = candidate("shared", "key-b", 1)
+        val alias = candidate("shared", "key-a", 2, upstreamModel = "alias-2")
+        val stats = RouteCandidateStatsProvider { RouteCandidateStats(samples = 100, successRate = 1.0) }
+
+        for (mode in listOf(RoutingPriorityMode.HARD, RoutingPriorityMode.SOFT)) {
+            for (topK in listOf(0, 2)) {
+                val routing = policy(RoutingStrategy.ADAPTIVE, mode, topK)
+                repeat(100) { index ->
+                    val seed = kotlin.random.Random(index).nextLong()
+                    fun order(routes: List<RouteCandidate>) = scheduler.order(
+                        "model", routes, routing, stats, emptyMap(), false, seed,
+                    )
+                    val expected = order(listOf(first, other)).flatMap { if (it == first) listOf(first, alias) else listOf(it) }
+                    assertEquals(expected, order(listOf(alias, other, first)), "mode=$mode topK=$topK seed=$seed")
+                }
+            }
+        }
+    }
+
+    @Test
     fun `adaptive prefers the healthier candidate`() {
         val unhealthy = candidate("a", "a-key", 0)
         val healthy = candidate("b", "b-key", 1)

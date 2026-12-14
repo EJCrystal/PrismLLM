@@ -22,11 +22,15 @@ class ClientKeyQuotaService(
     private val locks = Array(64) { Mutex() }
     private val concurrentRequests = ConcurrentHashMap<String, Int>()
 
-    suspend fun acquire(clientKey: ClientKeyRecord): QuotaLease {
+    suspend fun acquire(
+        clientKey: ClientKeyRecord,
+        beforeUsageRead: suspend (String, Long) -> Unit = { _, _ -> },
+    ): QuotaLease {
         val lock = lockFor(clientKey.id)
         return lock.withLock {
             val current = now()
             val period = dailyQuotaPeriod(current)
+            beforeUsageRead(clientKey.id, period)
             val usage = usageReader(clientKey.id, period)
             val active = concurrentRequests[clientKey.id] ?: 0
             val result = checkClientKeyQuota(

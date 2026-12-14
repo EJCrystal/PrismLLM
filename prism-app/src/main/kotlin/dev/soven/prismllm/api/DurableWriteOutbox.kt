@@ -266,10 +266,8 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         }
     }
 
-    /** 仍需确认额度结算的收据；日志已写入但额度未落库的事件也在此列。 */
-    fun pendingQuotaReceipts(clientKeyId: String, period: Long): List<String> = events.values.mapNotNull { event ->
-        event.quotaReceiptId?.takeIf { event.hasPendingQuotaFor(clientKeyId, period) }
-    }
+    fun pendingQuotaEvents(clientKeyId: String, period: Long): List<DurableWritePayload> =
+        events.values.filter { it.hasPendingQuotaFor(clientKeyId, period) }
 
     fun hasPendingQuota(clientKeyId: String, period: Long): Boolean =
         events.values.any { it.hasPendingQuotaFor(clientKeyId, period) }

@@ -45,8 +45,10 @@ class RequestLimitServiceTest {
         val service = RequestLimitService(
             clientKeyQuotaService = quotaService(),
             rateLimiter = RequestRateLimiter(now = { 0L }),
-            beforeAcquire = { recoveries++ },
-            hasPendingSettlement = { _, _ -> pending },
+            ensureSettled = { _, _ ->
+                if (pending) recoveries++
+                !pending
+            },
         )
         val key = key(id = "key-b", quotas = ClientKeyQuotaLimits(requestsPerMinute = 1))
 
@@ -62,16 +64,16 @@ class RequestLimitServiceTest {
 
     @Test
     fun `pending settlement is settled before the next admission`() = runBlocking {
-        var pending = true
         var recoveries = 0
         val service = RequestLimitService(
-            clientKeyQuotaService = quotaService(),
+            clientKeyQuotaService = quotaService { assertEquals(1, recoveries) },
             rateLimiter = RequestRateLimiter(now = { 0L }),
-            beforeAcquire = {
+            ensureSettled = { clientKeyId, period ->
+                assertEquals("key-c", clientKeyId)
+                assertEquals(0L, period)
                 recoveries++
-                pending = false
+                true
             },
-            hasPendingSettlement = { _, _ -> pending },
         )
         val key = key(id = "key-c")
 
@@ -81,14 +83,41 @@ class RequestLimitServiceTest {
     }
 
     @Test
+    fun `settlement completing during a usage read cannot admit on the stale balance`() = runBlocking {
+        var pending = true
+        val quota = ClientKeyQuotaService(
+            usageReader = { _, _ ->
+                val tokens = if (pending) 0L else 5L
+                pending = false
+                ClientKeyQuotaUsage(dailyTokens = tokens)
+            },
+            usageWriter = { _, _, _, _ -> },
+        )
+        val service = RequestLimitService(
+            clientKeyQuotaService = quota,
+            ensureSettled = { _, _ ->
+                pending = false
+                true
+            },
+        )
+        val client = key("quota-race", ClientKeyQuotaLimits(dailyTokens = 5))
+
+        val error = assertFailsWith<GatewayError> { service.acquire(client) }
+        assertEquals("daily_token_quota_exceeded", error.code)
+        assertEquals(emptyMap(), quota.activeRequestCounts())
+    }
+
+    @Test
     fun `unresolved settlement still returns quota pending and releases the rate slot`() = runBlocking {
         var pending = true
         var recoveries = 0
         val service = RequestLimitService(
             clientKeyQuotaService = quotaService(),
             rateLimiter = RequestRateLimiter(now = { 0L }),
-            beforeAcquire = { recoveries++ },
-            hasPendingSettlement = { _, _ -> pending },
+            ensureSettled = { _, _ ->
+                if (pending) recoveries++
+                !pending
+            },
         )
         val key = key(id = "key-d", quotas = ClientKeyQuotaLimits(requestsPerMinute = 1))
 

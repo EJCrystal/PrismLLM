@@ -14,13 +14,12 @@ import java.math.BigDecimal
 
 /**
  * 统一请求准入与结算：先拒绝超过分钟限额的请求，再应用密钥每日额度与并发。
- * 待结算用量在取得额度租约后复查，确保已完成但尚未入库的用量不会被同一密钥的下一次准入错过。
+ * 读取当日用量前先确认已完成请求的结算，避免使用补偿入库前的旧余额准入。
  */
 class RequestLimitService(
     private val clientKeyQuotaService: ClientKeyQuotaService,
     private val rateLimiter: RequestRateLimiter = RequestRateLimiter(),
-    private val beforeAcquire: suspend (String) -> Unit = {},
-    private val hasPendingSettlement: suspend (String, Long) -> Boolean = { _, _ -> false },
+    private val ensureSettled: suspend (String, Long) -> Boolean = { _, _ -> true },
 ) {
     suspend fun acquire(clientKey: ClientKeyRecord): RequestLimitLease {
         val rateLease = when (
@@ -34,15 +33,9 @@ class RequestLimitService(
                 "rate_limit_error",
             )
         }
-        var quotaLease: QuotaLease? = null
         try {
-            quotaLease = clientKeyQuotaService.acquire(clientKey)
-            if (hasPendingSettlement(clientKey.id, quotaLease.period)) {
-                clientKeyQuotaService.release(quotaLease)
-                quotaLease = null
-                beforeAcquire(clientKey.id)
-                quotaLease = clientKeyQuotaService.acquire(clientKey)
-                if (hasPendingSettlement(clientKey.id, quotaLease.period)) {
+            val quotaLease = clientKeyQuotaService.acquire(clientKey) { clientKeyId, period ->
+                if (!ensureSettled(clientKeyId, period)) {
                     throw serviceUnavailable(
                         "quota_settlement_pending", "用量结算正在恢复，请稍后重试",
                     )
@@ -50,7 +43,6 @@ class RequestLimitService(
             }
             return RequestLimitLease(rateLease, quotaLease)
         } catch (cause: Throwable) {
-            quotaLease?.let(clientKeyQuotaService::release)
             withContext(NonCancellable) { rateLimiter.release(rateLease) }
             throw cause
         }
