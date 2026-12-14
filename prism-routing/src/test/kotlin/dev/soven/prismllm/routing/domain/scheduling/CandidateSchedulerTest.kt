@@ -8,6 +8,7 @@ import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class CandidateSchedulerTest {
     private val scheduler = CandidateScheduler()
@@ -105,6 +106,31 @@ class CandidateSchedulerTest {
         val ordered = scheduler.order("alias-weighted", candidates, p, emptyStats, emptyMap(), false)
         val aliasPositions = ordered.withIndex().filter { it.value.channel.id == "a" }.map { it.index }
         assertEquals(1, aliasPositions[1] - aliasPositions[0], "同一凭据的别名必须保持相邻")
+    }
+
+    @Test
+    fun `soft weighted counts credential once across multiple aliases`() {
+        val firstAlias = candidate("a", "a-key", 0, upstreamModel = "alias-1")
+        val secondAlias = candidate("a", "a-key", 1, upstreamModel = "alias-2")
+        val otherCredential = candidate("b", "b-key", 2, upstreamModel = "alias-3")
+        val candidates = listOf(firstAlias, secondAlias, otherCredential)
+        val pickedChannels = (0 until 1_000).map { seed ->
+            val ordered = scheduler.order(
+                "soft-alias-weighted-$seed",
+                candidates,
+                policy(RoutingStrategy.WEIGHTED, RoutingPriorityMode.SOFT, topK = 1),
+                emptyStats,
+                emptyMap(),
+                false,
+                seed = kotlin.random.Random(seed.toLong()).nextLong(),
+            )
+            val aliasPositions = ordered.withIndex().filter { it.value.channel.id == "a" }.map { it.index }
+            assertEquals(1, aliasPositions[1] - aliasPositions[0], "同一凭据的别名必须保持相邻")
+            ordered.first().channel.id
+        }
+
+        val firstCredentialPicks = pickedChannels.count { it == "a" }
+        assertTrue(firstCredentialPicks in 450..550, "equal-weight credentials should be selected evenly, got $firstCredentialPicks/1000")
     }
 
     @Test

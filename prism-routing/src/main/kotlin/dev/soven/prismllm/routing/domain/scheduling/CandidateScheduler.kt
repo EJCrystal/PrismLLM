@@ -102,9 +102,18 @@ class CandidateScheduler {
         seed: Long,
     ): List<RouteCandidate> = when (policy.strategy) {
         RoutingStrategy.WEIGHTED -> {
-            val scored = candidates.map { it to softScore(it, candidates, stats, occupancy, stream) }
-                .sortedWith(compareByDescending<Pair<RouteCandidate, Double>> { it.second }.thenBy { it.first.position })
-            weightedRandom(scored.map { it.first }, scored.associate { it.first.key() to it.second }, policy.topK, seed)
+            val scoredGroups = candidates.sortedBy { it.position }
+                .groupBy { it.channel.id to it.credential.id }
+                .values
+                .map { group ->
+                    group to group.map { softScore(it, candidates, stats, occupancy, stream) }.average()
+                }
+                .sortedWith(compareByDescending<Pair<List<RouteCandidate>, Double>> { it.second }.thenBy { it.first.first().position })
+            val groupsByRepresentative = scoredGroups.associate { (group, _) -> group.first().key() to group }
+            val representatives = scoredGroups.map { it.first.first() }
+            val scores = scoredGroups.associate { (group, score) -> group.first().key() to score }
+            weightedRandom(representatives, scores, policy.topK, seed)
+                .flatMap { groupsByRepresentative.getValue(it.key()) }
         }
         RoutingStrategy.ADAPTIVE -> adaptiveOrder(model, candidates, policy, stats, occupancy, stream, seed, soft = true)
         else -> candidates.sortedBy { it.position }
