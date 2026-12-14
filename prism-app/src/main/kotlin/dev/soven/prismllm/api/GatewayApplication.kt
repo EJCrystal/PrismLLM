@@ -48,6 +48,7 @@ import dev.soven.prismllm.repo.ModelRouteRuleRepository
 import dev.soven.prismllm.repo.ModelRoutingPolicyRepository
 import dev.soven.prismllm.repo.RoutingConfigurationSnapshotRepository
 import dev.soven.prismllm.channel.persistence.ChannelRepository
+import dev.soven.prismllm.channel.persistence.KeyAutoDisablePendingException
 import dev.soven.prismllm.quota.persistence.ClientKeyRepository
 import dev.soven.prismllm.quota.persistence.ClientKeyQuotaRepository
 import dev.soven.prismllm.resilience.persistence.CooldownStateRepository
@@ -358,17 +359,22 @@ class GatewayApplication(
         usageReader = clientKeyQuotaRepository::usage,
         usageWriter = { keyId, period, tokens, cost -> clientKeyQuotaRepository.addUsage(keyId, period, tokens, cost) },
     )
-    val requestLimitService = RequestLimitService(clientKeyQuotaService, beforeAcquire = { keyId ->
-        val period = dev.soven.prismllm.quota.domain.dailyQuotaPeriod(System.currentTimeMillis())
-        if (durableWriteOutbox.hasPendingQuota(keyId, period)) {
-            replayPendingWrites()
-            if (durableWriteOutbox.hasPendingQuota(keyId, period)) {
-                throw dev.soven.prismllm.shared.error.serviceUnavailable(
-                    "quota_settlement_pending", "用量结算正在恢复，请稍后重试",
-                )
+    val requestLimitService = RequestLimitService(
+        clientKeyQuotaService,
+        beforeAcquire = { replayPendingWrites() },
+        hasPendingSettlement = { keyId, period ->
+            durableWriteOutbox.pendingQuotaReceipts(keyId, period).any { receipt ->
+                try {
+                    !clientKeyQuotaRepository.hasQuotaReceipt(receipt)
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (_: Exception) {
+                    // 收据暂时读不到时按待结算处理，避免放行尚未计入额度的用量。
+                    true
+                }
             }
-        }
-    })
+        },
+    )
     val adminUserRepository = AdminUserRepository(databaseFactory.database)
     val adminAuditRepository = AdminAuditRepository(databaseFactory.database)
     val keyStateAudit = KeyStateAudit { actor, action, method, path, statusCode, requestId, sourceIp, errorCode, details ->
@@ -988,12 +994,22 @@ class GatewayApplication(
                         requireNotNull(payload.probeStateVersion), it,
                     )
                 }
-                keyAvailabilityGate.withWriter(key.id) {
+                // 普通结果不等待在途请求；只有最终需要停用密钥时才升级为写锁。
+                // 写锁当前被长流占用时保留事件，下一轮非阻塞重试，避免持有全局回放锁等待。
+                val reason = try {
                     keyAutoDisableRepository.recordOutcome(
-                        key, signal, payload.requestId, allowDisable = true, probeLease = probeLease,
+                        key, signal, payload.requestId, allowDisable = false, probeLease = probeLease,
                         eventId = requireNotNull(payload.outcomeReceiptId), observedAt = payload.createdAt,
                     )
-                }?.let { reason -> metrics.keyAutoDisabled(key.channelId, reason) }
+                } catch (_: KeyAutoDisablePendingException) {
+                    keyAvailabilityGate.tryWithWriter(key.id) {
+                        keyAutoDisableRepository.recordOutcome(
+                            key, signal, payload.requestId, allowDisable = true, probeLease = probeLease,
+                            eventId = requireNotNull(payload.outcomeReceiptId), observedAt = payload.createdAt,
+                        )
+                    } ?: throw DurableWriteDeferredException()
+                }
+                reason?.let { metrics.keyAutoDisabled(key.channelId, it) }
             }
             else -> error("unknown durable write kind")
         }

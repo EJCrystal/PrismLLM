@@ -227,15 +227,15 @@ export const api = {
     request<ModelRouteProfile>('/model-route-profiles', { method: 'POST', body: JSON.stringify(payload) }),
   updateModelRouteProfile: (id: string, payload: { name: string; selectors: ModelRouteSelector[]; expectedRevision: number }) =>
     request<ModelRouteProfile>('/model-route-profiles/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(payload) }),
-  deleteModelRouteProfile: (id: string) =>
-    request<null>('/model-route-profiles/' + encodeURIComponent(id), { method: 'DELETE' }),
+  deleteModelRouteProfile: (id: string, expectedRevision: number) =>
+    request<null>('/model-route-profiles/' + encodeURIComponent(id) + '?expectedRevision=' + encodeURIComponent(String(expectedRevision)), { method: 'DELETE' }),
   listModelRouteRules: () => request<{ items: ModelRouteRule[] }>('/model-route-rules'),
   createModelRouteRule: (payload: Omit<ModelRouteRule, 'id' | 'revision'> & { expectedRevision?: number }) =>
     request<ModelRouteRule>('/model-route-rules', { method: 'POST', body: JSON.stringify(payload) }),
   updateModelRouteRule: (id: string, payload: Omit<ModelRouteRule, 'id' | 'revision'> & { expectedRevision: number }) =>
     request<ModelRouteRule>('/model-route-rules/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(payload) }),
-  deleteModelRouteRule: (id: string) =>
-    request<null>('/model-route-rules/' + encodeURIComponent(id), { method: 'DELETE' }),
+  deleteModelRouteRule: (id: string, expectedRevision: number) =>
+    request<null>('/model-route-rules/' + encodeURIComponent(id) + '?expectedRevision=' + encodeURIComponent(String(expectedRevision)), { method: 'DELETE' }),
   previewModelRouteRule: (modelId: string) =>
     request<{ modelId: string; matchedRules: ModelRouteRule[]; entries: import('./types/api').ModelRouteCredential[] }>('/model-route-rules/preview', { method: 'POST', body: JSON.stringify({ modelId }) }),
   getModelRoutingPolicy: (modelId: string) =>

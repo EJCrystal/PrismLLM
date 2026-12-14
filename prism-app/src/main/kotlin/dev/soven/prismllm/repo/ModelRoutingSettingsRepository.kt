@@ -3,12 +3,15 @@ package dev.soven.prismllm.repo
 import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingSettings
 import dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode
 import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
+import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
+import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 
 /** Singleton switch for models without an explicit route. */
@@ -34,16 +37,38 @@ class ModelRoutingSettingsRepository(
         val row = ModelRoutingSettingsTable.selectAll()
             .where { ModelRoutingSettingsTable.id eq SINGLETON_ID }
             .singleOrNull()
-        return ModelRoutingSettings(
-            autoRouteEnabled = row?.get(ModelRoutingSettingsTable.autoRouteEnabled) ?: false,
-            schedulerEnabled = row?.get(ModelRoutingSettingsTable.schedulerEnabled) ?: true,
-            defaultStrategy = row?.get(ModelRoutingSettingsTable.defaultStrategy)?.let(RoutingStrategy::fromValue)
-                ?: RoutingStrategy.ADAPTIVE,
-            defaultPriorityMode = row?.get(ModelRoutingSettingsTable.defaultPriorityMode)?.let(RoutingPriorityMode::fromValue)
-                ?: RoutingPriorityMode.HARD,
-            updatedAt = row?.get(ModelRoutingSettingsTable.updatedAt) ?: 0,
-        )
+        return row?.toSettings() ?: ModelRoutingSettings()
     }
+
+    /**
+     * 在单例行锁内读取、合并并保存，避免两个只提交部分字段的请求互相覆盖。
+     */
+    suspend fun update(transform: (ModelRoutingSettings) -> ModelRoutingSettings): ModelRoutingSettings =
+        suspendTransaction(database) {
+            ModelRoutingSettingsTable.insertIgnore {
+                it[id] = SINGLETON_ID
+                it[autoRouteEnabled] = false
+                it[schedulerEnabled] = true
+                it[defaultStrategy] = RoutingStrategy.ADAPTIVE.value
+                it[defaultPriorityMode] = RoutingPriorityMode.HARD.value
+                it[updatedAt] = 0
+            }
+            val current = ModelRoutingSettingsTable.selectAll()
+                .where { ModelRoutingSettingsTable.id eq SINGLETON_ID }
+                .forUpdate()
+                .single()
+                .toSettings()
+            val updated = transform(current)
+            val updatedAt = nowMs()
+            ModelRoutingSettingsTable.update({ ModelRoutingSettingsTable.id eq SINGLETON_ID }) {
+                it[autoRouteEnabled] = updated.autoRouteEnabled
+                it[schedulerEnabled] = updated.schedulerEnabled
+                it[defaultStrategy] = updated.defaultStrategy.value
+                it[defaultPriorityMode] = updated.defaultPriorityMode.value
+                it[ModelRoutingSettingsTable.updatedAt] = updatedAt
+            }
+            updated.copy(updatedAt = updatedAt)
+        }
 
     suspend fun save(settings: ModelRoutingSettings): ModelRoutingSettings = suspendTransaction(database) {
         val updatedAt = nowMs()
@@ -57,6 +82,16 @@ class ModelRoutingSettingsRepository(
         }
         settings.copy(updatedAt = updatedAt)
     }
+
+    private fun ResultRow.toSettings() = ModelRoutingSettings(
+        autoRouteEnabled = this[ModelRoutingSettingsTable.autoRouteEnabled],
+        schedulerEnabled = this[ModelRoutingSettingsTable.schedulerEnabled],
+        defaultStrategy = this[ModelRoutingSettingsTable.defaultStrategy].let(RoutingStrategy::fromValue)
+            ?: RoutingStrategy.ADAPTIVE,
+        defaultPriorityMode = this[ModelRoutingSettingsTable.defaultPriorityMode].let(RoutingPriorityMode::fromValue)
+            ?: RoutingPriorityMode.HARD,
+        updatedAt = this[ModelRoutingSettingsTable.updatedAt],
+    )
 
     companion object {
         private const val SINGLETON_ID = 1

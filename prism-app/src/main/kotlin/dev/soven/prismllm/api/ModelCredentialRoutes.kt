@@ -138,7 +138,8 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         call.requireAdmin(app)
         val request = call.receive<SaveModelCredentialRouteRequest>()
         val mode = request.routeMode()
-        val entries = if (mode == ModelRouteMode.AUTO || mode == ModelRouteMode.DISABLED) emptyList() else request.identities()
+        // 模式切换保留手动基线；只有请求显式提交空列表时才清空已保存条目。
+        val entries = request.identities()
         val saved = try {
             app.modelCredentialRouteRepository.save(
                 modelId = request.modelId,
@@ -235,12 +236,19 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
     delete("/model-route-profiles/{id}") {
         call.requireAdmin(app)
         val id = call.requiredParam("id")
+        val expectedRevision = call.request.queryParameters["expectedRevision"]?.toLongOrNull()
+            ?: throw badRequest("invalid_model_route_revision", "缺少有效的 expectedRevision")
         try {
-            app.modelRouteRuleRepository.deleteProfile(id)
+            app.modelRouteRuleRepository.deleteProfile(id, expectedRevision)
         } catch (cause: ModelRouteProfileInUseException) {
             throw GatewayError(HttpStatusCode.Conflict, "model_route_profile_in_use", cause.message ?: "路由模板仍被规则引用", "invalid_request_error")
+        } catch (cause: ModelRouteProfileRevisionChangedException) {
+            throw GatewayError(HttpStatusCode.Conflict, "model_route_profile_revision_changed", cause.message ?: "路由模板已变化", "invalid_request_error")
         }
-        call.markAdminAuditDetails(buildJsonObject { put("profileId", id) })
+        call.markAdminAuditDetails(buildJsonObject {
+            put("profileId", id)
+            put("revision", expectedRevision)
+        })
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -304,8 +312,17 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
     delete("/model-route-rules/{id}") {
         call.requireAdmin(app)
         val id = call.requiredParam("id")
-        app.modelRouteRuleRepository.deleteRule(id)
-        call.markAdminAuditDetails(buildJsonObject { put("ruleId", id) })
+        val expectedRevision = call.request.queryParameters["expectedRevision"]?.toLongOrNull()
+            ?: throw badRequest("invalid_model_route_revision", "缺少有效的 expectedRevision")
+        try {
+            app.modelRouteRuleRepository.deleteRule(id, expectedRevision)
+        } catch (cause: ModelRouteRuleRevisionChangedException) {
+            throw GatewayError(HttpStatusCode.Conflict, "model_route_rule_revision_changed", cause.message ?: "路由规则已变化", "invalid_request_error")
+        }
+        call.markAdminAuditDetails(buildJsonObject {
+            put("ruleId", id)
+            put("revision", expectedRevision)
+        })
         call.respond(HttpStatusCode.NoContent)
     }
 
@@ -446,21 +463,23 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
     put("/model-routing-settings") {
         call.requireAdmin(app)
         val request = call.receive<UpdateModelRoutingSettingsRequest>()
-        val current = app.modelRoutingSettingsRepository.load()
-        val updated = current.copy(
+        val requestedStrategy = request.defaultStrategy?.let {
+            RoutingStrategy.fromValue(it) ?: throw badRequest("invalid_model_routing_settings", "默认调度策略无效")
+        }
+        val requestedPriorityMode = request.defaultPriorityMode?.let {
+            RoutingPriorityMode.fromValue(it) ?: throw badRequest("invalid_model_routing_settings", "默认优先级模式无效")
+        }
+        // 单例行锁内合并，避免并发提交不同字段时后一次保存覆盖前一次修改。
+        val saved = app.modelRoutingSettingsRepository.update { current ->
+            val updated = current.copy(
                 autoRouteEnabled = request.autoRouteEnabled ?: current.autoRouteEnabled,
                 schedulerEnabled = request.schedulerEnabled ?: current.schedulerEnabled,
-                defaultStrategy = request.defaultStrategy?.let {
-                    dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy.fromValue(it)
-                        ?: throw badRequest("invalid_model_routing_settings", "默认调度策略无效")
-                } ?: current.defaultStrategy,
-                defaultPriorityMode = request.defaultPriorityMode?.let {
-                    dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode.fromValue(it)
-                        ?: throw badRequest("invalid_model_routing_settings", "默认优先级模式无效")
-                } ?: current.defaultPriorityMode,
+                defaultStrategy = requestedStrategy ?: current.defaultStrategy,
+                defaultPriorityMode = requestedPriorityMode ?: current.defaultPriorityMode,
             )
-        validateRoutingPolicy(updated.defaultStrategy, updated.defaultPriorityMode, 0)
-        val saved = app.modelRoutingSettingsRepository.save(updated)
+            validateRoutingPolicy(updated.defaultStrategy, updated.defaultPriorityMode, 0)
+            updated
+        }
         call.markAdminAuditDetails(buildJsonObject {
             put("autoRouteEnabled", saved.autoRouteEnabled)
             put("schedulerEnabled", saved.schedulerEnabled)

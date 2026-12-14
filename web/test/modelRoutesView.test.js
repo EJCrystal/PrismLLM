@@ -427,21 +427,21 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     }
   })
 
-  it('regression: switching to rules saves no manual entries and never freezes rule output', async () => {
+  it('regression: switching to rules keeps the manual baseline and never freezes rule output', async () => {
     await mount()
     window.confirm = () => true
     await selectMode('rules')
     button('保存路由').click()
     await settle()
     assert.equal(fixture.writes[0].mode, 'rules')
-    assert.deepEqual(fixture.writes[0].entries, [])
+    assert.deepEqual(fixture.writes[0].entries.map(keyFor), [keyFor(staticA), keyFor(staticB)])
     assert.deepEqual(entryIds(), [keyFor(staticC)], '规则有效顺序仍可只读查看')
     assert.equal(button('保存路由').disabled, true)
     await selectMode('manual')
-    assert.deepEqual(entryIds(), [], '普通模式切换不应等同于复制规则输出')
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)], '切回手动应恢复未启用的手动基线')
     button('保存路由').click()
     await settle()
-    assert.deepEqual(fixture.writes[1].entries, [])
+    assert.deepEqual(fixture.writes[1].entries.map(keyFor), [keyFor(staticA), keyFor(staticB)])
   })
 
   it('regression: rules keeps its inactive manual entries for an explicit return to augment', async () => {

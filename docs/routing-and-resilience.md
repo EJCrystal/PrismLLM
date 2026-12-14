@@ -54,7 +54,7 @@ PrismLLM 定位为单实例自托管网关，在 PostgreSQL 持久化配置、�
 
 - `GET /admin/api/model-routes?q=&status=&offset=&limit=` 提供搜索和状态筛选，筛选后分页。当前目录中无凭据授权的模型会被过滤，保存过的路由不能替代授权。已获授权但凭据停用的模型仍可见，已移出目录的历史路由可保留供诊断。
 - `GET /admin/api/model-routes/detail?modelId=` 返回有效凭据 `entries`、手动条目 `manualEntries`、可选目录 `availableCredentials`、匹配规则和调度策略。`revision` 用于保存时校验版本，`effectiveRevision` 用于识别有效路由的变化。
-- `PUT /admin/api/model-routes` 按 `modelId` 和 `expectedRevision` 替换模型的路由配置。`mode` 默认为 `manual`，`auto` 和 `disabled` 忽略 `entries`。版本冲突返回 HTTP 409 `model_route_revision_changed`，应刷新并核对后重试。
+- `PUT /admin/api/model-routes` 按 `modelId` 和 `expectedRevision` 替换模型的路由配置。`mode` 默认为 `manual`，切换模式不会清空已保存的手动列表；只有显式提交空 `entries` 才删除手动基线。版本冲突返回 HTTP 409 `model_route_revision_changed`，应刷新并核对后重试。
 
 未单独设置模式的模型先匹配规则，未命中时按全局自动路由开关处理。开关默认关闭。开启后，渠道同步的新增模型和凭据可以进入相应的自动路由，手动列表保持不变。未命中规则且自动路由关闭时，未配置的模型没有候选。显式保存空的手动列表也不会触发自动路由。
 

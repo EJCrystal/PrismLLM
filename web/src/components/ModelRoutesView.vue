@@ -579,7 +579,8 @@ async function save() {
     const payload = {
       modelId,
       expectedRevision: detail.value.revision,
-      entries: mode.value === 'manual' || mode.value === 'augment' ? entries.value.map(identity) : [],
+      // 模式切换保留手动基线；entries 为空只来自用户显式清空或从未保存。
+      entries: entries.value.map(identity),
       ...(mode.value !== 'manual' || (detail.value.mode && detail.value.mode !== 'manual') ? { mode: mode.value } : {}),
     }
     const value = await api.updateModelRoute(payload)

@@ -20,6 +20,7 @@ class CandidateSchedulerTest {
         channelPriority: Int = 1,
         keyPriority: Int = 1,
         weight: Int = 1,
+        upstreamModel: String = "upstream",
     ): RouteCandidate {
         val key = ChannelKeyRecord(
             id = keyId,
@@ -48,7 +49,7 @@ class CandidateSchedulerTest {
             priority = channelPriority,
             keys = listOf(key),
         )
-        return RouteCandidate(channel, key, "upstream", position)
+        return RouteCandidate(channel, key, upstreamModel, position)
     }
 
     private fun policy(strategy: RoutingStrategy, priorityMode: RoutingPriorityMode = RoutingPriorityMode.HARD, topK: Int = 0) =
@@ -70,6 +71,23 @@ class CandidateSchedulerTest {
         val secondPick = scheduler.order("model", listOf(first, second), p, emptyStats, emptyMap(), false).first()
         assertEquals(first, firstPick)
         assertEquals(second, secondPick)
+    }
+
+    @Test
+    fun `round robin rotates credential groups without splitting aliases`() {
+        val firstAlias = candidate("a", "a-key", 0, upstreamModel = "alias-1")
+        val secondAlias = candidate("a", "a-key", 1, upstreamModel = "alias-2")
+        val otherCredential = candidate("b", "b-key", 2, upstreamModel = "alias-3")
+        val p = policy(RoutingStrategy.ROUND_ROBIN)
+        val candidates = listOf(firstAlias, secondAlias, otherCredential)
+        assertEquals(
+            listOf(firstAlias, secondAlias, otherCredential),
+            scheduler.order("alias-round-robin", candidates, p, emptyStats, emptyMap(), false),
+        )
+        assertEquals(
+            listOf(otherCredential, firstAlias, secondAlias),
+            scheduler.order("alias-round-robin", candidates, p, emptyStats, emptyMap(), false),
+        )
     }
 
     @Test

@@ -44,6 +44,33 @@ class KeyAvailabilityGate {
         }
     }
 
+    /**
+     * 只在没有读者和写者时取得写锁；否则立即返回 null。
+     * 补偿回放用它避免在全局回放锁内等待长流排空。
+     */
+    suspend fun <T> tryWithWriter(keyId: String, block: suspend () -> T): T? {
+        val state = stateFor(keyId)
+        val acquired = mutex.withLock {
+            if (!state.writerActive && state.readers == 0) {
+                state.writerActive = true
+                true
+            } else {
+                false
+            }
+        }
+        if (!acquired) return null
+        try {
+            return block()
+        } finally {
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    state.writerActive = false
+                    signal(state)
+                }
+            }
+        }
+    }
+
     suspend fun <T> withWriter(keyId: String, block: suspend () -> T): T {
         val state = stateFor(keyId)
         mutex.withLock { state.waitingWriters += 1 }

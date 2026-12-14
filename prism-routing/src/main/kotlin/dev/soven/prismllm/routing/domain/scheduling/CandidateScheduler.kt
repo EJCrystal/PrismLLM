@@ -143,11 +143,15 @@ class CandidateScheduler {
     }
 
     private fun roundRobinOrder(key: String, candidates: List<RouteCandidate>): List<RouteCandidate> {
-        val sorted = candidates.sortedBy { it.position }
+        // 同一凭据的多个上游别名保持相邻；只轮换凭据组，避免把别名拆散到不同候选之间。
+        val groups = candidates.sortedBy { it.position }
+            .groupBy { it.channel.id to it.credential.id }
+            .values
+            .sortedBy { group -> group.first().position }
         synchronized(lock) {
-            val index = (roundRobinState[key] ?: 0) % sorted.size
-            roundRobinState[key] = (index + 1) % sorted.size
-            return sorted.drop(index) + sorted.take(index)
+            val index = (roundRobinState[key] ?: 0) % groups.size
+            roundRobinState[key] = (index + 1) % groups.size
+            return groups.drop(index).flatten() + groups.take(index).flatten()
         }
     }
 

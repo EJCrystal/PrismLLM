@@ -26,6 +26,17 @@ class ClientKeyQuotaRepository(private val database: Database) {
             ?: ClientKeyQuotaUsage()
     }
 
+    /** 该结算收据是否已落库；用于区分“额度已结算、日志仍待重试”的事件。 */
+    suspend fun hasQuotaReceipt(eventId: String): Boolean = suspendTransaction(database) {
+        maxAttempts = 1
+        queryTimeout = 3
+        exec(
+            "select 1 from durable_quota_receipts where event_id = ? limit 1",
+            listOf(TextColumnType() to eventId),
+            org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
+        ) { it.next() } ?: false
+    }
+
     suspend fun addUsage(
         clientKeyId: String,
         period: Long,

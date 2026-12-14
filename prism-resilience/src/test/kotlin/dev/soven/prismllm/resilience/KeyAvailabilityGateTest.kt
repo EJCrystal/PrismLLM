@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class KeyAvailabilityGateTest {
@@ -52,6 +53,26 @@ class KeyAvailabilityGateTest {
         reader.join()
         writer.join()
         lateReader.join()
+    }
+
+    @Test
+    fun `try writer skips while a reader holds the key`() = runBlocking {
+        val gate = KeyAvailabilityGate()
+        val readerStarted = CompletableDeferred<Unit>()
+        val releaseReader = CompletableDeferred<Unit>()
+        val reader = launch {
+            gate.withReader("key-4") {
+                readerStarted.complete(Unit)
+                releaseReader.await()
+            }
+        }
+        readerStarted.await()
+        assertNull(gate.tryWithWriter("key-4") { error("writer must not enter while a reader is active") })
+        releaseReader.complete(Unit)
+        reader.join()
+        var entered = false
+        gate.tryWithWriter("key-4") { entered = true }
+        assertTrue(entered)
     }
 
     @Test

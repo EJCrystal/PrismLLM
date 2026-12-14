@@ -4,6 +4,7 @@ import dev.soven.prismllm.channel.persistence.ChannelRepository
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.routing.readmodel.ModelRouteMatchType
 import dev.soven.prismllm.routing.readmodel.ModelRouteSelector
+import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingSettings
 import dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode
 import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.shared.crypto.CredentialCipher
@@ -25,6 +26,7 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -33,6 +35,7 @@ import kotlin.test.assertTrue
 class ModelRoutingConfigurationRepositoryTest {
     private lateinit var database: TestDatabase
     private lateinit var policies: ModelRoutingPolicyRepository
+    private lateinit var settings: ModelRoutingSettingsRepository
     private lateinit var rules: ModelRouteRuleRepository
     private lateinit var channels: ChannelRepository
     private val cipher = CredentialCipher(ByteArray(32) { 13 })
@@ -42,6 +45,7 @@ class ModelRoutingConfigurationRepositoryTest {
         val postgres = SharedPostgres.container
         database = TestDatabase(SharedPostgres.newDatabase(), postgres.username, postgres.password)
         policies = ModelRoutingPolicyRepository(database.database)
+        settings = ModelRoutingSettingsRepository(database.database)
         rules = ModelRouteRuleRepository(database.database)
         channels = ChannelRepository(database.database, cipher)
     }
@@ -115,7 +119,7 @@ class ModelRoutingConfigurationRepositoryTest {
     fun staleProfileFormCannotRecreateADeletedProfile() = runBlocking {
         val saved = profile()
         assertEquals(0L, saved.revision)
-        rules.deleteProfile(saved.id)
+        rules.deleteProfile(saved.id, saved.revision)
         assertFailsWith<ModelRouteProfileRevisionChangedException> {
             rules.saveProfile(saved.id, saved.name, saved.selectors, saved.revision)
         }
@@ -133,6 +137,38 @@ class ModelRoutingConfigurationRepositoryTest {
             rules.saveProfile(saved.id, saved.name, saved.selectors, saved.revision)
         }
         assertEquals(updated, rules.findProfile(saved.id))
+    }
+
+    @Test
+    fun settingsUpdateMergesOnlyRequestedFields() = runBlocking {
+        settings.save(ModelRoutingSettings(autoRouteEnabled = false, schedulerEnabled = true))
+        settings.update { it.copy(autoRouteEnabled = true) }
+        val merged = settings.update { it.copy(schedulerEnabled = false) }
+        assertTrue(merged.autoRouteEnabled)
+        assertFalse(merged.schedulerEnabled)
+        val loaded = settings.load()
+        assertTrue(loaded.autoRouteEnabled)
+        assertFalse(loaded.schedulerEnabled)
+    }
+
+    @Test
+    fun profileAndRuleDeletesRequireMatchingRevision() = runBlocking {
+        val savedProfile = profile()
+        assertFailsWith<ModelRouteProfileRevisionChangedException> {
+            rules.deleteProfile(savedProfile.id, savedProfile.revision + 1)
+        }
+        assertEquals(savedProfile, rules.findProfile(savedProfile.id))
+        rules.deleteProfile(savedProfile.id, savedProfile.revision)
+        assertNull(rules.findProfile(savedProfile.id))
+
+        val owner = profile()
+        val savedRule = rule(owner.id)
+        assertFailsWith<ModelRouteRuleRevisionChangedException> {
+            rules.deleteRule(savedRule.id, savedRule.revision + 1)
+        }
+        assertEquals(savedRule, rules.findRule(savedRule.id))
+        rules.deleteRule(savedRule.id, savedRule.revision)
+        assertNull(rules.findRule(savedRule.id))
     }
 
     @Test
@@ -159,7 +195,7 @@ class ModelRoutingConfigurationRepositoryTest {
     fun staleRuleFormCannotRecreateADeletedRule() = runBlocking {
         val saved = rule(profile().id)
         assertEquals(0L, saved.revision)
-        rules.deleteRule(saved.id)
+        rules.deleteRule(saved.id, saved.revision)
         assertFailsWith<ModelRouteRuleRevisionChangedException> {
             rules.saveRule(
                 id = saved.id,

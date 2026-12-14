@@ -441,7 +441,8 @@ private suspend fun handleProxyRequest(
             CandidateLoadKey(key.first, key.second) to value
         }
         val routingSettings = runCatching { app.modelRoutingSettingsRepository.load() }
-            .getOrElse { ModelRoutingSettings() }
+            // 读取失败时不能用安装默认值重新打开调度：已关闭调度的部署必须保持 ORDERED。
+            .getOrElse { ModelRoutingSettings(schedulerEnabled = false) }
         val policy = runCatching { app.modelRoutingPolicyRepository.find(alias) }
             .getOrNull()
             ?: ModelRoutingPolicy(alias, routingSettings.defaultStrategy, routingSettings.defaultPriorityMode, 0, 0)
@@ -510,10 +511,10 @@ private suspend fun handleProxyRequest(
             attemptProtocol?.takeIf { it != protocol }?.let { target ->
                 app.metrics.protocolConversion(protocol.value, target.value)
             }
-            pricingModelId = candidate.pricingModelId
-            pricingSnapshot = null
+            // 先解析候选价格，成功后才提交快照；解析失败时保留前一候选已产生用量的计价信息。
+            // 标记本次请求已做过价格预检，结算阶段不再重复查价或重复计入结算失败指标。
             pricingSnapshotCaptured = true
-            pricingSnapshot = try {
+            val resolvedPricing = try {
                 app.modelPricingService.resolve(
                     candidate.channel.id, candidate.upstreamModel, candidate.pricingModelId,
                 )
@@ -523,6 +524,8 @@ private suspend fun handleProxyRequest(
                 app.metrics.requestSettlementFailed("pricing")
                 throw serviceUnavailable("pricing_unavailable", "价格查询暂时不可用，请稍后重试")
             }
+            pricingModelId = candidate.pricingModelId
+            pricingSnapshot = resolvedPricing
             upstreamAttempts += 1
             phase = FailureStage.UPSTREAM
             retryFrom?.let { from ->

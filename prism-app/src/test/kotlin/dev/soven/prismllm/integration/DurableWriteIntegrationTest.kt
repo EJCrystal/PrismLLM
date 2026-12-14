@@ -35,8 +35,8 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         val previousRevision = app.adminEvents.requestLogs
         Files.move(location, moved)
         try {
-            assertFalse(app.durableWriteOutbox.storageReady)
             app.appendDurableWrite(payload)
+            assertFalse(app.durableWriteOutbox.storageReady)
             assertEquals(0, app.durableWriteOutbox.pendingCount())
             assertEquals(7L, app.clientKeyQuotaRepository.usage(client.id, period).dailyTokens)
             assertEquals(1, scalarInt("select count(*) from request_logs"))
@@ -248,6 +248,46 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(1, scalarInt("select count(*) from request_logs"))
         assertEquals(1, scalarInt("select count(*) from durable_quota_receipts"))
         assertEquals(1, scalarInt("select count(*) from durable_request_log_receipts"))
+    }
+
+    @Test
+    fun settledQuotaWithPendingLogDoesNotBlockTheNextAdmission() = runBlocking {
+        createClientKey()
+        val clientKey = app.clientKeyRepository.list().single()
+        val period = dailyQuotaPeriod(System.currentTimeMillis())
+        app.durableWriteOutbox.appendRequest(
+            requestLog("durable-log-pending-admission", System.currentTimeMillis()), clientKey.id, period, 2, BigDecimal.ZERO,
+        )
+        sql("alter table request_logs add constraint durable_test_admission check (status_code < 0) not valid")
+        try {
+            app.replayPendingWrites()
+            assertEquals(1, app.durableWriteOutbox.pendingCount())
+            assertTrue(app.durableWriteOutbox.hasPendingQuota(clientKey.id, period))
+            // 额度收据已落库、只有日志待重试时，后续请求必须正常准入，而不是持续返回 503。
+            val lease = app.requestLimitService.acquire(clientKey)
+            app.requestLimitService.release(lease)
+        } finally {
+            sql("alter table request_logs drop constraint if exists durable_test_admission")
+        }
+        app.replayPendingWrites()
+        assertEquals(0, app.durableWriteOutbox.pendingCount())
+    }
+
+    @Test
+    fun admissionSettlesCompletedUsageBeforeGrantingTheNextRequest() = runBlocking {
+        createClientKey(quotas = dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits(dailyTokens = 5))
+        val clientKey = app.clientKeyRepository.list().single()
+        val period = dailyQuotaPeriod(System.currentTimeMillis())
+        app.durableWriteOutbox.appendRequest(
+            requestLog("durable-pending-usage", System.currentTimeMillis()), clientKey.id, period, 5, BigDecimal.ZERO,
+        )
+        // 上一个请求已经完成但用量尚未入库：准入必须先结算它，再按最新用量拒绝，而不是放行。
+        val error = assertFailsWith<dev.soven.prismllm.shared.error.GatewayError> {
+            app.requestLimitService.acquire(clientKey)
+        }
+        assertEquals(io.ktor.http.HttpStatusCode.TooManyRequests, error.status)
+        assertEquals(5L, app.clientKeyQuotaRepository.usage(clientKey.id, period).dailyTokens)
+        assertEquals(0, app.durableWriteOutbox.pendingCount())
     }
 
     private fun sql(vararg statements: String) {

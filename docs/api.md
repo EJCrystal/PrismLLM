@@ -247,7 +247,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 | `GET /admin/api/model-routes?q=&status=&offset=&limit=` | `q` 为去除首尾空白后、不区分大小写的模型 ID 子串，最长 200 字符；`status` 可按 `active/no_credentials/pending/model_removed/disabled` 筛选，省略或 `all` 表示全部；筛选先于分页。当前目录中无凭据授权的模型会被过滤。已授权但凭据停用的模型仍可见，已移出目录或引用已删除的历史路由可保留供诊断。`offset` 默认 `0`，`limit` 默认 `100`、范围 `1..500`。返回 `{items, total, offset, limit}`；每项含 `modelId`、`configured`、`mode`、`source`、`status`、`revision`、`entryCount`、`availableCount`。列表包含当前模型目录、手动路由和规则/自动有效路由。 |
 | `GET /admin/api/model-routes/options` | 调用方访问范围编辑器使用的紧凑路由目录，仅包含当前目录中有凭据授权、可解析且未禁用的模型。返回 `{models:[{modelId, revision, entries:[{channelId, credentialType, credentialId, selectable, reason?}]}]}`；不包含凭据名称、密文或明文。 |
 | `GET /admin/api/model-routes/detail?modelId=` | 精确读取公共模型 ID。返回 `modelId`、`configured`、`revision`（手动保存版本）、`effectiveRevision`（有效顺序哈希）、`mode`、`source`、有效 `entries`、`manualEntries`、`matchingRules`、`policy` 和当前目录的 `availableCredentials`。 |
-| `PUT /admin/api/model-routes` | 完整替换一个模型的列表，要求管理员会话与 CSRF；请求必须包含 `modelId`、`expectedRevision`，可选 `mode`（默认 `manual`）和 `entries`。`auto`/`disabled` 忽略 entries；成功返回最新详情，revision 递增。 |
+| `PUT /admin/api/model-routes` | 完整替换一个模型的列表，要求管理员会话与 CSRF；请求必须包含 `modelId`、`expectedRevision`，可选 `mode`（默认 `manual`）和 `entries`。切换 `mode` 不会清空手动基线，只有显式提交空 `entries` 才删除；成功返回最新详情，revision 递增。 |
 
 模型 ID 位于查询参数或 JSON 字段中，不作为路径段；含 `/` 等字符时用查询参数编码。详情中的每个凭据包含三个身份字段，以及只读的 `channelName`、`credentialName`、`upstreamModels`、`protocols`、`selectable` 与不可用原因 `reason`；没有凭据或 token 明文。`availableCount` 是目录中当前可选择的身份数，不是已选条目数；`availableCredentials` 的目录排序不改变已保存 `entries`。调用方访问范围的新增模型白名单/黑名单 ID 必须已有模型路由；已有选择在路由移除后保留并标记失效，不阻塞其他字段保存。
 
@@ -273,9 +273,9 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET/POST /admin/api/model-route-profiles` | 列出/创建路由模板；模板是有序的 `channel`、`channel_key` 或 `channel_tag` 选择器列表。 |
-| `PUT/DELETE /admin/api/model-route-profiles/{id}` | 按 `expectedRevision` 更新或删除模板；被规则引用时返回 409。 |
+| `PUT/DELETE /admin/api/model-route-profiles/{id}` | 按 `expectedRevision` 更新或删除模板（DELETE 通过查询参数 `expectedRevision` 提交）；版本冲突或被规则引用时返回 409。 |
 | `GET/POST /admin/api/model-route-rules` | 列出/创建规则；字段含 `enabled`、`priority`、`matchType`、`modelPattern`、`profileId`、`stop`。 |
-| `PUT/DELETE /admin/api/model-route-rules/{id}` | 按 `expectedRevision` 更新或删除规则。 |
+| `PUT/DELETE /admin/api/model-route-rules/{id}` | 按 `expectedRevision` 更新或删除规则（DELETE 通过查询参数 `expectedRevision` 提交）。 |
 | `POST /admin/api/model-route-rules/preview` | 提交 `{modelId}`，仅返回命中规则展开的凭据条目，不混入自动路由回退或手动条目。 |
 
 匹配类型为 `exact`、`prefix`、`glob`（仅 `*`）和 `regex`（RE2/J，最长 200 字符）。`stop=true` 的命中规则会忽略更低优先级规则。规则已命中但模板没有可用条目时保持空路由，不会回退到全局自动路由。

@@ -83,7 +83,7 @@ async function createProfile() {
 async function deleteProfile(profile: ModelRouteProfile) {
   if (!window.confirm(`删除路由模板「${profile.name}」？`)) return
   try {
-    await api.deleteModelRouteProfile(profile.id)
+    await api.deleteModelRouteProfile(profile.id, profile.revision)
     await load()
   } catch (cause) {
     notify(errorMessage(cause), 'error')
@@ -117,7 +117,7 @@ async function createRule() {
 async function deleteRule(rule: ModelRouteRule) {
   if (!window.confirm(`删除路由规则「${rule.name}」？`)) return
   try {
-    await api.deleteModelRouteRule(rule.id)
+    await api.deleteModelRouteRule(rule.id, rule.revision)
     await load()
   } catch (cause) {
     notify(errorMessage(cause), 'error')

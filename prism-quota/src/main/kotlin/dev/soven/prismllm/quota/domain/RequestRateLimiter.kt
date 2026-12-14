@@ -32,6 +32,13 @@ class RequestRateLimiter(
         RequestRateLimitDecision.Allowed(RequestRateLease(clientKeyId = clientKeyId, minute = minute))
     }
 
+    /** 归还一次未被使用的窗口名额；跨分钟后不回溯旧窗口。 */
+    suspend fun release(lease: RequestRateLease) = mutex.withLock {
+        val keyWindow = keyWindows[lease.clientKeyId] ?: return@withLock
+        if (keyWindow.minute != lease.minute) return@withLock
+        keyWindow.requests = (keyWindow.requests - 1).coerceAtLeast(0)
+    }
+
     suspend fun currentKeyUsage(clientKeyId: String): Int = mutex.withLock {
         val minute = currentMinute(now())
         pruneExpiredWindows(minute)

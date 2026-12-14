@@ -56,15 +56,9 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
     private val awaitingSync = ConcurrentSkipListSet<String>()
     @Volatile private var writable = false
 
+    /** 读取缓存的存储状态；文件系统探测只在后台刷新，不在请求或健康检查线程执行。 */
     val storageReady: Boolean
-        get() {
-            if (closed || !writable) return false
-            if (directory.toFile().usableSpace < MIN_FREE_BYTES || !hasReserve()) {
-                writable = false
-                return false
-            }
-            return true
-        }
+        get() = !closed && writable
 
     init {
         val created = !Files.exists(directory, LinkOption.NOFOLLOW_LINKS)
@@ -108,7 +102,11 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
 
     @Synchronized
     private fun refreshStorage() {
-        if (closed || storageReady) return
+        if (closed) return
+        if (writable) {
+            refreshHealthyStorage()
+            return
+        }
         try {
             val iterator = awaitingSync.iterator()
             while (iterator.hasNext()) {
@@ -128,6 +126,15 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
             }
             forceDirectory(directory)
             writable = true
+        } catch (cause: IOException) {
+            writable = false
+        }
+    }
+
+    /** 健康状态下只做轻量元数据探测；写入权限由 append 失败触发恢复流程重新验证。 */
+    private fun refreshHealthyStorage() {
+        try {
+            if (directory.toFile().usableSpace < MIN_FREE_BYTES || !hasReserve()) writable = false
         } catch (cause: IOException) {
             writable = false
         }
@@ -232,6 +239,8 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
             try {
                 handler(payload)
                 acknowledge(filename)
+            } catch (cause: DurableWriteDeferredException) {
+                if (payload.kind == "outcome") payload.keyId?.let(blockedKeys::add)
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Exception) {
@@ -257,10 +266,17 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         }
     }
 
-    fun hasPendingQuota(clientKeyId: String, period: Long): Boolean = events.values.any {
-        it.kind == "request" && it.clientKeyId == clientKeyId && it.period == period &&
-            (it.tokens > 0 || it.usdCost.toBigDecimal().signum() > 0)
+    /** 仍需确认额度结算的收据；日志已写入但额度未落库的事件也在此列。 */
+    fun pendingQuotaReceipts(clientKeyId: String, period: Long): List<String> = events.values.mapNotNull { event ->
+        event.quotaReceiptId?.takeIf { event.hasPendingQuotaFor(clientKeyId, period) }
     }
+
+    fun hasPendingQuota(clientKeyId: String, period: Long): Boolean =
+        events.values.any { it.hasPendingQuotaFor(clientKeyId, period) }
+
+    private fun DurableWritePayload.hasPendingQuotaFor(clientKeyId: String, period: Long): Boolean =
+        kind == "request" && this.clientKeyId == clientKeyId && this.period == period &&
+            (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
 
     fun hasPendingOutcome(keyId: String): Boolean = events.values.any { it.kind == "outcome" && it.keyId == keyId }
     fun pendingCount(): Int = events.size
@@ -290,6 +306,9 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         FileChannel.open(path, StandardOpenOption.READ).use { it.force(true) }
     }
 }
+
+/** 事件需要停用密钥，但当前仍有请求读取该密钥；保留事件，下一轮非阻塞重试。 */
+internal class DurableWriteDeferredException : RuntimeException(null, null, false, false)
 
 @Serializable
 internal data class EncryptedOutboxEvent(val id: String, val nonce: String, val ciphertext: String, val version: Int = 1)
@@ -356,10 +375,13 @@ internal data class DurableRequestLog(
     )
 
     companion object {
+        /** 与 request_logs.alias 的列宽保持一致；超长模型名必须截断后才能入库和重放。 */
+        private const val MAX_ALIAS_LENGTH = 100
+
         fun from(record: RequestLogRecord) = DurableRequestLog(
             requestId = record.requestId, traceId = record.traceId, clientKeyId = record.clientKeyId,
             clientKeyName = record.clientKeyName, clientIp = record.clientIp, clientUserAgent = record.clientUserAgent,
-            alias = record.alias, channelId = record.channelId, channelName = record.channelName,
+            alias = record.alias.take(MAX_ALIAS_LENGTH), channelId = record.channelId, channelName = record.channelName,
             channelKeyId = record.channelKeyId, channelKeyName = record.channelKeyName, upstreamModel = record.upstreamModel,
             protocol = record.protocol.value, upstreamProtocol = record.upstreamProtocol?.value, stream = record.stream,
             statusCode = record.statusCode, firstTokenMs = record.firstTokenMs, totalMs = record.totalMs,

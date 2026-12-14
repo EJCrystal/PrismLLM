@@ -58,8 +58,8 @@ class DurableWriteOutboxTest {
         )
         try {
             Files.move(location, moved)
-            assertFalse(first.storageReady)
             assertFailsWith<IOException> { first.append(event) }
+            assertFalse(first.storageReady)
             assertEquals(1, first.pendingCount())
             assertTrue(first.hasPendingQuota("client", 42))
             assertEquals(1, first.unpersistedCount())
@@ -89,13 +89,15 @@ class DurableWriteOutboxTest {
             assertTrue(outbox.storageReady)
             assertEquals(4L * 1024 * 1024, Files.size(reserve))
             Files.delete(reserve)
-            assertFalse(outbox.storageReady)
-            outbox.append(DurableWritePayload(kind = "audit"))
-            assertFalse(outbox.storageReady)
+            // 存储状态由后台任务刷新，健康应从不健康恢复为可用。
+            Files.setPosixFilePermissions(directory, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"))
             outbox.start(this, { false }) { error("database unavailable") }
+            withTimeout(5_000) { while (outbox.storageReady) delay(10) }
+            assertFailsWith<IOException> { outbox.append(DurableWritePayload(kind = "audit")) }
+            assertEquals(1, outbox.pendingCount())
+            Files.setPosixFilePermissions(directory, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
             withTimeout(5_000) { while (!outbox.storageReady) delay(10) }
             assertEquals(4L * 1024 * 1024, Files.size(reserve))
-            assertEquals(1, outbox.pendingCount())
         } finally {
             outbox.close()
         }
@@ -131,6 +133,44 @@ class DurableWriteOutboxTest {
         assertEquals(record, recovered.single().requestLog?.toRecord())
         assertEquals(0, reopened.pendingCount())
         reopened.close()
+    }
+
+    @Test
+    fun durableSnapshotTruncatesAliasToTheDatabaseColumnWidth() = runBlocking {
+        val outbox = DurableWriteOutbox(ByteArray(32) { 6 }, directory)
+        try {
+            val record = RequestLogRecord(
+                requestId = "request-long-alias", clientKeyId = "key", clientKeyName = "key", alias = "a".repeat(120),
+                channelId = null, channelName = null, upstreamModel = null, protocol = GatewayProtocol.CHAT_COMPLETIONS,
+                statusCode = 400, firstTokenMs = null, totalMs = 1, inputTokens = null, outputTokens = null,
+                cachedTokens = null, reasoningTokens = null, reasoningEffort = null, totalTokens = null, usageKnown = false,
+                costAmount = null, costCurrency = null, inputPricePerMillion = null,
+                outputPricePerMillion = null, cachedInputPricePerMillion = null,
+                errorCode = "invalid_model", failureStage = null, errorMessage = null, upstreamErrorCode = null, createdAt = 1,
+            )
+            val payload = outbox.requestPayload(record, null, null, 0, BigDecimal.ZERO)
+            assertEquals(100, payload.requestLog!!.alias.length)
+            assertEquals(100, payload.requestLog!!.toRecord().alias.length)
+        } finally {
+            outbox.close()
+        }
+    }
+
+    @Test
+    fun pendingQuotaReceiptsIdentifyEventsThatStillNeedQuotaSettlement() = runBlocking {
+        val outbox = DurableWriteOutbox(ByteArray(32) { 7 }, directory)
+        try {
+            outbox.append(
+                DurableWritePayload(
+                    kind = "request", clientKeyId = "client", period = 7, tokens = 2,
+                    quotaReceiptId = "quota-receipt-1",
+                ),
+            )
+            assertEquals(listOf("quota-receipt-1"), outbox.pendingQuotaReceipts("client", 7))
+            assertTrue(outbox.pendingQuotaReceipts("client", 8).isEmpty())
+        } finally {
+            outbox.close()
+        }
     }
 
     @Test

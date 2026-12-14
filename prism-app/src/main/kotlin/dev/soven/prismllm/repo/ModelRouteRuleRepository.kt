@@ -152,7 +152,15 @@ class ModelRouteRuleRepository(
         ModelRouteProfile(profileId, name, selectors, revision)
     }
 
-    suspend fun deleteProfile(id: String) = suspendTransaction(database) {
+    suspend fun deleteProfile(id: String, expectedRevision: Long) = suspendTransaction(database) {
+        val existing = ModelRouteProfiles.selectAll()
+            .where { ModelRouteProfiles.id eq id }
+            .forUpdate()
+            .singleOrNull()
+            ?: throw ModelRouteProfileRevisionChangedException()
+        if (existing[ModelRouteProfiles.revision] != expectedRevision) {
+            throw ModelRouteProfileRevisionChangedException()
+        }
         if (ModelRouteRules.selectAll().where { ModelRouteRules.profileId eq id }.any()) {
             throw ModelRouteProfileInUseException()
         }
@@ -234,7 +242,15 @@ class ModelRouteRuleRepository(
         ModelRouteRule(ruleId, name, enabled, priority, matchType, modelPattern, profileId, stop, revision)
     }
 
-    suspend fun deleteRule(id: String) = suspendTransaction(database) {
+    suspend fun deleteRule(id: String, expectedRevision: Long) = suspendTransaction(database) {
+        val existing = ModelRouteRules.selectAll()
+            .where { ModelRouteRules.id eq id }
+            .forUpdate()
+            .singleOrNull()
+            ?: throw ModelRouteRuleRevisionChangedException()
+        if (existing[ModelRouteRules.revision] != expectedRevision) {
+            throw ModelRouteRuleRevisionChangedException()
+        }
         ModelRouteRules.deleteWhere { ModelRouteRules.id eq id }
     }
 
