@@ -133,6 +133,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
         adminEventRoutes(app)
         modelCredentialRoutes(app)
         notificationRoutes(app)
+        egressProxyRoutes(app)
         post("/login") {
             val request = call.receive<LoginRequest>()
             val (user, issued) = app.sessions.withUsernameLock(request.username) {
@@ -686,10 +687,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val protocolAuthTypes = request.protocolAuthTypes ?: saved?.protocolAuthTypes.orEmpty()
             val discoveryProtocol = modelListProtocol(discoveryProtocols, authType, protocolAuthTypes)
             val discoveryAuthType = effectiveAuthType(authType, protocolAuthTypes, discoveryProtocol)
-            if (request.clearEgressProxy && request.egressProxy != null) {
-                throw badRequest("invalid_channel_proxy", "不能同时指定和清除出口代理")
+            if (listOf(request.clearEgressProxy, request.egressProxy != null, request.egressProxyId != null).count { it } > 1) {
+                throw badRequest("invalid_channel_proxy", "不能同时指定多个出口代理或清除绑定")
             }
-            val egressProxy = request.egressProxy?.let {
+            val egressProxy = request.egressProxyId?.let { id ->
+                val proxy = app.egressProxyPool.find(id) ?: throw badRequest("invalid_channel_proxy", "密钥绑定的出口代理不存在，请重新选择")
+                parseChannelProxy(app, proxy)
+            } ?: request.egressProxy?.let {
                 val proxy = normalizeChannelProxies(app, listOf(it), saved?.egressProxies.orEmpty()).single()
                 parseChannelProxy(app, proxy)
             } ?: if (!request.clearEgressProxy && saved != null && savedCredential != null) {
@@ -2419,7 +2423,7 @@ private fun validateClientKeyQuotas(request: ClientKeyRequest): ClientKeyQuotaLi
     )
 }
 
-private fun conflict(code: String, message: String): GatewayError =
+internal fun conflict(code: String, message: String): GatewayError =
     GatewayError(HttpStatusCode.Conflict, code, message, "invalid_request_error")
 
 private fun adminUnauthorized(message: String): GatewayError =

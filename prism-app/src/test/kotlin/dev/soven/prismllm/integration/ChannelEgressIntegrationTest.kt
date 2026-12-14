@@ -18,6 +18,8 @@ import dev.soven.prismllm.channel.persistence.Channels
 import dev.soven.prismllm.channel.domain.ChannelEgressConfigurationException
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.client.request.get
+import io.ktor.client.request.delete
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.put
@@ -577,7 +579,28 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(HttpStatusCode.OK, cleared.status, cleared.bodyAsText())
             assertTrue(app.channelRepository.find(channel.id)!!.keys.all { it.egressProxyId == null })
+            assertTrue(app.channelRepository.find(channel.id)!!.egressProxies.isEmpty())
+            assertEquals("us", app.egressProxyPool.list().single().id)
         }
+    }
+
+    @Test
+    fun `legacy proxy survives deletion of its original channel and rejects shared edits`() = runBlocking {
+        val proxy = ChannelEgressProxy("local", "出口", "http://localhost:7897")
+        val original = channel(listOf(proxy), listOf(proxy.id))
+        val shared = app.channelRepository.create(
+            name = "shared", baseUrl = original.baseUrl, authType = "bearer", enabled = true,
+            keys = listOf(NewChannelKey("shared-key", app.credentialCipher.encrypt("test"), egressProxyId = proxy.id)),
+        )
+        assertFailsWith<ChannelEgressConfigurationException> {
+            app.channelRepository.update(
+                id = original.id, name = original.name, baseUrl = original.baseUrl, authType = original.authType, enabled = true,
+                egressProxies = listOf(proxy.copy(url = "http://localhost:8888")),
+            )
+        }
+        assertTrue(app.channelRepository.delete(original.id))
+        assertEquals(proxy, app.channelRepository.find(shared.id)!!.egressProxies.single())
+        assertEquals(shared.id, app.egressProxyPool.bindings().getValue(proxy.id).single().channelId)
     }
 
     @Test
@@ -603,8 +626,68 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals(expected, response.status, response.bodyAsText())
                 if (expected == HttpStatusCode.Created) {
                     val id = Json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("id").jsonPrimitive.content
-                    assertEquals("us", app.channelRepository.find(id)!!.keys.single().egressProxyId)
+                    val saved = app.channelRepository.find(id)!!
+                    assertEquals(saved.egressProxies.single().id, saved.keys.single().egressProxyId)
+                    assertEquals(proxyUrl, saved.egressProxies.single().url)
                 }
+            }
+        }
+    }
+
+    @Test
+    fun `global proxy is shared across channels and protected until the last key is removed`() = runBlocking {
+        val session = app.sessions.create("admin")
+        fun HttpRequestBuilder.admin() {
+            header(HttpHeaders.Cookie, "gw_session=${session.token}")
+            header("X-CSRF-Token", session.session.csrf)
+            contentType(ContentType.Application.Json)
+        }
+        RecordingProxy(username = "proxy-user", password = "pool-password").use { proxy ->
+            testApplication {
+                application { app.install(this) }
+                val pool = "/admin/api/egress-proxies"
+                val created = client.post(pool) {
+                    admin()
+                    setBody("""{"name":"共享","url":"${proxy.url}","username":"proxy-user","password":"pool-password"}""")
+                }
+                assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+                assertFalse(created.bodyAsText().contains("pool-password"))
+                val id = Json.parseToJsonElement(created.bodyAsText()).jsonObject.getValue("id").jsonPrimitive.content
+                val channels = listOf("first", "second").map { name ->
+                    val saved = client.post("/admin/api/channels") {
+                        admin()
+                        setBody("""{"name":"$name","baseUrl":"${fake.baseUrl}/ok/v1","modelMappings":[{"upstreamModel":"m1"}],"keys":[{"name":"$name-key","credential":"never-return","models":["m1"],"egressProxyId":"$id"}]}""")
+                    }
+                    assertEquals(HttpStatusCode.Created, saved.status, saved.bodyAsText())
+                    Json.parseToJsonElement(saved.bodyAsText()).jsonObject.getValue("id").jsonPrimitive.content
+                }
+                val listing = client.get("$pool?bindings=true") { admin() }.bodyAsText()
+                assertFalse(listOf("pool-password", "never-return", "Ciphertext", "Nonce").any(listing::contains))
+                val bindings = Json.parseToJsonElement(listing).jsonArray.single().jsonObject.getValue("bindings").jsonArray
+                assertEquals(listOf("first-key", "second-key"), bindings.map { it.jsonObject.getValue("keyName").jsonPrimitive.content })
+                val update = """{"name":"改名","url":"${proxy.url}","expectedRevision":0}"""
+                assertEquals(HttpStatusCode.OK, client.put("$pool/$id") { admin(); setBody(update) }.status)
+                assertEquals(HttpStatusCode.Conflict, client.put("$pool/$id") { admin(); setBody(update) }.status)
+                assertTrue(app.channelRepository.list().all { it.egressProxies.single().name == "改名" })
+                val discovery = client.post("/admin/api/channels/model-discovery") {
+                    admin()
+                    setBody("""{"credential":"draft","baseUrl":"${fake.baseUrl}/ok/v1","egressProxyId":"$id"}""")
+                }
+                assertEquals(HttpStatusCode.OK, discovery.status, discovery.bodyAsText())
+                assertTrue(proxy.requests.isNotEmpty())
+                assertTrue(fake.modelRequests.isEmpty())
+                for (channelId in channels) {
+                    assertEquals(HttpStatusCode.BadRequest, client.delete("$pool/$id") { admin() }.status)
+                    assertTrue(app.channelRepository.delete(channelId))
+                }
+                assertEquals(HttpStatusCode.NoContent, client.delete("$pool/$id") { admin() }.status)
+                assertTrue(app.egressProxyPool.list().isEmpty())
+                val missing = client.post("/admin/api/channels/model-discovery") {
+                    admin()
+                    setBody("""{"credential":"draft","baseUrl":"${fake.baseUrl}/ok/v1","egressProxyId":"$id"}""")
+                }
+                assertEquals(HttpStatusCode.BadRequest, missing.status)
+                assertTrue(fake.modelRequests.isEmpty())
             }
         }
     }
@@ -686,6 +769,16 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
                 listOf("*.example.com", "proxy.example"),
                 app.channelEgressSettingsRepository.load()?.allowedHosts,
             )
+            app.channelProxyHostAllowlist.replace(emptyList(), 2)
+            val blocked = client.post("/admin/api/channels") {
+                header(HttpHeaders.Cookie, "gw_session=${session.token}")
+                header("X-CSRF-Token", session.session.csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"blocked","baseUrl":"${fake.baseUrl}/ok/v1","modelMappings":[{"upstreamModel":"m1"}],"keys":[{"name":"key","credential":"test","models":["m1"],"egressProxyId":"us"}]}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, blocked.status)
+            assertTrue(blocked.bodyAsText().contains("channel_proxy_host_not_allowed"), blocked.bodyAsText())
+            assertEquals(null, app.channelRepository.findByName("blocked"))
         }
     }
 }

@@ -213,19 +213,30 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 #### 渠道出口代理
 
-在渠道编辑页的「密钥」中维护出口代理，并在每个静态密钥的「出口代理」下拉框中选择绑定。一个渠道最多配置 100 个代理；多个密钥可以共用同一代理，但一个密钥最多绑定一个，且不能引用其他渠道的代理。
+管理台在「系统配置 → 出口代理池」维护跨渠道共享的代理。所有接口需要管理员会话，写操作遵循管理台的 CSRF 校验规则。
 
-渠道创建、更新和查询增加 `egressProxies`，每项为 `{ "id": "proxy-us", "name": "美国出口", "url": "http://127.0.0.1:7897" }`。ID 在渠道内唯一且长度为 1..36，名称唯一且长度为 1..100；地址最多 500 个字符。密钥写入和查询增加可空标量 `egressProxyId`。
+| 请求 | 行为 |
+| --- | --- |
+| `GET /admin/api/egress-proxies` | 返回 `id`、`name`、`url`、`username`、`passwordSet` 和 `revision`。加 `?bindings=true` 时，`bindings` 列出关联密钥的 `channelId`、`channelName`、`keyId`、`keyName` 和 `state`。默认不查询绑定。 |
+| `POST /admin/api/egress-proxies` | 提交 `{"name":"东京出口","url":"socks5://127.0.0.1:1080"}`。返回 `201` 和含服务端生成 ID 的代理对象。 |
+| `PUT /admin/api/egress-proxies/{id}` | 提交名称、地址和 `expectedRevision`，其值取最近一次读取的 `revision`。成功返回更新后的代理，版本加一。缺少版本或版本冲突返回 `409 egress_proxy_conflict`。更新影响所有关联密钥。 |
+| `DELETE /admin/api/egress-proxies/{id}` | 删除无绑定的代理，成功返回 `204`。仍有关联密钥时返回 `400 invalid_channel_proxy`。 |
+| `POST /admin/api/egress-proxies/{id}/test` | 通过代理向 `https://example.com/` 发送 HEAD 请求，无需上游密钥。成功返回 `204`，连接测试失败返回 `502 proxy_test_failed`。 |
 
-- 创建时不配置代理或密钥不绑定代理，沿用网关现有出口；不会在渠道代理列表中自动选择或轮换。
-- 更新时省略 `egressProxies` 保持原代理列表；提交时完整替换。省略 `egressProxyId` 或传 `null` 保持原绑定；通过 `clearEgressProxy: true` 显式解除绑定，不能同时提交非空 `egressProxyId`。
-- 删除代理前必须解除或修改所有绑定，也可在同一次更新中解除绑定并删除代理。无效绑定或代理配置返回 `400 invalid_channel_proxy`，整个更新回滚。
-- 认证通过代理对象的 `username`、`password` 单独填写，不能嵌入 URL。账号和新密码各为 1..255 个 UTF-8 字节，不允许控制字符；HTTP 代理账号不能包含冒号。密码保留原始首尾空格，不自动裁剪。新启用认证必须同时提供账号、密码；更新时省略账号保留原账号，省略密码或传空字符串保留原密码。`clearAuthentication: true` 清除账号和密码，不能同时提交非空账号或密码。界面中关闭「账号密码认证」并保存即执行清除。
-- 查询代理只增加 `username`、`passwordSet`，不返回密码或密文。密码通过网关主密钥加密，并与代理 ID 绑定保存；管理面查询响应、审计元数据和连接池标识不包含明文密码。草稿模型发现也支持相同的账号密码字段；编辑已保存代理时可留空密码复用该渠道内同 ID 代理的已保存密码。HTTP Basic 和 SOCKS5 账号密码协商本身不提供链路加密，请使用可信代理或安全隧道。
-- 流式及非流式转发、模型目录读取、模型发现、连通性测试和协议探测都使用所选密钥的出口。代理配置无效或连接失败不会将同一密钥改为直连；原有模型路由仍可按保存顺序尝试其他凭据。
-- 保存前的 `POST /admin/api/channels/model-discovery` 可提交 `egressProxy` 对象测试草稿代理；省略时使用已选保存密钥的绑定，`clearEgressProxy: true` 显式使用网关原出口。草稿测试不保存代理或绑定。
+名称长度为 1..100，地址最多 500 个字符，支持 HTTP 与 SOCKS5。主机未获放行时返回 `400 channel_proxy_host_not_allowed`。使用 `GET /admin/api/channel-egress-settings` 查询白名单，使用 `PUT` 提交 `hosts` 和 `expectedRevision` 更新。
 
-数据库迁移 V79 为已有渠道和密钥初始化空代理列表与空绑定，不改变既有出口行为。
+认证字段 `username`、`password` 单独提交，不能嵌入 URL。账号和密码各为 1..255 个 UTF-8 字节，不允许控制字符，HTTP 代理账号不能包含冒号。密码保留原始首尾空格。开启认证须同时提供账号和密码。更新同一端点时省略账号可保留原账号，省略密码或留空可保留原密码。更换协议、主机或有效端口后须重新填写密码或提交 `clearAuthentication: true` 关闭认证。清除时不能同时提交非空账号或密码。密码加密保存，响应不返回明文或密文。HTTP Basic 和 SOCKS5 认证本身不提供链路加密，请使用可信代理或安全隧道。
+
+**密钥绑定**
+
+- 创建或更新渠道时在 `keys[]` 中指定 `egressProxyId`，不要随渠道提交代理池列表。每个密钥最多绑定一个代理，不同渠道的密钥可共用。未绑定的新密钥沿用网关原出口，池内代理不会自动轮换。
+- 更新已有密钥时，省略 `egressProxyId` 或传 `null` 保留原绑定。提交 `clearEgressProxy: true` 显式解绑，不能同时指定非空 ID。绑定不存在的代理会返回 `400 invalid_channel_proxy`，渠道写入整体回滚。
+- 流式及非流式转发、模型目录读取、模型发现、连通性测试和协议探测都使用所选密钥的出口。代理配置无效或连接失败时，该密钥不会回退直连。原有模型路由仍可按保存顺序尝试其他凭据。
+- `POST /admin/api/channels/model-discovery` 支持 `egressProxyId`、旧版草稿对象 `egressProxy` 或 `clearEgressProxy: true`，三者互斥。都省略时沿用已选密钥的绑定。草稿测试不保存代理或绑定。
+
+**旧版兼容**
+
+渠道响应中的 `egressProxies` 仅包含该渠道引用或保留的旧代理。旧客户端仍可提交渠道内的 `egressProxies`，创建渠道时遇到重复 ID 会分配新 ID，并同步替换密钥引用。全局共享的代理请通过代理池接口修改。从渠道列表移除代理不会删除全局池中的记录。升级后请重新读取密钥绑定并按 ID 引用，详见 [V93 迁移与回退](configuration.md#v93-全局出口代理池)。
 
 ### 2.1. 模型路由（公共模型凭据顺序）
 

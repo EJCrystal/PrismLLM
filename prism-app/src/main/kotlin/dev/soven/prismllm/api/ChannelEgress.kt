@@ -24,7 +24,7 @@ internal fun validateChannelProxyHosts(app: GatewayApplication, request: Channel
 internal fun channelEgressProxy(app: GatewayApplication, channel: ChannelRecord, credential: UpstreamCredential): ChannelProxy? {
     val proxyId = (credential as? ChannelKeyRecord)?.egressProxyId ?: return null
     val proxy = channel.egressProxies.firstOrNull { it.id == proxyId }
-        ?: throw ChannelEgressConfigurationException("密钥绑定的出口代理不存在于当前渠道")
+        ?: throw ChannelEgressConfigurationException("密钥绑定的出口代理不存在，请重新选择")
     return parseChannelProxy(app, proxy)
 }
 
@@ -64,10 +64,11 @@ internal fun normalizeChannelProxies(
                     encrypted?.ciphertext ?: old!!.passwordCiphertext,
                     encrypted?.nonce ?: old!!.passwordNonce,
                     encrypted?.keyVersion ?: old!!.passwordKeyVersion,
+                    if (encrypted == null) old?.passwordAadId else null,
                 )
             }
         }
-        ChannelEgressProxy(request.id, request.name, request.url, authentication)
+        ChannelEgressProxy(request.id, request.name, request.url, authentication, previousProxy?.revision ?: 0)
     }.also { validateChannelEgress(it) }
 }
 
@@ -82,7 +83,7 @@ internal fun parseChannelProxy(app: GatewayApplication, proxy: ChannelEgressProx
     val type = if (uri.scheme == "socks5") Proxy.Type.SOCKS else Proxy.Type.HTTP
     val credentials = proxy.authentication?.let { authentication ->
         val password = try {
-            app.credentialCipher.decrypt(authentication.passwordCiphertext, authentication.passwordNonce, proxyPasswordAad(proxy.id))
+            app.credentialCipher.decrypt(authentication.passwordCiphertext, authentication.passwordNonce, proxyPasswordAad(authentication.passwordAadId ?: proxy.id))
         } catch (cause: Exception) {
             throw ChannelEgressConfigurationException("代理认证凭据无法解密，请重新保存密码")
         }

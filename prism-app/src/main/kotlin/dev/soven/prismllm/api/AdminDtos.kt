@@ -167,12 +167,13 @@ data class ChannelRequest(
 
 @Serializable
 data class ChannelEgressProxyRequest(
-    val id: String,
+    val id: String = "",
     val name: String,
     val url: String,
     val username: String? = null,
     val password: String? = null,
     val clearAuthentication: Boolean = false,
+    val expectedRevision: Long? = null,
 ) {
     override fun toString(): String = "ChannelEgressProxyRequest(id=$id, authentication=[REDACTED])"
 }
@@ -184,9 +185,14 @@ data class ChannelEgressProxyResponse(
     val url: String,
     val username: String? = null,
     val passwordSet: Boolean = false,
+    val revision: Long = 0,
+    val bindings: List<EgressProxyBindingResponse> = emptyList(),
 )
 
-fun ChannelEgressProxy.toResponse() = ChannelEgressProxyResponse(id, name, url, authentication?.username, authentication != null)
+@Serializable
+data class EgressProxyBindingResponse(val channelId: String, val channelName: String, val keyId: String, val keyName: String, val state: String)
+
+fun ChannelEgressProxy.toResponse() = ChannelEgressProxyResponse(id, name, url, authentication?.username, authentication != null, revision)
 
 /** 写入凭据后只返回 credentialSet；省略或留空保留，clearCredential 显式清除。 */
 @Serializable
@@ -1235,6 +1241,7 @@ data class ChannelModelDiscoveryRequest(
     val requestOverrides: UpstreamRequestOverrides? = null,
     val protocolAuthTypes: Map<String, String>? = null,
     val egressProxy: ChannelEgressProxyRequest? = null,
+    val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,
 )
 

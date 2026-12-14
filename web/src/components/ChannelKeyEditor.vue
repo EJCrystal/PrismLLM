@@ -17,6 +17,7 @@ const props = defineProps<{
   modelSyncing?: boolean
   concurrent: number
   egressProxies?: ChannelEgressProxy[]
+  poolUnavailable?: boolean
   quotaProviders?: QuotaProvider[]
   quotaProvidersLoading?: boolean
   quotaProvidersError?: string
@@ -40,6 +41,7 @@ const recoveryTimeText = computed(() => formatTime(
 ))
 const stateBadge = computed(() => keyStateBadge(props.channelKey.state))
 const stateTone = computed(() => keyStateTone(props.channelKey.state))
+const selectedProxy = computed(() => props.egressProxies?.find(proxy => proxy.id === props.channelKey.egressProxyId))
 const modelOptions = computed<KeyModelOption[]>(() => {
   const options = new Map<string, KeyModelOption>()
   ;(props.channelKey.availableModels || []).forEach((model) => options.set(model.id, model))
@@ -142,14 +144,21 @@ function addManualModels(): void {
       <small v-if="channelKey.id">已保存的凭据不会回显；留空表示保持不变。</small>
     </label>
 
-    <label class="field">
-      <span>出口代理</span>
-      <select v-model="channelKey.egressProxyId">
-        <option :value="null">不绑定（沿用网关原出口）</option>
-        <option v-for="proxy in egressProxies || []" :key="proxy.id" :value="proxy.id">{{ proxy.name || '未命名代理' }}</option>
-      </select>
-      <small>每个密钥最多绑定一个当前渠道的出口代理，同一代理可被多个密钥共用。</small>
-    </label>
+    <div class="field key-proxy">
+      <label class="field">
+        <span>出口代理</span>
+        <select v-model="channelKey.egressProxyId" :disabled="poolUnavailable">
+          <option :value="null">不绑定（沿用网关原出口）</option>
+          <option v-if="channelKey.egressProxyId && !selectedProxy" :value="channelKey.egressProxyId" disabled>
+            {{ poolUnavailable ? '保留已绑定代理' : '代理已失效，请重新选择' }}
+          </option>
+          <option v-for="proxy in egressProxies" :key="proxy.id" :value="proxy.id">{{ proxy.name }} · {{ proxy.id.slice(-8) }}</option>
+        </select>
+      </label>
+      <small v-if="selectedProxy" class="key-proxy-url">{{ selectedProxy.url }}</small>
+      <small v-if="!poolUnavailable && !egressProxies?.length">可在「系统配置 → 出口代理池」添加代理。</small>
+      <small v-else>绑定后固定使用所选代理，代理故障时不会回退直连。</small>
+    </div>
 
     <div class="channel-key-rate-limit-row">
       <div>
@@ -292,6 +301,8 @@ function addManualModels(): void {
 </template>
 
 <style scoped>
+.key-proxy, .key-proxy .field { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.key-proxy-url { overflow-wrap: anywhere; user-select: all; }
 .channel-key-quota { min-width: 0; border-top: 1px solid var(--glass-line); padding-top: 16px; }
 .channel-key-quota > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .channel-key-quota > summary .badge { margin-left: 8px; }
