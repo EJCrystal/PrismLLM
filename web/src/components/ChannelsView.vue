@@ -416,9 +416,16 @@ function channelFormSnapshot(useEditor = true): string {
   })
 }
 
+// 输入框保留原始草稿（含末尾逗号与空格），避免按分隔符过滤后的数组回写导致无法继续输入下一个标签。
+const tagsDraft = ref('')
 function setTagsFromEvent(event: Event) {
   const value = (event.target as HTMLInputElement).value
-  form.tags = value.split(',').map(tag => tag.trim()).filter(Boolean)
+  tagsDraft.value = value
+  syncTagsFromDraft()
+}
+
+function syncTagsFromDraft() {
+  form.tags = tagsDraft.value.split(',').map(tag => tag.trim()).filter(Boolean)
 }
 
 // 换过凭据后旧密钥的手动记录不再代表当前上游，不计入未保存修改；
@@ -1180,6 +1187,7 @@ function openCreate() {
       tags: [],
       requestOverrides: normalizeRequestOverrides(),
     })
+    tagsDraft.value = ''
   } finally {
     hydratingChannelForm = false
   }
@@ -1234,6 +1242,7 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       tags: [...(channel.tags || [])],
       requestOverrides: channel.requestOverrides || {},
     })
+    tagsDraft.value = (channel.tags || []).join(', ')
   } finally {
     hydratingChannelForm = false
   }
@@ -1951,7 +1960,7 @@ onMounted(() => {
               </label>
               <label class="field">
                 <span>渠道标签</span>
-                <input :value="(form.tags || []).join(', ')" placeholder="production, high-performance" @input="setTagsFromEvent" />
+                <input v-model="tagsDraft" placeholder="production, high-performance" @input="setTagsFromEvent" />
                 <small>逗号分隔；路由规则可按标签选择渠道。</small>
               </label>
             </div>

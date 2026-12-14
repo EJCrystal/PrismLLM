@@ -37,6 +37,28 @@ describe('创建供应商流程内的额度设置', () => {
     Object.assign(state.form, { name: '测试供应商', baseUrl: 'https://upstream.example/v1' })
   }
 
+  it('渠道标签输入保留原始草稿，逐字输入多个标签不会丢分隔符', async () => {
+    await setup()
+    state.setTagsFromEvent({ target: { value: 'production,' } })
+    assert.equal(state.tagsDraft.value, 'production,')
+    assert.deepEqual(state.form.tags, ['production'])
+    state.setTagsFromEvent({ target: { value: 'production, high-performance' } })
+    assert.deepEqual(state.form.tags, ['production', 'high-performance'])
+    state.setTagsFromEvent({ target: { value: 'production, , staging ' } })
+    assert.deepEqual(state.form.tags, ['production', 'staging'])
+    assert.equal(state.tagsDraft.value, 'production, , staging ')
+  })
+
+  it('打开已有渠道时标签草稿与已保存标签同步', async () => {
+    await setup()
+    state.openEdit({
+      id: 'tagged', name: '带标签供应商', baseUrl: 'https://upstream.example/v1', protocols: ['chat_completions'],
+      enabled: true, tags: ['production', 'high-performance'], keys: [],
+    })
+    await nextTick()
+    assert.equal(state.tagsDraft.value, 'production, high-performance')
+  })
+
   it('新供应商默认不启用额度查询，切换密钥保留各自草稿并纳入未保存提示', async () => {
     await setup()
     assert.equal(state.isFormDirty.value, false)
