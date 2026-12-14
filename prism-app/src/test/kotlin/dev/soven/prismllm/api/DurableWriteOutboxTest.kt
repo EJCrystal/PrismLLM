@@ -82,6 +82,32 @@ class DurableWriteOutboxTest {
     }
 
     @Test
+    fun closePersistsUnconfirmedEventsWhenStorageRecovered() = runBlocking {
+        val location = directory.resolve("close-flush")
+        val offline = directory.resolve("close-flush-offline")
+        val masterKey = ByteArray(32) { 8 }
+        val first = DurableWriteOutbox(masterKey, location)
+        val event = DurableWritePayload(
+            kind = "request", id = java.util.UUID.randomUUID().toString(), clientKeyId = "client", period = 42, tokens = 9,
+        )
+        Files.move(location, offline)
+        assertFailsWith<IOException> { first.append(event) }
+        assertEquals(1, first.unpersistedCount())
+        assertTrue(first.isPending(event.id))
+        Files.move(offline, location)
+        // 补偿盘已恢复但后台尚未刷新时立即关闭：未确认事件必须先落盘，而不是随内存状态丢失。
+        first.close()
+        val reopened = DurableWriteOutbox(masterKey, location)
+        try {
+            val replayed = mutableListOf<DurableWritePayload>()
+            reopened.replay { replayed.add(it) }
+            assertEquals(listOf(event), replayed)
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test
     fun missingReserveBlocksAdmissionUntilTheWorkerRecreatesIt() = runBlocking {
         val outbox = DurableWriteOutbox(ByteArray(32) { 5 }, directory)
         try {

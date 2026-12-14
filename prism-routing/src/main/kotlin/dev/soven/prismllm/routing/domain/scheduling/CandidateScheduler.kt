@@ -129,18 +129,35 @@ class CandidateScheduler {
     }
 
     private fun weightedOrder(key: String, candidates: List<RouteCandidate>): List<RouteCandidate> {
-        val weights = candidates.associate { it.key() to (it.credential.weight.coerceAtLeast(1).toLong()) }
+        // 同一凭据的多个上游别名按凭据组成一组参与平滑加权轮询，避免别名数量放大凭据权重。
+        val groups = candidates.sortedBy { it.position }
+            .groupBy { it.channel.id to it.credential.id }
+            .values
+            .sortedBy { group -> group.first().position }
+            .map { group ->
+                WeightedGroup(
+                    id = "${group.first().channel.id}|${group.first().credential.id}",
+                    candidates = group,
+                    weight = group.first().credential.weight.coerceAtLeast(1).toLong(),
+                )
+            }
         synchronized(lock) {
             val current = weightedState.getOrPut(key) { HashMap() }
-            val total = weights.values.sum().coerceAtLeast(1)
-            weights.forEach { (id, weight) -> current[id] = (current[id] ?: 0L) + weight }
-            val selected = candidates.maxWithOrNull(
-                compareBy<RouteCandidate> { current[it.key()] ?: 0L }.thenBy { -it.position },
+            val total = groups.sumOf { it.weight }.coerceAtLeast(1)
+            groups.forEach { group -> current[group.id] = (current[group.id] ?: 0L) + group.weight }
+            val selected = groups.maxWithOrNull(
+                compareBy<WeightedGroup> { current[it.id] ?: 0L }.thenBy { -it.candidates.first().position },
             ) ?: return candidates
-            current[selected.key()] = (current[selected.key()] ?: 0L) - total
-            return listOf(selected) + candidates.filter { it !== selected }
+            current[selected.id] = (current[selected.id] ?: 0L) - total
+            return selected.candidates + groups.filter { it.id != selected.id }.flatMap { it.candidates }
         }
     }
+
+    private data class WeightedGroup(
+        val id: String,
+        val candidates: List<RouteCandidate>,
+        val weight: Long,
+    )
 
     private fun roundRobinOrder(key: String, candidates: List<RouteCandidate>): List<RouteCandidate> {
         // 同一凭据的多个上游别名保持相邻；只轮换凭据组，避免把别名拆散到不同候选之间。

@@ -281,11 +281,17 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
     fun hasPendingOutcome(keyId: String): Boolean = events.values.any { it.kind == "outcome" && it.keyId == keyId }
     fun pendingCount(): Int = events.size
     fun unpersistedCount(): Int = awaitingSync.size
+    fun isPending(eventId: String): Boolean = events.values.any { it.id == eventId }
     fun isUnpersisted(eventId: String): Boolean = awaitingSync.any { events[it]?.id == eventId }
 
     suspend fun close() {
         synchronized(this) {
             if (closed) return
+            if (awaitingSync.isNotEmpty()) {
+                // 补偿盘若已恢复，必须在释放目录锁前把未确认事件持久化，避免后台尚未刷新时退出丢失。
+                writable = false
+                refreshStorage()
+            }
             closed = true
         }
         worker?.cancel()

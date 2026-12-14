@@ -91,6 +91,23 @@ class CandidateSchedulerTest {
     }
 
     @Test
+    fun `weighted counts credential weight once across multiple aliases`() {
+        val firstAlias = candidate("a", "a-key", 0, upstreamModel = "alias-1")
+        val secondAlias = candidate("a", "a-key", 1, upstreamModel = "alias-2")
+        val otherCredential = candidate("b", "b-key", 2, upstreamModel = "alias-3")
+        val p = policy(RoutingStrategy.WEIGHTED)
+        val candidates = listOf(firstAlias, secondAlias, otherCredential)
+        val picks = (0 until 4).map {
+            scheduler.order("alias-weighted", candidates, p, emptyStats, emptyMap(), false).first()
+        }
+        assertEquals(2, picks.count { it.channel.id == "a" })
+        assertEquals(2, picks.count { it.channel.id == "b" })
+        val ordered = scheduler.order("alias-weighted", candidates, p, emptyStats, emptyMap(), false)
+        val aliasPositions = ordered.withIndex().filter { it.value.channel.id == "a" }.map { it.index }
+        assertEquals(1, aliasPositions[1] - aliasPositions[0], "同一凭据的别名必须保持相邻")
+    }
+
+    @Test
     fun `weighted smooths a heavier key to the front`() {
         val light = candidate("a", "a-key", 0, weight = 1)
         val heavy = candidate("b", "b-key", 1, weight = 3)

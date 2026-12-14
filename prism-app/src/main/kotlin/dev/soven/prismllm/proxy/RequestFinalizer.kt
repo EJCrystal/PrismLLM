@@ -39,6 +39,8 @@ internal class RequestFinalizer(
             try {
                 persistentWriter(completed, lease, tokens, cost)
             } catch (cause: Exception) {
+                // 可重试的磁盘/数据库故障由持久写入器保留在补偿队列中继续重放；
+                // 到达这里的意外失败只记录指标，不在这里重复结算以免与补偿重放双记。
                 reportFailure(completed, "durable_write", cause)
             }
         } else {

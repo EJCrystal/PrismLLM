@@ -511,7 +511,18 @@ class GatewayApplication(
                 val payload = durableWriteOutbox.requestPayload(
                     record, lease?.clientKeyId, lease?.quotaLease?.period, tokens, cost,
                 )
-                appendDurableWrite(payload)
+                try {
+                    appendDurableWrite(payload)
+                } catch (cause: IOException) {
+                    // append 失败时事件已进入内存补偿队列；磁盘恢复后由后台任务继续落盘与重放，
+                    // 关闭前也会再尝试持久化。这里不再向收尾流程抛错，避免被当作需要重新结算。
+                    if (!durableWriteOutbox.isPending(payload.id)) throw cause
+                    metrics.requestSettlementFailed("durable_write")
+                    logger.warn(
+                        "request settlement queued for durable retry, requestId={}, exceptionType={}",
+                        record.requestId, cause.javaClass.simpleName,
+                    )
+                }
             } finally {
                 lease?.let { requestLimitService.release(it) }
             }
