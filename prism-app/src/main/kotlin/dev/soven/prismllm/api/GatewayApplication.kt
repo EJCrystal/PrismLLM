@@ -507,16 +507,20 @@ class GatewayApplication(
             )
         },
         persistRequest = { record, lease, tokens, cost ->
+            var accepted = false
             try {
                 val payload = durableWriteOutbox.requestPayload(
                     record, lease?.clientKeyId, lease?.quotaLease?.period, tokens, cost,
                 )
                 try {
                     appendDurableWrite(payload)
-                } catch (cause: IOException) {
-                    // append 失败时事件已进入内存补偿队列；磁盘恢复后由后台任务继续落盘与重放，
-                    // 关闭前也会再尝试持久化。这里不再向收尾流程抛错，避免被当作需要重新结算。
+                    accepted = true
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (cause: Exception) {
+                    // append 失败时事件可能已进入内存补偿队列；只有未入队时才交给收尾流程回退结算。
                     if (!durableWriteOutbox.isPending(payload.id)) throw cause
+                    accepted = true
                     metrics.requestSettlementFailed("durable_write")
                     logger.warn(
                         "request settlement queued for durable retry, requestId={}, exceptionType={}",
@@ -524,7 +528,7 @@ class GatewayApplication(
                     )
                 }
             } finally {
-                lease?.let { requestLimitService.release(it) }
+                if (accepted) lease?.let { requestLimitService.release(it) }
             }
         },
     )

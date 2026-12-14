@@ -39,9 +39,21 @@ internal class RequestFinalizer(
             try {
                 persistentWriter(completed, lease, tokens, cost)
             } catch (cause: Exception) {
-                // 可重试的磁盘/数据库故障由持久写入器保留在补偿队列中继续重放；
-                // 到达这里的意外失败只记录指标，不在这里重复结算以免与补偿重放双记。
+                // 可重试的磁盘/数据库故障由持久写入器保留在补偿队列中继续重放，不会抛到这里；
+                // 走到这里的失败表示事件未被接受，回退到原有同步结算与日志提交，避免用量丢失。
                 reportFailure(completed, "durable_write", cause)
+                if (lease != null) {
+                    try {
+                        settleUsage(lease, tokens, cost)
+                    } catch (fallback: Exception) {
+                        reportFailure(priced, "quota", fallback)
+                    }
+                }
+                try {
+                    submitRecord(completed)
+                } catch (fallback: Exception) {
+                    reportFailure(completed, "request_log", fallback)
+                }
             }
         } else {
             if (lease != null) {

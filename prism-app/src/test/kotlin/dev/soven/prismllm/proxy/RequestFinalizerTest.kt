@@ -83,6 +83,49 @@ class RequestFinalizerTest {
         assertNull(logs.single().costCurrency)
     }
 
+    @Test
+    fun `persistent writer success skips direct settlement and log submission`() = runBlocking {
+        var persistCalls = 0
+        var settlements = 0
+        val logs = mutableListOf<RequestLogRecord>()
+        RequestFinalizer(
+            resolvePrice = { price("1") },
+            settleUsage = { _, _, _ -> settlements++ },
+            recordMetrics = {},
+            submitRecord = logs::add,
+            onFailure = { _, _, cause -> throw cause },
+            persistRequest = { _, _, _, _ -> persistCalls++ },
+        ).finish(record(), lease())
+
+        assertEquals(1, persistCalls)
+        assertEquals(0, settlements)
+        assertEquals(0, logs.size)
+    }
+
+    @Test
+    fun `persistent writer failure that did not queue falls back to settlement and log`() = runBlocking {
+        var settlements = 0
+        var charged: BigDecimal? = null
+        val logs = mutableListOf<RequestLogRecord>()
+        val failures = mutableListOf<String>()
+        RequestFinalizer(
+            resolvePrice = { price("1") },
+            settleUsage = { _, _, cost ->
+                settlements++
+                charged = cost
+            },
+            recordMetrics = {},
+            submitRecord = logs::add,
+            onFailure = { _, stage, _ -> failures += stage },
+            persistRequest = { _, _, _, _ -> error("outbox closed") },
+        ).finish(record(), lease())
+
+        assertEquals(1, settlements)
+        assertEquals(BigDecimal("2.00000000"), charged)
+        assertEquals(1, logs.size)
+        assertEquals(listOf("durable_write"), failures)
+    }
+
     @ParameterizedTest(name = "pricingMode={0}")
     @EnumSource(PricingMode::class)
     fun `non USD price cannot enter quota settlement in any pricing mode`(mode: PricingMode) = runBlocking {

@@ -5,7 +5,6 @@ import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.routing.readmodel.ModelCredentialRouteReader
 import dev.soven.prismllm.routing.readmodel.ModelCredentialRouteSnapshot
 import dev.soven.prismllm.routing.domain.candidate.ModelRouteMode
-import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.ReferenceOption
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -73,16 +72,23 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
     /** Cross-context snapshot reads reuse the caller's transaction without opening another transaction. */
     fun listInTransaction(): List<ModelCredentialRouteSnapshot> {
         requireTransaction()
-        return joinedRoutes().selectAll()
-            .orderBy(ModelCredentialRoutes.modelId to SortOrder.ASC, ModelCredentialRouteEntries.position to SortOrder.ASC)
-            .toList().groupBy { it[ModelCredentialRoutes.modelId] }.map { (modelId, rows) ->
-                ModelCredentialRouteSnapshot(
-                    modelId,
-                    rows.first()[ModelCredentialRoutes.revision],
-                    rows.mapNotNull(::identity),
-                    mode = ModelRouteMode.fromValue(rows.first()[ModelCredentialRoutes.mode]) ?: ModelRouteMode.MANUAL,
-                )
-            }
+        // 先读取路由主表行，再按模型附加条目；显式保存的空手动路由也必须在全局列表中出现。
+        val routes = ModelCredentialRoutes.selectAll()
+            .orderBy(ModelCredentialRoutes.modelId to SortOrder.ASC)
+            .toList()
+        val entriesByModel = ModelCredentialRouteEntries.selectAll()
+            .orderBy(ModelCredentialRouteEntries.modelId to SortOrder.ASC, ModelCredentialRouteEntries.position to SortOrder.ASC)
+            .toList()
+            .groupBy { it[ModelCredentialRouteEntries.modelId] }
+        return routes.map { route ->
+            val modelId = route[ModelCredentialRoutes.modelId]
+            ModelCredentialRouteSnapshot(
+                modelId,
+                route[ModelCredentialRoutes.revision],
+                entriesByModel[modelId].orEmpty().mapNotNull(::identity),
+                mode = ModelRouteMode.fromValue(route[ModelCredentialRoutes.mode]) ?: ModelRouteMode.MANUAL,
+            )
+        }
     }
 
     /** Full replacement guarded by the caller's last observed revision. */
@@ -144,11 +150,6 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
             mode = ModelRouteMode.fromValue(route[ModelCredentialRoutes.mode]) ?: ModelRouteMode.MANUAL,
         )
     }
-
-    private fun joinedRoutes() = ModelCredentialRoutes.join(
-        ModelCredentialRouteEntries, JoinType.LEFT,
-        ModelCredentialRoutes.modelId, ModelCredentialRouteEntries.modelId,
-    )
 
     private fun identity(row: ResultRow): CredentialRouteIdentity? {
         val credentialId = row.getOrNull(ModelCredentialRouteEntries.credentialId) ?: return null
