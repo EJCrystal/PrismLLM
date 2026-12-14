@@ -132,15 +132,16 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
 
     fun findInTransaction(modelId: String): ModelCredentialRouteSnapshot? {
         requireTransaction()
-        val rows = joinedRoutes().selectAll()
+        // 先读取路由主表行：显式保存的空手动路由没有任何条目行，也必须保留模式与配置状态。
+        val route = ModelCredentialRoutes.selectAll()
             .where { ModelCredentialRoutes.modelId eq modelId }
-            .orderBy(ModelCredentialRouteEntries.position to SortOrder.ASC).toList()
-        if (rows.isEmpty()) return null
+            .singleOrNull()
+            ?: return null
         return ModelCredentialRouteSnapshot(
             modelId,
-            rows.first()[ModelCredentialRoutes.revision],
-            rows.mapNotNull(::identity),
-            mode = ModelRouteMode.fromValue(rows.first()[ModelCredentialRoutes.mode]) ?: ModelRouteMode.MANUAL,
+            route[ModelCredentialRoutes.revision],
+            entries(modelId),
+            mode = ModelRouteMode.fromValue(route[ModelCredentialRoutes.mode]) ?: ModelRouteMode.MANUAL,
         )
     }
 

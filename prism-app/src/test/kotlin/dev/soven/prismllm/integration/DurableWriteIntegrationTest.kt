@@ -116,6 +116,29 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun staleOutcomeIsAcknowledgedOnceWithoutChangingKeyState() = runBlocking {
+        val key = createChannel("stale-outcome-key", "key-health").keys.first()
+        val outbox = app.durableWriteOutbox
+        val stale = outbox.outcomePayload(key, KeyAttemptSignal.Success, "stale-outcome", null)
+            .copy(expectedStateVersion = key.stateVersion + 99)
+        outbox.append(stale)
+        app.replayPendingWrites()
+        assertEquals(0, outbox.pendingCount())
+        assertFalse(outbox.hasPendingOutcome(key.id))
+        assertEquals(
+            1,
+            scalarInt(
+                "select count(*) from durable_key_outcome_receipts where event_id = ?",
+                requireNotNull(stale.outcomeReceiptId),
+            ),
+        )
+        // 重复回放不会重新处理，也不改写密钥状态。
+        app.replayPendingWrites()
+        assertEquals(1, scalarInt("select count(*) from durable_key_outcome_receipts where event_id = ?", requireNotNull(stale.outcomeReceiptId)))
+        assertEquals(ChannelKeyState.ACTIVE, assertNotNull(app.channelRepository.find(key.channelId)).keys.first().state)
+    }
+
+    @Test
     fun failedTransactionsSurviveRestartAndReplayExactlyOnceWithOriginalUsageAndBody() = runBlocking {
         val channel = createChannel("durable-key", "key-health")
         val channelKey = channel.keys.first()

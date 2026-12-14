@@ -333,35 +333,43 @@ class KeyAutoDisableRepository(
             queryTimeout = 3
             exec("SET LOCAL statement_timeout = '3s'")
         }
-        if (eventId != null) {
+        fun claimOutcomeReceipt(): Boolean {
+            val id = eventId ?: return true
             val inserted = exec(
                 "insert into durable_key_outcome_receipts (event_id, created_at) values (?, ?) " +
                     "on conflict (event_id) do nothing returning event_id",
-                listOf(TextColumnType() to eventId, LongColumnType() to System.currentTimeMillis()),
+                listOf(TextColumnType() to id, LongColumnType() to System.currentTimeMillis()),
                 org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
             ) { it.next() } ?: false
-            if (!inserted) return@suspendTransaction null
+            return inserted
+        }
+        fun acknowledgeOutcome(): String? {
+            // 重复、过期或不再适用的结果也要确认一次收据，避免补偿事件永久重试并阻塞该密钥。
+            claimOutcomeReceipt()
+            return null
         }
         val row = ChannelKeys.selectAll().where { ChannelKeys.id eq key.id }.forUpdate().singleOrNull()
-            ?: return@suspendTransaction null
+            ?: return@suspendTransaction acknowledgeOutcome()
         val currentState = ChannelKeyState.fromValue(row[ChannelKeys.state])
-            ?: return@suspendTransaction null
+            ?: return@suspendTransaction acknowledgeOutcome()
         val now = observedAt ?: nowMs()
         val expectedVersion = probeLease?.stateVersion ?: key.stateVersion
         if (row[ChannelKeys.stateVersion] != expectedVersion || row[ChannelKeys.channelId] != key.channelId) {
-            return@suspendTransaction null
+            return@suspendTransaction acknowledgeOutcome()
         }
         if (probeLease == null) {
             // 临时停用无论租约是否到期都必须提供归属，不能用普通结果绕过 claim。
-            if (currentState != ChannelKeyState.ACTIVE) return@suspendTransaction null
+            if (currentState != ChannelKeyState.ACTIVE) return@suspendTransaction acknowledgeOutcome()
         } else if (
             probeLease.keyId != key.id || probeLease.channelId != key.channelId ||
             currentState != ChannelKeyState.AUTO_TEMPORARY ||
             row[ChannelKeys.probeUntil] != probeLease.probeUntil ||
             row[ChannelKeys.autoDisableUntil]?.let { it <= now } != true
         ) {
-            return@suspendTransaction null
+            return@suspendTransaction acknowledgeOutcome()
         }
+        // 确认状态归属后再以收据原子占位；重复事件在产生任何副作用前返回。
+        if (!claimOutcomeReceipt()) return@suspendTransaction null
         // 行锁串行检查与写入，写入仍带归属 CAS，旧结果不能改写释放或重新 claim 后的新状态。
         fun ownedKey() = ((ChannelKeys.id eq key.id) and
             (ChannelKeys.channelId eq key.channelId) and
