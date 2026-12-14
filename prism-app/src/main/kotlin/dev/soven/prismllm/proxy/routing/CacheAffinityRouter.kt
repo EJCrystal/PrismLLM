@@ -83,6 +83,7 @@ class CacheAffinityRouter(
     fun order(
         affinityKey: String?,
         candidates: List<RouteCandidate>,
+        chooseHome: Boolean = true,
         loadScore: (RouteCandidate) -> Long,
     ): Order {
         if (!policy.enabled || affinityKey == null) return Order(candidates, null)
@@ -96,6 +97,7 @@ class CacheAffinityRouter(
             return Order(promote(cached.credential, candidates), cached.version)
         }
 
+        if (!chooseHome) return Order(candidates, null)
         val scores = candidates.map { it to loadScore(it) }
         val minimum = scores.minOfOrNull { it.second } ?: return Order(candidates, null)
         val chosen = scores.firstOrNull { it.second == minimum }?.first ?: return Order(candidates, null)

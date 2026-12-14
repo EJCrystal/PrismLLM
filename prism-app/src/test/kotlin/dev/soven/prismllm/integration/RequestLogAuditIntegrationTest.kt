@@ -559,7 +559,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("89", result.getString(1))
+                        assertEquals("93", result.getString(1))
                     }
                     statement.executeQuery("select count(*) from channels where egress_proxies <> '[]'").use { result ->
                         assertTrue(result.next())
@@ -1270,7 +1270,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("89", result.getString(1))
+                        assertEquals("93", result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1430,6 +1430,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                 }
             }
+            migrateTo(migrationUrl)
             val expected = expectedRows.filter { it.second == "static" }.map { (channelId, _, keyId) ->
                 dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity(
                     channelId, dev.soven.prismllm.routing.readmodel.CredentialRouteType.STATIC, keyId,
@@ -1439,6 +1440,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 val repository = dev.soven.prismllm.repo.ModelCredentialRouteRepository(database.database)
                 val route = assertNotNull(repository.find("public/family"))
                 assertEquals(0L, route.revision)
+                assertEquals(dev.soven.prismllm.routing.domain.candidate.ModelRouteMode.MANUAL, route.mode)
                 assertTrue(route.configured)
                 assertEquals(expected, route.entries, "aliases collapse within channel/type/ID; legacy priority is preserved only at migration")
                 assertEquals(setOf("public/family", "public/empty", "protocol/empty"), repository.list().map { it.modelId }.toSet())
@@ -1459,7 +1461,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         )
                     }
                 }
-                migrateTo(migrationUrl, "74")
+                migrateTo(migrationUrl)
                 assertNull(repository.find("post/model"), "migration reruns and reads never populate later models")
                 assertEquals(expected, assertNotNull(repository.find("public/family")).entries, "new credentials require an explicit save")
                 val empty = repository.save("public/family", 0, emptyList())
@@ -1492,6 +1494,8 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 val channel = repository.list().single()
                 assertEquals(emptyList(), channel.egressProxies)
                 assertNull(channel.keys.single().egressProxyId)
+                assertEquals(emptyList(), channel.tags)
+                assertEquals(1, channel.keys.single().weight)
                 assertEquals(channel, repository.find(channel.id))
                 assertEquals(channel, repository.findByName(channel.name))
                 assertEquals(channel, repository.inTransaction { repository.findInTransaction(channel.id) })
@@ -1501,6 +1505,8 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 val current = ChannelRepository(database.database, app.credentialCipher).list().single()
                 assertEquals(emptyList(), current.egressProxies)
                 assertNull(current.keys.single().egressProxyId)
+                assertEquals(emptyList(), current.tags)
+                assertEquals(1, current.keys.single().weight)
             }
         } finally {
             dropDatabaseQuietly(databaseName)

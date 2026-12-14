@@ -21,6 +21,7 @@ export interface ChannelFormDraft {
   protocols: string[]
   enabled: boolean
   priority?: number | string | null
+  tags?: string[] | null
   requestOverrides?: ChannelRequest['requestOverrides'] | null
   egressProxies?: ChannelEgressProxyDraft[]
 }
@@ -77,6 +78,7 @@ export interface ChannelKeyDraft {
   name?: string | null
   credential?: string | null
   priority?: number | string | null
+  weight?: number | string | null
   stateVersion?: number | null
   models?: string[] | null
   autoSyncModels?: boolean
@@ -146,6 +148,7 @@ export function buildChannelPayload(
       }
     }),
     priority: form.priority === '' || form.priority === null || form.priority === undefined ? null : Number(form.priority) || 1,
+    ...(form.tags !== undefined ? { tags: [...(form.tags || [])] } : {}),
   }
   if (keys.length) {
     payload.keys = keys.map((key) => {
@@ -167,6 +170,9 @@ export function buildChannelPayload(
         priority: key.priority === '' || key.priority === null || key.priority === undefined
           ? 1
           : Number(key.priority) || 1,
+        ...(key.weight !== undefined
+          ? { weight: key.weight === '' || key.weight === null ? 1 : Number(key.weight) || 1 }
+          : {}),
         models: [...new Set((key.models || []).map((model) => String(model).trim()).filter(Boolean))],
         ...(key.autoSyncModels != null ? { autoSyncModels: key.autoSyncModels } : {}),
         rateLimit: buildChannelKeyRateLimitPayload(key.rateLimit),

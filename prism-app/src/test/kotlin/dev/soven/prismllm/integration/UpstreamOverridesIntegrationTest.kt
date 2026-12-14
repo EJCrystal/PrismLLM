@@ -2,6 +2,8 @@ package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.db.DatabaseFactory
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
+import dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode
+import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.UpstreamProtocolOverrides
@@ -130,7 +132,7 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `prompt cache headers and body fields never reorder configured credentials`() = runBlocking {
+    fun `prompt cache headers and body fields preserve explicitly ordered credentials`() = runBlocking {
         val channels = (1..4).map { index ->
             createChannelWithBaseUrl(
                 name = "header-affinity-ch$index",
@@ -140,6 +142,9 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
             )
         }
         exposeAsModel("header-affinity-model", *channels.reversed().map { it to "gpt-4o-mini" }.toTypedArray())
+        app.modelRoutingPolicyRepository.save(
+            "header-affinity-model", RoutingStrategy.ORDERED, RoutingPriorityMode.HARD, topK = 0, expectedRevision = 0,
+        )
         val key = createClientKey()
 
         testApplication {

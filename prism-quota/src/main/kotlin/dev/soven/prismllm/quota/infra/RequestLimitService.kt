@@ -17,8 +17,10 @@ import java.math.BigDecimal
 class RequestLimitService(
     private val clientKeyQuotaService: ClientKeyQuotaService,
     private val rateLimiter: RequestRateLimiter = RequestRateLimiter(),
+    private val beforeAcquire: suspend (String) -> Unit = {},
 ) {
     suspend fun acquire(clientKey: ClientKeyRecord): RequestLimitLease {
+        beforeAcquire(clientKey.id)
         val rateLease = when (
             val decision = rateLimiter.acquire(clientKey.id, clientKey.quotas.requestsPerMinute)
         ) {

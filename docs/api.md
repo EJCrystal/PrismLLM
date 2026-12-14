@@ -74,17 +74,17 @@ curl "http://localhost:8080/v1beta/models/gemini-2.5-flash:streamGenerateContent
 - `GET /v1/models`：以 OpenAI 标准格式返回符合路由、授权及目录规则的对外模型 ID，附带 `owned_by: "PrismLLM"`。
 - `GET /v1beta/models`：以 Gemini 格式返回模型列表。
 
-模型只有在**已保存路由中至少一条可路由凭据**（静态密钥）支持其活跃映射，且符合调用方访问范围及列表端点的原生协议规则时才会被列出。只有渠道映射、不配置路由或保存空路由都不会使模型进入列表；未选中的其他可用凭据也不会补入。模型列出后，请求仍需通过额度、密钥 RPM/并发等准入检查。
+模型只有在**有效路由中至少一条可路由凭据**支持其活跃映射，且符合调用方访问范围及列表端点的原生协议要求时才会列出。未单独配置的模型优先匹配规则，未命中时可通过全局自动路由加入。禁用模型或显式保存空的手动路由时不会自动补入凭据。请求仍须通过额度、密钥 RPM 和并发等准入检查。
 
 请求一个未列出的模型时，按原因返回不同状态：
 
 | 场景 | 状态码 | 错误码 |
 | :--- | :--- | :--- |
 | 模型在当前配置范围内不存在，或请求使用未对外暴露的上游 ID | `404` | `model_not_found` |
-| 模型已配置且协议可达，但尚未保存路由、路由为空，或已选凭据均不可用 | `503` | `model_credentials_unavailable` |
+| 模型已配置且协议可达，但未解析到有效路由、路由为空或候选凭据均不可用 | `503` | `model_credentials_unavailable` |
 | 模型已配置，但当前协议不受支持且无法转换 | `400` | `protocol_not_supported` |
 
-`model_credentials_unavailable` 不表示可以使用未选凭据兜底。缺少路由或路由为空时需由管理员显式选择凭据；凭据停用时需等待自动恢复或人工处理。只有路由中存在符合本次授权及协议范围的临时停用静态密钥时才会返回 `Retry-After`，取这些密钥中最早的可路由时间；密钥被探测租约占用时，重试提示同样等到租约结束。人工与永久停用不会自行恢复，因此不给出重试提示。
+`model_credentials_unavailable` 不表示可以使用未选凭据兜底。缺少路由或路由为空时应检查路由模式、匹配规则和凭据授权；凭据停用时需等待自动恢复或人工处理。只有路由中存在符合本次授权及协议范围的临时停用静态密钥时才会返回 `Retry-After`，取这些密钥中最早的可路由时间；密钥被探测租约占用时，重试提示同样等到租约结束。人工与永久停用不会自行恢复，因此不给出重试提示。
 
 ---
 
@@ -233,10 +233,10 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 | 方法与路径 | 参数与响应 |
 | --- | --- |
-| `GET /admin/api/model-routes?q=&offset=&limit=` | `q` 为去除首尾空白后、不区分大小写的模型 ID 子串，最长 200 字符；`offset` 默认 `0`，`limit` 默认 `100`、范围 `1..500`。返回 `{items, total, offset, limit}`；每项含 `modelId`、`configured`、`revision`、`entryCount`、`availableCount`。列表包含当前模型目录与历史保存路由的并集。 |
-| `GET /admin/api/model-routes/options` | 调用方访问范围编辑器使用的紧凑路由目录，返回 `{models:[{modelId, revision, entries:[{channelId, credentialType, credentialId, selectable, reason?}]}]}`；不包含凭据名称、密文或明文。 |
-| `GET /admin/api/model-routes/detail?modelId=` | 精确读取公共模型 ID。返回 `modelId`、`configured`、`revision`、已保存顺序的 `entries` 和当前目录的 `availableCredentials`。 |
-| `PUT /admin/api/model-routes` | 完整替换一个模型的列表，要求管理员会话与 CSRF；请求必须包含 `modelId`、`expectedRevision` 和 `entries`。成功返回最新详情，revision 递增。 |
+| `GET /admin/api/model-routes?q=&status=&offset=&limit=` | `q` 为去除首尾空白后、不区分大小写的模型 ID 子串，最长 200 字符；`status` 可按 `active/no_credentials/pending/model_removed/disabled` 筛选，省略或 `all` 表示全部；筛选先于分页。当前目录中无凭据授权的模型会被过滤。已授权但凭据停用的模型仍可见，已移出目录或引用已删除的历史路由可保留供诊断。`offset` 默认 `0`，`limit` 默认 `100`、范围 `1..500`。返回 `{items, total, offset, limit}`；每项含 `modelId`、`configured`、`mode`、`source`、`status`、`revision`、`entryCount`、`availableCount`。列表包含当前模型目录、手动路由和规则/自动有效路由。 |
+| `GET /admin/api/model-routes/options` | 调用方访问范围编辑器使用的紧凑路由目录，仅包含当前目录中有凭据授权、可解析且未禁用的模型。返回 `{models:[{modelId, revision, entries:[{channelId, credentialType, credentialId, selectable, reason?}]}]}`；不包含凭据名称、密文或明文。 |
+| `GET /admin/api/model-routes/detail?modelId=` | 精确读取公共模型 ID。返回 `modelId`、`configured`、`revision`（手动保存版本）、`effectiveRevision`（有效顺序哈希）、`mode`、`source`、有效 `entries`、`manualEntries`、`matchingRules`、`policy` 和当前目录的 `availableCredentials`。 |
+| `PUT /admin/api/model-routes` | 完整替换一个模型的列表，要求管理员会话与 CSRF；请求必须包含 `modelId`、`expectedRevision`，可选 `mode`（默认 `manual`）和 `entries`。`auto`/`disabled` 忽略 entries；成功返回最新详情，revision 递增。 |
 
 模型 ID 位于查询参数或 JSON 字段中，不作为路径段；含 `/` 等字符时用查询参数编码。详情中的每个凭据包含三个身份字段，以及只读的 `channelName`、`credentialName`、`upstreamModels`、`protocols`、`selectable` 与不可用原因 `reason`；没有凭据或 token 明文。`availableCount` 是目录中当前可选择的身份数，不是已选条目数；`availableCredentials` 的目录排序不改变已保存 `entries`。调用方访问范围的新增模型白名单/黑名单 ID 必须已有模型路由；已有选择在路由移除后保留并标记失效，不阻塞其他字段保存。
 
@@ -250,12 +250,37 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 }
 ```
 
+### 2.2 自动路由设置
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /admin/api/model-routing-settings` | 读取 `autoRouteEnabled`、`schedulerEnabled`、`defaultStrategy`、`defaultPriorityMode`、`updatedAt`。 |
+| `PUT /admin/api/model-routing-settings` | 合并更新上述字段；省略字段保持当前值。 |
+
+### 2.3 路由模板与规则
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET/POST /admin/api/model-route-profiles` | 列出/创建路由模板；模板是有序的 `channel`、`channel_key` 或 `channel_tag` 选择器列表。 |
+| `PUT/DELETE /admin/api/model-route-profiles/{id}` | 按 `expectedRevision` 更新或删除模板；被规则引用时返回 409。 |
+| `GET/POST /admin/api/model-route-rules` | 列出/创建规则；字段含 `enabled`、`priority`、`matchType`、`modelPattern`、`profileId`、`stop`。 |
+| `PUT/DELETE /admin/api/model-route-rules/{id}` | 按 `expectedRevision` 更新或删除规则。 |
+| `POST /admin/api/model-route-rules/preview` | 提交 `{modelId}`，仅返回命中规则展开的凭据条目，不混入自动路由回退或手动条目。 |
+
+匹配类型为 `exact`、`prefix`、`glob`（仅 `*`）和 `regex`（RE2/J，最长 200 字符）。`stop=true` 的命中规则会忽略更低优先级规则。规则已命中但模板没有可用条目时保持空路由，不会回退到全局自动路由。
+
+### 2.4 调度策略
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET/PUT /admin/api/model-routing-policies/{modelId}` | 读取/保存 `strategy`、`priorityMode`、`topK`、`expectedRevision`。`topK` 范围 0..100，0 表示全部。 |
+| `POST /admin/api/model-routes/simulate` | 提交 `{modelId, strategy?, priorityMode?, topK?, stream?}`，返回当前指标下的有效排序和每项样本数；返回实际生效的策略，关闭调度时为 `ordered`，模拟不会推进真实请求的加权或轮询状态。 |
+
+`strategy` 为 `ordered/weighted/adaptive/round_robin/least_busy`；`priorityMode` 为 `hard/soft`，`soft` 只允许 `weighted/adaptive`。默认策略 `adaptive`，指标不足时按路由顺序稳定回退。
+
 - `modelId` 长度 `1..200`，不得有首尾空白或控制字符；`expectedRevision` 必须是有效非负版本。首次配置使用详情返回的 revision `0`。并发保存版本冲突返回 HTTP 409 `model_route_revision_changed`；应保留草稿、刷新状态并由管理员核对，不能自动覆盖。
 - 新选入的身份必须仍在该模型当前目录中且 `selectable=true`，否则返回 `400 invalid_model_route_credential`。已保存后停用、删除或失去模型资格的身份继续展示为不可用，可保留或移除；不会自动替换成其他凭据。
-- 当前目录模型尚未配置路由时返回 `configured=false`、revision `0`、`entries=[]`；读取不会创建路由，数据面也不回退到旧候选发现。显式保存 `entries=[]` 表示停止该模型，保留 `configured=true` 和新的 revision，不代表“全部凭据”。V74 seed 的已配置路由也可能为 revision `0`，应结合 `configured` 判断。
-- 列表顺序是基础尝试顺序，转换候选可以排在原生候选之前。同一身份的多个上游别名稳定、连续展开。请求带显式 `prompt_cache_key` 或稳定会话时，缓存亲和会把该键上次成功的凭据提前，失败后仍按列表回退；渠道/凭据 `priority`、轮询不重排，路由 revision 变化会清空旧亲和。
-- 渠道与凭据启停、模型目录/授权、调用方访问范围、额度、密钥并发与冷却控制继续生效。故障转移和候选冷却 fail-open 只限已配置身份，不能补入未选择的凭据。
-- V74 一次性为迁移时启用渠道的活跃公共模型建立路由，只 seed 当时已启用且满足模型调用资格的凭据；后续新模型和新密钥都必须显式选择。优先级 API/存储字段仍兼容保留，运行时不使用它们排序。
+- 当前目录模型未单独配置、未命中规则且全局自动路由关闭时返回 `configured=false`、revision `0`、`entries=[]`；读取不会创建手动路由，数据面也不回退到旧候选发现。未命中规则且开启全局自动路由后，这类模型的详情会返回 `mode=auto` 和有效 `entries`。显式保存 `entries=[]` 的手动路由表示停止该模型，保留 `configured=true` 和新的 revision，不代表“全部凭据”。V74 seed 的已配置路由也可能为 revision `0`，应结合 `configured` 判断。
 
 ### 3. 模型发现与协议探测
 

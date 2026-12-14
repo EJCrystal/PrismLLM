@@ -223,6 +223,8 @@ class GracefulShutdownIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals("USD", log.costCurrency)
                 val usage = app.clientKeyQuotaService.currentUsage(keyId)
                 assertEquals(13L, usage.dailyTokens)
+                assertEquals(1, scalarInt("select count(*) from durable_quota_receipts"))
+                assertEquals(1, scalarInt("select count(*) from durable_request_log_receipts"))
                 assertEquals(0, usage.dailyUsdCost.compareTo(assertNotNull(log.costAmount)))
                 assertEquals(1, log.upstreamAttempts)
                 assertEquals(1, scalarInt("select count(*) from request_logs where request_id = ?", requestId))

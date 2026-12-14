@@ -36,6 +36,21 @@ class CacheAffinityRouterTest {
     }
 
     @Test
+    fun schedulerChoosesFirstCandidateAndObservedSuccessKeepsAffinity() {
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val first = candidate("channel-a", "key-a")
+        val second = candidate("channel-b", "key-b")
+        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        val initial = router.order(key, listOf(second, first), chooseHome = false) { error("unexpected load selection") }
+        assertEquals(listOf(second, first), initial.candidates)
+        router.recordSuccess(key, initial.version, second)
+        val next = router.order(key, listOf(first, second), chooseHome = false) { error("unexpected load selection") }
+        assertEquals(listOf(second, first), next.candidates)
+        router.recordFailure(key, second)
+        assertEquals(listOf(first, second), router.order(key, listOf(first, second), chooseHome = false) { 0L }.candidates)
+    }
+
+    @Test
     fun `first key keeps saved order when loads tie`() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
         val first = candidate("channel-a", "key-a")

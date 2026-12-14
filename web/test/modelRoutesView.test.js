@@ -35,12 +35,12 @@ const modelB = 'b/model'
 function createFixture() {
   return {
     list: [
-      { modelId: modelB, configured: false, entryCount: 0, availableCount: 1, revision: 0 },
-      { modelId: modelA, configured: true, entryCount: 2, availableCount: 4, revision: 5 },
+      { modelId: modelB, configured: false, mode: 'manual', status: 'pending', entryCount: 0, availableCount: 1, revision: 0 },
+      { modelId: modelA, configured: true, mode: 'manual', status: 'active', entryCount: 2, availableCount: 4, revision: 5 },
     ],
     details: new Map([
-      [modelA, { modelId: modelA, revision: 5, configured: true, entries: [clone(staticA), clone(staticB)], availableCredentials: [clone(staticA), clone(staticB), clone(staticC), clone(staticD)] }],
-      [modelB, { modelId: modelB, revision: 0, configured: false, entries: [], availableCredentials: [clone(staticC)] }],
+      [modelA, { modelId: modelA, revision: 5, configured: true, mode: 'manual', manualEntries: [clone(staticA), clone(staticB)], entries: [clone(staticA), clone(staticB)], availableCredentials: [clone(staticA), clone(staticB), clone(staticC), clone(staticD)], policy: { modelId: modelA, strategy: 'ordered', priorityMode: 'hard', topK: 0, revision: 1 } }],
+      [modelB, { modelId: modelB, revision: 0, configured: false, mode: 'manual', manualEntries: [], entries: [], availableCredentials: [clone(staticC)], policy: { modelId: modelB, strategy: 'least_busy', priorityMode: 'soft', topK: 4, revision: 3 } }],
     ]),
     clientKeys: [
       {
@@ -132,10 +132,19 @@ function createFixture() {
         },
       },
     ],
+    routingSettings: { autoRouteEnabled: true, schedulerEnabled: true, defaultStrategy: 'adaptive', defaultPriorityMode: 'hard', updatedAt: 1 },
+    profiles: [{ id: 'profile-a', name: '通用模板', revision: 1, selectors: [{ type: 'channel', channelId: staticC.channelId }] }],
+    rules: [{ id: 'rule-a', name: '通用规则', revision: 1, enabled: true, priority: 0, matchType: 'glob', modelPattern: '*', profileId: 'profile-a', stop: false }],
+    channels: [staticA, staticB, staticC, staticD].map(entry => ({ id: entry.channelId, name: entry.channelName, keys: [{ id: entry.credentialId, name: entry.credentialName }] })),
+    ruleEntries: [clone(staticC)],
+    autoEntries: [clone(staticC), clone(staticA)],
     writes: [],
     requests: [],
     conflictNextWrite: false,
     failNextWrite: false,
+    policyWrites: [],
+    deferNextPolicyWrite: false,
+    resolvePolicyWrite: null,
   }
 }
 function createFetch(fixture) {
@@ -148,9 +157,14 @@ function createFetch(fixture) {
       const q = (url.searchParams.get('q') || '').toLowerCase()
       const offset = Number(url.searchParams.get('offset') || 0)
       const limit = Number(url.searchParams.get('limit') || 100)
-      const all = fixture.list.filter(item => item.modelId.toLowerCase().includes(q))
+      const status = url.searchParams.get('status') || 'all'
+      const all = fixture.list.filter(item => item.modelId.toLowerCase().includes(q) && (status === 'all' || item.status === status))
       return new Response(JSON.stringify({ items: all.slice(offset, offset + limit), total: all.length, offset, limit }))
     }
+    if (url.pathname === '/admin/api/model-routing-settings' && method === 'GET') return new Response(JSON.stringify(fixture.routingSettings))
+    if (url.pathname === '/admin/api/model-route-profiles' && method === 'GET') return new Response(JSON.stringify({ items: fixture.profiles }))
+    if (url.pathname === '/admin/api/model-route-rules' && method === 'GET') return new Response(JSON.stringify({ items: fixture.rules }))
+    if (url.pathname === '/admin/api/channels' && method === 'GET') return new Response(JSON.stringify(fixture.channels))
     if (url.pathname === '/admin/api/client-keys' && method === 'GET') {
       return new Response(JSON.stringify(clone(fixture.clientKeys)))
     }
@@ -158,6 +172,17 @@ function createFetch(fixture) {
       const detail = fixture.details.get(url.searchParams.get('modelId'))
       if (!detail) return new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 })
       return new Response(JSON.stringify(clone(detail)))
+    }
+    if (url.pathname.startsWith('/admin/api/model-routing-policies/') && method === 'PUT') {
+      const modelId = decodeURIComponent(url.pathname.slice('/admin/api/model-routing-policies/'.length))
+      const payload = JSON.parse(init.body)
+      fixture.policyWrites.push({ modelId, payload })
+      const policy = { ...payload, modelId, revision: payload.expectedRevision + 1 }
+      if (fixture.deferNextPolicyWrite) {
+        fixture.deferNextPolicyWrite = false
+        return new Promise(resolve => { fixture.resolvePolicyWrite = () => resolve(new Response(JSON.stringify(policy))) })
+      }
+      return new Response(JSON.stringify(policy))
     }
     if (url.pathname === '/admin/api/model-routes' && method === 'PUT') {
       const payload = JSON.parse(init.body)
@@ -172,9 +197,12 @@ function createFetch(fixture) {
       }
       const current = fixture.details.get(payload.modelId)
       if (payload.expectedRevision !== current.revision) return new Response(JSON.stringify({ error: { code: 'model_route_revision_conflict', message: '路由版本冲突' } }), { status: 409 })
-      const metadata = new Map([...current.entries, ...current.availableCredentials].map(entry => [JSON.stringify([entry.channelId, entry.credentialType, entry.credentialId]), entry]))
-      const entries = payload.entries.map(identity => clone(metadata.get(JSON.stringify([identity.channelId, identity.credentialType, identity.credentialId]))))
-      const updated = { ...current, configured: true, revision: current.revision + 1, entries }
+      const metadata = new Map([...current.entries, ...current.manualEntries, ...current.availableCredentials].map(entry => [keyFor(entry), entry]))
+      const manualEntries = payload.entries.map(identity => clone(metadata.get(keyFor(identity))))
+      const mode = payload.mode || current.mode
+      const candidates = mode === 'manual' ? manualEntries : mode === 'augment' ? [...manualEntries, ...fixture.ruleEntries] : mode === 'rules' ? fixture.ruleEntries : mode === 'auto' ? fixture.autoEntries : []
+      const entries = [...new Map(candidates.map(entry => [keyFor(entry), entry])).values()].map(clone)
+      const updated = { ...current, configured: true, revision: current.revision + 1, mode, manualEntries, entries }
       fixture.details.set(payload.modelId, updated)
       fixture.list = fixture.list.map(item => item.modelId === payload.modelId ? { ...item, configured: true, entryCount: entries.length, revision: updated.revision } : item)
       return new Response(JSON.stringify(clone(updated)))
@@ -245,8 +273,15 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await settle()
   }
-  async function mount() {
+  const selectMode = async value => {
+    const select = host.querySelector('.route-mode-select select')
+    select.value = value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+  }
+  async function mount(configure = () => {}) {
     fixture = createFixture()
+    configure(fixture)
     fetchMock = createFetch(fixture)
     globalThis.fetch = window.fetch = fetchMock
     host = document.createElement('div')
@@ -255,7 +290,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(host)
     await settle()
-    assert.equal(host.querySelector('[data-route-entry]')?.dataset.routeEntry, keyFor(staticA))
+    assert.ok(host.querySelector('.route-mode-select select'), '路由详情应成功挂载')
     assert.deepEqual(fixture.requests.slice(0, 2).map(request => request.method), ['GET', 'GET'])
   }
   before(async () => {
@@ -266,7 +301,8 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     })
     const icon = await loadClientComponent(server, 'Icon')
     const errorState = await loadClientComponent(server, 'ErrorState', { Icon: icon })
-    view = await loadClientComponent(server, 'ModelRoutesView', { Icon: icon, ErrorState: errorState })
+    const rulesPanel = await loadClientComponent(server, 'ModelRouteRulesPanel')
+    view = await loadClientComponent(server, 'ModelRoutesView', { Icon: icon, ErrorState: errorState, ModelRouteRulesPanel: rulesPanel })
   })
   beforeEach(() => { window.confirm = () => { throw new Error('Unexpected confirmation in route view test') } })
   afterEach(async () => {
@@ -277,6 +313,264 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     window.confirm = originalConfirm
   })
   after(async () => { await server?.close(); dom.window.close() })
+
+  it('regression: mounts the real rules panel with routing API fixtures', async () => {
+    await mount()
+    const panel = host.querySelector('.route-rules-panel')
+    assert.ok(panel, '必须注入并挂载真实规则子组件，而不是忽略未解析警告')
+    assert.match(text(panel), /通用模板/)
+    assert.match(text(panel), /通用规则/)
+    assert.equal(panel.querySelector('[role="alert"]'), null)
+    for (const path of ['model-route-profiles', 'model-route-rules', 'channels', 'model-routing-settings']) {
+      assert.ok(fixture.requests.some(request => request.path === '/admin/api/' + path), '缺少 ' + path + ' fixture 请求')
+    }
+  })
+
+  it('regression: a late policy save cannot overwrite the newly selected model draft', async () => {
+    await mount()
+    const strategySelect = () => host.querySelector('[aria-label="调度策略"] select')
+    assert.equal(strategySelect().value, 'ordered')
+    strategySelect().value = 'round_robin'
+    strategySelect().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+
+    fixture.deferNextPolicyWrite = true
+    button('保存调度').click()
+    await delay(10)
+    assert.equal(fixture.policyWrites.length, 1)
+    assert.equal(fixture.policyWrites[0].modelId, modelA)
+    assert.equal(fixture.policyWrites[0].payload.strategy, 'round_robin')
+    assert.equal(typeof fixture.resolvePolicyWrite, 'function')
+
+    host.querySelector('[data-model-id="' + modelB + '"]').click()
+    await settle()
+    assert.equal(strategySelect().value, 'least_busy')
+    fixture.resolvePolicyWrite()
+    await settle()
+    assert.equal(strategySelect().value, 'least_busy')
+    assert.equal(button('保存调度').disabled, false)
+  })
+
+  it('regression: augment edits and saves only its manual entries, never expanded rules', async () => {
+    await mount(value => {
+      const detail = value.details.get(modelA)
+      detail.mode = 'augment'
+      detail.entries.push(clone(staticC))
+      detail.availableCredentials.find(entry => entry.credentialId === staticD.credentialId).selectable = true
+    })
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)])
+    assert.equal(button('保存路由').disabled, true, '读取手动基线不应产生脏草稿')
+    assert.equal(entryButton('down', keyFor(staticA)).disabled, false)
+    entryButton('down', keyFor(staticA)).click()
+    await settle()
+    availableRow(keyFor(staticD)).querySelector('button').click()
+    await settle()
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.writes[0].mode, 'augment')
+    assert.equal(fixture.writes[0].expectedRevision, 5)
+    assert.deepEqual(fixture.writes[0].entries, [staticB, staticA, staticD].map(({ channelId, credentialType, credentialId }) => ({ channelId, credentialType, credentialId })))
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA), keyFor(staticD)])
+    assert.equal(button('保存路由').disabled, true)
+    await selectPerspective('caller-a')
+    assert.deepEqual(entryIds(), [staticB, staticA, staticD, staticC].map(keyFor), '调用方视角仍应展示已保存的有效顺序')
+  })
+
+  it('regression: augment reset restores the manual baseline without importing rule entries', async () => {
+    await mount(value => {
+      value.details.get(modelA).mode = 'augment'
+      value.details.get(modelA).entries.push(clone(staticC))
+    })
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)])
+    entryButton('remove', keyFor(staticB)).click()
+    await settle()
+    assert.deepEqual(entryIds(), [keyFor(staticA)])
+    window.confirm = () => true
+    button('撤销修改').click()
+    await settle()
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)])
+    assert.equal(button('保存路由').disabled, true)
+    assert.equal(fixture.writes.length, 0)
+  })
+
+  it('regression: an empty augment manual list still uses rules without a stop-routing warning', async () => {
+    await mount(value => {
+      value.details.get(modelA).mode = 'augment'
+      value.details.get(modelA).entries.push(clone(staticC))
+    })
+    for (const entry of [staticA, staticB]) entryButton('remove', keyFor(entry)).click()
+    await settle()
+    assert.deepEqual(entryIds(), [])
+    assert.doesNotMatch(text(host.querySelector('.route-empty-order')), /无法接收请求/)
+    assert.doesNotMatch(text(host.querySelector('.route-editor')), /保存空列表后，该模型将停止接收请求/)
+    button('保存路由').click()
+    await settle()
+    assert.deepEqual(fixture.writes[0].entries, [])
+    assert.deepEqual(fixture.details.get(modelA).entries.map(keyFor), [keyFor(staticC)])
+    assert.equal(button('保存路由').disabled, true)
+  })
+
+  it('regression: generated routes never expose double-click manual position editing', async () => {
+    await mount(value => {
+      value.details.get(modelA).mode = 'rules'
+      value.details.get(modelA).entries = [clone(staticC), clone(staticA)]
+    })
+    window.confirm = () => true
+    for (const mode of ['rules', 'auto', 'disabled']) {
+      await selectMode(mode)
+      const position = entryRow(keyFor(staticC)).querySelector('.route-position')
+      assert.equal(position.classList.contains('is-editable'), false)
+      position.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      await settle()
+      assert.equal(host.querySelector('input[data-action="position-input"]'), null)
+      assert.equal(entryButton('remove', keyFor(staticC)).disabled, true)
+    }
+  })
+
+  it('regression: switching to rules saves no manual entries and never freezes rule output', async () => {
+    await mount()
+    window.confirm = () => true
+    await selectMode('rules')
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.writes[0].mode, 'rules')
+    assert.deepEqual(fixture.writes[0].entries, [])
+    assert.deepEqual(entryIds(), [keyFor(staticC)], '规则有效顺序仍可只读查看')
+    assert.equal(button('保存路由').disabled, true)
+    await selectMode('manual')
+    assert.deepEqual(entryIds(), [], '普通模式切换不应等同于复制规则输出')
+    button('保存路由').click()
+    await settle()
+    assert.deepEqual(fixture.writes[1].entries, [])
+  })
+
+  it('regression: rules keeps its inactive manual entries for an explicit return to augment', async () => {
+    window.confirm = () => true
+    await mount(value => {
+      const detail = value.details.get(modelA)
+      detail.mode = 'rules'
+      detail.entries = [clone(staticC)]
+      detail.manualEntries = [clone(staticA)]
+    })
+    assert.equal(button('保存路由').disabled, true)
+    await selectMode('augment')
+    assert.deepEqual(entryIds(), [keyFor(staticA)])
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.writes[0].mode, 'augment')
+    assert.deepEqual(fixture.writes[0].entries.map(keyFor), [keyFor(staticA)])
+  })
+
+  it('regression: auto copies the effective order to manual only on the explicit copy action', async () => {
+    window.confirm = () => true
+    await mount(value => {
+      const detail = value.details.get(modelA)
+      detail.mode = 'auto'
+      detail.manualEntries = []
+      detail.entries = clone(value.autoEntries)
+    })
+    assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA)])
+    assert.equal(button('保存路由').disabled, true)
+    await selectMode('manual')
+    assert.deepEqual(entryIds(), [], '普通切换应恢复手动基线，而非固化自动顺序')
+    window.confirm = () => true
+    await selectMode('auto')
+    assert.equal(button('保存路由').disabled, true)
+    const copyButton = host.querySelector('.route-mode-row button')
+    assert.match(text(copyButton), /手动/)
+    copyButton.click()
+    await settle()
+    assert.deepEqual(entryIds(), [keyFor(staticC), keyFor(staticA)])
+    assert.equal(fixture.writes.length, 0, '复制仅生成草稿')
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.writes[0].mode, 'manual')
+    assert.deepEqual(fixture.writes[0].entries.map(keyFor), [keyFor(staticC), keyFor(staticA)])
+    assert.equal(button('保存路由').disabled, true)
+  })
+
+  it('regression: rejected mode changes restore the selector and accepted changes discard the draft', async () => {
+    await mount()
+    entryButton('down', keyFor(staticA)).click()
+    await settle()
+    window.confirm = () => false
+    await selectMode('augment')
+    assert.equal(host.querySelector('.route-mode-select select').value, 'manual')
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
+    window.confirm = () => true
+    await selectMode('augment')
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)], '确认丢弃必须真的恢复保存基线')
+    button('撤销修改').click()
+    await settle()
+    assert.equal(host.querySelector('.route-mode-select select').value, 'manual')
+    assert.equal(button('保存路由').disabled, true)
+    await selectMode('auto')
+    await selectMode('manual')
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)], '途经自动模式不应丢失保存的手动顺序')
+    assert.equal(button('保存路由').disabled, true)
+  })
+
+  it('regression: augment conflict merge uses the latest manual metadata and dirty baseline', async () => {
+    await mount(value => {
+      value.details.get(modelA).mode = 'augment'
+      value.details.get(modelA).entries.push(clone(staticC))
+    })
+    assert.deepEqual(entryIds(), [keyFor(staticA), keyFor(staticB)])
+    entryButton('down', keyFor(staticA)).click()
+    await settle()
+    const latest = fixture.details.get(modelA)
+    latest.revision = 6
+    latest.manualEntries = [{ ...clone(staticB), credentialName: '服务器保留的停用密钥', reason: 'credential_disabled' }, clone(staticA)]
+    latest.entries = [clone(staticA), clone(staticC)]
+    latest.availableCredentials = [clone(staticA), clone(staticC), clone(staticD)]
+    fixture.conflictNextWrite = true
+    button('保存路由').click()
+    await settle()
+    button('已核对，保留草稿并采用版本 6').click()
+    await settle()
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
+    assert.match(text(entryRow(keyFor(staticB))), /服务器保留的停用密钥/)
+    assert.match(text(entryRow(keyFor(staticB))), /凭据已停用或需要重新授权/)
+    assert.equal(button('保存路由').disabled, true, '草稿已等于最新版手动顺序，不应被规则输出误判为脏')
+    assert.equal(fixture.writes.length, 1, '冲突恢复不能隐式重试')
+  })
+
+  it('regression: status filtering is sent before pagination and resets the page on every change', async () => {
+    await mount(value => {
+      value.list.push(
+        ...Array.from({ length: 102 }, (_, index) => ({ modelId: 'z-active-' + String(index).padStart(3, '0'), status: 'active', mode: 'auto', configured: true, entryCount: 1, availableCount: 1, revision: 0 })),
+        ...Array.from({ length: 103 }, (_, index) => ({ modelId: 'z-pending-' + String(index).padStart(3, '0'), status: 'pending', mode: 'manual', configured: false, entryCount: 0, availableCount: 1, revision: 0 })),
+      )
+    })
+    const listRequests = () => fixture.requests.filter(request => request.method === 'GET' && request.path.startsWith('/admin/api/model-routes?'))
+    const params = () => new URL(listRequests().at(-1).path, window.location.origin).searchParams
+    host.querySelector('[aria-label="下一页模型"]').click()
+    await settle()
+    assert.equal(params().get('offset'), '100')
+    const before = listRequests().length
+    const filter = host.querySelector('[aria-label="筛选路由状态"]')
+    filter.value = 'pending'
+    filter.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    assert.equal(listRequests().length, before + 1, '状态变化必须向服务端重新请求')
+    assert.equal(params().get('status'), 'pending')
+    assert.equal(params().get('offset'), '0')
+    assert.equal(host.querySelectorAll('[data-model-id]').length, 100)
+    assert.match(text(host.querySelector('.route-pagination')), /共 104 个.*1–100/)
+    host.querySelector('[aria-label="下一页模型"]').click()
+    await settle()
+    assert.equal(params().get('status'), 'pending')
+    assert.equal(params().get('offset'), '100')
+    assert.equal(host.querySelectorAll('[data-model-id]').length, 4)
+    assert.match(text(host.querySelector('.route-pagination')), /共 104 个.*101–104/)
+    filter.value = 'all'
+    filter.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    assert.equal(params().get('offset'), '0')
+    assert.ok([null, 'all'].includes(params().get('status')))
+    assert.equal(host.querySelectorAll('[data-model-id]').length, 100)
+    assert.match(text(host.querySelector('.route-pagination')), /共 207 个.*1–100/)
+  })
 
   it('previews global model routes through a caller key scope without editing', async () => {
     await mount()
@@ -479,6 +773,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     const latest = fixture.details.get(modelA)
     latest.revision = 6
     latest.entries = [clone(staticC), clone(staticA), clone(staticB)]
+    latest.manualEntries = clone(latest.entries)
     fixture.conflictNextWrite = true
     button('保存路由').click()
     await settle()
@@ -540,6 +835,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     const latest = fixture.details.get(modelA)
     latest.revision = 6
     latest.entries = [clone(staticC), clone(staticA)]
+    latest.manualEntries = clone(latest.entries)
     fixture.conflictNextWrite = true
     button('保存路由').click()
     await settle()

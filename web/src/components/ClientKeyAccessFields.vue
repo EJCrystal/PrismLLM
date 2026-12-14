@@ -252,7 +252,7 @@ const missingScopes = computed(() => loaded.value ? [
   <div class="client-key-access-fields">
     <div class="access-intro">
       <strong>访问范围</strong>
-      <p class="muted small">模型来自已保存的模型路由；渠道与密钥用于进一步收窄该路由的候选凭据。</p>
+      <p class="muted small">模型来自有效路由（手动、自动或规则）；渠道与密钥用于进一步收窄候选凭据。</p>
     </div>
     <div v-if="loading || error" class="access-catalog-state" role="status">
       <span v-if="loading">正在读取渠道、静态密钥与模型路由…</span>
@@ -318,7 +318,7 @@ const missingScopes = computed(() => loaded.value ? [
         <strong>{{ availableModelCount }}</strong> 个已配置路由的模型。
       </p>
       <p v-if="loaded && !routeOptions.length" class="access-warning" role="status">
-        还没有已保存的模型路由；调用方目前不能授权任何模型，请先在「模型路由」中配置。
+        还没有有效模型路由；调用方目前不能授权任何模型，请先在「模型路由」中配置。
       </p>
       <p v-if="modelValue.models.mode === 'unrestricted'" class="muted small">
         按调用请求中的对外模型 ID 精确匹配，区分大小写，不支持通配符。

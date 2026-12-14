@@ -12,11 +12,17 @@ import dev.soven.prismllm.shared.error.toEnvelope
 import dev.soven.prismllm.shared.error.unauthorized
 
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
+import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.domain.channelKey
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.scheduling.CandidateLoadKey
+import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingPolicy
+import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingSettings
+import dev.soven.prismllm.routing.domain.candidate.ModelRouteMode
+import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
@@ -51,7 +57,6 @@ import dev.soven.prismllm.proxy.search.prepareResponsesSearchRequest
 import dev.soven.prismllm.proxy.search.syntheticWebSearchName
 import dev.soven.prismllm.proxy.search.webSearchAllowedDomains
 import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
-import dev.soven.prismllm.channel.persistence.KeyAutoDisablePendingException
 import dev.soven.prismllm.channel.persistence.KeyProbeLease
 import dev.soven.prismllm.proxy.CandidateAttemptResources
 import dev.soven.prismllm.proxy.trackResponse
@@ -265,6 +270,8 @@ private suspend fun handleProxyRequest(
     var upstreamModel: String? = null
     var upstreamProtocol: GatewayProtocol? = null
     var pricingModelId: String? = null
+    var pricingSnapshot: ResolvedModelPrice? = null
+    var pricingSnapshotCaptured = false
     var streamMode: Boolean? = null
     var reasoningEffort: String? = null
     var statusCode = HttpStatusCode.InternalServerError.value
@@ -279,6 +286,9 @@ private suspend fun handleProxyRequest(
     var recordedAttempts = 0
     var phase = FailureStage.REQUEST
 
+    if (!app.durableWriteOutbox.storageReady) {
+        throw serviceUnavailable("durable_storage_unavailable", "持久补偿存储不可用，请检查磁盘")
+    }
     try {
         clientKey = authenticate(call, app, protocol)
         requestLimitLease = app.requestLimitService.acquire(clientKey)
@@ -369,7 +379,7 @@ private suspend fun handleProxyRequest(
         state.systemPromptSettings = app.systemPromptSettingsRepository.load()
         val headerProfiles = app.upstreamHeaderCatalogService.profiles()
 
-        phase = FailureStage.UPSTREAM
+        phase = FailureStage.ROUTING
 
         /** 记录候选在路由阶段被跳过的事件，保持与实际上游尝试的相对顺序。 */
         fun markSkipped(candidate: RouteCandidate, reason: String) {
@@ -424,16 +434,36 @@ private suspend fun handleProxyRequest(
             ordered.add(candidate)
         }
 
-        // 只在显式缓存键/稳定会话下启用亲和；没有稳定键的请求继续严格按保存顺序尝试。
-        val activeByCredential = if (affinityKey != null) {
-            app.upstreamOccupancy.snapshot().entries.groupBy { it.key.channelId to it.key.keyId }
-                .mapValues { (_, entries) -> entries.sumOf { it.value } }
-        } else {
-            emptyMap()
+        val activeByCredential = app.upstreamOccupancy.snapshot().entries
+            .groupBy { it.key.channelId to it.key.keyId }
+            .mapValues { (_, entries) -> entries.sumOf { it.value } }
+        val schedulerOccupancy = activeByCredential.entries.associate { (key, value) ->
+            CandidateLoadKey(key.first, key.second) to value
         }
-        val routed = app.cacheAffinityRouter.order(affinityKey, ordered) { candidate ->
-            (activeByCredential[candidate.channel.id to candidate.credential.id] ?: 0).toLong()
-        }
+        val routingSettings = runCatching { app.modelRoutingSettingsRepository.load() }
+            .getOrElse { ModelRoutingSettings() }
+        val policy = runCatching { app.modelRoutingPolicyRepository.find(alias) }
+            .getOrNull()
+            ?: ModelRoutingPolicy(alias, routingSettings.defaultStrategy, routingSettings.defaultPriorityMode, 0, 0)
+        val effectivePolicy = if (routingSettings.schedulerEnabled) policy else policy.copy(strategy = RoutingStrategy.ORDERED)
+        val scheduled = app.candidateScheduler.order(
+            model = alias,
+            candidates = ordered,
+            policy = effectivePolicy,
+            stats = app.routeCandidateStats,
+            occupancy = schedulerOccupancy,
+            stream = stream,
+            respectPriority = availability.routeMode != ModelRouteMode.MANUAL && availability.routeMode != ModelRouteMode.AUGMENT,
+        )
+        // 只在显式缓存键/会话下启用亲和；调度器已决定顺序时不再由亲和重选 home。
+        val routed = app.cacheAffinityRouter.order(
+            affinityKey,
+            scheduled,
+            loadScore = { candidate ->
+                (activeByCredential[candidate.channel.id to candidate.credential.id] ?: 0).toLong()
+            },
+            chooseHome = effectivePolicy.strategy == RoutingStrategy.ORDERED,
+        )
 
         /**
          * 尝试单个候选并把结果记入冷却。返回 null 表示响应已完成，返回异常交由外层决定是否继续。
@@ -460,7 +490,6 @@ private suspend fun handleProxyRequest(
             state.upstreamCallStarted = false
             state.streamError = null
             upstreamProtocol = null
-            upstreamAttempts += 1
             channelId = candidate.channel.id
             channelName = candidate.channel.name
             channelKeyId = candidate.credential.id
@@ -482,6 +511,20 @@ private suspend fun handleProxyRequest(
                 app.metrics.protocolConversion(protocol.value, target.value)
             }
             pricingModelId = candidate.pricingModelId
+            pricingSnapshot = null
+            pricingSnapshotCaptured = true
+            pricingSnapshot = try {
+                app.modelPricingService.resolve(
+                    candidate.channel.id, candidate.upstreamModel, candidate.pricingModelId,
+                )
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                app.metrics.requestSettlementFailed("pricing")
+                throw serviceUnavailable("pricing_unavailable", "价格查询暂时不可用，请稍后重试")
+            }
+            upstreamAttempts += 1
+            phase = FailureStage.UPSTREAM
             retryFrom?.let { from ->
                 app.metrics.upstreamRetry(from, candidate.channel.name, retryReason ?: "upstream_error")
                 retryFrom = null
@@ -519,12 +562,14 @@ private suspend fun handleProxyRequest(
                     retryable = error?.retryable ?: false,
                 )
                 attemptEvents += attempt
+                app.routeCandidateStats.record(attempt, stream)
                 app.notificationRuntime.observe(attempt)
             }
             return try {
                 app.keyAvailabilityGate.withReader(candidate.credential.id) {
                     val channelKey = candidate.channelKey
                     if (channelKey != null) {
+                        if (app.durableWriteOutbox.hasPendingOutcome(channelKey.id)) throw CandidateUnavailableException()
                         if (!app.keyAutoDisableRepository.isAvailable(channelKey)) {
                             throw CandidateUnavailableException()
                         }
@@ -734,7 +779,11 @@ private suspend fun handleProxyRequest(
             CandidateAttemptResources(
                 releaseCooldown = app.candidateCooldown::release,
                 releaseRateLimit = app.channelKeyRateLimiter::release,
-                releaseProbe = { app.keyAutoDisableRepository.releaseProbe(it) },
+                releaseProbe = { lease ->
+                    if (!app.durableWriteOutbox.hasPendingOutcome(lease.keyId)) {
+                        app.keyAutoDisableRepository.releaseProbe(lease)
+                    }
+                },
                 onReleaseFailure = { resource, cause ->
                     proxyLogger.error(
                         "候选资源归还失败，resource={}, keyId={}, requestId={}, exceptionType={}",
@@ -976,6 +1025,8 @@ private suspend fun handleProxyRequest(
             ),
             lease = requestLimitLease,
             elapsedMs = { (System.nanoTime() - startedAt) / 1_000_000 },
+            priceSnapshot = pricingSnapshot,
+            priceSnapshotCaptured = pricingSnapshotCaptured,
         )
     }
 }
@@ -991,33 +1042,14 @@ private suspend fun recordKeyOutcome(
     probeLease: KeyProbeLease? = null,
 ) {
     val channelKey = candidate.channelKey ?: return
-    currentCoroutineContext().ensureActive()
-    try {
-        val reason = try {
-            app.keyAutoDisableRepository.recordOutcome(
-                channelKey, signal, requestId, allowDisable = false, probeLease = probeLease,
-            )
-        } catch (_: KeyAutoDisablePendingException) {
-            app.keyAvailabilityGate.withWriter(candidate.credential.id) {
-                app.keyAutoDisableRepository.recordOutcome(
-                    channelKey, signal, requestId, allowDisable = true, probeLease = probeLease,
-                )
-            }
-        }
-        reason?.let { reason ->
-            app.metrics.keyAutoDisabled(candidate.channel.name, reason)
-            proxyLogger.warn(
-                "上游密钥自动禁用，channelId={}, keyId={}, reason={}, requestId={}",
-                candidate.channel.id, channelKey.id, reason, requestId,
-            )
-        }
-    } catch (cause: CancellationException) {
-        throw cause
-    } catch (cause: Exception) {
-        runCatching { app.metrics.keyAutoDisableWriteFailed() }
-        runCatching {
+    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+        try {
+            val payload = app.durableWriteOutbox.outcomePayload(channelKey, signal, requestId, probeLease)
+            app.appendDurableWrite(payload, replayImmediately = true)
+        } catch (cause: Exception) {
+            app.metrics.keyAutoDisableWriteFailed()
             proxyLogger.error(
-                "密钥自动禁用统计或审计写入失败，keyId={}, requestId={}, exceptionType={}",
+                "密钥结果持久写入失败，keyId={}, requestId={}, exceptionType={}",
                 channelKey.id, requestId, cause.javaClass.simpleName,
             )
         }

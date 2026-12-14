@@ -25,6 +25,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.LongColumnType
+import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.isNull
@@ -69,7 +71,12 @@ data class KeyProbeLease internal constructor(
     val keyId: String,
     val stateVersion: Long,
     val probeUntil: Long,
-)
+) {
+    companion object {
+        fun restore(channelId: String, keyId: String, stateVersion: Long, probeUntil: Long) =
+            KeyProbeLease(channelId, keyId, stateVersion, probeUntil)
+    }
+}
 
 /** 事务已算出需要停用，但调用方尚未取得密钥写锁；回滚计数后由写锁路径重放。 */
 class KeyAutoDisablePendingException : RuntimeException(null, null, false, false)
@@ -318,12 +325,28 @@ class KeyAutoDisableRepository(
         requestId: String,
         allowDisable: Boolean = true,
         probeLease: KeyProbeLease? = null,
+        eventId: String? = null,
+        observedAt: Long? = null,
     ): String? = suspendTransaction(database) {
+        if (eventId != null) {
+            maxAttempts = 1
+            queryTimeout = 3
+            exec("SET LOCAL statement_timeout = '3s'")
+        }
+        if (eventId != null) {
+            val inserted = exec(
+                "insert into durable_key_outcome_receipts (event_id, created_at) values (?, ?) " +
+                    "on conflict (event_id) do nothing returning event_id",
+                listOf(TextColumnType() to eventId, LongColumnType() to System.currentTimeMillis()),
+                org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
+            ) { it.next() } ?: false
+            if (!inserted) return@suspendTransaction null
+        }
         val row = ChannelKeys.selectAll().where { ChannelKeys.id eq key.id }.forUpdate().singleOrNull()
             ?: return@suspendTransaction null
         val currentState = ChannelKeyState.fromValue(row[ChannelKeys.state])
             ?: return@suspendTransaction null
-        val now = nowMs()
+        val now = observedAt ?: nowMs()
         val expectedVersion = probeLease?.stateVersion ?: key.stateVersion
         if (row[ChannelKeys.stateVersion] != expectedVersion || row[ChannelKeys.channelId] != key.channelId) {
             return@suspendTransaction null
@@ -475,7 +498,8 @@ class KeyAutoDisableRepository(
         errorCode: String? = null,
         allowDisable: Boolean = true,
         probeLease: KeyProbeLease? = null,
-    ): String? = recordOutcome(key, outcome.toSignal(httpStatus, errorCode), requestId, allowDisable, probeLease)
+        eventId: String? = null,
+    ): String? = recordOutcome(key, outcome.toSignal(httpStatus, errorCode), requestId, allowDisable, probeLease, eventId)
 
     private fun auditDisable(
         key: ChannelKeyRecord,

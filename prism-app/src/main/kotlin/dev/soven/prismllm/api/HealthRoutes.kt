@@ -22,7 +22,11 @@ fun Route.healthRoutes(app: GatewayApplication) {
             call.respondText("shutting down", status = HttpStatusCode.ServiceUnavailable)
             return@get
         }
-        if (app.databaseFactory.ping()) {
+        if (!app.durableWriteOutbox.storageReady) {
+            call.respondText("durable storage unavailable", status = HttpStatusCode.ServiceUnavailable)
+            return@get
+        }
+        if (app.databaseFactory.ping() && !app.shuttingDown) {
             app.metrics.databaseReady(true)
             call.respondText("ok")
         } else {

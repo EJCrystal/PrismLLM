@@ -4,6 +4,7 @@ import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
 import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.routing.readmodel.ModelCredentialRouteReader
 import dev.soven.prismllm.routing.readmodel.ModelCredentialRouteSnapshot
+import dev.soven.prismllm.routing.domain.candidate.ModelRouteMode
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.ReferenceOption
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -25,6 +26,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 object ModelCredentialRoutes : Table("model_credential_routes") {
     val modelId = varchar("model_id", 200)
     val revision = long("revision")
+    val mode = varchar("mode", 16).default("manual")
     val updatedAt = long("updated_at")
 
     override val primaryKey = PrimaryKey(modelId)
@@ -74,7 +76,12 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
         return joinedRoutes().selectAll()
             .orderBy(ModelCredentialRoutes.modelId to SortOrder.ASC, ModelCredentialRouteEntries.position to SortOrder.ASC)
             .toList().groupBy { it[ModelCredentialRoutes.modelId] }.map { (modelId, rows) ->
-                ModelCredentialRouteSnapshot(modelId, rows.first()[ModelCredentialRoutes.revision], rows.mapNotNull(::identity))
+                ModelCredentialRouteSnapshot(
+                    modelId,
+                    rows.first()[ModelCredentialRoutes.revision],
+                    rows.mapNotNull(::identity),
+                    mode = ModelRouteMode.fromValue(rows.first()[ModelCredentialRoutes.mode]) ?: ModelRouteMode.MANUAL,
+                )
             }
     }
 
@@ -83,6 +90,7 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
         modelId: String,
         expectedRevision: Long,
         entries: List<CredentialRouteIdentity>,
+        mode: ModelRouteMode = ModelRouteMode.MANUAL,
         validate: (ModelCredentialRouteSnapshot) -> Unit = {},
     ): ModelCredentialRouteSnapshot = suspendTransaction(database) {
         require(modelId.length in 1..200)
@@ -116,9 +124,10 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
         }
         ModelCredentialRoutes.update({ ModelCredentialRoutes.modelId eq modelId }) {
             it[ModelCredentialRoutes.revision] = revision + 1
+            it[ModelCredentialRoutes.mode] = mode.value
             it[updatedAt] = now
         }
-        ModelCredentialRouteSnapshot(modelId, revision + 1, entries.toList())
+        ModelCredentialRouteSnapshot(modelId, revision + 1, entries.toList(), mode = mode)
     }
 
     fun findInTransaction(modelId: String): ModelCredentialRouteSnapshot? {
@@ -127,7 +136,12 @@ class ModelCredentialRouteRepository(private val database: Database) : ModelCred
             .where { ModelCredentialRoutes.modelId eq modelId }
             .orderBy(ModelCredentialRouteEntries.position to SortOrder.ASC).toList()
         if (rows.isEmpty()) return null
-        return ModelCredentialRouteSnapshot(modelId, rows.first()[ModelCredentialRoutes.revision], rows.mapNotNull(::identity))
+        return ModelCredentialRouteSnapshot(
+            modelId,
+            rows.first()[ModelCredentialRoutes.revision],
+            rows.mapNotNull(::identity),
+            mode = ModelRouteMode.fromValue(rows.first()[ModelCredentialRoutes.mode]) ?: ModelRouteMode.MANUAL,
+        )
     }
 
     private fun joinedRoutes() = ModelCredentialRoutes.join(

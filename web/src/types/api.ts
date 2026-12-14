@@ -16,17 +16,22 @@ export interface ModelRouteCredential extends ModelRouteIdentity {
   protocols: string[]
   selectable: boolean
   reason: string | null
+  origin?: string
 }
 
 export interface ModelRouteSummary {
   modelId: string
   configured: boolean
+  mode: string
+  source: string
+  status: string
   entryCount: number
   availableCount: number
   revision: number
 }
 
 export interface ModelRouteListOptions {
+  status?: string
   q?: string
   offset?: number
   limit?: number
@@ -43,8 +48,13 @@ export interface ModelRouteDetail {
   modelId: string
   revision: number
   configured: boolean
+  mode: string
+  source: string
   entries: ModelRouteCredential[]
+  manualEntries: ModelRouteCredential[]
   availableCredentials: ModelRouteCredential[]
+  matchingRules?: ModelRouteRule[]
+  policy?: ModelRoutingPolicy | null
 }
 
 /** 调用方访问范围使用的紧凑路由选项；不包含凭据名称或明文。 */
@@ -67,6 +77,60 @@ export interface ModelRouteUpdateRequest {
   modelId: string
   expectedRevision: number
   entries: ModelRouteIdentity[]
+  mode?: string
+}
+
+export interface ModelRoutingSettings {
+  autoRouteEnabled: boolean
+  schedulerEnabled: boolean
+  defaultStrategy: string
+  defaultPriorityMode: string
+  updatedAt: number
+}
+
+export interface ModelRouteSelector {
+  type: 'channel' | 'channel_key' | 'channel_tag'
+  channelId?: string | null
+  keyId?: string | null
+  tag?: string | null
+}
+
+export interface ModelRouteProfile {
+  id: string
+  name: string
+  revision: number
+  selectors: ModelRouteSelector[]
+}
+
+export interface ModelRouteRule {
+  id: string
+  name: string
+  enabled: boolean
+  priority: number
+  matchType: string
+  modelPattern: string
+  profileId: string
+  stop: boolean
+  revision: number
+}
+
+export interface ModelRoutingPolicy {
+  modelId: string
+  strategy: string
+  priorityMode: string
+  topK: number
+  revision: number
+}
+
+export interface SimulatedRouteEntry {
+  channelId: string
+  channelName: string
+  credentialId: string
+  credentialName: string
+  upstreamModel: string
+  position: number
+  historicalSamples: number
+  liveSamples: number
 }
 
 export type HealthWindow = '24h' | '7d' | '15d' | '30d'
@@ -159,6 +223,7 @@ export interface ChannelKey {
   quota?: ChannelQuotaSettings | null
   state: ChannelKeyState
   priority: number
+  weight: number
   credentialSet: boolean
   models: string[]
   autoSyncModels?: boolean
@@ -239,6 +304,7 @@ export interface Channel {
   modelMappings: ChannelModelMapping[]
   modelMappingRevision?: number
   priority: number
+  tags?: string[]
   keys: ChannelKey[]
   egressProxies?: ChannelEgressProxy[]
   requestOverrides: UpstreamRequestOverrides
@@ -306,6 +372,7 @@ export interface ChannelKeyRequest {
   credential?: string | null
   state?: 'ACTIVE' | 'MANUAL_DISABLED'
   priority?: number | null
+  weight?: number | null
   models?: string[]
   autoSyncModels?: boolean
   rateLimit?: ChannelKeyRateLimitRequest | null
@@ -333,6 +400,7 @@ export interface ChannelRequest {
   modelMappings?: ChannelModelMappingRequest[]
   expectedModelMappingRevision?: number
   priority?: number | null
+  tags?: string[] | null
   keys?: ChannelKeyRequest[]
   requestOverrides?: UpstreamRequestOverrides
   quota?: ChannelQuotaSettingsRequest

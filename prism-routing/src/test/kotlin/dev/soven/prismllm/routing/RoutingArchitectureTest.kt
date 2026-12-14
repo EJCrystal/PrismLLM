@@ -26,6 +26,7 @@ class RoutingArchitectureTest {
         "java..",
         "kotlin..",
         "org.jetbrains.annotations..",
+        "com.google.re2j..",
         "dev.soven.prismllm.shared..",
         "dev.soven.prismllm.channel..",
         "dev.soven.prismllm.protocol..",

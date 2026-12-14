@@ -1,0 +1,242 @@
+package dev.soven.prismllm.routing.domain.scheduling
+
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import java.util.Random
+
+data class CandidateLoadKey(val channelId: String, val keyId: String)
+
+/** Metrics used by the adaptive strategy. Missing values are neutral. */
+data class RouteCandidateStats(
+    val samples: Long = 0,
+    val successRate: Double? = null,
+    val p95FirstTokenMs: Double? = null,
+    val totalP95Ms: Double? = null,
+    val liveSamples: Long = 0,
+    val liveSuccessRate: Double? = null,
+    val liveFirstTokenMs: Double? = null,
+    val liveTotalMs: Double? = null,
+)
+
+fun interface RouteCandidateStatsProvider {
+    fun stats(candidate: RouteCandidate): RouteCandidateStats
+}
+
+/**
+ * Orders already-authorized candidates according to a per-model policy.
+ * The scheduler never adds or removes candidates; it only changes their order.
+ */
+class CandidateScheduler {
+    private val lock = Any()
+    private val weightedState = HashMap<String, HashMap<String, Long>>()
+    private val roundRobinState = HashMap<String, Int>()
+
+    fun order(
+        model: String,
+        candidates: List<RouteCandidate>,
+        policy: ModelRoutingPolicy,
+        stats: RouteCandidateStatsProvider,
+        occupancy: Map<CandidateLoadKey, Int>,
+        stream: Boolean,
+        seed: Long = System.nanoTime(),
+        respectPriority: Boolean = true,
+    ): List<RouteCandidate> {
+        if (candidates.size < 2 || policy.strategy == RoutingStrategy.ORDERED) {
+            return candidates.sortedBy { it.position }
+        }
+        if (policy.strategy == RoutingStrategy.ADAPTIVE && candidates.all { candidate ->
+                val value = stats.stats(candidate)
+                value.samples < 20 && value.liveSamples < 5 &&
+                    (occupancy[CandidateLoadKey(candidate.channel.id, candidate.credential.id)] ?: 0) == 0
+            }
+        ) {
+            return candidates.sortedBy { it.position }
+        }
+        val soft = respectPriority && policy.priorityMode == RoutingPriorityMode.SOFT &&
+            (policy.strategy == RoutingStrategy.WEIGHTED || policy.strategy == RoutingStrategy.ADAPTIVE)
+        return if (soft) {
+            orderSoft(model, candidates, policy, stats, occupancy, stream, seed)
+        } else {
+            orderHard(model, candidates, policy, stats, occupancy, stream, seed, respectPriority)
+        }
+    }
+
+    private fun orderHard(
+        model: String,
+        candidates: List<RouteCandidate>,
+        policy: ModelRoutingPolicy,
+        stats: RouteCandidateStatsProvider,
+        occupancy: Map<CandidateLoadKey, Int>,
+        stream: Boolean,
+        seed: Long,
+        respectPriority: Boolean,
+    ): List<RouteCandidate> {
+        val buckets = if (respectPriority) {
+            candidates.groupBy { it.channel.priority to it.credential.priority }
+                .toSortedMap(compareBy({ it.first }, { it.second }))
+        } else {
+            mapOf((0 to 0) to candidates)
+        }
+        val ordered = mutableListOf<RouteCandidate>()
+        for ((bucket, items) in buckets) {
+            val stateKey = if (respectPriority) "$model|$bucket" else "$model|all"
+            ordered += when (policy.strategy) {
+                RoutingStrategy.ORDERED -> items.sortedBy { it.position }
+                RoutingStrategy.WEIGHTED -> weightedOrder(stateKey, items)
+                RoutingStrategy.ADAPTIVE -> adaptiveOrder(model, items, policy, stats, occupancy, stream, seed)
+                RoutingStrategy.ROUND_ROBIN -> roundRobinOrder(stateKey, items)
+                RoutingStrategy.LEAST_BUSY -> items.sortedWith(
+                    compareBy({ occupancy[CandidateLoadKey(it.channel.id, it.credential.id)] ?: 0 }, { it.position }),
+                )
+            }
+        }
+        return ordered
+    }
+
+    private fun orderSoft(
+        model: String,
+        candidates: List<RouteCandidate>,
+        policy: ModelRoutingPolicy,
+        stats: RouteCandidateStatsProvider,
+        occupancy: Map<CandidateLoadKey, Int>,
+        stream: Boolean,
+        seed: Long,
+    ): List<RouteCandidate> = when (policy.strategy) {
+        RoutingStrategy.WEIGHTED -> {
+            val scored = candidates.map { it to softScore(it, candidates, stats, occupancy, stream) }
+                .sortedWith(compareByDescending<Pair<RouteCandidate, Double>> { it.second }.thenBy { it.first.position })
+            weightedRandom(scored.map { it.first }, scored.associate { it.first.key() to it.second }, policy.topK, seed)
+        }
+        RoutingStrategy.ADAPTIVE -> adaptiveOrder(model, candidates, policy, stats, occupancy, stream, seed, soft = true)
+        else -> candidates.sortedBy { it.position }
+    }
+
+    private fun adaptiveOrder(
+        model: String,
+        candidates: List<RouteCandidate>,
+        policy: ModelRoutingPolicy,
+        stats: RouteCandidateStatsProvider,
+        occupancy: Map<CandidateLoadKey, Int>,
+        stream: Boolean,
+        seed: Long,
+        soft: Boolean = false,
+    ): List<RouteCandidate> {
+        val scored = candidates.map { it to if (soft) softScore(it, candidates, stats, occupancy, stream) else hardScore(it, candidates, stats, occupancy, stream) }
+            .sortedWith(compareByDescending<Pair<RouteCandidate, Double>> { it.second }.thenBy { it.first.position })
+        val topK = if (policy.topK <= 0) scored.size else policy.topK.coerceAtMost(scored.size)
+        val top = scored.take(topK)
+        val rest = scored.drop(topK).map { it.first }
+        return weightedRandom(top.map { it.first }, top.associate { it.first.key() to it.second }, topK, seed) + rest
+    }
+
+    private fun weightedOrder(key: String, candidates: List<RouteCandidate>): List<RouteCandidate> {
+        val weights = candidates.associate { it.key() to (it.credential.weight.coerceAtLeast(1).toLong()) }
+        synchronized(lock) {
+            val current = weightedState.getOrPut(key) { HashMap() }
+            val total = weights.values.sum().coerceAtLeast(1)
+            weights.forEach { (id, weight) -> current[id] = (current[id] ?: 0L) + weight }
+            val selected = candidates.maxWithOrNull(
+                compareBy<RouteCandidate> { current[it.key()] ?: 0L }.thenBy { -it.position },
+            ) ?: return candidates
+            current[selected.key()] = (current[selected.key()] ?: 0L) - total
+            return listOf(selected) + candidates.filter { it !== selected }
+        }
+    }
+
+    private fun roundRobinOrder(key: String, candidates: List<RouteCandidate>): List<RouteCandidate> {
+        val sorted = candidates.sortedBy { it.position }
+        synchronized(lock) {
+            val index = (roundRobinState[key] ?: 0) % sorted.size
+            roundRobinState[key] = (index + 1) % sorted.size
+            return sorted.drop(index) + sorted.take(index)
+        }
+    }
+
+    private fun hardScore(
+        candidate: RouteCandidate,
+        candidates: List<RouteCandidate>,
+        stats: RouteCandidateStatsProvider,
+        occupancy: Map<CandidateLoadKey, Int>,
+        stream: Boolean,
+    ): Double {
+        val metrics = metrics(candidate, stats, stream)
+        val maxWeight = candidates.maxOf { it.credential.weight.coerceAtLeast(1) }.coerceAtLeast(1)
+        val maxLoad = candidates.maxOf { occupancy[CandidateLoadKey(it.channel.id, it.credential.id)] ?: 0 }.coerceAtLeast(1)
+        val load = occupancy[CandidateLoadKey(candidate.channel.id, candidate.credential.id)] ?: 0
+        val loadScore = 1.0 - (load.toDouble() / maxLoad).coerceIn(0.0, 1.0)
+        val weightScore = candidate.credential.weight.coerceAtLeast(1).toDouble() / maxWeight
+        return 0.40 * metrics.success + 0.30 * metrics.latency + 0.20 * loadScore + 0.10 * weightScore
+    }
+
+    private fun softScore(
+        candidate: RouteCandidate,
+        candidates: List<RouteCandidate>,
+        stats: RouteCandidateStatsProvider,
+        occupancy: Map<CandidateLoadKey, Int>,
+        stream: Boolean,
+    ): Double {
+        val metrics = metrics(candidate, stats, stream)
+        val maxWeight = candidates.maxOf { it.credential.weight.coerceAtLeast(1) }.coerceAtLeast(1)
+        val maxLoad = candidates.maxOf { occupancy[CandidateLoadKey(it.channel.id, it.credential.id)] ?: 0 }.coerceAtLeast(1)
+        val load = occupancy[CandidateLoadKey(candidate.channel.id, candidate.credential.id)] ?: 0
+        val loadScore = 1.0 - (load.toDouble() / maxLoad).coerceIn(0.0, 1.0)
+        val weightScore = candidate.credential.weight.coerceAtLeast(1).toDouble() / maxWeight
+        val priorities = candidates.map { it.channel.priority.toLong() + it.credential.priority.toLong() }
+        val minPriority = priorities.minOrNull() ?: 0L
+        val maxPriority = priorities.maxOrNull() ?: 0L
+        val priorityScore = if (maxPriority == minPriority) 1.0 else {
+            val priority = candidate.channel.priority.toLong() + candidate.credential.priority.toLong()
+            1.0 - ((priority - minPriority).toDouble() / (maxPriority - minPriority))
+        }
+        return 0.25 * priorityScore + 0.15 * weightScore + 0.30 * metrics.success + 0.20 * metrics.latency + 0.10 * loadScore
+    }
+
+    private data class Metrics(val success: Double, val latency: Double)
+
+    private fun metrics(candidate: RouteCandidate, stats: RouteCandidateStatsProvider, stream: Boolean): Metrics {
+        val value = stats.stats(candidate)
+        val success = when {
+            value.liveSamples >= 5 -> value.liveSuccessRate ?: 0.5
+            value.samples >= 20 -> value.successRate ?: 0.5
+            else -> 0.5
+        }
+        val latencyMs = when {
+            value.liveSamples >= 5 -> if (stream) value.liveFirstTokenMs else value.liveTotalMs
+            value.samples >= 20 -> if (stream) value.p95FirstTokenMs else value.totalP95Ms
+            else -> null
+        }
+        val threshold = if (stream) 30_000.0 else 60_000.0
+        val latency = if (latencyMs == null || latencyMs <= 0) 0.5 else 1.0 - (latencyMs / threshold).coerceIn(0.0, 1.0)
+        return Metrics(success.coerceIn(0.0, 1.0), latency)
+    }
+
+    private fun weightedRandom(
+        candidates: List<RouteCandidate>,
+        scores: Map<String, Double>,
+        topK: Int,
+        seed: Long,
+    ): List<RouteCandidate> {
+        if (candidates.isEmpty()) return candidates
+        val pool = candidates.toMutableList()
+        val random = Random(seed)
+        val ordered = mutableListOf<RouteCandidate>()
+        val limit = if (topK <= 0 || topK >= pool.size) pool.size else topK
+        while (ordered.size < limit && pool.isNotEmpty()) {
+            val min = pool.minOf { scores[it.key()] ?: 1.0 }
+            val weights = pool.map { (scores[it.key()] ?: 1.0) - min + 1.0 }
+            val total = weights.sum()
+            var pick = random.nextDouble() * total
+            var index = 0
+            for (i in pool.indices) {
+                pick -= weights[i]
+                if (pick <= 0.0) {
+                    index = i
+                    break
+                }
+            }
+            ordered += pool.removeAt(index)
+        }
+        return ordered + pool
+    }
+
+    private fun RouteCandidate.key(): String = "${channel.id}|${credential.id}|$upstreamModel"
+}

@@ -30,6 +30,16 @@ class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
         },
     )
 
+    private val readinessProbe = DatabaseReadinessProbe {
+        dataSource.connection.use { connection ->
+            connection.setNetworkTimeout({ command -> command.run() }, 1_000)
+            connection.createStatement().use { statement ->
+                statement.queryTimeout = 1
+                statement.execute("select 1")
+            }
+        }
+    }
+
     val database: Database = Database.connect(dataSource)
 
     /** Register one migration-scoped prerequisite, committed before its SQL script is run. */
@@ -71,13 +81,10 @@ class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
         return result.migrations.mapNotNull { it.version }.toSet()
     }
 
-    fun ping(): Boolean = runCatching {
-        dataSource.connection.use { connection ->
-            connection.createStatement().use { it.execute("select 1") }
-        }
-    }.isSuccess
+    suspend fun ping(): Boolean = readinessProbe.ping()
 
     override fun close() {
+        readinessProbe.close()
         dataSource.close()
     }
 }

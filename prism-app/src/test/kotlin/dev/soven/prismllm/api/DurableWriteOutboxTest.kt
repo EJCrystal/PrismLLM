@@ -1,0 +1,154 @@
+package dev.soven.prismllm.api
+
+import dev.soven.prismllm.requestlog.domain.RequestLogRecord
+import dev.soven.prismllm.shared.domain.GatewayProtocol
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.math.BigDecimal
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@Tag("unit")
+class DurableWriteOutboxTest {
+    @TempDir lateinit var directory: Path
+
+    @Test
+    fun onlyTheLockOwnerCanRemoveAbandonedTemporaryFiles() = runBlocking {
+        val masterKey = ByteArray(32) { 3 }
+        val first = DurableWriteOutbox(masterKey, directory)
+        val id = first.append(DurableWritePayload(kind = "audit"))
+        val abandoned = Files.writeString(directory.resolve(".pending-23456.tmp"), "incomplete")
+        val unrelated = Files.writeString(directory.resolve(".pending-unrelated.tmp"), "keep")
+        assertFailsWith<IllegalStateException> { DurableWriteOutbox(masterKey, directory) }
+        assertTrue(Files.exists(abandoned))
+        first.close()
+        val next = DurableWriteOutbox(masterKey, directory)
+        try {
+            assertFalse(Files.exists(abandoned))
+            assertTrue(Files.exists(unrelated))
+            assertFalse(first.storageReady)
+            assertFailsWith<IllegalStateException> { first.append(DurableWritePayload(kind = "audit")) }
+            val ids = mutableListOf<String>()
+            first.replay { ids.add(it.id) }
+            assertTrue(ids.isEmpty())
+            next.replay { ids.add(it.id) }
+            assertEquals(listOf(id), ids)
+        } finally {
+            next.close()
+        }
+    }
+
+    @Test
+    fun unavailableDirectoryRetriesUnconfirmedEventsWithoutTrafficOrDatabase() = runBlocking {
+        val location = directory.resolve("outbox")
+        val moved = directory.resolve("unavailable")
+        val masterKey = ByteArray(32) { 4 }
+        val first = DurableWriteOutbox(masterKey, location)
+        val event = DurableWritePayload(
+            kind = "request", id = java.util.UUID.randomUUID().toString(), clientKeyId = "client", period = 42, tokens = 9,
+        )
+        try {
+            Files.move(location, moved)
+            assertFalse(first.storageReady)
+            assertFailsWith<IOException> { first.append(event) }
+            assertEquals(1, first.pendingCount())
+            assertTrue(first.hasPendingQuota("client", 42))
+            assertEquals(1, first.unpersistedCount())
+            Files.move(moved, location)
+            first.start(this, { false }) { error("database unavailable") }
+            withTimeout(5_000) { while (!first.storageReady) delay(10) }
+            assertEquals(0, first.unpersistedCount())
+            assertEquals(1, first.pendingCount())
+        } finally {
+            first.close()
+        }
+        val next = DurableWriteOutbox(masterKey, location)
+        try {
+            val replayed = mutableListOf<DurableWritePayload>()
+            next.replay { replayed.add(it) }
+            assertEquals(listOf(event), replayed)
+        } finally {
+            next.close()
+        }
+    }
+
+    @Test
+    fun missingReserveBlocksAdmissionUntilTheWorkerRecreatesIt() = runBlocking {
+        val outbox = DurableWriteOutbox(ByteArray(32) { 5 }, directory)
+        try {
+            val reserve = directory.resolve(".wal-reserve")
+            assertTrue(outbox.storageReady)
+            assertEquals(4L * 1024 * 1024, Files.size(reserve))
+            Files.delete(reserve)
+            assertFalse(outbox.storageReady)
+            outbox.append(DurableWritePayload(kind = "audit"))
+            assertFalse(outbox.storageReady)
+            outbox.start(this, { false }) { error("database unavailable") }
+            withTimeout(5_000) { while (!outbox.storageReady) delay(10) }
+            assertEquals(4L * 1024 * 1024, Files.size(reserve))
+            assertEquals(1, outbox.pendingCount())
+        } finally {
+            outbox.close()
+        }
+    }
+
+    @Test
+    fun encryptedOutboxSurvivesReopenAndKeepsFailedEvents() = runBlocking {
+        val key = ByteArray(32) { it.toByte() }
+        val record = RequestLogRecord(
+            requestId = "request-1", clientKeyId = null, clientKeyName = null, alias = "model",
+            channelId = null, channelName = null, upstreamModel = null, protocol = GatewayProtocol.CHAT_COMPLETIONS,
+            statusCode = 200, firstTokenMs = 1, totalMs = 2, inputTokens = 3, outputTokens = 4,
+            cachedTokens = null, reasoningTokens = null, reasoningEffort = null, totalTokens = 7,
+            usageKnown = true, costAmount = BigDecimal("0.12500000"), costCurrency = "USD",
+            inputPricePerMillion = BigDecimal("1"), outputPricePerMillion = BigDecimal("2"),
+            cachedInputPricePerMillion = null, errorCode = null, failureStage = null,
+            errorMessage = null, upstreamErrorCode = null, createdAt = 42,
+            requestBody = "sensitive prompt",
+        )
+        val first = DurableWriteOutbox(key, directory)
+        val payload = first.appendRequest(record, "key-1", 20261214, 7, BigDecimal("0.125"))
+        val file = Files.list(directory).use { paths -> paths.filter { it.fileName.toString().endsWith(".event") }.findFirst().orElseThrow() }
+        assertFalse(Files.readString(file).contains("sensitive prompt"))
+        assertEquals(1, first.pendingCount())
+        first.close()
+
+        val reopened = DurableWriteOutbox(key, directory)
+        reopened.replay { throw IllegalStateException("database unavailable") }
+        assertEquals(1, reopened.pendingCount())
+        val recovered = mutableListOf<DurableWritePayload>()
+        reopened.replay { recovered += it }
+        assertEquals(payload.id, recovered.single().id)
+        assertEquals(record, recovered.single().requestLog?.toRecord())
+        assertEquals(0, reopened.pendingCount())
+        reopened.close()
+    }
+
+    @Test
+    fun outboxRejectsWrongMasterKey() = runBlocking {
+        val first = DurableWriteOutbox(ByteArray(32) { 1 }, directory)
+        first.appendRequest(
+            RequestLogRecord(
+                requestId = "request-1", clientKeyId = null, clientKeyName = null, alias = "model",
+            channelId = null, channelName = null, upstreamModel = null, protocol = GatewayProtocol.CHAT_COMPLETIONS,
+                statusCode = 200, firstTokenMs = null, totalMs = 1, inputTokens = null, outputTokens = null,
+                cachedTokens = null, reasoningTokens = null, reasoningEffort = null, totalTokens = null, usageKnown = false,
+                costAmount = null, costCurrency = null, inputPricePerMillion = null,
+                outputPricePerMillion = null, cachedInputPricePerMillion = null,
+                errorCode = null, failureStage = null, errorMessage = null, upstreamErrorCode = null, createdAt = 1,
+            ), null, null, 0, BigDecimal.ZERO,
+        )
+        first.close()
+        assertFailsWith<Exception> { DurableWriteOutbox(ByteArray(32) { 2 }, directory) }
+        Unit
+    }
+}

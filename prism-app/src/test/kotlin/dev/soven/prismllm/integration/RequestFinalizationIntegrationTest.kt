@@ -137,6 +137,11 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
                             assertEquals(primary.id, log.channelId)
                             assertEquals(1, fake.requests.size, "a quota timeout must not replay the upstream or send to the backup")
                             assertEquals(1, scalarInt("select count(*) from request_logs"))
+                            awaitCondition("locked quota settlement timeout recorded", timeoutMs = 5_000) {
+                                client.get("/metrics").bodyAsText().contains(
+                                    """gateway_request_settlement_failures_total{stage="quota"} 1.0""",
+                                )
+                            }
                             assertQuotaFailureMetric(client)
                             val usage = app.clientKeyQuotaService.currentUsage(keyId)
                             assertEquals(7L, usage.dailyTokens)
@@ -263,7 +268,7 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `price lookup failure still returns the response logs unpriced usage and settles tokens once`() = runBlocking {
+    fun `price lookup failure rejects before upstream without charging usage`() = runBlocking {
         val channel = createChannel("finalization-price-failure", "ok")
         exposeAsModel(MODEL, channel to UPSTREAM_MODEL)
         createPrice(channel, UPSTREAM_MODEL, input = "1", output = "2")
@@ -279,21 +284,21 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
             try {
                 val response = client.send(key, requestId, stream = false)
                 val body = response.bodyAsText()
-                assertEquals(HttpStatusCode.OK, response.status, body)
-                assertTrue(body.contains("Hello!"), body)
+                assertEquals(HttpStatusCode.ServiceUnavailable, response.status, body)
+                assertTrue(body.contains("pricing_unavailable"), body)
+                assertTrue(fake.requests.isEmpty(), "do not call upstream when billing price cannot be read")
                 val log = awaitRequestLog()
                 assertEquals(requestId, log.requestId)
-                assertEquals(200, log.statusCode)
-                assertNull(log.errorCode)
-                assertNull(log.failureStage)
+                assertEquals(HttpStatusCode.ServiceUnavailable.value, log.statusCode)
+                assertEquals("pricing_unavailable", log.errorCode)
+                assertEquals(FailureStage.ROUTING, log.failureStage)
                 assertNull(log.costAmount)
                 assertNull(log.costCurrency)
-                assertEquals(13L, log.totalTokens)
-                assertEquals(1, log.upstreamAttempts)
-                assertEquals(1, fake.requests.size)
+                assertNull(log.totalTokens)
+                assertEquals(0, log.upstreamAttempts)
                 assertEquals(1, scalarInt("select count(*) from request_logs"))
                 val usage = app.clientKeyQuotaService.currentUsage(keyId)
-                assertEquals(13L, usage.dailyTokens)
+                assertEquals(0L, usage.dailyTokens)
                 assertEquals(0, usage.dailyUsdCost.signum())
                 assertEquals(0, usage.concurrentRequests)
                 val metrics = client.get("/metrics").bodyAsText()

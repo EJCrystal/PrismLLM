@@ -143,7 +143,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(requests.length, 2)
     assert.equal(document.querySelectorAll('select').length, 0)
     assert.equal(document.querySelectorAll('[role="radiogroup"]').length, 2)
-    assert.match(document.body.textContent, /模型来自已保存的模型路由/)
+    assert.match(document.body.textContent, /模型来自有效路由/)
     assert.match(document.body.textContent, /默认允许所有可用渠道/)
     assert.match(document.body.textContent, /当前生效密钥：3\/3/)
     assert.equal(document.querySelector('.access-tree'), null)
