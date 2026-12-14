@@ -203,7 +203,21 @@ export interface ChannelEgressProxy {
   passwordSet?: boolean
 }
 
+export interface ProxyBinding {
+  channelId: string
+  channelName: string
+  keyId: string
+  keyName: string
+  state: ChannelKeyState
+}
+
+export interface EgressPoolEntry extends ChannelEgressProxy {
+  revision: number
+  bindings: ProxyBinding[]
+}
+
 export interface ChannelEgressProxyRequest extends Pick<ChannelEgressProxy, 'id' | 'name' | 'url'> {
+  expectedRevision?: number
   username?: string | null
   password?: string | null
   clearAuthentication?: boolean
@@ -798,7 +812,7 @@ export interface ModelDiscoveryRequest {
   protocolAuthTypes?: Record<string, string> | null
   protocols?: string[]
   requestOverrides?: UpstreamRequestOverrides
-  egressProxy?: ChannelEgressProxyRequest | null
+  egressProxyId?: string | null
   clearEgressProxy?: boolean
 }
 

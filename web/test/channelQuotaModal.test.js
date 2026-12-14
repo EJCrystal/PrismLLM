@@ -136,6 +136,26 @@ describe('按密钥配置和查询额度的弹窗', () => {
     assert.equal(calls.length, 0)
   })
 
+  it('密钥编辑器单独展示完整代理地址，切换同名代理和解除绑定后及时更新', async () => {
+    const channelKey = reactive({ localId: 'test', state: 'ACTIVE', models: [], rateLimit: {}, egressProxyId: 'first' })
+    const egressProxies = [
+      { id: 'first', name: '出口', url: 'socks5://' + 'long-host'.repeat(6) + '.example.com:1080' },
+      { id: 'second', name: '出口', url: 'http://[::1]:7897' },
+    ]
+    const root = document.body.appendChild(document.createElement('div'))
+    app = createApp({ render: () => h(keyEditor, { channelKey, concurrent: 0, egressProxies }) })
+    app.provide(ssrContextKey, { modules: new Set() })
+    app.mount(root)
+    const select = field('出口代理')
+    assert.notEqual(select.options[1].text, select.options[2].text)
+    assert.equal(root.querySelector('.key-proxy-url').textContent, egressProxies[0].url)
+    await input(select, 'second', 'change')
+    assert.equal(root.querySelector('.key-proxy-url').textContent, egressProxies[1].url)
+    await input(select, select.options[0].value, 'change')
+    assert.equal(root.querySelector('.key-proxy-url'), null)
+    assert.equal(channelKey.egressProxyId, null)
+  })
+
   it('已配置上游额度查询的密钥在编辑器中也默认收起，保留已配置徽标', async () => {
     const channelKey = reactive({
       localId: 'configured', id: 'key-configured', name: 'configured', credential: '', state: 'ACTIVE',

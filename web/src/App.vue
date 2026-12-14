@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from './api'
-import type { MeResponse } from './types/api'
+import type { MeResponse, ProxyBinding } from './types/api'
 import Icon from './components/Icon.vue'
 import ToastStack from './components/ToastStack.vue'
 import LoginView from './components/LoginView.vue'
@@ -64,6 +64,7 @@ const navOpen = ref(false)
 const accountOpen = ref(false)
 const modelRoutesView = ref<InstanceType<typeof ModelRoutesView> | null>(null)
 const channelsView = ref<InstanceType<typeof ChannelsView> | null>(null)
+const pendingBinding = ref<ProxyBinding | null>(null)
 const currentMeta = computed(() => meta[view.value] || meta.channels)
 const isDataView = computed(() => view.value === 'channels' || view.value === 'model-routes' || view.value === 'logs' || view.value === 'audit-logs')
 /** 列表/分栏视图：固定视口框架 + 内部滚动，避免外层出现多余滚动条。 */
@@ -97,8 +98,14 @@ function onAuthenticated(authenticatedUser: MeResponse) {
 
 function selectView(id: keyof typeof meta) {
   if (id !== view.value && !canLeaveCurrentView()) return
+  pendingBinding.value = null
   view.value = id
   navOpen.value = false
+}
+
+function editProxyBinding(binding: ProxyBinding) {
+  selectView('channels')
+  pendingBinding.value = binding
 }
 
 async function logout() {
@@ -235,13 +242,13 @@ onBeforeUnmount(() => {
       </header>
 
       <main class="content" :class="{ 'content-data': isDataView, 'content-fill': isListView }">
-        <ChannelsView v-if="view === 'channels'" ref="channelsView" />
+        <ChannelsView v-if="view === 'channels'" ref="channelsView" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" />
         <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" />
         <ClientKeysView v-else-if="view === 'client-keys'" />
         <LogsView v-else-if="view === 'logs'" />
         <UsageReportsView v-else-if="view === 'usage-reports'" />
         <AdminAuditLogsView v-else-if="view === 'audit-logs'" />
-        <SystemSettingsView v-else-if="view === 'system-config'" />
+        <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />
       </main>
     </div>
   </div>

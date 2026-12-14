@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import type {
   ChannelEgressSettings,
+  ProxyBinding,
   KeyAutoDisableSettingsResponse,
   ModelTestSettings,
   UpstreamModelSyncSettings,
@@ -18,6 +19,7 @@ import { countUpstreamOverrides } from '../utils/systemConfig'
 import { clearAllUpstreamModelCache } from '../upstreamModelCache'
 import Icon from './Icon.vue'
 import ChannelEgressSettingsModal from './ChannelEgressSettingsModal.vue'
+import EgressProxyPoolModal from './EgressProxyPoolModal.vue'
 import KeyAutoDisableSettingsModal from './KeyAutoDisableSettingsModal.vue'
 import ModelTestSettingsModal from './ModelTestSettingsModal.vue'
 import ModelSyncSettingsModal from './ModelSyncSettingsModal.vue'
@@ -27,6 +29,7 @@ import UpstreamRequestSettingsModal from './UpstreamRequestSettingsModal.vue'
 import SystemPromptSettingsModal from './SystemPromptSettingsModal.vue'
 import WebSearchSettingsModal from './WebSearchSettingsModal.vue'
 
+const emit = defineEmits<{ (event: 'edit-binding', binding: ProxyBinding): void }>()
 const refreshing = ref(false)
 
 const cards = reactive({
@@ -47,6 +50,7 @@ const showUpstream = ref(false)
 const showSystemPrompt = ref(false)
 const showWebSearch = ref(false)
 const showChannelEgress = ref(false)
+const showProxyPool = ref(false)
 const showAutoDisable = ref(false)
 const showNotification = ref(false)
 const showRetention = ref(false)
@@ -325,8 +329,23 @@ const settingRows = computed<SettingRow[]>(() => {
       onRetry: loadWebSearch,
     },
     {
+      id: 'egress-pool',
+      title: '出口代理池',
+      description: '管理共享代理，查看关联的提供商和密钥',
+      icon: 'layers',
+      group: 'channel',
+      loading: false,
+      error: '',
+      value: '管理代理',
+      valueTitle: '',
+      meta: 'HTTP / SOCKS5',
+      alert: '',
+      onAction: () => { showProxyPool.value = true },
+      onRetry: () => { showProxyPool.value = true },
+    },
+    {
       id: 'channel-egress',
-      title: '渠道出口代理',
+      title: '渠道出口代理白名单',
       description: '非回环代理主机的放行名单，保存后立即生效',
       icon: 'layers',
       group: 'channel',
@@ -505,6 +524,12 @@ onMounted(() => { void loadAll() })
     <UpstreamRequestSettingsModal v-if="showUpstream" @close="showUpstream = false" @saved="onUpstreamSaved" />
     <SystemPromptSettingsModal v-if="showSystemPrompt" @close="showSystemPrompt = false" @saved="loadSystemPrompt" />
     <WebSearchSettingsModal v-if="showWebSearch" @close="showWebSearch = false" @saved="loadWebSearch" />
+    <EgressProxyPoolModal
+      v-if="showProxyPool"
+      @close="showProxyPool = false"
+      @edit-binding="emit('edit-binding', $event)"
+      @hosts-changed="loadChannelEgress"
+    />
     <ChannelEgressSettingsModal
       v-if="showChannelEgress"
       @close="showChannelEgress = false"

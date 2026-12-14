@@ -5,6 +5,10 @@ import dev.soven.prismllm.channel.domain.key.KeyDisablePolicy
 import dev.soven.prismllm.channel.domain.key.KeyDisableRule
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelRepository
+import dev.soven.prismllm.channel.persistence.EgressProxyPool
+import dev.soven.prismllm.api.ChannelEgressProxyRequest
+import dev.soven.prismllm.api.normalizeChannelProxies
+import dev.soven.prismllm.api.parseChannelProxy
 import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyAllowedChannelKey
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
@@ -559,7 +563,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("89", result.getString(1))
+                        assertEquals("93", result.getString(1))
                     }
                     statement.executeQuery("select count(*) from channels where egress_proxies <> '[]'").use { result ->
                         assertTrue(result.next())
@@ -1270,7 +1274,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("89", result.getString(1))
+                        assertEquals("93", result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1465,6 +1469,114 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 val empty = repository.save("public/family", 0, emptyList())
                 assertEquals(1L, empty.revision, "migration revision zero is the first editable revision")
                 assertTrue(assertNotNull(repository.find("public/family")).entries.isEmpty())
+            }
+        } finally {
+            dropDatabaseQuietly(databaseName)
+        }
+    }
+
+    @Test
+    @Timeout(300)
+    fun `v93 migrates duplicate ids names encrypted passwords unbound keys and unused proxies`() = runBlocking {
+        val databaseName = createMigrationDatabase("migration_v93_pool")
+        val url = migrationDatabaseUrl(databaseName)
+        try {
+            migrateTo(url, "89")
+            DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
+                for (channelId in listOf("first", "second", "third", "empty")) {
+                    val sourceId = if (channelId == "third") "旧代理/东京" else "shared"
+                    val proxies = normalizeChannelProxies(app, listOf(
+                        ChannelEgressProxyRequest(sourceId, "同名代理", "socks5://localhost:1080", "user", "password-$channelId"),
+                        ChannelEgressProxyRequest("unused-$channelId", "备用", "http://localhost:8080"),
+                    ))
+                    connection.prepareStatement("""insert into channels (id, name, base_url, protocols, enabled, created_at, updated_at, egress_proxies)
+                        values (?, ?, 'https://example.invalid/v1', 'chat_completions', true, 1, 1, ?)""").use { statement ->
+                        statement.setString(1, channelId)
+                        statement.setString(2, channelId)
+                        statement.setString(3, Json.encodeToString(proxies))
+                        statement.executeUpdate()
+                    }
+                    if (channelId == "empty") continue
+                    connection.createStatement().use { statement ->
+                        statement.execute("""insert into channel_keys
+                            (id, channel_id, name, credential_ciphertext, credential_nonce, credential_key_version, state, priority, created_at, updated_at, egress_proxy_id)
+                            values ('$channelId-bound', '$channelId', 'bound', 'cipher', 'nonce', 1, 'ACTIVE', 1, 1, 1, '$sourceId'),
+                                   ('$channelId-disabled', '$channelId', 'disabled', 'cipher', 'nonce', 1, 'MANUAL_DISABLED', 3, 1, 1, '$sourceId'),
+                                   ('$channelId-free', '$channelId', 'free', 'cipher', 'nonce', 1, 'ACTIVE', 2, 1, 1, null)""")
+                    }
+                }
+            }
+            migrateTo(url)
+            TestDatabase(url, postgres.username, postgres.password).use { database ->
+                val pool = EgressProxyPool(database.database)
+                assertEquals(8, pool.list().size)
+                val repository = ChannelRepository(database.database, app.credentialCipher)
+                val channels = repository.list()
+                val empty = channels.single { it.id == "empty" }
+                assertEquals(2, empty.egressProxies.size)
+                assertEquals(empty.egressProxies, repository.find(empty.id)?.egressProxies)
+                assertEquals(3, channels.flatMap { it.keys }.mapNotNull { it.egressProxyId }.distinct().size)
+                val bindings = pool.bindings()
+                for (channel in channels.filter { it.keys.isNotEmpty() }) {
+                    assertNull(channel.keys.single { it.name == "free" }.egressProxyId)
+                    val id = assertNotNull(channel.keys.single { it.name == "bound" }.egressProxyId)
+                    assertTrue(id.matches(Regex("[a-zA-Z0-9_-]+")))
+                    assertEquals(id, channel.keys.single { it.name == "disabled" }.egressProxyId)
+                    assertEquals(setOf(channel.id + "-bound", channel.id + "-disabled"), bindings.getValue(id).map { it.keyId }.toSet())
+                    val proxy = channel.egressProxies.single { it.id == id }
+                    assertEquals("password-" + channel.id, parseChannelProxy(app, proxy).credentials?.password)
+                    val renamed = ChannelEgressProxyRequest(id, "已改名", proxy.url, password = "")
+                    assertTrue(pool.update(normalizeChannelProxies(app, listOf(renamed), listOf(proxy)).single()))
+                    val preserved = assertNotNull(pool.find(id))
+                    assertEquals("password-" + channel.id, parseChannelProxy(app, preserved).credentials?.password)
+                    val rotated = renamed.copy(password = "replacement")
+                    assertTrue(pool.update(normalizeChannelProxies(app, listOf(rotated), listOf(preserved)).single()))
+                    val updated = assertNotNull(pool.find(id))
+                    assertNull(updated.authentication?.passwordAadId)
+                    assertEquals("replacement", parseChannelProxy(app, updated).credentials?.password)
+                }
+            }
+        } finally {
+            dropDatabaseQuietly(databaseName)
+        }
+    }
+
+    @Test
+    @Timeout(300)
+    fun `v93 rejects ambiguous or missing channel proxies without losing legacy bindings`() = runBlocking {
+        val databaseName = createMigrationDatabase("migration_v93_invalid")
+        val url = migrationDatabaseUrl(databaseName)
+        try {
+            migrateTo(url, "89")
+            DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    val proxy = """{"id":"shared","name":"legacy","url":"http://localhost:7897"}"""
+                    statement.execute("""insert into channels (id, name, base_url, protocols, enabled, created_at, updated_at, egress_proxies)
+                        values ('first', 'first', 'https://example.invalid/v1', 'chat_completions', true, 1, 1, '[$proxy]'),
+                               ('second', 'second', 'https://example.invalid/v1', 'chat_completions', true, 1, 1, '[]')""")
+                    statement.execute("""insert into channel_keys
+                        (id, channel_id, name, credential_ciphertext, credential_nonce, credential_key_version, state, priority, created_at, updated_at, egress_proxy_id)
+                        values ('bound', 'second', 'bound', 'cipher', 'nonce', 1, 'ACTIVE', 1, 1, 1, 'shared')""")
+                    for ((proxies, reason) in listOf("[]" to "missing egress proxy", "[$proxy,$proxy]" to "Duplicate egress proxy ID")) {
+                        statement.execute("update channels set egress_proxies = '$proxies' where id = 'second'")
+                        val failure = runCatching { migrateTo(url) }.exceptionOrNull()
+                        assertTrue(generateSequence(failure) { it.cause }.any { it.message.orEmpty().contains(reason) })
+                        statement.executeQuery("""select c.egress_proxies, k.egress_proxy_id, to_regclass('channel_egress_proxies')
+                            from channels c join channel_keys k on c.id = k.channel_id where c.id = 'second'""").use { result ->
+                            assertTrue(result.next())
+                            assertEquals(proxies, result.getString(1))
+                            assertEquals("shared", result.getString(2))
+                            assertNull(result.getString(3))
+                        }
+                    }
+                    statement.execute("update channels set egress_proxies = '[$proxy]' where id = 'second'")
+                }
+            }
+            migrateTo(url)
+            TestDatabase(url, postgres.username, postgres.password).use { database ->
+                val pool = EgressProxyPool(database.database)
+                assertEquals(2, pool.list().size)
+                assertNotEquals("shared", pool.bindings().keys.single())
             }
         } finally {
             dropDatabaseQuietly(databaseName)

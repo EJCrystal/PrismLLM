@@ -68,6 +68,21 @@ object ChannelKeys : Table("channel_keys") {
     }
 }
 
+object ChannelEgressProxies : Table("channel_egress_proxies") {
+    val id = varchar("id", 36)
+    val name = varchar("name", 100)
+    val url = varchar("url", 500)
+    val username = varchar("username", 255).nullable()
+    val passwordCiphertext = text("password_ciphertext")
+    val passwordNonce = text("password_nonce")
+    val passwordKeyVersion = integer("password_key_version")
+    val passwordAadId = varchar("password_aad_id", 36)
+    val originChannelId = varchar("origin_channel_id", 36).references(Channels.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val revision = long("revision").default(0)
+
+    override val primaryKey = PrimaryKey(id)
+}
+
 /** 每个密钥独立的账户额度配置；无记录表示未配置，不继承其他账户凭据。 */
 object ChannelKeyQuotaSettings : Table("channel_key_quota_settings") {
     val keyId = varchar("key_id", 36).references(ChannelKeys.id, onDelete = ReferenceOption.CASCADE)

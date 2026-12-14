@@ -64,6 +64,7 @@ import dev.soven.prismllm.channel.persistence.KeyStateAudit
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
 import dev.soven.prismllm.channel.domain.ChannelEgressConfigurationException
+import dev.soven.prismllm.channel.persistence.EgressProxyPool
 import dev.soven.prismllm.channel.domain.ChannelProxyHostNotAllowedException
 import dev.soven.prismllm.requestlog.infra.LogRetentionService
 import dev.soven.prismllm.quota.infra.ClientKeyQuotaService
@@ -325,7 +326,11 @@ class GatewayApplication(
     private val notificationKeyObserver = KeyStateObserver { change ->
         notificationRepository.enqueueInTransaction(change.notificationEvent())
     }
-    val channelRepository = ChannelRepository(databaseFactory.database, credentialCipher, notificationKeyObserver)
+    val channelRepository = ChannelRepository(
+        databaseFactory.database, credentialCipher, notificationKeyObserver,
+        validateEgressUrl = { parseChannelProxy(this, it) },
+    )
+    val egressProxyPool = EgressProxyPool(databaseFactory.database)
     val modelCredentialRouteRepository = ModelCredentialRouteRepository(databaseFactory.database)
     val clientKeyRepository = ClientKeyRepository(databaseFactory.database)
     val clientKeyQuotaRepository = ClientKeyQuotaRepository(databaseFactory.database)
