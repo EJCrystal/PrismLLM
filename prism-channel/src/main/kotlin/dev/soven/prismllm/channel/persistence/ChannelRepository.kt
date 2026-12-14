@@ -90,6 +90,7 @@ class ChannelRepository(
     private val credentialCipher: CredentialCipher,
     private val keyStateObserver: KeyStateObserver = KeyStateObserver {},
     private val includeEgressConfiguration: Boolean = true,
+    private val validateEgressUrl: (String) -> Unit = {},
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns -
         setOf(Channels.egressProxies, Channels.tags)
@@ -117,10 +118,12 @@ class ChannelRepository(
         val ids = rows.map { it[Channels.id] }
         val modelsByChannel = loadChannelModelMappingsInTransaction(ids)
         val keysByChannel = loadChannelKeysInTransaction(ids, includeEgressConfiguration)
+        val proxies = if (includeEgressConfiguration) loadEgressByChannel(ids.associateWith { keysByChannel[it].orEmpty() }) else emptyMap()
         return rows.map { row ->
             toRecord(row).copy(
                 modelMappings = modelsByChannel[row[Channels.id]].orEmpty(),
                 keys = keysByChannel[row[Channels.id]].orEmpty(),
+                egressProxies = proxies[row[Channels.id]].orEmpty(),
             )
         }
     }
@@ -161,7 +164,7 @@ class ChannelRepository(
         egressProxies: List<ChannelEgressProxy> = emptyList(),
         tags: List<String> = emptyList(),
     ): ChannelRecord = suspendTransaction(database) {
-        validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
+        if (egressProxies.isNotEmpty()) validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
         val storedProtocols = protocols.distinct()
         require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
         val now = System.currentTimeMillis()
@@ -177,12 +180,12 @@ class ChannelRepository(
             it[Channels.priority] = priority
             it[Channels.tags] = Json.encodeToString(tags)
             it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
-            it[Channels.egressProxies] = Json.encodeToString(egressProxies)
             it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clear = false)
             it[createdAt] = now
             it[updatedAt] = now
         }
+        val imported = saveLegacyProxies(id, egressProxies, creating = true)
         saveModels(id, modelMappings, now)
         saveKeys(id, keys.map { key ->
             ChannelKeyUpdate(
@@ -193,7 +196,7 @@ class ChannelRepository(
                 weight = key.weight,
                 models = key.models,
                 rateLimit = key.rateLimit,
-                egressProxyId = key.egressProxyId,
+                egressProxyId = imported[key.egressProxyId] ?: key.egressProxyId,
                 quota = key.quota,
                 quotaCredential = key.quotaCredential,
                 clearQuotaCredential = key.clearQuotaCredential,
@@ -230,16 +233,16 @@ class ChannelRepository(
         if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
             throw ChannelModelsChangedException()
         }
-        val existingBindings = ChannelKeys.select(ChannelKeys.id, ChannelKeys.egressProxyId)
-            .where { ChannelKeys.channelId eq id }
-            .associate { it[ChannelKeys.id] to it[ChannelKeys.egressProxyId] }
-        val assignments = keys?.map { key ->
-            if (key.clearEgressProxy) null else key.egressProxyId ?: existingBindings[key.id]
-        } ?: existingBindings.values.toList()
-        validateChannelEgress(
-            egressProxies ?: requestOverridesJson.decodeFromString<List<ChannelEgressProxy>>(existingChannel[Channels.egressProxies]),
-            assignments,
-        )
+        val imported = if (egressProxies == null) emptyMap() else {
+            val existingBindings = ChannelKeys.select(ChannelKeys.id, ChannelKeys.egressProxyId)
+                .where { ChannelKeys.channelId eq id }
+                .associate { it[ChannelKeys.id] to it[ChannelKeys.egressProxyId] }
+            val assignments = keys?.map { key ->
+                if (key.clearEgressProxy) null else key.egressProxyId ?: existingBindings[key.id]
+            } ?: existingBindings.values.toList()
+            validateChannelEgress(egressProxies, assignments)
+            saveLegacyProxies(id, egressProxies, creating = false)
+        }
         val updated = Channels.update({ Channels.id eq id }) {
             it[Channels.name] = name
             it[Channels.baseUrl] = baseUrl
@@ -254,7 +257,6 @@ class ChannelRepository(
             if (priority != null) it[Channels.priority] = priority
             if (tags != null) it[Channels.tags] = Json.encodeToString(tags)
             if (requestOverrides != null) it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
-            if (egressProxies != null) it[Channels.egressProxies] = Json.encodeToString(egressProxies)
             if (quota != null) it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clearQuotaCredential)
             it[updatedAt] = now
@@ -267,7 +269,9 @@ class ChannelRepository(
                 val dormant = modelsForInTransaction(id).filter { !it.catalogActive && it.upstreamModel !in submitted }
                 saveModels(id, modelMappings + dormant, now)
             }
-            if (keys != null) saveKeys(id, keys, now)
+            if (keys != null) saveKeys(id, keys.map { key ->
+                imported[key.egressProxyId]?.let { key.copy(egressProxyId = it) } ?: key
+            }, now)
             Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
         }
     }
@@ -452,10 +456,13 @@ class ChannelRepository(
 
     /** 按 id 覆盖密钥集合；未出现在列表中的密钥会被删除。 */
     private fun saveKeys(channelId: String, keys: List<ChannelKeyUpdate>, now: Long) {
+        val proxyUrls = lockProxyUrls(keys.mapNotNull { it.egressProxyId }.toSet())
         val existing = ChannelKeys.selectAll()
             .where { ChannelKeys.channelId eq channelId }
             .orderBy(ChannelKeys.id).forUpdate()
             .associateBy { it[ChannelKeys.id] }
+        keys.mapNotNull { key -> key.egressProxyId?.takeUnless { it == existing[key.id]?.get(ChannelKeys.egressProxyId) } }
+            .distinct().forEach { validateEgressUrl(proxyUrls.getValue(it)) }
         val allowedModels = ChannelModels.selectAll()
             .where { (ChannelModels.channelId eq channelId) and (ChannelModels.catalogActive eq true) }
             .map { it[ChannelModels.upstreamModel] }
@@ -578,11 +585,15 @@ class ChannelRepository(
         }
     }
 
-    private fun toRecordWithRelations(row: ResultRow): ChannelRecord =
-        toRecord(row).copy(
-            modelMappings = modelsForInTransaction(row[Channels.id]),
-            keys = keysForInTransaction(row[Channels.id]),
+    private fun toRecordWithRelations(row: ResultRow): ChannelRecord {
+        val id = row[Channels.id]
+        val keys = keysForInTransaction(id)
+        return toRecord(row).copy(
+            modelMappings = modelsForInTransaction(id),
+            keys = keys,
+            egressProxies = if (includeEgressConfiguration) loadEgressByChannel(mapOf(id to keys))[id].orEmpty() else emptyList(),
         )
+    }
 
     private fun modelsForInTransaction(channelId: String): List<ChannelModelRecord> =
         loadChannelModelMappingsInTransaction(listOf(channelId))[channelId].orEmpty()
@@ -602,7 +613,6 @@ class ChannelRepository(
         createdAt = row[Channels.createdAt],
         updatedAt = row[Channels.updatedAt],
         requestOverrides = requestOverridesJson.decodeFromString<UpstreamRequestOverrides>(row[Channels.requestOverrides]),
-        egressProxies = row.getOrNull(Channels.egressProxies)?.let { requestOverridesJson.decodeFromString<List<ChannelEgressProxy>>(it) }.orEmpty(),
         quota = Json.decodeFromString<ChannelQuotaSettings>(row[Channels.quotaSettings]),
         quotaCredential = row[Channels.quotaCredentialCiphertext].takeIf { it.isNotEmpty() }?.let {
             EncryptedCredential(it, row[Channels.quotaCredentialNonce], row[Channels.quotaCredentialKeyVersion])

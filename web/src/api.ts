@@ -9,6 +9,8 @@ import type {
   ChangePasswordRequest,
   Channel,
   ChannelEgressSettings,
+  ChannelEgressProxyRequest,
+  EgressPoolEntry,
   ChannelEgressSettingsRequest,
   ChannelHealthReport,
   ChannelHealthDetail,
@@ -356,6 +358,13 @@ export const api = {
   updateWebSearchSettings: (payload: WebSearchSettingsRequest) =>
     request<WebSearchSettings>('/web-search-settings', { method: 'PUT', body: JSON.stringify(payload) }),
   getChannelEgressSettings: () => request<ChannelEgressSettings>('/channel-egress-settings'),
+  listEgressProxies: (bindings = false) => requestList<EgressPoolEntry>(bindings ? '/egress-proxies?bindings=true' : '/egress-proxies'),
+  saveEgressProxy: (payload: ChannelEgressProxyRequest) =>
+    request<EgressPoolEntry>(payload.id ? '/egress-proxies/' + encodeURIComponent(payload.id) : '/egress-proxies', {
+      method: payload.id ? 'PUT' : 'POST', body: JSON.stringify(payload),
+    }),
+  deleteEgressProxy: (id: string) => request<null>('/egress-proxies/' + encodeURIComponent(id), { method: 'DELETE' }),
+  testEgressProxy: (id: string) => request<null>('/egress-proxies/' + encodeURIComponent(id) + '/test', { method: 'POST' }),
   updateChannelEgressSettings: (payload: ChannelEgressSettingsRequest) =>
     request<ChannelEgressSettings>('/channel-egress-settings', { method: 'PUT', body: JSON.stringify(payload) }),
   getKeyAutoDisableSettings: () => request<KeyAutoDisableSettingsResponse>('/key-auto-disable-settings'),

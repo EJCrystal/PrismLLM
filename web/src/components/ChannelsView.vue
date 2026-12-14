@@ -29,10 +29,7 @@ import ChannelHealthModal from './ChannelHealthModal.vue'
 import ChannelHealthSummary from './ChannelHealthSummary.vue'
 import ChannelModelPreview from './ChannelModelPreview.vue'
 import ChannelKeyEditor from './ChannelKeyEditor.vue'
-import ChannelEgressProxyEditor from './ChannelEgressProxyEditor.vue'
-import type { ChannelEgressProxyDraft } from '../utils/channelForm'
-import { buildChannelProxyPayload, channelProxyConfigurationSnapshot } from '../utils/channelForm'
-import { blockedChannelProxyHosts } from '../utils/channelEgress'
+import type { ChannelEgressProxy, ProxyBinding } from '../types/api'
 import { cooldownSummaryText } from '../utils/cooldown'
 import TablePlaceholder from './TablePlaceholder.vue'
 import ErrorState from './ErrorState.vue'
@@ -90,7 +87,6 @@ interface ChannelFormState extends Omit<ChannelFormDraft, 'requestOverrides' | '
   authType: string
   protocolAuthTypes: Record<string, string>
   requestOverrides: UpstreamRequestOverrides
-  egressProxies: ChannelEgressProxyDraft[]
 }
 
 interface ChannelTestTarget {
@@ -114,7 +110,26 @@ interface RateLimitTarget {
 function canLeave(): boolean { return true }
 defineExpose({ canLeave })
 
+const props = defineProps<{ pendingBinding?: ProxyBinding | null }>()
+const emit = defineEmits<{ (event: 'binding-opened'): void }>()
 const channels = ref<Channel[]>([])
+const proxyPool = ref<ChannelEgressProxy[]>([])
+const poolLoading = ref(false)
+const poolError = ref('')
+
+async function loadProxyPool() {
+  const session = channelDraftSession
+  poolLoading.value = true
+  poolError.value = ''
+  try {
+    const proxies = await api.listEgressProxies()
+    if (session === channelDraftSession) proxyPool.value = proxies
+  } catch (cause) {
+    if (session === channelDraftSession) poolError.value = errorMessage(cause)
+  } finally {
+    if (session === channelDraftSession) poolLoading.value = false
+  }
+}
 const relativeNow = ref(Date.now())
 const relativeRefreshMs = ref(60_000)
 const autoRefreshOptions = [
@@ -385,7 +400,6 @@ function channelFormSnapshot(useEditor = true): string {
       baseUrl: form.baseUrl,
       authType: form.authType,
       protocolAuthTypes: form.protocolAuthTypes,
-      egressProxies: form.egressProxies,
       protocols: form.protocols,
       enabled: form.enabled,
       priority: form.priority,
@@ -474,7 +488,6 @@ const form = reactive<ChannelFormState>({
   priority: 1,
   tags: [],
   requestOverrides: normalizeRequestOverrides(),
-  egressProxies: [],
 })
 
 const protocolOptions: Array<{ value: string; label: string }> = [
@@ -538,7 +551,7 @@ watchKeyCredentials(() => channelKeys.value, () => !hydratingChannelForm, () => 
 })
 
 watch(
-  () => JSON.stringify([form.egressProxies, channelKeys.value.map(key => [key.localId, key.egressProxyId])]),
+  () => JSON.stringify(channelKeys.value.map(key => [key.localId, key.egressProxyId])),
   () => {
     if (hydratingChannelForm) return
     channelKeys.value.forEach(key => {
@@ -671,7 +684,6 @@ watch(mappingCount, (count) => {
 const canProbeProtocols = computed(() => {
   const savedChannel = channels.value.find((channel) => channel.id === editingId.value)
   if (!savedChannel?.keys?.length) return false
-  if (channelProxyConfigurationSnapshot(form.egressProxies) !== channelProxyConfigurationSnapshot(savedChannel.egressProxies || [])) return false
   if (channelKeys.value.some(key => (key.egressProxyId || null) !== (savedChannel.keys.find(saved => saved.id === key.id)?.egressProxyId || null))) return false
   let requestOverrides: UpstreamRequestOverrides
   try {
@@ -862,17 +874,12 @@ async function loadKeyModels(key: ChannelKeyEditorDraft): Promise<void> {
   const authType = form.authType
   const protocolAuthTypes = { ...form.protocolAuthTypes }
   const protocols = [...form.protocols]
-  const egressProxy = form.egressProxies.find(proxy => proxy.id === key.egressProxyId)
   if (!baseUrl) {
     notify('请先填写基础地址', 'warning')
     return
   }
   if (!key.id && !credential) {
     notify('新建密钥需要填写上游凭据才能加载模型', 'warning')
-    return
-  }
-  if (key.egressProxyId && !egressProxy) {
-    notify('密钥绑定的出口代理不存在，请重新选择', 'warning')
     return
   }
   const requestId = ++key.modelsRequestId
@@ -888,8 +895,8 @@ async function loadKeyModels(key: ChannelKeyEditorDraft): Promise<void> {
       keyId: credential ? null : (key.id || null),
       protocols,
       requestOverrides: overrideEditor.value?.getValue() || form.requestOverrides,
-      egressProxy: egressProxy ? buildChannelProxyPayload(egressProxy) : null,
-      clearEgressProxy: !egressProxy,
+      egressProxyId: key.egressProxyId,
+      clearEgressProxy: !key.egressProxyId,
     })
     if (
       requestId !== key.modelsRequestId ||
@@ -1004,6 +1011,17 @@ async function load(): Promise<boolean> {
     ])
     if (request !== listRevision) return false
     channels.value = channelsData ?? []
+    const binding = props.pendingBinding
+    if (binding && !listDisposed) {
+      emit('binding-opened')
+      const channel = channels.value.find(item => item.id === binding.channelId)
+      if (!channel?.keys.some(key => key.id === binding.keyId)) {
+        notify('关联密钥已不存在，请刷新代理池', 'warning')
+      } else if (!showForm.value) {
+        openEdit(channel, binding.keyId)
+        activeFormSection.value = 'keys'
+      }
+    }
     prices.value = pricesData ?? []
     defaultPrices.value = defaultPricesData ?? []
     // 关闭自动刷新时相对时间不会自动推进；数据加载后校准，避免“x 分钟前”停留在旧时钟。
@@ -1133,6 +1151,8 @@ async function onDefaultPricesSaved() {
 function openCreate() {
   void loadQuotaProviders()
   channelDraftSession += 1
+  proxyPool.value = []
+  void loadProxyPool()
   editingId.value = null
   editingModelMappingRevision.value = undefined
   activeFormSection.value = 'basic'
@@ -1159,7 +1179,6 @@ function openCreate() {
       priority: 1,
       tags: [],
       requestOverrides: normalizeRequestOverrides(),
-      egressProxies: [],
     })
   } finally {
     hydratingChannelForm = false
@@ -1171,6 +1190,8 @@ function openCreate() {
 function openEdit(channel: Channel, preferredKeyId?: string | null): void {
   void loadQuotaProviders()
   channelDraftSession += 1
+  proxyPool.value = []
+  void loadProxyPool()
   editingId.value = channel.id
   editingModelMappingRevision.value = channel.modelMappingRevision
   activeFormSection.value = 'basic'
@@ -1212,7 +1233,6 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       priority: channel.priority ?? 1,
       tags: [...(channel.tags || [])],
       requestOverrides: channel.requestOverrides || {},
-      egressProxies: (channel.egressProxies || []).map(proxy => ({ ...proxy })),
     })
   } finally {
     hydratingChannelForm = false
@@ -1310,46 +1330,8 @@ async function probeProtocols(): Promise<void> {
   }
 }
 
-/**
- * 保存被主机白名单拒绝时，列出缺失主机并询问是否放行；放行成功后由调用方重试保存。
- * 只使用发起保存时捕获的代理地址，异步返回后再确认草稿会话仍有效，避免为切换后的新草稿放行。
- */
-async function allowBlockedProxyHosts(draftSession: number, proxyUrls: string[]): Promise<boolean> {
-  if (draftSession !== channelDraftSession) return false
-  let settings
-  try {
-    settings = await api.getChannelEgressSettings()
-  } catch (cause) {
-    notify(errorMessage(cause), 'error')
-    return false
-  }
-  if (draftSession !== channelDraftSession) return false
-  const blocked = blockedChannelProxyHosts(proxyUrls, settings.effectiveHosts)
-  if (!blocked.length) return false
-  if (!window.confirm(`以下出口代理主机不在白名单：\n${blocked.join('\n')}\n\n是否放行并重试保存？`)) return false
-  if (draftSession !== channelDraftSession) return false
-  try {
-    await api.updateChannelEgressSettings({
-      hosts: [...settings.hosts, ...blocked],
-      expectedRevision: settings.revision,
-    })
-    notify(`已放行 ${blocked.length} 个出口代理主机`)
-    return true
-  } catch (cause) {
-    if (cause instanceof ApiError && cause.code === 'channel_egress_settings_conflict') {
-      // 确认期间其他管理员改了名单：不要用旧快照覆盖，让用户重新保存后再确认。
-      notify('出口代理白名单已被其他管理员修改，请重新保存并确认放行', 'warning')
-    } else {
-      notify(errorMessage(cause), 'error')
-    }
-    return false
-  }
-}
-
 async function save(): Promise<void> {
   if (saving.value || syncingModelKeyId.value) return
-  const draftSession = channelDraftSession
-  const draftProxyUrls = form.egressProxies.map((proxy) => proxy.url)
   if (!form.name.trim() || !form.baseUrl.trim()) {
     focusFormSection('basic')
     notify('请填写渠道名称和基础地址', 'error')
@@ -1422,7 +1404,6 @@ async function save(): Promise<void> {
   }
 
   saving.value = true
-  let retryAfterAllow = false
   try {
     if (!overrideEditor.value) {
       notify('请求配置尚未加载完成，请稍后重试', 'error')
@@ -1460,24 +1441,12 @@ async function save(): Promise<void> {
       notify(wasEditing ? '渠道已更新' : '渠道已创建')
     }
   } catch (cause) {
-    if (cause instanceof ApiError && cause.code === 'channel_proxy_host_not_allowed' && await allowBlockedProxyHosts(draftSession, draftProxyUrls)) {
-      retryAfterAllow = true
-    } else {
-      notify(errorMessage(cause), 'error')
-      if (cause instanceof ApiError && (cause.code === 'channel_key_state_changed' || cause.code === 'channel_models_changed')) {
-        await refreshUntilCurrent(load, () => listDisposed)
-      }
+    notify(errorMessage(cause), 'error')
+    if (cause instanceof ApiError && (cause.code === 'channel_key_state_changed' || cause.code === 'channel_models_changed')) {
+      await refreshUntilCurrent(load, () => listDisposed)
     }
   } finally {
     saving.value = false
-  }
-  // 放行主机后重试一次；如果仍被拒绝，allowBlockedProxyHosts 会发现没有新的缺失主机而停止。
-  if (retryAfterAllow) {
-    if (draftSession === channelDraftSession) {
-      await save()
-    } else {
-      notify('渠道编辑已切换，已取消自动重试保存', 'warning')
-    }
   }
 }
 
@@ -2088,7 +2057,11 @@ onMounted(() => {
             </div>
 
             <p class="channel-form-note">全局密钥自动禁用规则在「系统配置」页统一管理。</p>
-            <ChannelEgressProxyEditor :proxies="form.egressProxies" :keys="channelKeys" />
+            <p v-if="poolLoading" class="muted small">正在加载出口代理池…</p>
+            <p v-else-if="poolError" class="text-danger small" role="alert">
+              代理池加载失败，已保留原绑定。{{ poolError }}
+              <button class="button ghost mini" type="button" @click="loadProxyPool">重试</button>
+            </p>
 
             <p v-if="channelKeys.length === 0" class="muted small">
               当前渠道没有密钥，请添加 API 密钥并授权模型后使用。
@@ -2138,7 +2111,7 @@ onMounted(() => {
                   :channel-key="selectedChannelKey"
                   :model-sync-blocked="modelSyncBlockedReason(selectedChannelKey)"
                   :model-syncing="syncingModelKeyId !== null && syncingModelKeyId === selectedChannelKey.id"
-                  :egress-proxies="form.egressProxies"
+                  :egress-proxies="proxyPool" :pool-unavailable="poolLoading || !!poolError"
                   :concurrent="channelKeyConcurrent(editingId, selectedChannelKey.id)"
                   :quota-providers="quotaProviders"
                   :quota-providers-loading="quotaProvidersLoading"
@@ -2189,7 +2162,7 @@ onMounted(() => {
                     :channel-key="key"
                     :model-sync-blocked="modelSyncBlockedReason(key)"
                     :model-syncing="syncingModelKeyId !== null && syncingModelKeyId === key.id"
-                    :egress-proxies="form.egressProxies"
+                    :egress-proxies="proxyPool" :pool-unavailable="poolLoading || !!poolError"
                     :concurrent="channelKeyConcurrent(editingId, key.id)"
                     :quota-providers="quotaProviders"
                     :quota-providers-loading="quotaProvidersLoading"
