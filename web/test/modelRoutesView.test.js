@@ -183,7 +183,7 @@ function createFetch(fixture) {
       }
       if (fixture.deferNextRuleUpdate) {
         fixture.deferNextRuleUpdate = false
-        return new Promise(resolve => { fixture.resolveRuleUpdate = () => resolve(apply()) })
+        return new Promise(resolve => { fixture.resolveRuleUpdate = (response = apply()) => resolve(response) })
       }
       return apply()
     }
@@ -601,6 +601,56 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(fixture.rules[0].name, '通用规则草稿')
     assert.equal(fixture.rules[0].revision, 2)
     assert.equal(host.querySelector('[role="alert"]'), null)
+  })
+
+  it('regression: defers editing a toggling rule until its new revision and enabled state are loaded', async () => {
+    await mount(value => {
+      value.rules.push({ ...value.rules[0], id: 'rule-b', name: '规则 B', priority: 1 })
+    })
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
+    const action = (index, name) => [...host.querySelectorAll('.route-rule-item')[index].querySelectorAll('button')]
+      .find(node => text(node) === name)
+    fixture.deferNextRuleUpdate = true
+    action(0, '停用').click()
+    action(0, '编辑').click()
+    await nextTick()
+    assert.equal(host.querySelector('.route-rule-item.is-editing'), null)
+    assert.equal(action(0, '编辑').disabled, true)
+    assert.equal(action(0, '删除').disabled, true)
+    assert.equal(action(1, '停用').disabled, true)
+    assert.equal(button('刷新').disabled, true)
+    action(1, '编辑').click()
+    await nextTick()
+    assert.equal(host.querySelector('.route-rule-form input').value, '规则 B')
+    fixture.resolveRuleUpdate()
+    await settle()
+    assert.equal(host.querySelector('.route-rule-form input').value, '规则 B')
+    action(0, '编辑').click()
+    await nextTick()
+    button('保存规则').click()
+    await settle()
+    const writes = fixture.requests.filter(request => request.method === 'PUT' && request.path.endsWith('/rule-a'))
+    assert.deepEqual(writes.map(({ body }) => [body.expectedRevision, body.enabled]), [[1, false], [2, false]])
+  })
+
+  it('regression: releases the rule editor on a failed toggle without changing the saved state', async () => {
+    await mount()
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
+    fixture.deferNextRuleUpdate = true
+    button('停用').click()
+    await nextTick()
+    assert.equal(button('编辑').disabled, true)
+    fixture.resolveRuleUpdate(new Response(JSON.stringify({ error: { message: '更新失败' } }), { status: 500 }))
+    await settle()
+    assert.equal(button('刷新').disabled, false)
+    button('编辑').click()
+    await nextTick()
+    button('保存规则').click()
+    await settle()
+    assert.equal(fixture.rules[0].enabled, true)
+    assert.equal(fixture.rules[0].revision, 2)
   })
 
   it('prevents global routing writes in the read-only caller view', async () => {

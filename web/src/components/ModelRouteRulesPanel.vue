@@ -211,8 +211,12 @@ function resetRuleForm() {
   ruleProfileId.value = profiles.value.length === 1 ? profiles.value[0].id : ''
 }
 
+function canEditRule(rule: ModelRouteRule) {
+  return !props.readOnly && !ruleSaving.value && !ruleDeleting.value && togglingRuleId.value !== rule.id
+}
+
 function startEditRule(rule: ModelRouteRule) {
-  if (props.readOnly || ruleSaving.value || ruleDeleting.value) return
+  if (!canEditRule(rule)) return
   editingRuleId.value = rule.id
   editingRuleRevision.value = rule.revision
   ruleName.value = rule.name
@@ -235,6 +239,13 @@ function isBusy(): boolean {
     || Boolean(togglingRuleId.value)
     || profileDeleting.value
     || ruleDeleting.value
+}
+
+const canReload = computed(() => !loading.value && !isBusy())
+const canWrite = computed(() => !props.readOnly && canReload.value)
+
+function canToggleRule(rule: ModelRouteRule) {
+  return canWrite.value && editingRuleId.value !== rule.id
 }
 
 function clearPreviewCache() {
@@ -301,7 +312,7 @@ function normalizeSelectors(): ModelRouteSelector[] | null {
 }
 
 async function submitProfile() {
-  if (props.readOnly || profileSaving.value || profileDeleting.value) return
+  if (!canWrite.value) return
   const name = profileName.value.trim()
   const selectors = normalizeSelectors()
   if (!name) {
@@ -336,7 +347,7 @@ async function submitProfile() {
 }
 
 async function confirmDeleteProfile(profile: ModelRouteProfile) {
-  if (props.readOnly || profileDeleting.value || profileSaving.value) return
+  if (!canWrite.value) return
   profileDeleting.value = true
   try {
     await api.deleteModelRouteProfile(profile.id, profile.revision)
@@ -353,7 +364,7 @@ async function confirmDeleteProfile(profile: ModelRouteProfile) {
 }
 
 async function submitRule() {
-  if (props.readOnly || ruleSaving.value || ruleDeleting.value) return
+  if (!canWrite.value) return
   const name = ruleName.value.trim()
   const pattern = rulePattern.value.trim()
   if (!name || !pattern || !ruleProfileId.value) {
@@ -398,7 +409,7 @@ async function submitRule() {
 }
 
 async function toggleRuleEnabled(rule: ModelRouteRule) {
-  if (props.readOnly || togglingRuleId.value || ruleSaving.value || ruleDeleting.value || editingRuleId.value === rule.id) return
+  if (!canToggleRule(rule)) return
   togglingRuleId.value = rule.id
   try {
     await api.updateModelRouteRule(rule.id, {
@@ -422,7 +433,7 @@ async function toggleRuleEnabled(rule: ModelRouteRule) {
 }
 
 async function confirmDeleteRule(rule: ModelRouteRule) {
-  if (props.readOnly || ruleDeleting.value || ruleSaving.value) return
+  if (!canWrite.value) return
   ruleDeleting.value = true
   try {
     await api.deleteModelRouteRule(rule.id, rule.revision)
@@ -481,7 +492,11 @@ watch(() => props.readOnly, isReadOnly => {
 
 watch(previewModelId, () => clearPreviewCache())
 
-defineExpose({ reload: load, isBusy })
+function reload() {
+  if (canReload.value) return load()
+}
+
+defineExpose({ reload, canReload, isBusy })
 onMounted(load)
 </script>
 
@@ -527,7 +542,7 @@ onMounted(load)
     </div>
 
     <p v-if="loading" class="route-rules-status muted small" role="status">正在读取模板与规则…</p>
-    <ErrorState v-else-if="error" title="模板与规则读取失败" :message="error" @retry="load" />
+    <ErrorState v-else-if="error" title="模板与规则读取失败" :message="error" @retry="reload" />
 
     <template v-else>
       <!-- 路由规则 Tab -->
@@ -565,21 +580,21 @@ onMounted(load)
               <div v-if="!readOnly" class="route-rule-item-actions">
                 <template v-if="deletingRuleId === rule.id">
                   <span class="small muted">确认删除？</span>
-                  <button type="button" class="button subtle mini" :disabled="ruleDeleting || ruleSaving" @click="confirmDeleteRule(rule)">确认删除</button>
+                  <button type="button" class="button subtle mini" :disabled="!canWrite" @click="confirmDeleteRule(rule)">确认删除</button>
                   <button type="button" class="button ghost mini" :disabled="ruleDeleting" @click="deletingRuleId = ''">取消</button>
                 </template>
                 <template v-else>
                   <button
                     type="button"
                     class="button ghost mini"
-                    :disabled="togglingRuleId === rule.id || ruleSaving || ruleDeleting || editingRuleId === rule.id"
+                    :disabled="!canToggleRule(rule)"
                     :title="editingRuleId === rule.id ? '正在编辑该规则，请使用表单中的启用选项' : undefined"
                     @click="toggleRuleEnabled(rule)"
                   >
                     {{ rule.enabled ? '停用' : '启用' }}
                   </button>
-                  <button type="button" class="button ghost mini" :disabled="ruleSaving || ruleDeleting" @click="startEditRule(rule)">编辑</button>
-                  <button type="button" class="button ghost mini" :disabled="ruleSaving || ruleDeleting" @click="deletingRuleId = rule.id">删除</button>
+                  <button type="button" class="button ghost mini" :disabled="!canEditRule(rule)" @click="startEditRule(rule)">编辑</button>
+                  <button type="button" class="button ghost mini" :disabled="!canWrite" @click="deletingRuleId = rule.id">删除</button>
                 </template>
               </div>
             </li>
@@ -633,7 +648,7 @@ onMounted(load)
             </div>
           </div>
           <div class="route-rule-form-foot">
-            <button type="submit" class="button primary mini" :disabled="ruleSaving || !profiles.length">
+            <button type="submit" class="button primary mini" :disabled="!canWrite || !profiles.length">
               {{ ruleSaving ? '保存中…' : editingRuleId ? '保存规则' : '创建规则' }}
             </button>
             <button v-if="editingRuleId" type="button" class="button ghost mini" :disabled="ruleSaving" @click="resetRuleForm">取消</button>
@@ -667,7 +682,7 @@ onMounted(load)
               <div v-if="!readOnly" class="route-rule-item-actions">
                 <template v-if="deletingProfileId === profile.id">
                   <span class="small muted">确认删除？</span>
-                  <button type="button" class="button subtle mini" :disabled="profileDeleting || profileSaving" @click="confirmDeleteProfile(profile)">确认删除</button>
+                  <button type="button" class="button subtle mini" :disabled="!canWrite" @click="confirmDeleteProfile(profile)">确认删除</button>
                   <button type="button" class="button ghost mini" :disabled="profileDeleting" @click="deletingProfileId = ''">取消</button>
                 </template>
                 <template v-else>
@@ -675,7 +690,7 @@ onMounted(load)
                   <button
                     type="button"
                     class="button ghost mini"
-                    :disabled="Boolean(profileUsageCount.get(profile.id)) || profileSaving || profileDeleting"
+                    :disabled="Boolean(profileUsageCount.get(profile.id)) || !canWrite"
                     :title="profileUsageCount.get(profile.id) ? '该模板仍被规则引用，请先修改或删除对应规则' : '删除路由模板'"
                     @click="deletingProfileId = profile.id"
                   >
@@ -749,7 +764,7 @@ onMounted(load)
             <button type="button" class="button ghost mini" :disabled="profileSaving" @click="addSelector">
               <Icon name="plus" :size="13" />添加选择器
             </button>
-            <button type="submit" class="button primary mini" :disabled="profileSaving">
+            <button type="submit" class="button primary mini" :disabled="!canWrite">
               {{ profileSaving ? '保存中…' : editingProfileId ? '保存模板' : '创建模板' }}
             </button>
           </div>

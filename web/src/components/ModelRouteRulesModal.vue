@@ -59,7 +59,7 @@ function requestClose() {
 
     <template #footer>
       <div class="route-rules-modal-footer">
-        <button type="button" class="button ghost mini" @click="panel?.reload()">
+        <button type="button" class="button ghost mini" :disabled="!panel?.canReload" @click="panel?.reload()">
           <Icon name="refresh" :size="14" />刷新
         </button>
         <button type="button" class="button ghost" @click="requestClose">关闭</button>
