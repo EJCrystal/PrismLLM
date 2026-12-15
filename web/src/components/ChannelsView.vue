@@ -36,6 +36,7 @@ import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
 import { formatTime, formatDuration, formatRelativeTime } from '../utils/format'
 import { createLatestRequestGuard, refreshUntilCurrent } from '../utils/latestRequest'
+import { parseChannelTags } from '../utils/modelRouting'
 import { useAdminEvents } from '../composables/useAdminEvents'
 import type { AdminEvent } from '../utils/adminEvents'
 import {
@@ -425,7 +426,7 @@ function setTagsFromEvent(event: Event) {
 }
 
 function syncTagsFromDraft() {
-  form.tags = tagsDraft.value.split(',').map(tag => tag.trim()).filter(Boolean)
+  form.tags = parseChannelTags(tagsDraft.value)
 }
 
 // 换过凭据后旧密钥的手动记录不再代表当前上游，不计入未保存修改；

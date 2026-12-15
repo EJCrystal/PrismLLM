@@ -101,3 +101,15 @@ export function modelRouteStatusTone(model: Pick<ModelRouteSummary, 'configured'
   if (model.status === 'pending' || model.status === 'no_credentials' || model.status === 'model_removed') return 'warning'
   return 'neutral'
 }
+
+export function parseChannelTags(raw: string): string[] {
+  const seen = new Set<string>()
+  const tags: string[] = []
+  for (const part of raw.split(/[,，]/)) {
+    const trimmed = part.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    tags.push(trimmed)
+  }
+  return tags
+}

@@ -4,6 +4,7 @@ import {
   credentialOriginLabel,
   modelRouteStatusTone,
   normalizePolicyDraft,
+  parseChannelTags,
   policySnapshot,
   ruleMatchTypeLabel,
   supportsSoftPriority,
@@ -45,5 +46,10 @@ describe('modelRouting helpers', () => {
     assert.equal(modelRouteStatusTone({ configured: true, entryCount: 0, status: 'disabled' }), 'neutral')
     assert.equal(ruleMatchTypeLabel('glob'), '通配符')
     assert.equal(credentialOriginLabel('rule'), '规则')
+  })
+
+  it('parses channel tags separated by ASCII or Chinese commas with deduplication', () => {
+    assert.deepEqual(parseChannelTags('prod, high-performance，prod,  fast , '), ['prod', 'high-performance', 'fast'])
+    assert.deepEqual(parseChannelTags(''), [])
   })
 })
