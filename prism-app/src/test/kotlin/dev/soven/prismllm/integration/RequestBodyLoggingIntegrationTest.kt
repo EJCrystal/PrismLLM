@@ -152,6 +152,23 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun configuredRequestBodyLogLimitAppliesToNewRequests() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val key = prepareProxy()
+            app.updateLogCleanupEnabled(false, true, 128)
+            val large = body.replace("PRIVATE_PROMPT_中文", "x".repeat(70 * 1024))
+            assertEquals(HttpStatusCode.OK, client.sendProxy(key, large).status)
+
+            val log = awaitRequestLog()
+            assertTrue(log.requestBodyCaptured)
+            assertFalse(log.requestBodyTruncated)
+            assertEquals(large.toByteArray().size.toLong(), log.requestBodySizeBytes)
+            assertEquals(large, app.requestLogRepository.findRequestBody(log.id!!))
+        }
+    }
+
+    @Test
     fun declaredOversizedBodyIsRejectedWithoutReadingIt() = runBlocking {
         testApplication {
             application { app.install(this) }
@@ -235,6 +252,13 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
                 header("X-CSRF-Token", csrf)
                 contentType(ContentType.Application.Json)
                 setBody("""{"cleanupEnabled":false,"requestBodyLoggingEnabled":true,"requestBodyLogLimitKiB":128}""")
+            }.status)
+            assertEquals(128 * 1024, app.retentionSettingsRepository.requestBodyLogLimitBytes())
+            assertEquals(HttpStatusCode.BadRequest, admin.put("/admin/api/request-log-retention") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"cleanupEnabled":false,"requestBodyLogLimitKiB":2049}""")
             }.status)
             assertEquals(128 * 1024, app.retentionSettingsRepository.requestBodyLogLimitBytes())
             assertEquals(HttpStatusCode.OK, admin.put("/admin/api/request-log-retention") {
