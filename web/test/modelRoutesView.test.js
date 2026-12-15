@@ -544,6 +544,39 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(host.querySelector('.route-rule-form input[placeholder^="例如"]').value, '规则 B')
   })
 
+  it('regression: focusRuleId only positions the editor on the initial load so refresh preserves drafts', async () => {
+    await mount(value => {
+      const detail = value.details.get(modelA)
+      detail.matchingRules = [clone(value.rules[0])]
+      value.rules.push({ id: 'rule-b', name: '规则 B', revision: 1, enabled: true, priority: 1, matchType: 'glob', modelPattern: 'gpt-*', profileId: 'profile-a', stop: false })
+    })
+    const chip = host.querySelector('.route-rule-chip')
+    assert.ok(chip, '缺少命中规则入口')
+    chip.click()
+    await settle()
+    const nameInput = () => host.querySelector('.route-rule-form input[placeholder^="例如"]')
+    assert.equal(nameInput().value, '通用规则')
+    nameInput().value = '草稿规则 A'
+    nameInput().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    button('刷新').click()
+    await settle()
+    assert.equal(nameInput().value, '草稿规则 A', '刷新不应覆盖当前规则草稿')
+
+    const secondRuleButtons = [...host.querySelectorAll('.route-rule-item')][1].querySelectorAll('button')
+    const editB = [...secondRuleButtons].find(node => text(node) === '编辑')
+    assert.ok(editB)
+    editB.click()
+    await settle()
+    assert.equal(nameInput().value, '规则 B')
+    nameInput().value = '草稿规则 B'
+    nameInput().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    button('刷新').click()
+    await settle()
+    assert.equal(nameInput().value, '草稿规则 B', '刷新不应切回 focusRuleId 对应规则')
+  })
+
   it('prevents global routing writes in the read-only caller view', async () => {
     await mount()
     await selectPerspective('caller-a')

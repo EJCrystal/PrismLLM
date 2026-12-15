@@ -84,6 +84,7 @@ const previewLoading = ref(false)
 const previewError = ref('')
 const previewResult = ref<{ modelId: string; matchedRules: ModelRouteRule[]; entries: ModelRouteCredential[] } | null>(null)
 let previewRequestId = 0
+let focusRuleApplied = false
 
 const channelOptions = computed(() =>
   channels.value.slice().sort((a, b) => a.name.localeCompare(b.name)),
@@ -260,7 +261,8 @@ async function load() {
     if (!editingRuleId.value && !ruleProfileId.value && profiles.value.length === 1) {
       ruleProfileId.value = profiles.value[0].id
     }
-    if (props.focusRuleId && !props.readOnly) {
+    if (!focusRuleApplied && props.focusRuleId && !props.readOnly) {
+      focusRuleApplied = true
       const target = rules.value.find(item => item.id === props.focusRuleId)
       if (target) {
         activeTab.value = 'rules'
