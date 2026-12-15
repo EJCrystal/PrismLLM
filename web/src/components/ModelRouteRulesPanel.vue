@@ -398,7 +398,7 @@ async function submitRule() {
 }
 
 async function toggleRuleEnabled(rule: ModelRouteRule) {
-  if (props.readOnly || togglingRuleId.value || ruleSaving.value || ruleDeleting.value) return
+  if (props.readOnly || togglingRuleId.value || ruleSaving.value || ruleDeleting.value || editingRuleId.value === rule.id) return
   togglingRuleId.value = rule.id
   try {
     await api.updateModelRouteRule(rule.id, {
@@ -569,7 +569,13 @@ onMounted(load)
                   <button type="button" class="button ghost mini" :disabled="ruleDeleting" @click="deletingRuleId = ''">取消</button>
                 </template>
                 <template v-else>
-                  <button type="button" class="button ghost mini" :disabled="togglingRuleId === rule.id || ruleSaving || ruleDeleting" @click="toggleRuleEnabled(rule)">
+                  <button
+                    type="button"
+                    class="button ghost mini"
+                    :disabled="togglingRuleId === rule.id || ruleSaving || ruleDeleting || editingRuleId === rule.id"
+                    :title="editingRuleId === rule.id ? '正在编辑该规则，请使用表单中的启用选项' : undefined"
+                    @click="toggleRuleEnabled(rule)"
+                  >
                     {{ rule.enabled ? '停用' : '启用' }}
                   </button>
                   <button type="button" class="button ghost mini" :disabled="ruleSaving || ruleDeleting" @click="startEditRule(rule)">编辑</button>

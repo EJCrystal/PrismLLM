@@ -577,6 +577,32 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(nameInput().value, '草稿规则 B', '刷新不应切回 focusRuleId 对应规则')
   })
 
+  it('regression: disables toggling the rule being edited so its draft revision stays current', async () => {
+    await mount()
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
+    const ruleItem = () => host.querySelector('.route-rule-item')
+    const actionButton = name => [...ruleItem().querySelectorAll('button')].find(node => text(node) === name)
+    actionButton('编辑').click()
+    await settle()
+    const nameInput = host.querySelector('.route-rule-form input[placeholder^="例如"]')
+    nameInput.value = '通用规则草稿'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    const toggle = actionButton('停用')
+    assert.ok(toggle)
+    assert.equal(toggle.disabled, true, '编辑该规则时独立启停入口应禁用')
+    toggle.click()
+    await settle()
+    assert.equal(fixture.rules[0].revision, 1)
+    assert.equal(fixture.rules[0].enabled, true)
+    button('保存规则').click()
+    await settle()
+    assert.equal(fixture.rules[0].name, '通用规则草稿')
+    assert.equal(fixture.rules[0].revision, 2)
+    assert.equal(host.querySelector('[role="alert"]'), null)
+  })
+
   it('prevents global routing writes in the read-only caller view', async () => {
     await mount()
     await selectPerspective('caller-a')
