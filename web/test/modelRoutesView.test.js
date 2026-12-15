@@ -150,6 +150,8 @@ function createFixture() {
     resolvePreview: null,
     deferNextRuleDelete: false,
     resolveRuleDelete: null,
+    deferNextRuleUpdate: false,
+    resolveRuleUpdate: null,
   }
 }
 function createFetch(fixture) {
@@ -173,10 +175,17 @@ function createFetch(fixture) {
     }
     if (url.pathname.startsWith('/admin/api/model-route-rules/') && method === 'PUT') {
       const id = decodeURIComponent(url.pathname.slice('/admin/api/model-route-rules/'.length))
-      const index = fixture.rules.findIndex(item => item.id === id)
-      const updated = { ...fixture.rules[index], ...request.body, id, revision: fixture.rules[index].revision + 1 }
-      fixture.rules[index] = updated
-      return new Response(JSON.stringify(clone(updated)))
+      const apply = () => {
+        const index = fixture.rules.findIndex(item => item.id === id)
+        const updated = { ...fixture.rules[index], ...request.body, id, revision: fixture.rules[index].revision + 1 }
+        fixture.rules[index] = updated
+        return new Response(JSON.stringify(clone(updated)))
+      }
+      if (fixture.deferNextRuleUpdate) {
+        fixture.deferNextRuleUpdate = false
+        return new Promise(resolve => { fixture.resolveRuleUpdate = () => resolve(apply()) })
+      }
+      return apply()
     }
     if (url.pathname === '/admin/api/model-route-rules/rule-a' && method === 'DELETE') {
       if (fixture.deferNextRuleDelete) {
@@ -501,6 +510,38 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     button('关闭').click()
     await settle()
     assert.equal(host.querySelector('.route-rules-panel'), null)
+  })
+
+  it('regression: locks the rule editor while saving so switching edits cannot discard a draft', async () => {
+    await mount(value => {
+      value.rules = [
+        { id: 'rule-a', name: '规则 A', revision: 1, enabled: true, priority: 0, matchType: 'glob', modelPattern: '*', profileId: 'profile-a', stop: false },
+        { id: 'rule-b', name: '规则 B', revision: 1, enabled: true, priority: 1, matchType: 'glob', modelPattern: 'gpt-*', profileId: 'profile-a', stop: false },
+      ]
+    })
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
+    const ruleItem = index => [...host.querySelectorAll('.route-rule-item')][index]
+    const editButton = index => [...ruleItem(index).querySelectorAll('button')].find(node => text(node) === '编辑')
+    editButton(0).click()
+    await settle()
+    const nameInput = host.querySelector('.route-rule-form input[placeholder^="例如"]')
+    nameInput.value = '规则 A 修改'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    fixture.deferNextRuleUpdate = true
+    button('保存规则').click()
+    await delay(10)
+    assert.equal(editButton(1).disabled, true, '保存期间不得切换到另一条规则')
+    const cancelEdit = [...host.querySelectorAll('.route-rule-form button')].find(node => text(node) === '取消编辑')
+    assert.equal(cancelEdit.disabled, true)
+    assert.equal(nameInput.disabled, true)
+    fixture.resolveRuleUpdate()
+    await settle()
+    assert.equal(editButton(1).disabled, false)
+    editButton(1).click()
+    await settle()
+    assert.equal(host.querySelector('.route-rule-form input[placeholder^="例如"]').value, '规则 B')
   })
 
   it('prevents global routing writes in the read-only caller view', async () => {

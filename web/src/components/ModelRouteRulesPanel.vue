@@ -157,18 +157,18 @@ function onSelectorChannelChange(selector: ModelRouteSelector) {
 }
 
 function addSelector() {
-  if (props.readOnly) return
+  if (props.readOnly || profileSaving.value) return
   profileSelectors.value.push({ type: 'channel', channelId: '' })
 }
 
 function removeSelector(index: number) {
-  if (props.readOnly) return
+  if (props.readOnly || profileSaving.value) return
   profileSelectors.value.splice(index, 1)
   if (!profileSelectors.value.length) addSelector()
 }
 
 function moveSelector(index: number, delta: -1 | 1) {
-  if (props.readOnly) return
+  if (props.readOnly || profileSaving.value) return
   const next = index + delta
   if (next < 0 || next >= profileSelectors.value.length) return
   const [item] = profileSelectors.value.splice(index, 1)
@@ -183,7 +183,7 @@ function resetProfileForm() {
 }
 
 function startEditProfile(profile: ModelRouteProfile) {
-  if (props.readOnly) return
+  if (props.readOnly || profileSaving.value || profileDeleting.value) return
   editingProfileId.value = profile.id
   editingProfileRevision.value = profile.revision
   profileName.value = profile.name
@@ -211,7 +211,7 @@ function resetRuleForm() {
 }
 
 function startEditRule(rule: ModelRouteRule) {
-  if (props.readOnly) return
+  if (props.readOnly || ruleSaving.value || ruleDeleting.value) return
   editingRuleId.value = rule.id
   editingRuleRevision.value = rule.revision
   ruleName.value = rule.name
@@ -299,7 +299,7 @@ function normalizeSelectors(): ModelRouteSelector[] | null {
 }
 
 async function submitProfile() {
-  if (props.readOnly || profileSaving.value) return
+  if (props.readOnly || profileSaving.value || profileDeleting.value) return
   const name = profileName.value.trim()
   const selectors = normalizeSelectors()
   if (!name) {
@@ -334,7 +334,7 @@ async function submitProfile() {
 }
 
 async function confirmDeleteProfile(profile: ModelRouteProfile) {
-  if (props.readOnly || profileDeleting.value) return
+  if (props.readOnly || profileDeleting.value || profileSaving.value) return
   profileDeleting.value = true
   try {
     await api.deleteModelRouteProfile(profile.id, profile.revision)
@@ -351,7 +351,7 @@ async function confirmDeleteProfile(profile: ModelRouteProfile) {
 }
 
 async function submitRule() {
-  if (props.readOnly || ruleSaving.value) return
+  if (props.readOnly || ruleSaving.value || ruleDeleting.value) return
   const name = ruleName.value.trim()
   const pattern = rulePattern.value.trim()
   if (!name || !pattern || !ruleProfileId.value) {
@@ -396,7 +396,7 @@ async function submitRule() {
 }
 
 async function toggleRuleEnabled(rule: ModelRouteRule) {
-  if (props.readOnly || togglingRuleId.value) return
+  if (props.readOnly || togglingRuleId.value || ruleSaving.value || ruleDeleting.value) return
   togglingRuleId.value = rule.id
   try {
     await api.updateModelRouteRule(rule.id, {
@@ -420,7 +420,7 @@ async function toggleRuleEnabled(rule: ModelRouteRule) {
 }
 
 async function confirmDeleteRule(rule: ModelRouteRule) {
-  if (props.readOnly || ruleDeleting.value) return
+  if (props.readOnly || ruleDeleting.value || ruleSaving.value) return
   ruleDeleting.value = true
   try {
     await api.deleteModelRouteRule(rule.id, rule.revision)
@@ -563,15 +563,15 @@ onMounted(load)
               <div v-if="!readOnly" class="route-rule-item-actions">
                 <template v-if="deletingRuleId === rule.id">
                   <span class="small muted">确认删除？</span>
-                  <button type="button" class="button subtle mini" :disabled="ruleDeleting" @click="confirmDeleteRule(rule)">确认删除</button>
+                  <button type="button" class="button subtle mini" :disabled="ruleDeleting || ruleSaving" @click="confirmDeleteRule(rule)">确认删除</button>
                   <button type="button" class="button ghost mini" :disabled="ruleDeleting" @click="deletingRuleId = ''">取消</button>
                 </template>
                 <template v-else>
-                  <button type="button" class="button ghost mini" :disabled="togglingRuleId === rule.id" @click="toggleRuleEnabled(rule)">
+                  <button type="button" class="button ghost mini" :disabled="togglingRuleId === rule.id || ruleSaving || ruleDeleting" @click="toggleRuleEnabled(rule)">
                     {{ rule.enabled ? '停用' : '启用' }}
                   </button>
-                  <button type="button" class="button ghost mini" @click="startEditRule(rule)">编辑</button>
-                  <button type="button" class="button ghost mini" @click="deletingRuleId = rule.id">删除</button>
+                  <button type="button" class="button ghost mini" :disabled="ruleSaving || ruleDeleting" @click="startEditRule(rule)">编辑</button>
+                  <button type="button" class="button ghost mini" :disabled="ruleSaving || ruleDeleting" @click="deletingRuleId = rule.id">删除</button>
                 </template>
               </div>
             </li>
@@ -581,23 +581,23 @@ onMounted(load)
         <form v-if="!readOnly" class="route-rule-card route-rule-editor-card route-rule-form" @submit.prevent="submitRule">
           <div class="route-rule-card-head">
             <h3>{{ editingRuleId ? '编辑路由规则' : '新建路由规则' }}</h3>
-            <button v-if="editingRuleId" type="button" class="button ghost mini" @click="resetRuleForm">取消编辑</button>
+            <button v-if="editingRuleId" type="button" class="button ghost mini" :disabled="ruleSaving" @click="resetRuleForm">取消编辑</button>
           </div>
           <div class="route-rule-form-grid">
             <label class="field">
               <span>规则名称</span>
-              <input v-model="ruleName" placeholder="例如 Claude 系列优先" autocomplete="off" />
+              <input v-model="ruleName" placeholder="例如 Claude 系列优先" autocomplete="off" :disabled="ruleSaving" />
             </label>
             <label class="field">
               <span>目标路由模板</span>
-              <select v-model="ruleProfileId" :disabled="!profiles.length">
+              <select v-model="ruleProfileId" :disabled="!profiles.length || ruleSaving">
                 <option value="">{{ profiles.length ? '选择路由模板' : '请先创建路由模板' }}</option>
                 <option v-for="profile in sortedProfiles" :key="profile.id" :value="profile.id">{{ profile.name }}</option>
               </select>
             </label>
             <label class="field">
               <span>匹配方式</span>
-              <select v-model="ruleMatchType">
+              <select v-model="ruleMatchType" :disabled="ruleSaving">
                 <option v-for="option in RULE_MATCH_TYPE_OPTIONS" :key="option.value" :value="option.value">
                   {{ option.label }}（{{ option.value }}）
                 </option>
@@ -605,21 +605,21 @@ onMounted(load)
             </label>
             <label class="field">
               <span>模型表达式</span>
-              <input v-model="rulePattern" :placeholder="rulePatternPlaceholder(ruleMatchType)" autocomplete="off" spellcheck="false" />
+              <input v-model="rulePattern" :placeholder="rulePatternPlaceholder(ruleMatchType)" autocomplete="off" spellcheck="false" :disabled="ruleSaving" />
             </label>
             <label class="field">
               <span>优先级</span>
-              <input v-model.number="rulePriority" type="number" min="0" max="10000" />
+              <input v-model.number="rulePriority" type="number" min="0" max="10000" :disabled="ruleSaving" />
               <small>数值越小越优先匹配。</small>
             </label>
             <div class="field route-rule-flags">
               <span>规则选项</span>
               <label class="route-check-label">
-                <input v-model="ruleStop" type="checkbox" />
+                <input v-model="ruleStop" type="checkbox" :disabled="ruleSaving" />
                 <span>命中后停止继续匹配后续规则</span>
               </label>
               <label class="route-check-label">
-                <input v-model="ruleEnabled" type="checkbox" />
+                <input v-model="ruleEnabled" type="checkbox" :disabled="ruleSaving" />
                 <span>创建/保存后保持启用</span>
               </label>
             </div>
@@ -659,15 +659,15 @@ onMounted(load)
               <div v-if="!readOnly" class="route-rule-item-actions">
                 <template v-if="deletingProfileId === profile.id">
                   <span class="small muted">确认删除？</span>
-                  <button type="button" class="button subtle mini" :disabled="profileDeleting" @click="confirmDeleteProfile(profile)">确认删除</button>
+                  <button type="button" class="button subtle mini" :disabled="profileDeleting || profileSaving" @click="confirmDeleteProfile(profile)">确认删除</button>
                   <button type="button" class="button ghost mini" :disabled="profileDeleting" @click="deletingProfileId = ''">取消</button>
                 </template>
                 <template v-else>
-                  <button type="button" class="button ghost mini" @click="startEditProfile(profile)">编辑</button>
+                  <button type="button" class="button ghost mini" :disabled="profileSaving || profileDeleting" @click="startEditProfile(profile)">编辑</button>
                   <button
                     type="button"
                     class="button ghost mini"
-                    :disabled="Boolean(profileUsageCount.get(profile.id))"
+                    :disabled="Boolean(profileUsageCount.get(profile.id)) || profileSaving || profileDeleting"
                     :title="profileUsageCount.get(profile.id) ? '该模板仍被规则引用，请先修改或删除对应规则' : '删除路由模板'"
                     @click="deletingProfileId = profile.id"
                   >
@@ -682,18 +682,18 @@ onMounted(load)
         <form v-if="!readOnly" class="route-rule-card route-rule-editor-card route-rule-form" @submit.prevent="submitProfile">
           <div class="route-rule-card-head">
             <h3>{{ editingProfileId ? '编辑路由模板' : '新建路由模板' }}</h3>
-            <button v-if="editingProfileId" type="button" class="button ghost mini" @click="resetProfileForm">取消编辑</button>
+            <button v-if="editingProfileId" type="button" class="button ghost mini" :disabled="profileSaving" @click="resetProfileForm">取消编辑</button>
           </div>
           <label class="field">
             <span>模板名称</span>
-            <input v-model="profileName" placeholder="例如 主力渠道组" autocomplete="off" />
+            <input v-model="profileName" placeholder="例如 主力渠道组" autocomplete="off" :disabled="profileSaving" />
           </label>
           <div class="field">
             <span>凭据选择器（按展开顺序）</span>
             <div class="route-selector-editor-list">
               <div v-for="(selector, index) in profileSelectors" :key="index" class="route-selector-row">
                 <span class="route-selector-index">{{ index + 1 }}</span>
-                <select v-model="selector.type" aria-label="选择器类型" @change="onSelectorTypeChange(selector)">
+                <select v-model="selector.type" aria-label="选择器类型" :disabled="profileSaving" @change="onSelectorTypeChange(selector)">
                   <option value="channel">渠道</option>
                   <option value="channel_key">渠道密钥</option>
                   <option value="channel_tag">渠道标签</option>
@@ -702,12 +702,13 @@ onMounted(load)
                   v-if="selector.type !== 'channel_tag'"
                   v-model="selector.channelId"
                   aria-label="选择渠道"
+                  :disabled="profileSaving"
                   @change="onSelectorChannelChange(selector)"
                 >
                   <option value="">选择渠道</option>
                   <option v-for="channel in channelOptions" :key="channel.id" :value="channel.id">{{ channel.name }}</option>
                 </select>
-                <select v-if="selector.type === 'channel_key'" v-model="selector.keyId" aria-label="选择密钥" :disabled="!selector.channelId">
+                <select v-if="selector.type === 'channel_key'" v-model="selector.keyId" aria-label="选择密钥" :disabled="!selector.channelId || profileSaving">
                   <option value="">选择密钥</option>
                   <option v-for="key in keysForChannel(selector.channelId)" :key="key.id" :value="key.id">{{ key.name }}</option>
                 </select>
@@ -718,15 +719,16 @@ onMounted(load)
                   aria-label="渠道标签"
                   placeholder="输入或选择渠道标签"
                   autocomplete="off"
+                  :disabled="profileSaving"
                 />
                 <div class="route-selector-row-actions">
-                  <button type="button" class="icon-button" title="上移" aria-label="上移选择器" :disabled="index === 0" @click="moveSelector(index, -1)">
+                  <button type="button" class="icon-button" title="上移" aria-label="上移选择器" :disabled="index === 0 || profileSaving" @click="moveSelector(index, -1)">
                     <Icon name="up" :size="15" />
                   </button>
-                  <button type="button" class="icon-button" title="下移" aria-label="下移选择器" :disabled="index === profileSelectors.length - 1" @click="moveSelector(index, 1)">
+                  <button type="button" class="icon-button" title="下移" aria-label="下移选择器" :disabled="index === profileSelectors.length - 1 || profileSaving" @click="moveSelector(index, 1)">
                     <Icon name="down" :size="15" />
                   </button>
-                  <button type="button" class="button ghost mini" @click="removeSelector(index)">移除</button>
+                  <button type="button" class="button ghost mini" :disabled="profileSaving" @click="removeSelector(index)">移除</button>
                 </div>
               </div>
             </div>
@@ -736,7 +738,7 @@ onMounted(load)
             <small v-if="channelTags.length">当前已有渠道标签：{{ channelTags.join('、') }}</small>
           </div>
           <div class="route-rule-form-foot">
-            <button type="button" class="button ghost mini" @click="addSelector">
+            <button type="button" class="button ghost mini" :disabled="profileSaving" @click="addSelector">
               <Icon name="plus" :size="13" />添加选择器
             </button>
             <button type="submit" class="button primary mini" :disabled="profileSaving">
