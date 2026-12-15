@@ -107,6 +107,17 @@ class ModelRoutingConfigurationRepositoryTest {
     }
 
     @Test
+    fun missingRuleReferencesReturnConfigurationErrors() = runBlocking {
+        val missing = UUID.randomUUID().toString()
+        val channelError = assertFailsWith<GatewayError> {
+            rules.saveProfile(null, "profile-" + missing, listOf(ModelRouteSelector.Channel(missing)), 0)
+        }
+        assertEquals(HttpStatusCode.BadRequest, channelError.status)
+        val profileError = assertFailsWith<GatewayError> { rule(missing) }
+        assertEquals(HttpStatusCode.BadRequest, profileError.status)
+    }
+
+    @Test
     fun explicitProfileIdCannotCreateAMissingProfile() = runBlocking {
         val id = UUID.randomUUID().toString()
         assertFailsWith<ModelRouteProfileRevisionChangedException> {

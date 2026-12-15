@@ -1,6 +1,7 @@
 package dev.soven.prismllm.repo
 
 import dev.soven.prismllm.channel.persistence.ChannelKeys
+import dev.soven.prismllm.channel.persistence.Channels
 import dev.soven.prismllm.routing.readmodel.ModelRouteMatchType
 import dev.soven.prismllm.routing.readmodel.ModelRouteProfile
 import dev.soven.prismllm.routing.readmodel.ModelRouteRule
@@ -11,6 +12,7 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -100,6 +102,14 @@ class ModelRouteRuleRepository(
         if (id != null && existing == null) throw ModelRouteProfileRevisionChangedException()
         if (existing != null && existing[ModelRouteProfiles.revision] != expectedRevision) {
             throw ModelRouteProfileRevisionChangedException()
+        }
+        val channelIds = selectors.filterIsInstance<ModelRouteSelector.Channel>().map { it.channelId }.distinct()
+        if (channelIds.isNotEmpty()) {
+            val channels = Channels.select(Channels.id).where { Channels.id inList channelIds }
+                .orderBy(Channels.id).forUpdate().toList()
+            if (channels.size != channelIds.size) {
+                throw badRequest("invalid_model_route_selector", "所选渠道不存在或已被删除")
+            }
         }
         selectors.filterIsInstance<ModelRouteSelector.ChannelKey>().forEach { selector ->
             val key = ChannelKeys.select(ChannelKeys.id)
@@ -210,6 +220,9 @@ class ModelRouteRuleRepository(
         if (existing != null && existing[ModelRouteRules.revision] != expectedRevision) {
             throw ModelRouteRuleRevisionChangedException()
         }
+        val profile = ModelRouteProfiles.select(ModelRouteProfiles.id)
+            .where { ModelRouteProfiles.id eq profileId }.forUpdate().singleOrNull()
+        if (profile == null) throw badRequest("invalid_model_route_profile", "所选路由模板不存在或已被删除")
         if (existing == null) {
             if (expectedRevision != 0L) throw ModelRouteRuleRevisionChangedException()
             ModelRouteRules.insert {

@@ -59,6 +59,7 @@ class CacheAffinityRouter(
         routeRevision: Long,
         promptCacheKey: String?,
         sessionId: String?,
+        policyRevision: Long = 0,
     ): String? {
         if (!policy.enabled) return null
         val source = promptCacheKey?.trim()?.takeIf { it.isNotEmpty() }
@@ -69,6 +70,7 @@ class CacheAffinityRouter(
         digest.updatePart(clientKeyId)
         digest.updatePart(model)
         digest.updatePart(routeRevision.toString())
+        digest.updatePart(policyRevision.toString())
         digest.updatePart(source)
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }

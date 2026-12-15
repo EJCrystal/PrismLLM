@@ -346,18 +346,6 @@ private suspend fun handleProxyRequest(
                 availability.retryAt?.let { it - System.currentTimeMillis() }?.takeIf { it > 0 },
             )
         }
-        val conversation = call.attributes[UPSTREAM_CONVERSATION]
-        val affinityKey = app.cacheAffinityRouter.affinityKey(
-            clientKeyId = clientKey.id,
-            model = alias,
-            routeRevision = availability.routeRevision,
-            promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)
-                ?.takeIf { it.isString }
-                ?.content
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() },
-            sessionId = conversation.threadId.takeIf { conversation.stable },
-        )
         // 搜索准备只在目录已完成存在性和授权分类、且存在授权候选后执行。
         // 搜索设置每次请求读取一次：管理台保存后立即生效，未保存时沿用环境变量默认值。
         // 读取失败只代表搜索不可用，不能影响本来可以透传的请求；也不回退环境变量，避免意外重新开启搜索。
@@ -447,6 +435,15 @@ private suspend fun handleProxyRequest(
             .getOrNull()
             ?: ModelRoutingPolicy(alias, routingSettings.defaultStrategy, routingSettings.defaultPriorityMode, 0, 0)
         val effectivePolicy = if (routingSettings.schedulerEnabled) policy else policy.copy(strategy = RoutingStrategy.ORDERED)
+        val conversation = call.attributes[UPSTREAM_CONVERSATION]
+        val affinityKey = app.cacheAffinityRouter.affinityKey(
+            clientKeyId = clientKey.id,
+            model = alias,
+            routeRevision = availability.routeRevision,
+            policyRevision = effectivePolicy.revision,
+            promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+            sessionId = conversation.threadId.takeIf { conversation.stable },
+        )
         val scheduled = app.candidateScheduler.order(
             model = alias,
             candidates = ordered,
@@ -474,15 +471,7 @@ private suspend fun handleProxyRequest(
             resources: CandidateAttemptResources,
         ): GatewayError? {
             val permit = checkNotNull(resources.cooldownPermit)
-            val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000
-            if (remainingMs <= 0) {
-                throw GatewayError(
-                    HttpStatusCode.GatewayTimeout,
-                    "upstream_timeout",
-                    "上游响应超时",
-                    "timeout_error",
-                )
-            }
+            if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
             // 首 token 软阈值按本次尝试计时，不继承前面候选消耗掉的时间。
             val attemptStartedNanos = System.nanoTime()
             state.attemptFirstTokenMs = null
@@ -515,15 +504,18 @@ private suspend fun handleProxyRequest(
             // 标记本次请求已做过价格预检，结算阶段不再重复查价或重复计入结算失败指标。
             pricingSnapshotCaptured = true
             val resolvedPricing = try {
-                app.modelPricingService.resolve(
-                    candidate.channel.id, candidate.upstreamModel, candidate.pricingModelId,
-                )
+                withTimeout(remainingMs(deadlineNanos)) {
+                    app.modelPricingService.resolve(
+                        candidate.channel.id, candidate.upstreamModel, candidate.pricingModelId,
+                    )
+                }
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Exception) {
                 app.metrics.requestSettlementFailed("pricing")
                 throw serviceUnavailable("pricing_unavailable", "价格查询暂时不可用，请稍后重试")
             }
+            if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
             pricingModelId = candidate.pricingModelId
             pricingSnapshot = resolvedPricing
             upstreamAttempts += 1
@@ -605,12 +597,12 @@ private suspend fun handleProxyRequest(
                     if (searchRuntime != null) {
                         if (stream) {
                             proxySearchStream(
-                                app, call, requestJson, candidate, alias, remainingMs, state,
+                                app, call, requestJson, candidate, alias, deadlineNanos, state,
                                 traceContext.traceparent, globalOverrides, headerProfiles, searchRuntime,
                             )
                         } else {
                             proxySearchJson(
-                                app, call, requestJson, candidate, alias, remainingMs, state,
+                                app, call, requestJson, candidate, alias, deadlineNanos, state,
                                 traceContext.traceparent, globalOverrides, headerProfiles, searchRuntime,
                             )
                         }
@@ -624,7 +616,7 @@ private suspend fun handleProxyRequest(
                             alias,
                             startedAt,
                             attemptStartedNanos,
-                            remainingMs,
+                            deadlineNanos,
                             state,
                             protocol,
                             attemptProtocol ?: protocol,
@@ -636,7 +628,7 @@ private suspend fun handleProxyRequest(
                         )
                     } else {
                         proxyJson(
-                            app, call, requestJson, alias, candidate, remainingMs, state, protocol,
+                            app, call, requestJson, alias, candidate, deadlineNanos, state, protocol,
                             attemptProtocol ?: protocol, traceContext.traceparent, globalOverrides, headerProfiles,
                             clientKey?.id,
                         )
@@ -905,7 +897,7 @@ private suspend fun handleProxyRequest(
         errorCode = if (state.committed) "stream_timeout" else "upstream_timeout"
         failureStage = if (state.committed) FailureStage.STREAMING else FailureStage.UPSTREAM
         errorMessage = if (state.committed) "上游流式响应超时" else "上游响应超时"
-        throw GatewayError(HttpStatusCode.GatewayTimeout, "upstream_timeout", "上游响应超时", "timeout_error")
+        throw upstreamDeadlineExceeded()
     } catch (e: GatewayError) {
         if (e.code == "client_disconnect") {
             statusCode = e.status.value
@@ -1302,7 +1294,7 @@ private suspend fun proxySearchStream(
     requestJson: JsonObject,
     candidate: RouteCandidate,
     alias: String,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     traceparent: String,
     globalOverrides: UpstreamRequestOverrides,
@@ -1320,7 +1312,7 @@ private suspend fun proxySearchStream(
             emitter.created().forEach { writeSseLine(it) }
             val result = try {
                 runSearchConversation(
-                    app, call, requestJson, candidate, timeoutMs, state, traceparent, globalOverrides,
+                    app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides,
                     headerProfiles, webSearch,
                 ) { part -> emitter.part(part).forEach { writeSseLine(it) } }
             } catch (e: GatewayError) {
@@ -1341,7 +1333,7 @@ private suspend fun proxySearchJson(
     requestJson: JsonObject,
     candidate: RouteCandidate,
     alias: String,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     traceparent: String,
     globalOverrides: UpstreamRequestOverrides,
@@ -1349,7 +1341,7 @@ private suspend fun proxySearchJson(
     webSearch: WebSearchRuntime,
 ) {
     val result = runSearchConversation(
-        app, call, requestJson, candidate, timeoutMs, state, traceparent, globalOverrides, headerProfiles, webSearch,
+        app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides, headerProfiles, webSearch,
     )
     val responseId = "resp_" + UUID.randomUUID().toString().replace("-", "").take(24)
     val createdAt = System.currentTimeMillis() / 1000
@@ -1371,7 +1363,7 @@ private suspend fun runSearchConversation(
     call: ApplicationCall,
     requestJson: JsonObject,
     candidate: RouteCandidate,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     traceparent: String,
     globalOverrides: UpstreamRequestOverrides,
@@ -1400,7 +1392,7 @@ private suspend fun runSearchConversation(
     val previousUsage = state.usage
     var attemptUsage: Usage? = null
     try {
-        return withTimeout(timeoutMs) {
+        return withTimeout(remainingMs(deadlineNanos)) {
             SearchConversation(
                 toolName,
                 webSearch.service,
@@ -1582,7 +1574,6 @@ private data class PreparedUpstreamRequest(
     val policy: UpstreamRequestPolicy,
     val body: String,
     val egressProxy: Proxy?,
-    val callDeadlineNanos: Long,
 )
 
 /**
@@ -1596,7 +1587,6 @@ private suspend fun prepareUpstreamRequest(
     requestJson: JsonObject,
     candidate: RouteCandidate,
     alias: String,
-    timeoutMs: Long,
     state: ProxyState,
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
@@ -1638,7 +1628,6 @@ private suspend fun prepareUpstreamRequest(
     }
     val bodyJson = policy.body(usageRequest, candidate.upstreamModel, app.config.requestBodyLimitBytes)
     val egressProxy = channelEgressProxy(app, candidate.channel, candidate.credential)
-    val callDeadlineNanos = System.nanoTime() + timeoutMs * 1_000_000
     val body = bodyJson.toString()
     return PreparedUpstreamRequest(
         upstreamUrl = upstreamUrl,
@@ -1648,7 +1637,6 @@ private suspend fun prepareUpstreamRequest(
         policy = policy,
         body = body.toString(),
         egressProxy = egressProxy,
-        callDeadlineNanos = callDeadlineNanos,
     )
 }
 
@@ -1661,7 +1649,7 @@ private suspend fun proxyStream(
     alias: String,
     startedAt: Long,
     attemptStartedNanos: Long,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
@@ -1672,7 +1660,7 @@ private suspend fun proxyStream(
     clientKeyId: String? = null,
 ) {
     val prepared = prepareUpstreamRequest(
-        app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
+        app, call, requestJson, candidate, alias, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = true,
     )
     val converter = ProtocolConversion.streamConverter(
@@ -1684,7 +1672,7 @@ private suspend fun proxyStream(
 
     val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
-        withTimeout(remainingMs(prepared.callDeadlineNanos)) {
+        withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
                 egressClient.preparePost(prepared.upstreamUrl) {
@@ -1954,7 +1942,7 @@ private suspend fun proxyJson(
     requestJson: JsonObject,
     alias: String,
     candidate: RouteCandidate,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
@@ -1964,12 +1952,12 @@ private suspend fun proxyJson(
     clientKeyId: String? = null,
 ) {
     val prepared = prepareUpstreamRequest(
-        app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
+        app, call, requestJson, candidate, alias, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = false,
     )
     val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
-        withTimeout(remainingMs(prepared.callDeadlineNanos)) {
+        withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
                 val response = egressClient.post(prepared.upstreamUrl) {
@@ -2086,6 +2074,9 @@ internal suspend fun <Result> withUpstreamClient(app: GatewayApplication, proxy:
  * 调用方显式声明的会话标识。不能用 x-request-id / traceparent 这类每次请求都变的
  * 标识，否则多轮对话每轮都会换上游会话。
  */
+private fun upstreamDeadlineExceeded() =
+    GatewayError(HttpStatusCode.GatewayTimeout, "upstream_timeout", "上游响应超时", "timeout_error")
+
 /** 对话阶段可用的剩余预算；准备阶段耗尽时立即按超时处理。 */
 private fun remainingMs(deadlineNanos: Long): Long =
     ((deadlineNanos - System.nanoTime()) / 1_000_000).coerceAtLeast(0)

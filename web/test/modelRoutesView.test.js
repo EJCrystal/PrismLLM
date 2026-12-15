@@ -162,6 +162,14 @@ function createFetch(fixture) {
       return new Response(JSON.stringify({ items: all.slice(offset, offset + limit), total: all.length, offset, limit }))
     }
     if (url.pathname === '/admin/api/model-routing-settings' && method === 'GET') return new Response(JSON.stringify(fixture.routingSettings))
+    if (url.pathname === '/admin/api/model-routing-settings' && method === 'PUT') {
+      Object.assign(fixture.routingSettings, request.body)
+      return new Response(JSON.stringify(fixture.routingSettings))
+    }
+    if (url.pathname === '/admin/api/model-route-rules/rule-a' && method === 'DELETE') {
+      fixture.rules = []
+      return new Response(null, { status: 204 })
+    }
     if (url.pathname === '/admin/api/model-route-profiles' && method === 'GET') return new Response(JSON.stringify({ items: fixture.profiles }))
     if (url.pathname === '/admin/api/model-route-rules' && method === 'GET') return new Response(JSON.stringify({ items: fixture.rules }))
     if (url.pathname === '/admin/api/channels' && method === 'GET') return new Response(JSON.stringify(fixture.channels))
@@ -324,6 +332,39 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     for (const path of ['model-route-profiles', 'model-route-rules', 'channels', 'model-routing-settings']) {
       assert.ok(fixture.requests.some(request => request.path === '/admin/api/' + path), '缺少 ' + path + ' fixture 请求')
     }
+  })
+
+  it('prevents global routing writes in the read-only caller view', async () => {
+    await mount()
+    await selectPerspective('caller-a')
+    const panel = host.querySelector('.route-rules-panel')
+    assert.ok(panel)
+    assert.equal(panel.querySelectorAll('.route-rule-form, .route-rule-list button:not(:disabled)').length, 0)
+    assert.equal(host.querySelector('.route-settings-bar input').disabled, true)
+    assert.equal(button('预览当前模型').disabled, false)
+    await selectPerspective('')
+    assert.equal(panel.querySelectorAll('.route-rule-form').length, 2)
+    assert.equal(host.querySelector('.route-settings-bar input').disabled, false)
+  })
+
+  it('refreshes the effective route after rule and auto routing changes without discarding edits', async () => {
+    await mount(value => { value.details.get(modelA).mode = 'rules' })
+    fixture.details.get(modelA).entries = [clone(staticC)]
+    window.confirm = () => true
+    host.querySelectorAll('.route-rule-list')[1].querySelector('button').click()
+    await settle()
+    assert.deepEqual(entryIds(), [keyFor(staticC)])
+    await selectMode('manual')
+    entryButton('down', keyFor(staticA)).click()
+    await settle()
+    fixture.details.get(modelA).entries = []
+    host.querySelector('.route-settings-bar input').click()
+    await settle()
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
+    await selectPerspective('caller-a')
+    assert.deepEqual(entryIds(), [])
+    await selectPerspective('')
+    assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
   })
 
   it('regression: a late policy save cannot overwrite the newly selected model draft', async () => {

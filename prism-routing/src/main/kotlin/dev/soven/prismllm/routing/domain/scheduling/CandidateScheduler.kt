@@ -198,11 +198,10 @@ class CandidateScheduler {
             value.samples >= 20 -> value.successRate ?: 0.5
             else -> 0.5
         }
-        val latencyMs = when {
-            value.liveSamples >= 5 -> if (stream) value.liveFirstTokenMs else value.liveTotalMs
-            value.samples >= 20 -> if (stream) value.p95FirstTokenMs else value.totalP95Ms
-            else -> null
-        }
+        val liveLatency = if (stream) value.liveFirstTokenMs else value.liveTotalMs
+        val historicalLatency = if (stream) value.p95FirstTokenMs else value.totalP95Ms
+        val latencyMs = liveLatency?.takeIf { value.liveSamples >= 5 && it > 0 }
+            ?: historicalLatency?.takeIf { value.samples >= 20 }
         val threshold = if (stream) 30_000.0 else 60_000.0
         val latency = if (latencyMs == null || latencyMs <= 0) 0.5 else 1.0 - (latencyMs / threshold).coerceIn(0.0, 1.0)
         return Metrics(success.coerceIn(0.0, 1.0), latency)

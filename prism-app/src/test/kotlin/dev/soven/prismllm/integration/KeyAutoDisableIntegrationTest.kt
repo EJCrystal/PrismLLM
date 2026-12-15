@@ -607,6 +607,21 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun pendingProbeOutcomeSurvivesLeaseExpiryUntilReplay() = runBlocking {
+        val channel = createAutoDisablePool(withBackup = false)
+        val key = expireProbeKey(channel.keys.single(), System.currentTimeMillis())
+        val repository = app.keyAutoDisableRepository
+        val lease = assertNotNull(repository.claimProbe(key))
+        val signal = KeyAttemptSignal.UpstreamResponse(402, "INSUFFICIENT_BALANCE")
+        app.durableWriteOutbox.appendOutcome(key, signal, "pending-probe", lease)
+        assertTrue(repository.recoverExpired(lease.probeUntil).isEmpty())
+        app.replayPendingWrites()
+        val disabled = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
+        assertEquals(ChannelKeyState.AUTO_PERMANENT, disabled.state)
+        assertFalse(app.durableWriteOutbox.hasPendingOutcome(key.id))
+    }
+
+    @Test
     fun keyAutoDisableCleanupRecoversOnlyExpiredUnprobedKeys() = runBlocking {
         val channel = app.channelRepository.create(
             name = "cleanup-keys",

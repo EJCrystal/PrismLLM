@@ -89,6 +89,7 @@ class KeyAutoDisableRepository(
     private val database: Database,
     private val audit: KeyStateAudit,
     private val keyStateObserver: KeyStateObserver = KeyStateObserver {},
+    private val hasPendingOutcome: (String) -> Boolean = { false },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val logger = LoggerFactory.getLogger(KeyAutoDisableRepository::class.java)
@@ -284,6 +285,7 @@ class KeyAutoDisableRepository(
             .toList()
         rows.mapNotNull { row ->
             val keyId = row[ChannelKeys.id]
+            if (hasPendingOutcome(keyId)) return@mapNotNull null
             val updated = ChannelKeys.update({
                 (ChannelKeys.id eq keyId) and
                     (ChannelKeys.stateVersion eq row[ChannelKeys.stateVersion]) and

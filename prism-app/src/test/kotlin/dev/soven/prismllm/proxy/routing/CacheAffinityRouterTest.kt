@@ -32,6 +32,7 @@ class CacheAffinityRouterTest {
 
         assertEquals(original, router.affinityKey("client-a", "m", 1, "cache", null))
         assertNotEquals(original, router.affinityKey("client-a", "m", 2, "cache", null))
+        assertNotEquals(original, router.affinityKey("client-a", "m", 1, "cache", null, policyRevision = 1))
         assertNotEquals(original, router.affinityKey("client-b", "m", 1, "cache", null))
     }
 

@@ -378,9 +378,6 @@ class GatewayApplication(
             details = details,
         )
     }
-    val keyAutoDisableRepository = KeyAutoDisableRepository(
-        databaseFactory.database, keyStateAudit, keyStateObserver = notificationKeyObserver,
-    )
     val keyAvailabilityGate = KeyAvailabilityGate()
     val channelKeyRateLimiter = ChannelKeyRateLimiter()
     val upstreamOccupancy = UpstreamOccupancy()
@@ -388,6 +385,10 @@ class GatewayApplication(
     internal val durableWriteOutbox = DurableWriteOutbox(
         config.masterKey,
         config.durableWriteDirectory,
+    )
+    val keyAutoDisableRepository = KeyAutoDisableRepository(
+        databaseFactory.database, keyStateAudit, keyStateObserver = notificationKeyObserver,
+        hasPendingOutcome = durableWriteOutbox::hasPendingOutcome,
     )
     val channelHealthRepository = dev.soven.prismllm.requestlog.infra.ChannelHealthRepository(
         databaseFactory.database,

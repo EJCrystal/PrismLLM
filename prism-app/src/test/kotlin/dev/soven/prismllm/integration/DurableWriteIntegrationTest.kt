@@ -99,8 +99,8 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
             "alter table durable_key_outcome_receipts add constraint hold_earlier " +
                 "check (event_id <> '00000000-0000-0000-0000-000000000001') not valid",
         )
-        Files.move(location, moved)
         try {
+            Files.move(location, moved)
             assertFailsWith<IOException> { app.appendDurableWrite(second) }
             app.appendDurableWrite(other)
             assertEquals(1, outbox.unpersistedCount())
@@ -111,8 +111,11 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
                 "select count(*) from durable_key_outcome_receipts where event_id = ?", requireNotNull(other.outcomeReceiptId),
             ))
         } finally {
-            Files.move(moved, location)
-            sql("alter table durable_key_outcome_receipts drop constraint if exists hold_earlier")
+            try {
+                if (Files.exists(moved)) Files.move(moved, location)
+            } finally {
+                sql("alter table durable_key_outcome_receipts drop constraint if exists hold_earlier")
+            }
         }
         app.replayPendingWrites()
         assertEquals(0, outbox.pendingCount())
@@ -168,7 +171,9 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         )
         val restartConfig = app.config
         app.durableWriteOutbox.appendRequest(record, clientKey.id, period, 13, amount)
-        app.durableWriteOutbox.appendOutcome(channelKey, KeyAttemptSignal.Success, "durable-key-outcome", null)
+        app.durableWriteOutbox.appendOutcome(
+            channelKey, KeyAttemptSignal.UpstreamResponse(402, "INSUFFICIENT_BALANCE"), "durable-key-outcome", null,
+        )
         app.durableWriteOutbox.append(
             DurableWritePayload(
                 kind = "audit",
@@ -226,7 +231,8 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(13L, logged.totalTokens)
         assertEquals(0, amount.compareTo(logged.costAmount))
         assertEquals(record.requestBody, app.requestLogRepository.findRequestBody(logged.id))
-        assertEquals(ChannelKeyState.ACTIVE, assertNotNull(app.channelRepository.find(channel.id)).keys.first().state)
+        val disabled = assertNotNull(app.channelRepository.find(channel.id)).keys.first()
+        assertEquals(ChannelKeyState.AUTO_PERMANENT, disabled.state)
         assertEquals(1, app.adminAuditRepository.list(100).count { it.requestId == "durable-admin-audit" })
         app.close()
         journalFiles.forEach { (name, bytes) -> Files.write(restartConfig.durableWriteDirectory.resolve(name), bytes) }
@@ -240,7 +246,9 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(1, scalarInt("select count(*) from durable_request_log_receipts"))
         assertEquals(1, scalarInt("select count(*) from durable_key_outcome_receipts"))
         assertEquals(1, scalarInt("select count(*) from durable_admin_audit_receipts"))
-        assertEquals(1, scalarInt("select count(*) from admin_audit_logs"))
+        assertEquals(disabled.stateVersion, assertNotNull(app.channelRepository.find(channel.id)).keys.first().stateVersion)
+        assertEquals(1, scalarInt("select count(*) from admin_audit_logs where action = 'channel_key.auto_disable'"))
+        assertEquals(1, scalarInt("select count(*) from admin_audit_logs where request_id = 'durable-admin-audit'"))
         assertFalse(Files.list(restartConfig.durableWriteDirectory).use { paths ->
             paths.anyMatch { it.fileName.toString().endsWith(".event") }
         })
@@ -299,6 +307,22 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         }
         app.replayPendingWrites()
         assertEquals(0, app.durableWriteOutbox.pendingCount())
+    }
+
+    @Test
+    fun deletedClientDoesNotLeaveAnUnreplayableQuotaEvent() = runBlocking {
+        createClientKey()
+        val client = app.clientKeyRepository.list().single()
+        val now = System.currentTimeMillis()
+        val event = app.durableWriteOutbox.appendRequest(
+            requestLog("deleted-client", now), client.id, dailyQuotaPeriod(now), 5, BigDecimal.ZERO,
+        )
+        assertTrue(app.clientKeyRepository.delete(client.id))
+        app.replayPendingWrites()
+        assertFalse(app.durableWriteOutbox.isPending(event.id))
+        assertEquals(1, scalarInt("select count(*) from durable_quota_receipts"))
+        assertEquals(0, scalarInt("select count(*) from client_key_quota_usage"))
+        assertEquals(1, scalarInt("select count(*) from request_logs"))
     }
 
     @Test
@@ -388,7 +412,9 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
     private fun sql(vararg statements: String) {
         require(databaseUrl.substringBefore('?').substringAfterLast('/').matches(Regex("prism_test_[0-9]+")))
         DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.autoCommit = false
             connection.createStatement().use { statement -> statements.forEach { statement.execute(it) } }
+            connection.commit()
         }
     }
 }

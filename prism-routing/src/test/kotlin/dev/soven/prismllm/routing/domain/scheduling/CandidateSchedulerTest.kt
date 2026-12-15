@@ -364,6 +364,25 @@ class CandidateSchedulerTest {
     }
 
     @Test
+    fun adaptiveUsesMatchingHistoricalLatencyWhenLiveRequestsUseTheOtherMode() {
+        val slow = candidate("slow", "slow-key", 0)
+        val fast = candidate("fast", "fast-key", 1)
+        for (stream in listOf(false, true)) {
+            val stats = RouteCandidateStatsProvider { candidate ->
+                val latency = if (candidate === slow) 29_000.0 else 100.0
+                RouteCandidateStats(
+                    samples = 20, p95FirstTokenMs = latency, totalP95Ms = latency, liveSamples = 5,
+                    liveFirstTokenMs = if (stream) null else 500.0, liveTotalMs = if (stream) 500.0 else null,
+                )
+            }
+            val ordered = scheduler.order(
+                "model", listOf(slow, fast), policy(RoutingStrategy.ADAPTIVE, topK = 1), stats, emptyMap(), stream,
+            )
+            assertEquals(fast, ordered.first())
+        }
+    }
+
+    @Test
     fun `hard priority buckets remain enabled by default`() {
         val priorityFirst = candidate("priority", "priority-key", 1, channelPriority = 1, keyPriority = 1)
         val savedFirst = candidate("saved", "saved-key", 0, channelPriority = 10, keyPriority = 1)

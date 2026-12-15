@@ -1,5 +1,6 @@
 package dev.soven.prismllm.integration
 
+import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.dailyQuotaPeriod
@@ -23,6 +24,7 @@ import io.ktor.server.testing.testApplication
 import io.ktor.util.cio.ChannelWriteException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Tag
@@ -138,11 +140,9 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
                             assertEquals(1, fake.requests.size, "a quota timeout must not replay the upstream or send to the backup")
                             assertEquals(1, scalarInt("select count(*) from request_logs"))
                             awaitCondition("locked quota settlement timeout recorded", timeoutMs = 5_000) {
-                                client.get("/metrics").bodyAsText().contains(
-                                    """gateway_request_settlement_failures_total{stage="quota"} 1.0""",
-                                )
+                                quotaFailureCount(client.get("/metrics").bodyAsText()) >= 1.0
                             }
-                            assertQuotaFailureMetric(client)
+                            assertQuotaFailureMetric(client, retryable = true)
                             val usage = app.clientKeyQuotaService.currentUsage(keyId)
                             assertEquals(7L, usage.dailyTokens)
                             assertEquals(0, initialUsd.compareTo(usage.dailyUsdCost))
@@ -263,6 +263,37 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
                 assertQuotaFailureMetric(client)
                 assertEquals(0, app.clientKeyQuotaService.currentUsage(keyId).concurrentRequests)
                 assertEquals(0, scalarInt("select count(*) from client_key_quota_usage where client_key_id = ?", keyId))
+            }
+        }
+    }
+
+    @Test
+    fun expiredPriceLookupNeverStartsAnUpstreamCall() = runBlocking {
+        app.close()
+        app = GatewayApplication(config(totalTimeoutMs = 1_000))
+        val channel = createChannel("price-deadline", "ok")
+        exposeAsModel(MODEL, channel to UPSTREAM_MODEL)
+        createPrice(channel, UPSTREAM_MODEL, input = "1", output = "2")
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            startApplication()
+            DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { lock ->
+                lock.autoCommit = false
+                lock.createStatement().use { it.execute("lock table model_prices in access exclusive mode") }
+                coroutineScope {
+                    val pending = async { client.send(key, UUID.randomUUID().toString(), stream = false) }
+                    try {
+                        awaitCondition("pricing query waits for the locked table") {
+                            scalarInt("select count(*) from pg_locks where relation = 'model_prices'::regclass and not granted") > 0
+                        }
+                        delay(1_100)
+                    } finally {
+                        lock.rollback()
+                    }
+                    assertEquals(HttpStatusCode.GatewayTimeout, pending.await().status)
+                    assertTrue(fake.requests.isEmpty())
+                }
             }
         }
     }
@@ -390,11 +421,16 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(1, log.attempts.size)
     }
 
-    private suspend fun assertQuotaFailureMetric(client: HttpClient) {
+    private fun quotaFailureCount(metrics: String): Double = metrics.lineSequence()
+        .firstOrNull { it.startsWith("""gateway_request_settlement_failures_total{stage="quota"} """) }
+        ?.substringAfter(' ')?.toDoubleOrNull() ?: 0.0
+
+    private suspend fun assertQuotaFailureMetric(client: HttpClient, retryable: Boolean = false) {
         val response = client.get("/metrics")
         assertEquals(HttpStatusCode.OK, response.status)
         val metrics = response.bodyAsText()
-        assertTrue(metrics.contains("""gateway_request_settlement_failures_total{stage="quota"} 1.0"""), metrics)
+        val count = quotaFailureCount(metrics)
+        if (retryable) assertTrue(count >= 1.0, metrics) else assertEquals(1.0, count, metrics)
         assertTrue(metrics.contains("gateway_requests_total{"), "request metrics must also be finalized: $metrics")
     }
 

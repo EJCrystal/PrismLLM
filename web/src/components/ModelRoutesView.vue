@@ -53,6 +53,7 @@ let expiryTimer: ReturnType<typeof setTimeout> | undefined
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
 let listGeneration = 0
 let detailGeneration = 0
+let effectiveGeneration = 0
 let disposed = false
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 const root = ref<HTMLElement | null>(null)
@@ -635,13 +636,36 @@ async function loadRoutingSettings() {
   }
 }
 
+async function refreshEffectiveRoute() {
+  void loadModels()
+  const current = detail.value
+  if (!current) return
+  const generation = ++effectiveGeneration
+  try {
+    const latest = await api.getModelRoute(current.modelId)
+    if (disposed || generation !== effectiveGeneration || current !== detail.value) return
+    if (conflict.value || (dirty.value && latest.revision !== current.revision)) {
+      conflict.value = true
+      conflictLatest.value = latest
+      return
+    }
+    if (!dirty.value) {
+      entries.value = savedManualEntries(latest)
+      mode.value = latest.mode || 'manual'
+    }
+    detail.value = latest
+  } catch (cause) {
+    if (!disposed && generation === effectiveGeneration && current === detail.value) notify(errorMessage(cause), 'error')
+  }
+}
+
 async function toggleAutoRoute() {
-  if (!routingSettings.value || settingsSaving.value) return
+  if (perspectiveActive.value || !routingSettings.value || settingsSaving.value) return
   settingsSaving.value = true
   try {
     routingSettings.value = await api.updateModelRoutingSettings({ autoRouteEnabled: !routingSettings.value.autoRouteEnabled })
     notify(routingSettings.value.autoRouteEnabled ? '已开启自动路由' : '已关闭自动路由')
-    void loadModels()
+    await refreshEffectiveRoute()
   } catch (cause) {
     notify(errorMessage(cause), 'error')
   } finally {
@@ -762,7 +786,7 @@ onBeforeUnmount(() => {
 
     <div class="panel route-settings-bar" role="group" aria-label="自动路由设置">
       <label class="route-auto-toggle">
-        <input type="checkbox" :checked="routingSettings?.autoRouteEnabled === true" :disabled="settingsSaving || !routingSettings" @change="toggleAutoRoute" />
+        <input type="checkbox" :checked="routingSettings?.autoRouteEnabled === true" :disabled="perspectiveActive || settingsSaving || !routingSettings" @change="toggleAutoRoute" />
         <span>自动路由</span>
       </label>
       <span class="muted small">开启后，没有手动路由的模型会按渠道/密钥优先级自动生成候选；新模型和密钥自动生效。</span>
@@ -850,7 +874,7 @@ onBeforeUnmount(() => {
       </div>
       <details v-if="detail" class="route-rules-details">
         <summary>路由模板与规则</summary>
-        <ModelRouteRulesPanel :model-id="selectedModelId" />
+        <ModelRouteRulesPanel :model-id="selectedModelId" :read-only="perspectiveActive" @changed="refreshEffectiveRoute" />
       </details>
       <p v-if="!selectedModelId" class="route-empty muted">选择一个对外模型，配置跨渠道的凭据顺序。</p>
       <p v-else-if="detailLoading" class="route-empty muted" role="status">正在读取路由配置…</p>

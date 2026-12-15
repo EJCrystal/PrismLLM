@@ -5,7 +5,8 @@ import { notify } from '../toast'
 import { errorMessage } from '../utils/errorMessage'
 import type { Channel, ModelRouteCredential, ModelRouteProfile, ModelRouteRule, ModelRouteSelector } from '../types/api'
 
-const props = defineProps<{ modelId?: string }>()
+const props = defineProps<{ modelId?: string; readOnly: boolean }>()
+const emit = defineEmits<{ changed: [] }>()
 
 const channels = ref<Channel[]>([])
 const profiles = ref<ModelRouteProfile[]>([])
@@ -62,6 +63,7 @@ async function load() {
 }
 
 async function createProfile() {
+  if (props.readOnly) return
   const selectors = profileSelectors.value.filter(selector =>
     selector.type === 'channel_tag' ? !!selector.tag?.trim() : !!selector.channelId?.trim(),
   )
@@ -81,6 +83,7 @@ async function createProfile() {
 }
 
 async function deleteProfile(profile: ModelRouteProfile) {
+  if (props.readOnly) return
   if (!window.confirm(`删除路由模板「${profile.name}」？`)) return
   try {
     await api.deleteModelRouteProfile(profile.id, profile.revision)
@@ -91,6 +94,7 @@ async function deleteProfile(profile: ModelRouteProfile) {
 }
 
 async function createRule() {
+  if (props.readOnly) return
   if (!ruleName.value.trim() || !rulePattern.value.trim() || !ruleProfileId.value) {
     notify('请填写规则名称、匹配表达式并选择模板', 'warning')
     return
@@ -107,6 +111,7 @@ async function createRule() {
     })
     ruleName.value = ''
     rulePattern.value = ''
+    emit('changed')
     await load()
     notify('路由规则已创建')
   } catch (cause) {
@@ -115,9 +120,11 @@ async function createRule() {
 }
 
 async function deleteRule(rule: ModelRouteRule) {
+  if (props.readOnly) return
   if (!window.confirm(`删除路由规则「${rule.name}」？`)) return
   try {
     await api.deleteModelRouteRule(rule.id, rule.revision)
+    emit('changed')
     await load()
   } catch (cause) {
     notify(errorMessage(cause), 'error')
@@ -147,11 +154,11 @@ onMounted(load)
           <li v-for="profile in profiles" :key="profile.id">
             <strong>{{ profile.name }}</strong>
             <span class="muted small">{{ profile.selectors.map(selectorLabel).join(' → ') }}</span>
-            <button type="button" class="button ghost mini" @click="deleteProfile(profile)">删除</button>
+            <button v-if="!readOnly" type="button" class="button ghost mini" @click="deleteProfile(profile)">删除</button>
           </li>
           <li v-if="!profiles.length" class="muted small">还没有路由模板。</li>
         </ul>
-        <div class="route-rule-form">
+        <div v-if="!readOnly" class="route-rule-form">
           <input v-model="profileName" placeholder="模板名称" />
           <div v-for="(selector, index) in profileSelectors" :key="index" class="route-selector-row">
             <select v-model="selector.type">
@@ -183,11 +190,11 @@ onMounted(load)
           <li v-for="rule in rules" :key="rule.id">
             <strong>{{ rule.name }}</strong>
             <span class="muted small">{{ rule.matchType }} {{ rule.modelPattern }} → {{ profileNameById.get(rule.profileId) || rule.profileId }} · P{{ rule.priority }}{{ rule.stop ? ' · stop' : '' }}</span>
-            <button type="button" class="button ghost mini" @click="deleteRule(rule)">删除</button>
+            <button v-if="!readOnly" type="button" class="button ghost mini" @click="deleteRule(rule)">删除</button>
           </li>
           <li v-if="!rules.length" class="muted small">还没有路由规则。</li>
         </ul>
-        <div class="route-rule-form">
+        <div v-if="!readOnly" class="route-rule-form">
           <input v-model="ruleName" placeholder="规则名称" />
           <select v-model="ruleMatchType">
             <option value="exact">exact</option>

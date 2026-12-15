@@ -55,6 +55,11 @@ class ClientKeyQuotaRepository(private val database: Database) {
                 org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
             ) { it.next() } ?: false
             if (!inserted) return@suspendTransaction Unit
+            val clientExists = exec(
+                "select 1 from client_keys where id = ? for key share",
+                listOf(TextColumnType() to clientKeyId),
+            ) { it.next() } ?: false
+            if (!clientExists) return@suspendTransaction Unit
         }
         val args = listOf<Pair<IColumnType<*>, Any?>>(
             TextColumnType() to clientKeyId,
