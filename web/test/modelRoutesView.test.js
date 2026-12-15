@@ -142,6 +142,7 @@ function createFixture() {
     requests: [],
     conflictNextWrite: false,
     failNextWrite: false,
+    failNextPolicyWrite: false,
     policyWrites: [],
     deferNextPolicyWrite: false,
     resolvePolicyWrite: null,
@@ -166,9 +167,21 @@ function createFetch(fixture) {
       Object.assign(fixture.routingSettings, request.body)
       return new Response(JSON.stringify(fixture.routingSettings))
     }
+    if (url.pathname.startsWith('/admin/api/model-route-rules/') && method === 'PUT') {
+      const id = decodeURIComponent(url.pathname.slice('/admin/api/model-route-rules/'.length))
+      const index = fixture.rules.findIndex(item => item.id === id)
+      const updated = { ...fixture.rules[index], ...request.body, id, revision: fixture.rules[index].revision + 1 }
+      fixture.rules[index] = updated
+      return new Response(JSON.stringify(clone(updated)))
+    }
     if (url.pathname === '/admin/api/model-route-rules/rule-a' && method === 'DELETE') {
       fixture.rules = []
       return new Response(null, { status: 204 })
+    }
+    if (url.pathname === '/admin/api/model-route-rules/preview' && method === 'POST') {
+      const matchedRules = fixture.rules.filter(rule => rule.enabled)
+      const entries = matchedRules.length ? fixture.ruleEntries.map(item => ({ ...clone(item), origin: 'rule' })) : []
+      return new Response(JSON.stringify({ modelId: request.body.modelId, matchedRules: clone(matchedRules), entries }))
     }
     if (url.pathname === '/admin/api/model-route-profiles' && method === 'GET') return new Response(JSON.stringify({ items: fixture.profiles }))
     if (url.pathname === '/admin/api/model-route-rules' && method === 'GET') return new Response(JSON.stringify({ items: fixture.rules }))
@@ -185,7 +198,13 @@ function createFetch(fixture) {
       const modelId = decodeURIComponent(url.pathname.slice('/admin/api/model-routing-policies/'.length))
       const payload = JSON.parse(init.body)
       fixture.policyWrites.push({ modelId, payload })
+      if (fixture.failNextPolicyWrite) {
+        fixture.failNextPolicyWrite = false
+        return new Response(JSON.stringify({ error: { code: 'policy_save_failed', message: '策略保存失败' } }), { status: 500 })
+      }
       const policy = { ...payload, modelId, revision: payload.expectedRevision + 1 }
+      const current = fixture.details.get(modelId)
+      if (current) current.policy = policy
       if (fixture.deferNextPolicyWrite) {
         fixture.deferNextPolicyWrite = false
         return new Promise(resolve => { fixture.resolvePolicyWrite = () => resolve(new Response(JSON.stringify(policy))) })
@@ -309,8 +328,35 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     })
     const icon = await loadClientComponent(server, 'Icon')
     const errorState = await loadClientComponent(server, 'ErrorState', { Icon: icon })
-    const rulesPanel = await loadClientComponent(server, 'ModelRouteRulesPanel')
-    view = await loadClientComponent(server, 'ModelRoutesView', { Icon: icon, ErrorState: errorState, ModelRouteRulesPanel: rulesPanel })
+    const infoPopover = {
+      props: ['label'],
+      setup(_, { slots }) {
+        return () => runtime.h('span', { class: 'test-info-popover' }, [slots.trigger?.()])
+      },
+    }
+    const modalStub = {
+      props: ['title', 'eyebrow', 'roomy', 'mobileFullscreen'],
+      emits: ['close'],
+      setup(props, { slots }) {
+        return () => runtime.h('section', { class: 'test-rules-modal', 'data-modal-title': props.title }, [
+          slots.subhead?.(),
+          slots.default?.(),
+          slots.footer?.(),
+        ])
+      },
+    }
+    const rulesPanel = await loadClientComponent(server, 'ModelRouteRulesPanel', { Icon: icon, ErrorState: errorState })
+    const rulesModal = await loadClientComponent(server, 'ModelRouteRulesModal', {
+      Icon: icon,
+      Modal: modalStub,
+      ModelRouteRulesPanel: rulesPanel,
+    })
+    view = await loadClientComponent(server, 'ModelRoutesView', {
+      Icon: icon,
+      ErrorState: errorState,
+      InfoPopover: infoPopover,
+      ModelRouteRulesModal: rulesModal,
+    })
   })
   beforeEach(() => { window.confirm = () => { throw new Error('Unexpected confirmation in route view test') } })
   afterEach(async () => {
@@ -322,13 +368,35 @@ describe('ModelRoutesView mounted credential-order editor', () => {
   })
   after(async () => { await server?.close(); dom.window.close() })
 
-  it('regression: mounts the real rules panel with routing API fixtures', async () => {
+  it('regression: opens the real rules modal from top bar without obstructing selected credentials', async () => {
     await mount()
+    assert.equal(host.querySelector('.route-editor details'), null, '编辑区内不再嵌入挤压空间的折叠规则面板')
+    const trigger = host.querySelector('.route-rules-trigger')
+    assert.ok(trigger)
+    assert.match(text(trigger), /路由模板与规则/)
+    assert.match(text(trigger), /1\/1/)
+
+    trigger.click()
+    await settle()
     const panel = host.querySelector('.route-rules-panel')
     assert.ok(panel, '必须注入并挂载真实规则子组件，而不是忽略未解析警告')
-    assert.match(text(panel), /通用模板/)
     assert.match(text(panel), /通用规则/)
     assert.equal(panel.querySelector('[role="alert"]'), null)
+    // Selected credentials remain visible underneath while modal is open
+    assert.equal(entries().length, 2)
+
+    const profilesTab = [...panel.querySelectorAll('.route-rules-tab')].find(node => text(node).startsWith('路由模板'))
+    profilesTab.click()
+    await settle()
+    assert.match(text(panel), /通用模板/)
+
+    const previewTab = [...panel.querySelectorAll('.route-rules-tab')].find(node => text(node) === '匹配预览')
+    previewTab.click()
+    await settle()
+    assert.match(text(panel), /命中规则（1 条）/)
+    assert.match(text(panel), /展开凭据顺序（1 条）/)
+    assert.match(text(panel), /备用密钥/)
+
     for (const path of ['model-route-profiles', 'model-route-rules', 'channels', 'model-routing-settings']) {
       assert.ok(fixture.requests.some(request => request.path === '/admin/api/' + path), '缺少 ' + path + ' fixture 请求')
     }
@@ -337,28 +405,45 @@ describe('ModelRoutesView mounted credential-order editor', () => {
   it('prevents global routing writes in the read-only caller view', async () => {
     await mount()
     await selectPerspective('caller-a')
+    assert.equal(host.querySelector('.route-auto-toggle input').disabled, true)
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
     const panel = host.querySelector('.route-rules-panel')
     assert.ok(panel)
     assert.equal(panel.querySelectorAll('.route-rule-form, .route-rule-list button:not(:disabled)').length, 0)
-    assert.equal(host.querySelector('.route-settings-bar input').disabled, true)
-    assert.equal(button('预览当前模型').disabled, false)
+    const previewTab = [...panel.querySelectorAll('.route-rules-tab')].find(node => text(node) === '匹配预览')
+    previewTab.click()
+    await settle()
+    assert.equal(button('预览匹配结果').disabled, false)
+
     await selectPerspective('')
-    assert.equal(panel.querySelectorAll('.route-rule-form').length, 2)
-    assert.equal(host.querySelector('.route-settings-bar input').disabled, false)
+    const rulesTab = [...panel.querySelectorAll('.route-rules-tab')].find(node => text(node).startsWith('路由规则'))
+    rulesTab.click()
+    await settle()
+    assert.equal(panel.querySelectorAll('.route-rule-form').length, 1)
+    assert.equal(host.querySelector('.route-auto-toggle input').disabled, false)
   })
 
   it('refreshes the effective route after rule and auto routing changes without discarding edits', async () => {
     await mount(value => { value.details.get(modelA).mode = 'rules' })
     fixture.details.get(modelA).entries = [clone(staticC)]
-    window.confirm = () => true
-    host.querySelectorAll('.route-rule-list')[1].querySelector('button').click()
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
+    const deleteBtn = [...host.querySelectorAll('.route-rule-item button')].find(node => text(node) === '删除')
+    deleteBtn.click()
+    await settle()
+    const confirmDeleteBtn = [...host.querySelectorAll('.route-rule-item button')].find(node => text(node) === '确认删除')
+    confirmDeleteBtn.click()
     await settle()
     assert.deepEqual(entryIds(), [keyFor(staticC)])
+
+    button('关闭').click()
+    await settle()
     await selectMode('manual')
     entryButton('down', keyFor(staticA)).click()
     await settle()
     fixture.details.get(modelA).entries = []
-    host.querySelector('.route-settings-bar input').click()
+    host.querySelector('.route-auto-toggle input').click()
     await settle()
     assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     await selectPerspective('caller-a')
@@ -367,29 +452,77 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
   })
 
-  it('regression: a late policy save cannot overwrite the newly selected model draft', async () => {
+  it('unifies scheduling policy into bottom save with dirty guard, soft-priority coercion, and partial-failure retry', async () => {
     await mount()
-    const strategySelect = () => host.querySelector('[aria-label="调度策略"] select')
+    assert.equal([...host.querySelectorAll('button')].find(node => text(node) === '保存调度'), undefined)
+    const strategySelect = () => host.querySelector('select[aria-label="调度策略"]')
+    const prioritySelect = () => host.querySelector('select[aria-label="优先级模式"]')
     assert.equal(strategySelect().value, 'ordered')
+    assert.equal(button('保存路由').disabled, true)
+    assert.equal(prioritySelect().querySelector('option[value="soft"]').disabled, true)
+    assert.equal(host.querySelector('input[aria-label="自适应 Top-K"]'), null)
+
+    // Switch to adaptive -> unlocks soft priority and displays Top-K
+    strategySelect().value = 'adaptive'
+    strategySelect().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    assert.equal(prioritySelect().querySelector('option[value="soft"]').disabled, false)
+    assert.ok(host.querySelector('input[aria-label="自适应 Top-K"]'))
+    prioritySelect().value = 'soft'
+    prioritySelect().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    assert.equal(button('保存路由').disabled, false)
+    assert.match(text(host.querySelector('.route-save-bar')), /有未保存修改（调度策略）/)
+
+    // Switching back to round_robin automatically coerces soft -> hard
     strategySelect().value = 'round_robin'
     strategySelect().dispatchEvent(new Event('change', { bubbles: true }))
     await settle()
+    assert.equal(prioritySelect().value, 'hard')
+    assert.equal(host.querySelector('input[aria-label="自适应 Top-K"]'), null)
 
+    // Switching models while policy is dirty prompts confirmation
+    let confirmCalls = 0
+    window.confirm = () => { confirmCalls++; return false }
+    host.querySelector('[data-model-id="' + modelB + '"]').click()
+    await settle()
+    assert.equal(confirmCalls, 1)
+
+    // Policy-only save calls ONLY policy endpoint and blocks model switching while in-flight
     fixture.deferNextPolicyWrite = true
-    button('保存调度').click()
+    button('保存路由').click()
     await delay(10)
+    assert.equal(fixture.writes.length, 0)
     assert.equal(fixture.policyWrites.length, 1)
     assert.equal(fixture.policyWrites[0].modelId, modelA)
     assert.equal(fixture.policyWrites[0].payload.strategy, 'round_robin')
-    assert.equal(typeof fixture.resolvePolicyWrite, 'function')
-
+    assert.equal(fixture.policyWrites[0].payload.priorityMode, 'hard')
     host.querySelector('[data-model-id="' + modelB + '"]').click()
     await settle()
-    assert.equal(strategySelect().value, 'least_busy')
+    assert.equal(strategySelect().value, 'round_robin', '保存进行中不应切换模型')
     fixture.resolvePolicyWrite()
     await settle()
-    assert.equal(strategySelect().value, 'least_busy')
-    assert.equal(button('保存调度').disabled, false)
+    assert.equal(button('保存路由').disabled, true)
+    assert.match(text(host.querySelector('.route-save-bar')), /调度策略已保存/)
+
+    // Combined route + policy save retains policy draft when policy save fails, and retries cleanly
+    entryButton('down', keyFor(staticA)).click()
+    strategySelect().value = 'adaptive'
+    strategySelect().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    fixture.failNextPolicyWrite = true
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.writes.length, 1)
+    assert.equal(fixture.policyWrites.length, 2)
+    assert.match(text(host.querySelector('[role="alert"]')), /路由配置已保存，但调度策略保存失败/)
+    assert.equal(button('保存路由').disabled, false)
+
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.writes.length, 1)
+    assert.equal(fixture.policyWrites.length, 3)
+    assert.equal(button('保存路由').disabled, true)
   })
 
   it('regression: augment edits and saves only its manual entries, never expanded rules', async () => {
@@ -451,20 +584,31 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(button('保存路由').disabled, true)
   })
 
-  it('regression: generated routes never expose double-click manual position editing', async () => {
+  it('regression: generated routes never expose double-click manual position editing or half-pane blanks', async () => {
     await mount(value => {
       value.details.get(modelA).mode = 'rules'
-      value.details.get(modelA).entries = [clone(staticC), clone(staticA)]
+      value.details.get(modelA).entries = [{ ...clone(staticC), origin: 'rule' }, clone(staticA)]
+      value.details.get(modelA).matchingRules = [clone(value.rules[0])]
+      value.list[0].status = 'no_credentials'
+      value.list[0].entryCount = 2
     })
+    const noCredBadge = host.querySelector(`[data-model-id="${modelB}"] .badge`)
+    assert.equal(text(noCredBadge), '无可用凭据')
+    assert.equal(noCredBadge.classList.contains('warning'), true)
+    assert.match(text(host.querySelector('.route-matched-rules')), /通用规则/)
+    assert.match(text(entryRow(keyFor(staticC))), /规则/)
+
     window.confirm = () => true
     for (const mode of ['rules', 'auto', 'disabled']) {
       await selectMode(mode)
+      assert.equal(host.querySelector('.route-workspace').classList.contains('is-readonly'), true)
+      assert.equal(host.querySelector('.route-mobile-tabs'), null)
       const position = entryRow(keyFor(staticC)).querySelector('.route-position')
       assert.equal(position.classList.contains('is-editable'), false)
       position.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       await settle()
       assert.equal(host.querySelector('input[data-action="position-input"]'), null)
-      assert.equal(entryButton('remove', keyFor(staticC)).disabled, true)
+      assert.equal(entryButton('remove', keyFor(staticC)), null)
     }
   })
 
@@ -517,7 +661,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     window.confirm = () => true
     await selectMode('auto')
     assert.equal(button('保存路由').disabled, true)
-    const copyButton = host.querySelector('.route-mode-row button')
+    const copyButton = host.querySelector('button[data-action="copy-manual"]')
     assert.match(text(copyButton), /手动/)
     copyButton.click()
     await settle()

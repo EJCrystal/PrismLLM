@@ -802,13 +802,13 @@
   color: var(--ink);
 }
 
-[data-theme="dark"] .button.mini {
+[data-theme="dark"] .button.mini:not(.primary):not(.subtle):not(.danger) {
   background: var(--glass-field);
   border-color: var(--glass-line);
   color: var(--ink-soft);
 }
 
-[data-theme="dark"] .button.mini:hover:not(:disabled) {
+[data-theme="dark"] .button.mini:not(.primary):not(.subtle):not(.danger):hover:not(:disabled) {
   background: var(--glass-field-strong);
   color: var(--ink);
 }
@@ -2509,10 +2509,13 @@ input[type="password"]::-ms-clear,
 .button.mini {
   min-height: 30px;
   padding: 4px 9px;
+  font-size: 11px;
+}
+
+.button.mini:not(.primary):not(.subtle):not(.danger) {
   border-color: var(--glass-line);
   background: var(--glass-field);
   color: var(--ink);
-  font-size: 11px;
 }
 
 .button.full {

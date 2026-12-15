@@ -2,12 +2,36 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { ApiError } from '../types/api'
-import type { ClientKey, ClientKeyAccessPolicy, ModelRouteCredential, ModelRouteDetail, ModelRouteIdentity, ModelRouteSummary, ModelRoutingPolicy, ModelRoutingSettings } from '../types/api'
+import type {
+  ClientKey,
+  ClientKeyAccessPolicy,
+  ModelRouteCredential,
+  ModelRouteDetail,
+  ModelRouteIdentity,
+  ModelRouteSummary,
+  ModelRoutingPolicy,
+  ModelRoutingSettings,
+} from '../types/api'
 import { channelAllowedByPolicy, staticKeyEffective } from '../utils/clientKeyAccessTree'
+import {
+  PRIORITY_MODE_OPTIONS,
+  ROUTE_MODE_OPTIONS,
+  ROUTING_STRATEGY_OPTIONS,
+  credentialOriginLabel,
+  modelRouteStatusTone,
+  normalizePolicyDraft,
+  normalizeTopK,
+  policySnapshot,
+  routeModeHint,
+  supportsSoftPriority,
+  supportsTopK,
+} from '../utils/modelRouting'
 import { notify } from '../toast'
 import ErrorState from './ErrorState.vue'
 import Icon from './Icon.vue'
-import ModelRouteRulesPanel from './ModelRouteRulesPanel.vue'
+import InfoPopover from './InfoPopover.vue'
+import ModelRouteRulesModal from './ModelRouteRulesModal.vue'
+import type { RulesPanelTab } from './ModelRouteRulesPanel.vue'
 
 const pageSize = 100
 const models = ref<ModelRouteSummary[]>([])
@@ -28,8 +52,11 @@ const mode = ref('manual')
 const statusFilter = ref<'all' | 'active' | 'pending' | 'no_credentials' | 'disabled' | 'model_removed'>('all')
 const routingSettings = ref<ModelRoutingSettings | null>(null)
 const settingsSaving = ref(false)
-const policySaving = ref(false)
 const policyDraft = ref<ModelRoutingPolicy | null>(null)
+const rulesModalOpen = ref(false)
+const rulesModalTab = ref<RulesPanelTab>('rules')
+const rulesModalFocusRuleId = ref('')
+const ruleCounts = ref<{ profiles: number; rules: number } | null>(null)
 const announcement = ref('')
 const selectedQuery = ref('')
 const credentialQuery = ref('')
@@ -217,13 +244,21 @@ function matchesCredentialQuery(entry: ModelRouteCredential, search: string): bo
 }
 
 const sortedModels = computed(() => [...models.value].sort((a, b) => a.modelId.localeCompare(b.modelId)))
-const dirty = computed(() => {
+const modelIds = computed(() => sortedModels.value.map(item => item.modelId))
+const manualEditable = computed(() => mode.value === 'manual' || mode.value === 'augment')
+const orderDirty = computed(() => {
+  if (!detail.value || !manualEditable.value) return false
+  return orderSnapshot(entries.value) !== orderSnapshot(savedManualEntries(detail.value))
+})
+const routeDirty = computed(() => {
   if (!detail.value) return false
   const savedMode = detail.value.mode || 'manual'
-  return mode.value !== savedMode
-    || ((mode.value === 'manual' || mode.value === 'augment')
-      && orderSnapshot(entries.value) !== orderSnapshot(savedManualEntries(detail.value)))
+  return mode.value !== savedMode || orderDirty.value
 })
+const policyDirty = computed(() =>
+  !!detail.value?.policy && !!policyDraft.value && policySnapshot(policyDraft.value) !== policySnapshot(detail.value.policy),
+)
+const dirty = computed(() => routeDirty.value || policyDirty.value)
 const editorBusy = computed(() => detailLoading.value || saving.value || conflictLoading.value)
 const selectedKeys = computed(() => new Set(entries.value.map(entryKey)))
 const selectedFilterActive = computed(() => selectedQuery.value.trim().length > 0)
@@ -244,7 +279,16 @@ const remainingCount = computed(() => (detail.value?.availableCredentials ?? [])
 const unavailableRemainingCount = computed(() => (detail.value?.availableCredentials ?? []).filter(entry => !selectedKeys.value.has(entryKey(entry)) && !entry.selectable).length)
 const canSave = computed(() => !!detail.value && !perspectiveActive.value && (dirty.value || !detail.value.configured) && !editorBusy.value && !conflict.value)
 const filteredModels = computed(() => sortedModels.value)
-const manualEditable = computed(() => mode.value === 'manual' || mode.value === 'augment')
+const matchingRules = computed(() => detail.value?.matchingRules ?? [])
+const saveBarStatus = computed(() => {
+  if (perspectiveActive.value) return '调用方视角为只读预览，切回全局视角后编辑'
+  if (savedNotice.value) return savedNotice.value
+  if (routeDirty.value && policyDirty.value) return '有未保存修改（路由配置与调度策略）'
+  if (policyDirty.value) return '有未保存修改（调度策略）'
+  if (routeDirty.value) return '有未保存修改'
+  if (!detail.value?.configured) return '模型待配置，可添加凭据或保存空列表'
+  return '当前配置未修改'
+})
 
 function clearDrag() {
   draggedEntryKey.value = ''
@@ -271,14 +315,18 @@ function markRecentlyMoved(key: string) {
   }, 1400)
 }
 
-function acceptDetail(value: ModelRouteDetail) {
+function acceptDetail(value: ModelRouteDetail, preservedPolicy?: ModelRoutingPolicy | null) {
   clearDrag()
   clearPositionEdit()
   recentlyMovedKey.value = ''
   detail.value = value
   entries.value = savedManualEntries(value)
   mode.value = value.mode || 'manual'
-  policyDraft.value = value.policy ? { ...value.policy } : null
+  policyDraft.value = preservedPolicy
+    ? { ...preservedPolicy }
+    : value.policy
+      ? { ...value.policy }
+      : null
   conflict.value = false
   conflictLatest.value = null
   conflictError.value = ''
@@ -323,7 +371,7 @@ async function loadDetail(modelId: string) {
 
 async function selectModel(modelId: string) {
   if (saving.value || conflictLoading.value || selectedModelId.value === modelId) return
-  if (dirty.value && !window.confirm('当前模型的路由顺序尚未保存，切换模型将丢弃修改。确定切换吗？')) return
+  if (dirty.value && !window.confirm('当前模型的路由或调度配置尚未保存，切换模型将丢弃修改。确定切换吗？')) return
   clearDrag()
   clearPositionEdit()
   recentlyMovedKey.value = ''
@@ -331,6 +379,7 @@ async function selectModel(modelId: string) {
   selectedModelId.value = modelId
   detail.value = null
   entries.value = []
+  policyDraft.value = null
   selectedQuery.value = ''
   credentialQuery.value = ''
   conflict.value = false
@@ -524,12 +573,13 @@ function removeEntry(target: ModelRouteIdentity) {
 
 function resetDraft() {
   if (!detail.value || editorBusy.value || perspectiveActive.value) return
-  if (dirty.value && !window.confirm('丢弃当前未保存的路由修改？')) return
+  if (dirty.value && !window.confirm('丢弃当前未保存的路由与调度修改？')) return
   clearPositionEdit()
   entries.value = savedManualEntries(detail.value)
   mode.value = detail.value.mode || 'manual'
+  policyDraft.value = detail.value.policy ? { ...detail.value.policy } : null
   changed()
-  announcement.value = '已恢复读取时的路由顺序。'
+  announcement.value = '已恢复读取时的路由与调度配置。'
 }
 
 async function loadConflictLatest() {
@@ -561,6 +611,9 @@ function keepDraftOnLatestRevision() {
   // Preserve order and stored references; refresh availability metadata by identity.
   const metadata = new Map([...latest.entries, ...latest.manualEntries, ...latest.availableCredentials].map(entry => [entryKey(entry), entry]))
   entries.value = entries.value.map(entry => metadata.get(entryKey(entry)) ?? { ...entry, selectable: false, reason: '该凭据已不在最新目录中，可移除后保存。' })
+  if (policyDraft.value && latest.policy) {
+    policyDraft.value = { ...policyDraft.value, revision: latest.policy.revision }
+  }
   detail.value = latest
   conflict.value = false
   conflictLatest.value = null
@@ -573,30 +626,58 @@ async function save() {
   if (!canSave.value || !detail.value) return
   const modelId = selectedModelId.value
   const generation = detailGeneration
+  const needRouteSave = routeDirty.value || !detail.value.configured
+  const needPolicySave = policyDirty.value && !!policyDraft.value
+  const pendingPolicy = policyDraft.value ? normalizePolicyDraft(policyDraft.value) : null
   saving.value = true
   saveError.value = ''
   savedNotice.value = ''
+  let routeSaved = false
   try {
-    const payload = {
-      modelId,
-      expectedRevision: detail.value.revision,
-      // 模式切换保留手动基线；entries 为空只来自用户显式清空或从未保存。
-      entries: entries.value.map(identity),
-      ...(mode.value !== 'manual' || (detail.value.mode && detail.value.mode !== 'manual') ? { mode: mode.value } : {}),
+    if (needRouteSave) {
+      const payload = {
+        modelId,
+        expectedRevision: detail.value.revision,
+        // 模式切换保留手动基线；entries 为空只来自用户显式清空或从未保存。
+        entries: entries.value.map(identity),
+        ...(mode.value !== 'manual' || (detail.value.mode && detail.value.mode !== 'manual') ? { mode: mode.value } : {}),
+      }
+      const value = await api.updateModelRoute(payload)
+      if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
+      routeSaved = true
+      acceptDetail(
+        value,
+        needPolicySave && pendingPolicy
+          ? { ...pendingPolicy, revision: value.policy?.revision ?? pendingPolicy.revision }
+          : undefined,
+      )
+      void loadModels()
     }
-    const value = await api.updateModelRoute(payload)
-    if (disposed || generation !== detailGeneration) return
-    acceptDetail(value)
-    savedNotice.value = '模型路由已保存'
-    notify('模型路由已保存')
-    void loadModels()
+    if (needPolicySave && pendingPolicy) {
+      const expectedRevision = detail.value?.policy?.revision ?? pendingPolicy.revision
+      const savedPolicy = await api.updateModelRoutingPolicy(modelId, {
+        strategy: pendingPolicy.strategy,
+        priorityMode: pendingPolicy.priorityMode,
+        topK: pendingPolicy.topK,
+        expectedRevision,
+      })
+      if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
+      if (detail.value) {
+        detail.value = { ...detail.value, policy: savedPolicy }
+      }
+      policyDraft.value = { ...savedPolicy }
+    }
+    const message = needRouteSave ? '模型路由已保存' : '调度策略已保存'
+    savedNotice.value = message
+    notify(message)
   } catch (cause) {
-    if (disposed || generation !== detailGeneration) return
-    if (cause instanceof ApiError && cause.status === 409) {
+    if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
+    if (!routeSaved && cause instanceof ApiError && cause.status === 409) {
       conflict.value = true
       await loadConflictLatest()
     } else {
-      saveError.value = errorMessage(cause)
+      const reason = errorMessage(cause)
+      saveError.value = routeSaved ? `路由配置已保存，但调度策略保存失败：${reason}` : reason
     }
   } finally {
     if (!disposed && generation === detailGeneration) saving.value = false
@@ -606,7 +687,7 @@ async function save() {
 function setMode(next: string): boolean {
   if (perspectiveActive.value || editorBusy.value) return false
   if (next === mode.value) return true
-  if (dirty.value && !window.confirm('切换路由模式会丢弃当前未保存的顺序，确定继续吗？')) return false
+  if (routeDirty.value && !window.confirm('切换路由模式会丢弃当前未保存的顺序，确定继续吗？')) return false
   mode.value = next
   if (detail.value) entries.value = savedManualEntries(detail.value)
   clearPositionEdit()
@@ -618,6 +699,36 @@ function setMode(next: string): boolean {
 function onModeSelect(event: Event) {
   const select = event.target as HTMLSelectElement
   if (!setMode(select.value)) select.value = mode.value
+}
+
+function onStrategySelect(event: Event) {
+  if (!policyDraft.value || perspectiveActive.value || editorBusy.value) return
+  const strategy = (event.target as HTMLSelectElement).value
+  policyDraft.value = normalizePolicyDraft({
+    ...policyDraft.value,
+    strategy,
+  })
+  changed()
+}
+
+function onPriorityModeSelect(event: Event) {
+  if (!policyDraft.value || perspectiveActive.value || editorBusy.value) return
+  const priorityMode = (event.target as HTMLSelectElement).value
+  policyDraft.value = normalizePolicyDraft({
+    ...policyDraft.value,
+    priorityMode,
+  })
+  changed()
+}
+
+function onTopKInput(event: Event) {
+  if (!policyDraft.value || perspectiveActive.value || editorBusy.value) return
+  const raw = (event.target as HTMLInputElement).value
+  policyDraft.value = {
+    ...policyDraft.value,
+    topK: normalizeTopK(raw === '' ? 0 : Number(raw)),
+  }
+  changed()
 }
 
 function convertToManual() {
@@ -636,6 +747,19 @@ async function loadRoutingSettings() {
   }
 }
 
+async function loadRuleCounts() {
+  try {
+    const [profilesResp, rulesResp] = await Promise.all([
+      api.listModelRouteProfiles(),
+      api.listModelRouteRules(),
+    ])
+    if (disposed) return
+    ruleCounts.value = { profiles: profilesResp.items.length, rules: rulesResp.items.length }
+  } catch {
+    // 规则统计为增强展示，不阻塞主路由加载。
+  }
+}
+
 async function refreshEffectiveRoute() {
   void loadModels()
   const current = detail.value
@@ -644,14 +768,19 @@ async function refreshEffectiveRoute() {
   try {
     const latest = await api.getModelRoute(current.modelId)
     if (disposed || generation !== effectiveGeneration || current !== detail.value) return
-    if (conflict.value || (dirty.value && latest.revision !== current.revision)) {
+    if (conflict.value || (routeDirty.value && latest.revision !== current.revision)) {
       conflict.value = true
       conflictLatest.value = latest
       return
     }
-    if (!dirty.value) {
+    if (!routeDirty.value) {
       entries.value = savedManualEntries(latest)
       mode.value = latest.mode || 'manual'
+    }
+    if (!policyDirty.value) {
+      policyDraft.value = latest.policy ? { ...latest.policy } : null
+    } else if (policyDraft.value && latest.policy) {
+      policyDraft.value = { ...policyDraft.value, revision: latest.policy.revision }
     }
     detail.value = latest
   } catch (cause) {
@@ -673,33 +802,20 @@ async function toggleAutoRoute() {
   }
 }
 
-async function savePolicy() {
-  if (!detail.value || !policyDraft.value || perspectiveActive.value || policySaving.value) return
-  const modelId = detail.value.modelId
-  const generation = detailGeneration
-  const draft = { ...policyDraft.value }
-  policySaving.value = true
-  try {
-    const saved = await api.updateModelRoutingPolicy(modelId, {
-      strategy: draft.strategy,
-      priorityMode: draft.priorityMode,
-      topK: draft.topK,
-      expectedRevision: draft.revision,
-    })
-    if (!disposed && generation === detailGeneration && modelId === selectedModelId.value) {
-      policyDraft.value = { ...saved }
-      notify('调度策略已保存')
-    }
-  } catch (cause) {
-    notify(errorMessage(cause), 'error')
-  } finally {
-    policySaving.value = false
-  }
+function openRulesModal(tab: RulesPanelTab = 'rules', focusRuleId = '') {
+  rulesModalTab.value = tab
+  rulesModalFocusRuleId.value = focusRuleId
+  rulesModalOpen.value = true
+}
+
+function closeRulesModal() {
+  rulesModalOpen.value = false
+  rulesModalFocusRuleId.value = ''
 }
 
 function canLeave(): boolean {
   if (editorBusy.value) return false
-  return !dirty.value || window.confirm('当前模型的路由顺序尚未保存，离开页面将丢弃修改。确定离开吗？')
+  return !dirty.value || window.confirm('当前模型的路由或调度配置尚未保存，离开页面将丢弃修改。确定离开吗？')
 }
 
 defineExpose({ canLeave })
@@ -714,6 +830,13 @@ watch(editorBusy, busy => {
   if (busy) {
     clearDrag()
     clearPositionEdit()
+  }
+})
+watch(manualEditable, editable => {
+  if (!editable) {
+    clearDrag()
+    clearPositionEdit()
+    mobilePane.value = 'selected'
   }
 })
 watch(perspectiveKeyId, () => {
@@ -742,6 +865,7 @@ onMounted(() => {
   void loadModels()
   void loadClientKeys()
   void loadRoutingSettings()
+  void loadRuleCounts()
   window.addEventListener('beforeunload', beforeUnload)
 })
 onBeforeUnmount(() => {
@@ -757,39 +881,72 @@ onBeforeUnmount(() => {
 
 <template>
   <section ref="root" class="model-routes-view" aria-label="模型路由配置">
-    <div class="panel route-perspective" role="group" aria-label="调用方视角预览">
-      <label class="route-perspective-select">
-        <span>查看视角</span>
-        <select :value="perspectiveKeyId" aria-label="调用方视角" :disabled="clientKeysLoading" @change="onPerspectiveSelect">
-          <option value="">全局模型路由（可编辑）</option>
-          <option v-for="key in selectableClientKeys" :key="key.id" :value="key.id">
-            {{ key.name }} · {{ key.keyPrefix }}
-          </option>
-        </select>
-      </label>
-      <button type="button" class="icon-button" aria-label="刷新调用方密钥" :disabled="clientKeysLoading" @click="loadClientKeys"><Icon name="refresh" :size="14" /></button>
-      <span v-if="clientKeysLoading" class="muted small" role="status">正在读取调用方密钥…</span>
-      <template v-else-if="clientKeysError">
-        <span class="text-danger small">{{ clientKeysError }}</span>
-        <button type="button" class="button ghost mini" @click="loadClientKeys">重试</button>
-      </template>
-      <template v-else-if="perspectiveActive">
-        <span class="badge warning">只读视角</span>
-        <span class="route-perspective-summary small" aria-live="polite">
-          {{ selectedModelId
-            ? `${selectedModelId}：全局 ${viewEntries.length} 条，当前视角可用 ${perspectiveUsableCount} 条`
-            : '选择一个模型，查看该调用方实际可用的路由凭据' }}
+    <div class="panel route-perspective" role="group" aria-label="调用方视角与全局路由设置">
+      <div class="route-perspective-main">
+        <label class="route-perspective-select">
+          <span>查看视角</span>
+          <select :value="perspectiveKeyId" aria-label="调用方视角" :disabled="clientKeysLoading" @change="onPerspectiveSelect">
+            <option value="">全局模型路由（可编辑）</option>
+            <option v-for="key in selectableClientKeys" :key="key.id" :value="key.id">
+              {{ key.name }} · {{ key.keyPrefix }}
+            </option>
+          </select>
+        </label>
+        <button type="button" class="icon-button" aria-label="刷新调用方密钥" :disabled="clientKeysLoading" @click="loadClientKeys">
+          <Icon name="refresh" :size="14" />
+        </button>
+        <span v-if="clientKeysLoading" class="muted small" role="status">正在读取调用方密钥…</span>
+        <template v-else-if="clientKeysError">
+          <span class="text-danger small">{{ clientKeysError }}</span>
+          <button type="button" class="button ghost mini" @click="loadClientKeys">重试</button>
+        </template>
+        <template v-else-if="perspectiveActive">
+          <span class="badge warning">只读视角</span>
+          <span class="route-perspective-summary small" aria-live="polite">
+            {{ selectedModelId
+              ? `${selectedModelId}：全局 ${viewEntries.length} 条，当前视角可用 ${perspectiveUsableCount} 条`
+              : '选择一个模型，查看该调用方实际可用的路由凭据' }}
+          </span>
+        </template>
+        <span
+          v-else
+          class="route-perspective-summary muted small"
+          title="全局模式：保存会修改所有调用方共用的模型路由。"
+          aria-live="polite"
+        >
+          全局模式
         </span>
-      </template>
-      <span v-else class="route-perspective-summary muted small" aria-live="polite">全局模式：保存会修改所有调用方共用的模型路由。</span>
-    </div>
+      </div>
 
-    <div class="panel route-settings-bar" role="group" aria-label="自动路由设置">
-      <label class="route-auto-toggle">
-        <input type="checkbox" :checked="routingSettings?.autoRouteEnabled === true" :disabled="perspectiveActive || settingsSaving || !routingSettings" @change="toggleAutoRoute" />
-        <span>自动路由</span>
-      </label>
-      <span class="muted small">开启后，没有手动路由的模型会按渠道/密钥优先级自动生成候选；新模型和密钥自动生效。</span>
+      <div class="route-global-actions">
+        <div class="route-auto-control">
+          <label class="route-auto-toggle" :class="{ 'is-disabled': perspectiveActive || settingsSaving || !routingSettings }">
+            <input
+              type="checkbox"
+              :checked="routingSettings?.autoRouteEnabled === true"
+              :disabled="perspectiveActive || settingsSaving || !routingSettings"
+              @change="toggleAutoRoute"
+            />
+            <span>自动路由</span>
+          </label>
+          <InfoPopover label="自动路由说明">
+            <template #trigger><Icon name="info" :size="14" /></template>
+            <p class="route-popover-copy">开启后，没有手动路由的模型会按渠道/密钥优先级自动生成候选；新模型和密钥自动生效。</p>
+          </InfoPopover>
+        </div>
+
+        <button
+          type="button"
+          class="button ghost mini route-rules-trigger"
+          @click="openRulesModal('rules')"
+        >
+          <Icon name="layers" :size="14" />
+          <span>路由模板与规则</span>
+          <span v-if="ruleCounts" class="route-rules-count" :title="`${ruleCounts.profiles} 个模板，${ruleCounts.rules} 条规则`">
+            {{ ruleCounts.profiles }}/{{ ruleCounts.rules }}
+          </span>
+        </button>
+      </div>
     </div>
 
     <aside class="panel route-models" aria-labelledby="route-models-heading">
@@ -812,13 +969,23 @@ onBeforeUnmount(() => {
       <ErrorState v-if="listError" :message="listError" title="模型列表读取失败" :busy="listLoading" @retry="loadModels" />
       <p v-if="listLoading" class="route-empty muted" role="status">正在读取模型…</p>
       <template v-else-if="!listError">
-        <p v-if="!models.length" class="route-empty muted" role="status">{{ query.trim() ? '没有匹配的模型，请调整搜索。' : '还没有对外模型，请先在渠道中授权模型。' }}</p>
+        <p v-if="!models.length" class="route-empty muted" role="status">
+          {{ query.trim() || statusFilter !== 'all' ? '没有匹配的模型，请调整搜索或状态筛选。' : '还没有对外模型，请先在渠道中授权模型。' }}
+        </p>
         <ul v-else class="route-model-list" aria-label="对外模型列表">
           <li v-for="model in filteredModels" :key="model.modelId">
-            <button type="button" class="route-model" :class="{ 'is-selected': selectedModelId === model.modelId, 'is-scope-denied': !!modelScopeReason(model.modelId) }" :aria-current="selectedModelId === model.modelId ? 'true' : undefined" :disabled="saving || conflictLoading" :data-model-id="model.modelId" @click="selectModel(model.modelId)">
+            <button
+              type="button"
+              class="route-model"
+              :class="{ 'is-selected': selectedModelId === model.modelId, 'is-scope-denied': !!modelScopeReason(model.modelId) }"
+              :aria-current="selectedModelId === model.modelId ? 'true' : undefined"
+              :disabled="saving || conflictLoading"
+              :data-model-id="model.modelId"
+              @click="selectModel(model.modelId)"
+            >
               <strong>{{ model.modelId }}</strong>
               <span class="route-model-meta">
-                <span class="badge" :class="!model.configured || !model.entryCount ? 'warning' : 'neutral'">{{ modelStatus(model) }}</span>
+                <span class="badge" :class="modelRouteStatusTone(model)">{{ modelStatus(model) }}</span>
                 <span v-if="modelScopeReason(model.modelId)" class="badge warning">调用方拒绝</span>
                 <span>{{ model.entryCount }} 个已选 · {{ perspectiveActive ? `全局 ${model.availableCount} 个可选` : `${model.availableCount} 个可选` }}</span>
               </span>
@@ -827,55 +994,99 @@ onBeforeUnmount(() => {
         </ul>
         <div class="route-pagination">
           <span class="muted small">共 {{ total }} 个<span v-if="total"> · {{ offset + 1 }}–{{ offset + models.length }}</span></span>
-          <div v-if="total > models.length || offset > 0"><button type="button" class="button ghost mini" aria-label="上一页模型" :disabled="offset === 0" @click="changePage(-1)">上一页</button><button type="button" class="button ghost mini" aria-label="下一页模型" :disabled="offset + models.length >= total" @click="changePage(1)">下一页</button></div>
+          <div v-if="total > models.length || offset > 0">
+            <button type="button" class="button ghost mini" aria-label="上一页模型" :disabled="offset === 0" @click="changePage(-1)">上一页</button>
+            <button type="button" class="button ghost mini" aria-label="下一页模型" :disabled="offset + models.length >= total" @click="changePage(1)">下一页</button>
+          </div>
         </div>
       </template>
     </aside>
 
     <section class="panel route-editor" aria-labelledby="route-editor-heading" :aria-busy="detailLoading || saving">
       <div class="route-panel-head">
-        <div><h2 id="route-editor-heading">{{ selectedModelId || '凭据顺序' }}</h2><p class="muted small">按列表顺序尝试凭据；同一凭据的多个上游模型一起排序。</p></div>
-        <span v-if="detail" class="badge neutral">版本 {{ detail.revision }}</span>
+        <div>
+          <h2 id="route-editor-heading">{{ selectedModelId || '凭据顺序' }}</h2>
+          <p class="muted small">{{ detail ? routeModeHint(mode) : '按列表顺序尝试凭据；同一凭据的多个上游模型一起排序。' }}</p>
+        </div>
+        <div v-if="detail" class="route-head-controls">
+          <label class="route-compact-select route-mode-select">
+            <span>路由模式</span>
+            <select :value="mode" aria-label="路由模式" :disabled="perspectiveActive || editorBusy" @change="onModeSelect">
+              <option v-for="option in ROUTE_MODE_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </label>
+          <button
+            v-if="mode !== 'manual'"
+            type="button"
+            class="button ghost mini"
+            data-action="copy-manual"
+            :disabled="perspectiveActive || editorBusy"
+            @click="convertToManual"
+          >
+            复制为手动
+          </button>
+          <span class="badge neutral">版本 {{ detail.revision }}</span>
+        </div>
       </div>
-      <div v-if="detail" class="route-mode-row">
-        <label class="route-mode-select">
-          <span>路由模式</span>
-          <select :value="mode" :disabled="perspectiveActive || editorBusy" @change="onModeSelect">
-            <option value="manual">手动顺序</option>
-            <option value="auto">自动顺序</option>
-            <option value="rules">规则</option>
-            <option value="augment">规则 + 手动</option>
-            <option value="disabled">停用</option>
-          </select>
-        </label>
-        <button v-if="mode !== 'manual'" type="button" class="button ghost mini" :disabled="perspectiveActive || editorBusy" @click="convertToManual">复制为手动</button>
-        <span class="muted small">{{ mode === 'auto' ? '按渠道/密钥优先级自动生成；手动编辑已禁用。' : mode === 'disabled' ? '保存后该模型停止接收请求。' : mode === 'rules' ? '按匹配规则生成；手动编辑已禁用。' : mode === 'augment' ? '手动条目在前，可编辑并单独保存；规则结果不会固化为手动条目。' : '拖动或上移/下移调整尝试顺序。' }}</span>
+
+      <div v-if="detail && (policyDraft || matchingRules.length)" class="route-config-bar" role="group" aria-label="调度策略与命中规则">
+        <div v-if="policyDraft" class="route-policy-controls" role="group" aria-label="调度策略">
+          <label class="route-compact-select">
+            <span>调度</span>
+            <select :value="policyDraft.strategy" aria-label="调度策略" :disabled="perspectiveActive || editorBusy" @change="onStrategySelect">
+              <option v-for="option in ROUTING_STRATEGY_OPTIONS" :key="option.value" :value="option.value" :title="option.hint">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+          <label class="route-compact-select">
+            <span>优先级</span>
+            <select :value="policyDraft.priorityMode" aria-label="优先级模式" :disabled="perspectiveActive || editorBusy" @change="onPriorityModeSelect">
+              <option
+                v-for="option in PRIORITY_MODE_OPTIONS"
+                :key="option.value"
+                :value="option.value"
+                :disabled="option.value === 'soft' && !supportsSoftPriority(policyDraft.strategy)"
+              >
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+          <label v-if="supportsTopK(policyDraft.strategy)" class="route-compact-select" title="自适应评分前 K 个候选按分加权随机，0 表示仅选最高分">
+            <span>Top-K</span>
+            <input
+              :value="policyDraft.topK"
+              type="number"
+              min="0"
+              max="100"
+              aria-label="自适应 Top-K"
+              class="route-topk-input"
+              :disabled="perspectiveActive || editorBusy"
+              @input="onTopKInput"
+            />
+          </label>
+          <InfoPopover label="调度策略说明">
+            <template #trigger><Icon name="info" :size="14" /></template>
+            <p class="route-popover-copy">调度策略仅在当前已授权候选内重排，不扩大候选范围。「软权重」仅支持加权与自适应；「Top-K」为 0 时按评分最高者优先。修改后随底部「保存路由」一并保存。</p>
+          </InfoPopover>
+        </div>
+
+        <div v-if="matchingRules.length" class="route-matched-rules">
+          <span class="muted small">命中规则</span>
+          <button
+            v-for="rule in matchingRules"
+            :key="rule.id"
+            type="button"
+            class="route-rule-chip"
+            :title="`点击查看或编辑规则「${rule.name}」（优先级 ${rule.priority}）`"
+            @click="openRulesModal('rules', rule.id)"
+          >
+            <span>{{ rule.name }}</span>
+            <small>P{{ rule.priority }}</small>
+          </button>
+        </div>
       </div>
-      <div v-if="policyDraft" class="route-mode-row" role="group" aria-label="调度策略">
-        <label class="route-mode-select"><span>调度</span>
-          <select v-model="policyDraft.strategy" :disabled="perspectiveActive || policySaving">
-            <option value="ordered">ordered</option>
-            <option value="weighted">weighted</option>
-            <option value="adaptive">adaptive</option>
-            <option value="round_robin">round robin</option>
-            <option value="least_busy">least busy</option>
-          </select>
-        </label>
-        <label class="route-mode-select"><span>优先级</span>
-          <select v-model="policyDraft.priorityMode" :disabled="perspectiveActive || policySaving">
-            <option value="hard">hard</option>
-            <option value="soft">soft</option>
-          </select>
-        </label>
-        <label class="route-mode-select"><span>topK</span>
-          <input v-model.number="policyDraft.topK" type="number" min="0" max="100" class="route-position-input" :disabled="perspectiveActive || policySaving" />
-        </label>
-        <button type="button" class="button subtle mini" :disabled="perspectiveActive || policySaving" @click="savePolicy">{{ policySaving ? '保存中…' : '保存调度' }}</button>
-      </div>
-      <details v-if="detail" class="route-rules-details">
-        <summary>路由模板与规则</summary>
-        <ModelRouteRulesPanel :model-id="selectedModelId" :read-only="perspectiveActive" @changed="refreshEffectiveRoute" />
-      </details>
+
       <p v-if="!selectedModelId" class="route-empty muted">选择一个对外模型，配置跨渠道的凭据顺序。</p>
       <p v-else-if="detailLoading" class="route-empty muted" role="status">正在读取路由配置…</p>
       <ErrorState v-else-if="detailError" title="路由配置读取失败" :message="detailError" @retry="loadDetail(selectedModelId)" />
@@ -899,17 +1110,17 @@ onBeforeUnmount(() => {
           <button v-else-if="!conflictLoading" type="button" class="button ghost mini" @click="loadConflictLatest">重新读取最新版本</button>
         </div>
 
-        <div v-if="!perspectiveActive" class="route-mobile-tabs" role="tablist" aria-label="切换已选凭据与添加凭据">
+        <div v-if="!perspectiveActive && manualEditable" class="route-mobile-tabs" role="tablist" aria-label="切换已选凭据与添加凭据">
           <button type="button" role="tab" :aria-selected="mobilePane === 'selected'" class="route-mobile-tab" :class="{ 'is-active': mobilePane === 'selected' }" @click="mobilePane = 'selected'">
-            已选凭据 <span class="badge neutral">{{ viewEntries.length }}</span>
+            {{ mode === 'augment' ? '手动凭据' : '已选凭据' }} <span class="badge neutral">{{ viewEntries.length }}</span>
           </button>
           <button type="button" role="tab" :aria-selected="mobilePane === 'add'" class="route-mobile-tab" :class="{ 'is-active': mobilePane === 'add' }" @click="mobilePane = 'add'">
             添加凭据 <span class="badge neutral">{{ remainingCount }}</span>
           </button>
         </div>
 
-        <div class="route-workspace" :class="{ 'is-readonly': perspectiveActive }">
-          <div class="route-selected-pane" :class="{ 'is-mobile-hidden': !perspectiveActive && mobilePane !== 'selected' }">
+        <div class="route-workspace" :class="{ 'is-readonly': perspectiveActive || !manualEditable }">
+          <div class="route-selected-pane" :class="{ 'is-mobile-hidden': !perspectiveActive && manualEditable && mobilePane !== 'selected' }">
             <div class="route-section-head">
               <div class="route-section-title">
                 <h3>{{ !perspectiveActive && mode === 'augment' ? '手动凭据' : '已选凭据' }}</h3>
@@ -920,17 +1131,19 @@ onBeforeUnmount(() => {
             <label class="search-box route-credential-search"><Icon name="search" :size="16" /><input v-model="selectedQuery" type="search" aria-label="搜索已选凭据" placeholder="搜索渠道、凭据或上游模型" autocomplete="off" /></label>
             <p v-if="perspectiveActive" class="muted small">只读视角：全局路由共 {{ viewEntries.length }} 条，当前调用方可用 {{ perspectiveUsableCount }} 条。未保存草稿会保留，切回全局后可继续编辑。</p>
             <p v-else-if="manualEditable" id="route-order-help" class="muted small">支持拖动、上移/下移/置顶，或<strong>双击序号</strong>直接修改位次（其余自动顺延）。</p>
-            <p v-else class="muted small">当前显示已保存的有效顺序，只读预览。复制为手动后才可编辑此顺序。</p>
+            <p v-else class="muted small">当前显示已保存的有效顺序，只读预览。点击上方「复制为手动」后可自定义此顺序。</p>
             <div v-if="!viewEntries.length" class="route-empty route-empty-order">
               <Icon name="list" :size="25" />
               <strong>{{ perspectiveActive
                 ? (detail.configured ? '该模型没有全局路由凭据' : '该模型尚未配置路由')
                 : mode === 'augment' ? '尚未添加手动凭据'
+                : mode === 'disabled' ? '该模型已设为停用'
                 : (!detail.configured ? '待配置，请添加凭据' : '尚未选择路由凭据') }}</strong>
               <p v-if="perspectiveActive">该模型当前没有全局路由凭据。</p>
               <p v-else-if="mode === 'augment'">手动列表为空时，仍会使用匹配规则生成的凭据。</p>
               <p v-else-if="mode === 'manual'">从右侧添加凭据。空列表不会自动使用其他凭据，模型将无法接收请求。</p>
-              <p v-else>当前没有已保存的有效凭据，可在路由模板与规则中预览规则结果。</p>
+              <p v-else-if="mode === 'disabled'">保存后该模型停止接收请求，也不会对外暴露。</p>
+              <p v-else>当前没有已保存的有效凭据，可在顶部「路由模板与规则」中预览规则结果。</p>
               <template v-if="selectedFilterActive">
                 <p class="small" role="status">当前搜索条件已生效{{ perspectiveActive ? '。' : '，新增不匹配的凭据会被隐藏。' }}</p>
                 <button type="button" class="button ghost mini" @click="clearSelectedQuery">清除搜索</button>
@@ -941,7 +1154,24 @@ onBeforeUnmount(() => {
               <button type="button" class="button ghost mini" @click="clearSelectedQuery">清除搜索</button>
             </div>
             <ol v-else class="route-entry-list" aria-label="已选凭据顺序" :aria-describedby="!perspectiveActive && manualEditable ? 'route-order-help' : undefined">
-              <li v-for="{ entry, index } in filteredViewEntries" :key="entryKey(entry)" class="route-entry" :class="{ 'is-unavailable': !entry.selectable, 'is-scope-denied': !!credentialScopeReason(entry), 'is-dragging': draggedEntryKey === entryKey(entry), 'is-drag-over': dragOverEntryKey === entryKey(entry) && draggedEntryKey !== entryKey(entry), 'is-just-moved': recentlyMovedKey === entryKey(entry) }" :data-route-entry="entryKey(entry)" :draggable="!editorBusy && !perspectiveActive && manualEditable && editingPositionKey !== entryKey(entry)" @dragstart="dragStart($event, entry)" @dragover="dragOver($event, entry)" @drop="dropEntry($event, entry)" @dragend="clearDrag">
+              <li
+                v-for="{ entry, index } in filteredViewEntries"
+                :key="entryKey(entry)"
+                class="route-entry"
+                :class="{
+                  'is-unavailable': !entry.selectable,
+                  'is-scope-denied': !!credentialScopeReason(entry),
+                  'is-dragging': draggedEntryKey === entryKey(entry),
+                  'is-drag-over': dragOverEntryKey === entryKey(entry) && draggedEntryKey !== entryKey(entry),
+                  'is-just-moved': recentlyMovedKey === entryKey(entry),
+                }"
+                :data-route-entry="entryKey(entry)"
+                :draggable="!editorBusy && !perspectiveActive && manualEditable && editingPositionKey !== entryKey(entry)"
+                @dragstart="dragStart($event, entry)"
+                @dragover="dragOver($event, entry)"
+                @drop="dropEntry($event, entry)"
+                @dragend="clearDrag"
+              >
                 <div class="route-position-rail">
                   <span v-if="!perspectiveActive && manualEditable && !editorBusy" class="route-drag-grip" aria-hidden="true"><Icon name="grip" :size="14" /></span>
                   <input
@@ -973,14 +1203,15 @@ onBeforeUnmount(() => {
                       <strong>{{ entry.credentialName || entry.credentialId }}</strong>
                       <span class="route-channel-tag muted small">{{ entry.channelName || entry.channelId }}</span>
                       <span class="badge neutral">静态密钥</span>
+                      <span v-if="credentialOriginLabel(entry.origin) && (mode !== 'manual' || entry.origin !== 'manual')" class="badge info">{{ credentialOriginLabel(entry.origin) }}</span>
                       <span class="badge" :class="entry.selectable ? 'success' : 'warning'">{{ entry.selectable ? '可用' : '不可用' }}</span>
                       <span v-if="perspectiveActive && credentialScopeReason(entry)" class="badge warning">调用方排除</span>
                     </div>
-                    <div v-if="!perspectiveActive" class="route-entry-actions" :aria-label="credentialLabel(entry) + '的排序与移除操作'" role="group">
-                      <button type="button" class="icon-button" data-action="top" :aria-label="'置顶 ' + credentialLabel(entry)" title="置顶" :disabled="editorBusy || !manualEditable || index === 0" @click="moveToPosition(entry, 1, 'top', true)"><Icon name="to-top" :size="16" /></button>
-                      <button type="button" class="icon-button" data-action="up" :aria-label="'上移 ' + credentialLabel(entry)" title="上移" :disabled="editorBusy || !manualEditable || index === 0" @click="moveEntry(entry, -1)"><Icon name="up" :size="18" /></button>
-                      <button type="button" class="icon-button" data-action="down" :aria-label="'下移 ' + credentialLabel(entry)" title="下移" :disabled="editorBusy || !manualEditable || index === entries.length - 1" @click="moveEntry(entry, 1)"><Icon name="down" :size="18" /></button>
-                      <button type="button" class="icon-button danger" data-action="remove" :aria-label="'移除 ' + credentialLabel(entry)" title="移除" :disabled="editorBusy || !manualEditable" @click="removeEntry(entry)"><Icon name="trash" :size="16" /></button>
+                    <div v-if="!perspectiveActive && manualEditable" class="route-entry-actions" :aria-label="credentialLabel(entry) + '的排序与移除操作'" role="group">
+                      <button type="button" class="icon-button" data-action="top" :aria-label="'置顶 ' + credentialLabel(entry)" title="置顶" :disabled="editorBusy || index === 0" @click="moveToPosition(entry, 1, 'top', true)"><Icon name="to-top" :size="16" /></button>
+                      <button type="button" class="icon-button" data-action="up" :aria-label="'上移 ' + credentialLabel(entry)" title="上移" :disabled="editorBusy || index === 0" @click="moveEntry(entry, -1)"><Icon name="up" :size="18" /></button>
+                      <button type="button" class="icon-button" data-action="down" :aria-label="'下移 ' + credentialLabel(entry)" title="下移" :disabled="editorBusy || index === entries.length - 1" @click="moveEntry(entry, 1)"><Icon name="down" :size="18" /></button>
+                      <button type="button" class="icon-button danger" data-action="remove" :aria-label="'移除 ' + credentialLabel(entry)" title="移除" :disabled="editorBusy" @click="removeEntry(entry)"><Icon name="trash" :size="16" /></button>
                     </div>
                   </div>
                   <div class="route-credential-meta">
@@ -1026,43 +1257,74 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="saveError && !perspectiveActive" class="callout danger" role="alert">{{ saveError }} 草稿已保留，可重试保存。</div>
-        <div v-if="!perspectiveActive && mode === 'manual' && !entries.length && (dirty || !detail.configured)" class="callout warning" role="status">保存空列表后，该模型将停止接收请求。请确认不选择任何凭据。</div>
+        <div v-if="!perspectiveActive && mode === 'manual' && !entries.length && (routeDirty || !detail.configured)" class="callout warning" role="status">保存空列表后，该模型将停止接收请求。请确认不选择任何凭据。</div>
+        <div v-else-if="!perspectiveActive && mode === 'disabled' && routeDirty" class="callout warning" role="status">保存后该模型将停用并停止接收请求。</div>
+        <div v-else-if="!perspectiveActive && (mode === 'auto' || mode === 'rules') && routeDirty" class="callout info" role="status">
+          保存后将按{{ mode === 'auto' ? '自动顺序' : '匹配的路由规则' }}动态生成路由凭据。
+        </div>
         <div class="route-save-bar">
-          <span class="small" role="status">{{ perspectiveActive ? '调用方视角为只读预览，切回全局视角后编辑' : savedNotice || (dirty ? '有未保存修改' : !detail.configured ? '模型待配置，可添加凭据或保存空列表' : '当前配置未修改') }}</span>
-          <div class="route-inline-actions"><button type="button" class="button ghost" :disabled="perspectiveActive || !dirty || editorBusy || conflict" @click="resetDraft">撤销修改</button><button type="button" class="button primary" :disabled="perspectiveActive || !canSave" @click="save">{{ saving ? '保存中…' : '保存路由' }}</button></div>
+          <span class="small" role="status">{{ saveBarStatus }}</span>
+          <div class="route-inline-actions">
+            <button type="button" class="button ghost" :disabled="perspectiveActive || !dirty || editorBusy || conflict" @click="resetDraft">撤销修改</button>
+            <button type="button" class="button primary" :disabled="perspectiveActive || !canSave" @click="save">{{ saving ? '保存中…' : '保存路由' }}</button>
+          </div>
         </div>
       </template>
     </section>
+
+    <ModelRouteRulesModal
+      v-if="rulesModalOpen"
+      :model-id="selectedModelId"
+      :model-ids="modelIds"
+      :read-only="perspectiveActive"
+      :initial-tab="rulesModalTab"
+      :focus-rule-id="rulesModalFocusRuleId"
+      @close="closeRulesModal"
+      @changed="refreshEffectiveRoute"
+      @counts="ruleCounts = $event"
+    />
+
     <span class="sr-only" aria-live="polite" aria-atomic="true">{{ announcement }}</span>
   </section>
 </template>
 
 <style scoped>
-.model-routes-view { display: grid; grid-template-columns: minmax(220px, 256px) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); align-items: stretch; gap: 12px 14px; height: 100%; min-height: 0; min-width: 0; }
+.model-routes-view { display: grid; grid-template-columns: minmax(220px, 256px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); align-items: stretch; gap: 12px 14px; height: 100%; min-height: 0; min-width: 0; }
 .route-models, .route-editor { min-width: 0; min-height: 0; }
 .route-models { position: static; display: flex; flex-direction: column; height: 100%; padding: 14px; overflow: hidden; }
 .route-editor { display: flex; flex-direction: column; height: 100%; padding: 14px 16px; overflow: hidden; }
-.route-perspective { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 12px; }
-.route-settings-bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; }
-.route-auto-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 650; }
-.route-status-filter { min-height: 32px; padding: 4px 28px 4px 9px; border: 1px solid var(--glass-line); border-radius: 9px; background-color: var(--glass-field); color: var(--ink); font: inherit; }
-.route-mode-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); }
-.route-mode-select { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 650; }
-.route-mode-select select { min-height: 30px; padding: 4px 28px 4px 9px; border: 1px solid var(--glass-line); border-radius: 8px; background-color: var(--panel); color: var(--ink); font: inherit; }
-.route-rules-details { margin-bottom: 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); }
-.route-rules-details > summary { padding: 9px 11px; cursor: pointer; font-size: 12.5px; font-weight: 650; }
-.route-rules-details[open] { padding-bottom: 10px; }
-.route-rules-details :deep(.route-rules-panel) { padding: 0 10px; }
+.route-perspective { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 8px 12px; }
+.route-perspective-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; flex: 1 1 auto; }
+.route-global-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; flex: 0 0 auto; }
+.route-auto-control { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px 3px 10px; border: 1px solid var(--glass-line); border-radius: 9px; background: var(--glass-field); min-height: 30px; }
+.route-auto-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink); cursor: pointer; user-select: none; }
+.route-auto-toggle.is-disabled { opacity: .6; cursor: not-allowed; }
+.route-auto-toggle input { width: auto; min-height: 0; margin: 0; accent-color: var(--brand); }
+.route-rules-trigger { display: inline-flex; align-items: center; gap: 6px; }
+.route-rules-count { padding: 1px 6px; border-radius: 999px; background: var(--info-soft); color: var(--brand); font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.route-popover-copy { margin: 0; font-size: 12px; line-height: 1.6; color: var(--ink-soft); }
+.route-status-filter { margin-top: 8px; min-height: 32px; padding: 4px 28px 4px 9px; border: 1px solid var(--glass-line); border-radius: 9px; background-color: var(--glass-field); color: var(--ink); font: inherit; }
+.route-head-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; flex: 0 0 auto; }
+.route-config-bar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 10px; padding: 7px 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); }
+.route-policy-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.route-compact-select { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.route-compact-select select { min-height: 28px; padding: 3px 26px 3px 9px; border: 1px solid var(--glass-line); border-radius: 8px; background-color: var(--panel); color: var(--ink); font: inherit; font-weight: 500; }
+.route-topk-input { width: 58px; min-height: 28px; padding: 3px 7px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-weight: 500; font-variant-numeric: tabular-nums; text-align: center; }
+.route-topk-input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 18%, transparent); }
+.route-matched-rules { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.route-rule-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid color-mix(in srgb, var(--brand) 25%, var(--glass-line)); border-radius: 999px; background: var(--info-soft); color: var(--brand); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
+.route-rule-chip small { opacity: .8; font-size: 10px; font-variant-numeric: tabular-nums; }
+.route-rule-chip:hover { background: color-mix(in srgb, var(--brand) 18%, transparent); }
 .route-perspective-select { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
-.route-perspective-select select { min-width: 180px; max-width: min(320px, 60vw); min-height: 30px; padding: 4px 28px 4px 9px; border: 1px solid var(--glass-line); border-radius: 9px; background-color: var(--glass-field); color: var(--ink); font: inherit; }
-.route-perspective-summary { margin-left: auto; overflow-wrap: anywhere; }
-.route-perspective-note { margin-bottom: 12px; flex: 0 0 auto; }
+.route-perspective-select select { min-width: 180px; max-width: min(300px, 56vw); min-height: 30px; padding: 4px 28px 4px 9px; border: 1px solid var(--glass-line); border-radius: 9px; background-color: var(--glass-field); color: var(--ink); font: inherit; }
+.route-perspective-summary { overflow-wrap: anywhere; }
+.route-perspective-note { margin-bottom: 10px; flex: 0 0 auto; }
 .route-perspective-note p { margin: 4px 0 0; line-height: 1.6; }
 .route-model.is-scope-denied { opacity: .7; }
 .route-entry.is-scope-denied { border-left: 3px solid var(--warning); padding-left: 10px; }
 .route-scope-reason { color: var(--danger); }
-.route-panel-head { display: flex; flex: 0 0 auto; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; margin-bottom: 10px; }
-.route-panel-head > div { min-width: 0; }
+.route-panel-head { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; min-width: 0; margin-bottom: 10px; }
+.route-panel-head > div:first-child { min-width: 0; flex: 1 1 200px; }
 .route-panel-head h2 { margin: 0 0 2px; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
 .route-panel-head p, .route-credential-copy p { margin: 2px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
 .route-model-search, .route-credential-search { flex: 0 0 auto; width: 100%; min-width: 0; }
@@ -1139,7 +1401,7 @@ onBeforeUnmount(() => {
 @media (max-width: 1180px) { .route-mobile-tabs { display: flex; } .route-workspace { grid-template-columns: minmax(0, 1fr); } .route-selected-pane.is-mobile-hidden, .route-add-section.is-mobile-hidden { display: none; } .route-add-section { padding-left: 0; border-left: none; } .route-entry-list, .route-available-list { max-height: min(52dvh, 440px); } }
 @media (max-width: 1000px) { .model-routes-view { grid-template-columns: minmax(210px, 250px) minmax(0, 1fr); gap: 12px; } .route-entry { grid-template-columns: auto minmax(0, 1fr); align-items: start; } .route-entry-actions { grid-column: 2; justify-self: end; } }
 @media (max-width: 900px) { .model-routes-view { flex: 0 0 auto; height: auto; min-height: auto; } .route-models, .route-editor { height: auto; min-height: auto; overflow: visible; } .route-workspace, .route-selected-pane, .route-add-section { flex: 0 0 auto; min-height: auto; } .route-entry-list, .route-available-list { flex: 0 0 auto; min-height: auto; max-height: min(52dvh, 440px); } }
-@media (max-width: 760px) { .model-routes-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; height: auto; } .route-models, .route-editor { flex: 0 0 auto; height: auto; min-height: auto; overflow: visible; padding: 14px; } .route-model-list { flex: 0 0 auto; min-height: auto; max-height: 160px; } .route-panel-head { margin-bottom: 12px; } .route-perspective-select { flex: 1 1 200px; min-width: 0; } .route-perspective-select select { flex: 1; min-width: 0; max-width: none; min-height: 40px; font-size: 16px; } .route-perspective-summary { flex-basis: 100%; margin-left: 0; } .route-drag-grip { display: none; } .route-entry-list, .route-available-list { flex: 0 0 auto; min-height: auto; max-height: min(46dvh, 380px); } .route-entry { padding: 8px 10px; gap: 6px 8px; } .route-entry-actions .icon-button { width: 34px; height: 34px; } .route-save-bar { position: sticky; bottom: 0; align-items: stretch; margin: 12px -14px -14px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px)); } .route-save-bar > .route-inline-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; } .route-save-bar .button { min-height: 40px; } }
+@media (max-width: 760px) { .model-routes-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; height: auto; } .route-models, .route-editor { flex: 0 0 auto; height: auto; min-height: auto; overflow: visible; padding: 14px; } .route-model-list { flex: 0 0 auto; min-height: auto; max-height: 160px; } .route-panel-head { margin-bottom: 12px; } .route-perspective-select { flex: 1 1 200px; min-width: 0; } .route-perspective-select select { flex: 1; min-width: 0; max-width: none; min-height: 40px; font-size: 16px; } .route-perspective-summary { flex-basis: 100%; margin-left: 0; } .route-global-actions { width: 100%; justify-content: space-between; } .route-drag-grip { display: none; } .route-entry-list, .route-available-list { flex: 0 0 auto; min-height: auto; max-height: min(46dvh, 380px); } .route-entry { padding: 8px 10px; gap: 6px 8px; } .route-entry-actions .icon-button { width: 34px; height: 34px; } .route-save-bar { position: sticky; bottom: 0; align-items: stretch; margin: 12px -14px -14px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px)); } .route-save-bar > .route-inline-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; } .route-save-bar .button { min-height: 40px; } }
 @media (max-width: 640px) { .route-mobile-tab { min-height: 40px; } .route-entry-head { flex-direction: column; align-items: stretch; gap: 6px; } .route-entry-actions { justify-content: flex-end; gap: 6px; } .route-entry-actions .icon-button { width: 36px; height: 36px; } .route-position { width: 30px; height: 28px; } .route-available-head { flex-wrap: wrap; align-items: center; } .route-available .button.route-available-add { margin-left: auto; min-height: 36px; padding: 5px 12px; } }
 @media (prefers-reduced-transparency: reduce) { .route-model:hover, .route-model.is-selected, .route-entry, .route-available, .route-save-bar { background: var(--panel); } }
 </style>
