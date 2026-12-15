@@ -69,12 +69,13 @@ class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
         override fun getCallbackName(): String = "ModelCredentialRouteMigrationPreparation"
     }
 
-    /** 执行迁移并返回本次真正应用的版本，供启动期的一次性数据搬迁判断。 */
+    /** 执行迁移并返回本次真正应用的版本；并发合入的旧版本迁移会按版本顺序补齐。 */
     fun migrate(): Set<String> {
         val result = Flyway.configure()
             .dataSource(dataSource)
             .locations("classpath:db/migration")
             .failOnMissingLocations(true)
+            .outOfOrder(true)
             .callbacks(*migrationCallbacks.toTypedArray())
             .load()
             .migrate()

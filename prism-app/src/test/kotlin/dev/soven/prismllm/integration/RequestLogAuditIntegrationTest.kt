@@ -6,6 +6,7 @@ import dev.soven.prismllm.channel.domain.key.KeyDisableRule
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelRepository
 import dev.soven.prismllm.channel.persistence.EgressProxyPool
+import dev.soven.prismllm.db.DatabaseFactory
 import dev.soven.prismllm.api.ChannelEgressProxyRequest
 import dev.soven.prismllm.api.normalizeChannelProxies
 import dev.soven.prismllm.api.parseChannelProxy
@@ -47,6 +48,9 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.Timeout
 import java.math.BigDecimal
+import java.net.JarURLConnection
+import java.nio.file.Files
+import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -1772,6 +1776,68 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(1, secondIds.size)
             assertTrue(secondIds.single() < firstIds.last())
         }
+    }
+
+    @Test
+    @Timeout(300)
+    fun `database factory applies pending migrations out of order`() {
+        val databaseName = createMigrationDatabase("migration_out_of_order")
+        val url = migrationDatabaseUrl(databaseName)
+        val migrations = copyMigrationsExcluding("90", "91", "92", "94")
+        try {
+            Flyway.configure()
+                .dataSource(url, postgres.username, postgres.password)
+                .locations("filesystem:${migrations.toAbsolutePath()}")
+                .failOnMissingLocations(true)
+                .load()
+                .migrate()
+            val applied = DatabaseFactory(config().copy(databaseUrl = url)).use { it.migrate() }
+            assertEquals(setOf("90", "91", "92", "94"), applied)
+            DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("select version from flyway_schema_history where version::int >= 90 order by installed_rank").use { result ->
+                        val versions = mutableListOf<String>()
+                        while (result.next()) versions += result.getString(1)
+                        assertEquals(listOf("93", "90", "91", "92", "94"), versions)
+                    }
+                }
+            }
+        } finally {
+            dropDatabaseQuietly(databaseName)
+            migrations.toFile().deleteRecursively()
+        }
+    }
+
+    private fun copyMigrationsExcluding(vararg versions: String): Path {
+        val directory = Files.createTempDirectory("prism-migrations-")
+        val resource = requireNotNull(javaClass.classLoader.getResource("db/migration/V93__global_channel_egress_proxy_pool.sql"))
+        if (resource.protocol == "jar") {
+            val connection = resource.openConnection() as JarURLConnection
+            connection.useCaches = false
+            connection.jarFile.use { jar ->
+                val entries = jar.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory || !entry.name.startsWith("db/migration/") || !entry.name.endsWith(".sql")) continue
+                    val name = entry.name.removePrefix("db/migration/")
+                    val version = name.removePrefix("V").substringBefore("__")
+                    if (version in versions) continue
+                    jar.getInputStream(entry).use { input ->
+                        Files.copy(input, directory.resolve(name))
+                    }
+                }
+            }
+        } else {
+            val source = Path.of(resource.toURI()).parent
+            Files.list(source).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".sql") }.forEach { file ->
+                    val name = file.fileName.toString()
+                    val version = name.removePrefix("V").substringBefore("__")
+                    if (version !in versions) Files.copy(file, directory.resolve(name))
+                }
+            }
+        }
+        return directory
     }
 
     private val databaseNamePattern = Regex("[A-Za-z0-9_]+")
