@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { notify } from '../toast'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 import ModelRouteRulesPanel from './ModelRouteRulesPanel.vue'
@@ -19,17 +20,26 @@ withDefaults(defineProps<{
   focusRuleId: '',
 })
 
-defineEmits<{
+const emit = defineEmits<{
   (event: 'close'): void
   (event: 'changed'): void
   (event: 'counts', payload: { profiles: number; rules: number }): void
 }>()
 
 const panel = ref<InstanceType<typeof ModelRouteRulesPanel> | null>(null)
+
+function requestClose() {
+  // 写操作完成前卸载面板会丢失 changed/counts 通知，父页将保留过期状态。
+  if (panel.value?.isBusy()) {
+    notify('规则或模板正在保存，请等待完成后再关闭', 'warning')
+    return
+  }
+  emit('close')
+}
 </script>
 
 <template>
-  <Modal title="路由模板与规则" eyebrow="全局路由配置" roomy mobile-fullscreen @close="$emit('close')">
+  <Modal title="路由模板与规则" eyebrow="全局路由配置" roomy mobile-fullscreen @close="requestClose">
     <template #subhead>
       <p class="route-rules-modal-scope muted small">
         全局生效：模板与规则作用于所有匹配的对外模型（规则 / 规则+手动 / 未手动配置时），不会覆盖已显式保存为「手动顺序」的模型。
@@ -52,7 +62,7 @@ const panel = ref<InstanceType<typeof ModelRouteRulesPanel> | null>(null)
         <button type="button" class="button ghost mini" @click="panel?.reload()">
           <Icon name="refresh" :size="14" />刷新
         </button>
-        <button type="button" class="button ghost" @click="$emit('close')">关闭</button>
+        <button type="button" class="button ghost" @click="requestClose">关闭</button>
       </div>
     </template>
   </Modal>

@@ -83,6 +83,7 @@ const previewModelId = ref(props.modelId || '')
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewResult = ref<{ modelId: string; matchedRules: ModelRouteRule[]; entries: ModelRouteCredential[] } | null>(null)
+let previewRequestId = 0
 
 const channelOptions = computed(() =>
   channels.value.slice().sort((a, b) => a.name.localeCompare(b.name)),
@@ -106,7 +107,7 @@ const profileUsageCount = computed(() => {
   return counts
 })
 const sortedRules = computed(() =>
-  rules.value.slice().sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+  rules.value.slice().sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id)),
 )
 const sortedProfiles = computed(() =>
   profiles.value.slice().sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
@@ -227,6 +228,21 @@ function emitCounts() {
   emit('counts', { profiles: profiles.value.length, rules: rules.value.length })
 }
 
+function isBusy(): boolean {
+  return profileSaving.value
+    || ruleSaving.value
+    || Boolean(togglingRuleId.value)
+    || profileDeleting.value
+    || ruleDeleting.value
+}
+
+function clearPreviewCache() {
+  previewRequestId += 1
+  previewResult.value = null
+  previewError.value = ''
+  previewLoading.value = false
+}
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -239,6 +255,7 @@ async function load() {
     profiles.value = profileResponse.items
     rules.value = ruleResponse.items
     channels.value = channelResponse
+    clearPreviewCache()
     emitCounts()
     if (!editingRuleId.value && !ruleProfileId.value && profiles.value.length === 1) {
       ruleProfileId.value = profiles.value[0].id
@@ -425,14 +442,18 @@ async function runPreview() {
     notify('请输入要测试的对外模型 ID', 'warning')
     return
   }
+  const requestId = ++previewRequestId
   previewLoading.value = true
   previewError.value = ''
   try {
-    previewResult.value = await api.previewModelRouteRule(target)
+    const result = await api.previewModelRouteRule(target)
+    if (requestId !== previewRequestId) return
+    previewResult.value = result
   } catch (cause) {
+    if (requestId !== previewRequestId) return
     previewError.value = errorMessage(cause)
   } finally {
-    previewLoading.value = false
+    if (requestId === previewRequestId) previewLoading.value = false
   }
 }
 
@@ -456,12 +477,9 @@ watch(() => props.readOnly, isReadOnly => {
   }
 })
 
-watch(previewModelId, () => {
-  previewResult.value = null
-  previewError.value = ''
-})
+watch(previewModelId, () => clearPreviewCache())
 
-defineExpose({ reload: load })
+defineExpose({ reload: load, isBusy })
 onMounted(load)
 </script>
 
@@ -733,7 +751,7 @@ onMounted(load)
         <form class="route-rule-card" @submit.prevent="runPreview">
           <div class="route-rule-card-head">
             <h3>测试对外模型规则匹配</h3>
-            <span class="muted small">模拟未配置手动路由时，规则与自动路由的最终展开结果</span>
+            <span class="muted small">仅预览当前启用规则展开的凭据，不包含全局自动路由回退</span>
           </div>
           <div class="route-preview-bar">
             <input
@@ -761,7 +779,7 @@ onMounted(load)
               <span class="muted small">目标模型：{{ previewResult.modelId }}</span>
             </div>
             <p v-if="!previewResult.matchedRules.length" class="route-rules-empty muted small">
-              未命中任何启用中的路由规则（若开启全局自动路由，则会回退到自动顺序）。
+              未命中任何启用中的路由规则（预览仅展示规则结果，不包含全局自动路由回退）。
             </p>
             <ol v-else class="route-preview-rule-list">
               <li v-for="rule in previewResult.matchedRules" :key="rule.id" class="route-preview-rule">

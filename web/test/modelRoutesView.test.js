@@ -146,6 +146,10 @@ function createFixture() {
     policyWrites: [],
     deferNextPolicyWrite: false,
     resolvePolicyWrite: null,
+    deferNextPreview: false,
+    resolvePreview: null,
+    deferNextRuleDelete: false,
+    resolveRuleDelete: null,
   }
 }
 function createFetch(fixture) {
@@ -175,13 +179,24 @@ function createFetch(fixture) {
       return new Response(JSON.stringify(clone(updated)))
     }
     if (url.pathname === '/admin/api/model-route-rules/rule-a' && method === 'DELETE') {
+      if (fixture.deferNextRuleDelete) {
+        fixture.deferNextRuleDelete = false
+        return new Promise(resolve => {
+          fixture.resolveRuleDelete = () => { fixture.rules = []; resolve(new Response(null, { status: 204 })) }
+        })
+      }
       fixture.rules = []
       return new Response(null, { status: 204 })
     }
     if (url.pathname === '/admin/api/model-route-rules/preview' && method === 'POST') {
       const matchedRules = fixture.rules.filter(rule => rule.enabled)
       const entries = matchedRules.length ? fixture.ruleEntries.map(item => ({ ...clone(item), origin: 'rule' })) : []
-      return new Response(JSON.stringify({ modelId: request.body.modelId, matchedRules: clone(matchedRules), entries }))
+      const body = { modelId: request.body.modelId, matchedRules: clone(matchedRules), entries }
+      if (fixture.deferNextPreview) {
+        fixture.deferNextPreview = false
+        return new Promise(resolve => { fixture.resolvePreview = () => resolve(new Response(JSON.stringify(clone(body)))) })
+      }
+      return new Response(JSON.stringify(body))
     }
     if (url.pathname === '/admin/api/model-route-profiles' && method === 'GET') return new Response(JSON.stringify({ items: fixture.profiles }))
     if (url.pathname === '/admin/api/model-route-rules' && method === 'GET') return new Response(JSON.stringify({ items: fixture.rules }))
@@ -194,6 +209,12 @@ function createFetch(fixture) {
       if (!detail) return new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 })
       return new Response(JSON.stringify(clone(detail)))
     }
+    if (url.pathname.startsWith('/admin/api/model-routing-policies/') && method === 'GET') {
+      const modelId = decodeURIComponent(url.pathname.slice('/admin/api/model-routing-policies/'.length))
+      const policy = fixture.details.get(modelId)?.policy
+      if (!policy) return new Response(JSON.stringify({ error: { message: 'policy not found' } }), { status: 404 })
+      return new Response(JSON.stringify(clone(policy)))
+    }
     if (url.pathname.startsWith('/admin/api/model-routing-policies/') && method === 'PUT') {
       const modelId = decodeURIComponent(url.pathname.slice('/admin/api/model-routing-policies/'.length))
       const payload = JSON.parse(init.body)
@@ -202,8 +223,11 @@ function createFetch(fixture) {
         fixture.failNextPolicyWrite = false
         return new Response(JSON.stringify({ error: { code: 'policy_save_failed', message: '策略保存失败' } }), { status: 500 })
       }
-      const policy = { ...payload, modelId, revision: payload.expectedRevision + 1 }
       const current = fixture.details.get(modelId)
+      if (current && current.policy && payload.expectedRevision !== current.policy.revision) {
+        return new Response(JSON.stringify({ error: { code: 'model_routing_policy_revision_changed', message: '调度策略已变化' } }), { status: 409 })
+      }
+      const policy = { ...payload, modelId, revision: payload.expectedRevision + 1 }
       if (current) current.policy = policy
       if (fixture.deferNextPolicyWrite) {
         fixture.deferNextPolicyWrite = false
@@ -402,6 +426,83 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     }
   })
 
+  it('regression: orders same-priority rules like backend execution and invalidates previews after mutations', async () => {
+    await mount(value => {
+      value.rules = [
+        { id: 'rule-b', name: '规则 A', revision: 1, enabled: true, priority: 10, matchType: 'glob', modelPattern: '*', profileId: 'profile-a', stop: false },
+        { id: 'rule-a', name: '规则 Z', revision: 1, enabled: true, priority: 10, matchType: 'glob', modelPattern: '*', profileId: 'profile-a', stop: false },
+      ]
+    })
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
+    const names = [...host.querySelectorAll('.route-rule-item-title strong')].map(node => text(node))
+    assert.deepEqual(names, ['规则 Z', '规则 A'])
+    const previewTab = () => [...host.querySelectorAll('.route-rules-tab')].find(node => text(node) === '匹配预览')
+    const rulesTab = () => [...host.querySelectorAll('.route-rules-tab')].find(node => text(node).startsWith('路由规则'))
+    previewTab().click()
+    await settle()
+    assert.equal(fixture.requests.filter(request => request.path === '/admin/api/model-route-rules/preview').length, 1)
+    assert.match(text(host.querySelector('.route-rules-panel')), /命中规则（2 条）/)
+
+    rulesTab().click()
+    await settle()
+    const deleteBtn = [...host.querySelectorAll('.route-rule-item button')].find(node => text(node) === '删除')
+    deleteBtn.click()
+    await settle()
+    const confirmDeleteBtn = [...host.querySelectorAll('.route-rule-item button')].find(node => text(node) === '确认删除')
+    confirmDeleteBtn.click()
+    await settle()
+    fixture.rules = []
+
+    previewTab().click()
+    await settle()
+    assert.equal(fixture.requests.filter(request => request.path === '/admin/api/model-route-rules/preview').length, 2)
+    assert.match(text(host.querySelector('.route-rules-panel')), /命中规则（0 条）/)
+  })
+
+  it('regression: ignores a stale preview response after the preview target changes', async () => {
+    await mount()
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
+    const panel = host.querySelector('.route-rules-panel')
+    fixture.deferNextPreview = true
+    const previewTab = [...panel.querySelectorAll('.route-rules-tab')].find(node => text(node) === '匹配预览')
+    previewTab.click()
+    await delay(10)
+    const input = panel.querySelector('input[aria-label="测试对外模型 ID"]')
+    input.value = 'b/model'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    fixture.resolvePreview()
+    await settle()
+    assert.doesNotMatch(text(panel), /命中规则（/)
+    const previewButton = [...panel.querySelectorAll('button')].find(node => text(node) === '预览匹配结果')
+    previewButton.click()
+    await settle()
+    assert.match(text(panel), /目标模型：b\/model/)
+  })
+
+  it('regression: blocks closing the rules modal while a write is pending', async () => {
+    await mount()
+    host.querySelector('.route-rules-trigger').click()
+    await settle()
+    const deleteBtn = [...host.querySelectorAll('.route-rule-item button')].find(node => text(node) === '删除')
+    deleteBtn.click()
+    await settle()
+    fixture.deferNextRuleDelete = true
+    const confirmDeleteBtn = [...host.querySelectorAll('.route-rule-item button')].find(node => text(node) === '确认删除')
+    confirmDeleteBtn.click()
+    await delay(10)
+    button('关闭').click()
+    await settle()
+    assert.ok(host.querySelector('.route-rules-panel'), '写入完成前不应卸载弹窗面板')
+    fixture.resolveRuleDelete()
+    await settle()
+    button('关闭').click()
+    await settle()
+    assert.equal(host.querySelector('.route-rules-panel'), null)
+  })
+
   it('prevents global routing writes in the read-only caller view', async () => {
     await mount()
     await selectPerspective('caller-a')
@@ -523,6 +624,54 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(fixture.writes.length, 1)
     assert.equal(fixture.policyWrites.length, 3)
     assert.equal(button('保存路由').disabled, true)
+  })
+
+  it('regression: preserves dirty policy revision across refresh and route responses, then resolves policy conflict explicitly', async () => {
+    await mount()
+    const strategySelect = () => host.querySelector('select[aria-label="调度策略"]')
+    strategySelect().value = 'adaptive'
+    strategySelect().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    // Another administrator saves topK=9, advancing the policy to revision 2.
+    fixture.details.get(modelA).policy = { modelId: modelA, strategy: 'ordered', priorityMode: 'hard', topK: 9, revision: 2 }
+    host.querySelector('.route-auto-toggle input').click()
+    await settle()
+    assert.equal(strategySelect().value, 'adaptive', '刷新有效路由不应丢弃策略草稿')
+
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.policyWrites.length, 1)
+    assert.equal(fixture.policyWrites[0].payload.expectedRevision, 1, '必须提交草稿原始 revision')
+    assert.equal(fixture.policyWrites[0].payload.topK, 0)
+    assert.match(text(host.querySelector('.route-policy-conflict')), /调度策略已被其他管理员更新/)
+    assert.match(text(host.querySelector('.route-policy-conflict')), /服务器策略版本 2/)
+    assert.equal(fixture.details.get(modelA).policy.topK, 9, '未经确认不得覆盖远端策略')
+
+    button('已核对，保留策略草稿并采用版本 2').click()
+    await settle()
+    assert.equal(host.querySelector('.route-policy-conflict'), null)
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.policyWrites.length, 2)
+    assert.equal(fixture.policyWrites[1].payload.expectedRevision, 2)
+    assert.equal(fixture.details.get(modelA).policy.revision, 3)
+  })
+
+  it('regression: combined route and policy save keeps the policy draft revision from being advanced by the route response', async () => {
+    await mount()
+    entryButton('down', keyFor(staticA)).click()
+    const strategySelect = host.querySelector('select[aria-label="调度策略"]')
+    strategySelect.value = 'adaptive'
+    strategySelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    fixture.details.get(modelA).policy = { modelId: modelA, strategy: 'ordered', priorityMode: 'hard', topK: 9, revision: 2 }
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.writes.length, 1)
+    assert.equal(fixture.policyWrites.length, 1)
+    assert.equal(fixture.policyWrites[0].payload.expectedRevision, 1)
+    assert.match(text(host.querySelector('.route-policy-conflict')), /服务器策略版本 2/)
+    assert.equal(fixture.details.get(modelA).policy.topK, 9)
   })
 
   it('regression: augment edits and saves only its manual entries, never expanded rules', async () => {
@@ -1011,6 +1160,24 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.deepEqual(entryIds(), [])
     assert.equal(button('保存路由').disabled, true)
     assert.match(text(host.querySelector('.route-empty-order')), /尚未选择路由凭据/)
+  })
+
+  it('regression: skips route creation when an unconfigured model only changes scheduling policy', async () => {
+    await mount()
+    host.querySelector(`[data-model-id="${modelB}"]`).click()
+    await settle()
+    const strategySelect = host.querySelector('select[aria-label="调度策略"]')
+    strategySelect.value = 'ordered'
+    strategySelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    button('保存路由').click()
+    await settle()
+    assert.equal(fixture.writes.length, 0)
+    assert.equal(fixture.policyWrites.length, 1)
+    assert.equal(fixture.policyWrites[0].payload.expectedRevision, 3)
+    assert.equal(fixture.policyWrites[0].payload.strategy, 'ordered')
+    assert.equal(fixture.details.get(modelB).configured, false)
+    assert.match(text(host.querySelector('.route-save-bar')), /调度策略已保存/)
   })
 
   it('loads the latest saved order only when the administrator explicitly discards the draft', async () => {

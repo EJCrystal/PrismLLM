@@ -22,7 +22,9 @@ import {
   normalizePolicyDraft,
   normalizeTopK,
   policySnapshot,
+  priorityModeLabel,
   routeModeHint,
+  routingStrategyLabel,
   supportsSoftPriority,
   supportsTopK,
 } from '../utils/modelRouting'
@@ -64,6 +66,10 @@ const conflict = ref(false)
 const conflictLatest = ref<ModelRouteDetail | null>(null)
 const conflictLoading = ref(false)
 const conflictError = ref('')
+const policyConflict = ref(false)
+const policyConflictLatest = ref<ModelRoutingPolicy | null>(null)
+const policyConflictLoading = ref(false)
+const policyConflictError = ref('')
 const draggedEntryKey = ref('')
 const dragOverEntryKey = ref('')
 const editingPositionKey = ref('')
@@ -277,7 +283,7 @@ const availableCredentials = computed(() => {
 })
 const remainingCount = computed(() => (detail.value?.availableCredentials ?? []).filter(entry => !selectedKeys.value.has(entryKey(entry))).length)
 const unavailableRemainingCount = computed(() => (detail.value?.availableCredentials ?? []).filter(entry => !selectedKeys.value.has(entryKey(entry)) && !entry.selectable).length)
-const canSave = computed(() => !!detail.value && !perspectiveActive.value && (dirty.value || !detail.value.configured) && !editorBusy.value && !conflict.value)
+const canSave = computed(() => !!detail.value && !perspectiveActive.value && (dirty.value || !detail.value.configured) && !editorBusy.value && !conflict.value && !policyConflict.value)
 const filteredModels = computed(() => sortedModels.value)
 const matchingRules = computed(() => detail.value?.matchingRules ?? [])
 const saveBarStatus = computed(() => {
@@ -315,6 +321,13 @@ function markRecentlyMoved(key: string) {
   }, 1400)
 }
 
+function clearPolicyConflict() {
+  policyConflict.value = false
+  policyConflictLatest.value = null
+  policyConflictError.value = ''
+  policyConflictLoading.value = false
+}
+
 function acceptDetail(value: ModelRouteDetail, preservedPolicy?: ModelRoutingPolicy | null) {
   clearDrag()
   clearPositionEdit()
@@ -330,6 +343,7 @@ function acceptDetail(value: ModelRouteDetail, preservedPolicy?: ModelRoutingPol
   conflict.value = false
   conflictLatest.value = null
   conflictError.value = ''
+  clearPolicyConflict()
   saveError.value = ''
   savedNotice.value = ''
 }
@@ -384,6 +398,7 @@ async function selectModel(modelId: string) {
   credentialQuery.value = ''
   conflict.value = false
   conflictLatest.value = null
+  clearPolicyConflict()
   saveError.value = ''
   savedNotice.value = ''
   await loadDetail(modelId)
@@ -572,7 +587,7 @@ function removeEntry(target: ModelRouteIdentity) {
 }
 
 function resetDraft() {
-  if (!detail.value || editorBusy.value || perspectiveActive.value) return
+  if (!detail.value || editorBusy.value || perspectiveActive.value || conflict.value || policyConflict.value) return
   if (dirty.value && !window.confirm('丢弃当前未保存的路由与调度修改？')) return
   clearPositionEdit()
   entries.value = savedManualEntries(detail.value)
@@ -608,11 +623,12 @@ function useLatestOrder() {
 function keepDraftOnLatestRevision() {
   const latest = conflictLatest.value
   if (!latest || editorBusy.value) return
+  const wasPolicyDirty = policyDirty.value
   // Preserve order and stored references; refresh availability metadata by identity.
   const metadata = new Map([...latest.entries, ...latest.manualEntries, ...latest.availableCredentials].map(entry => [entryKey(entry), entry]))
   entries.value = entries.value.map(entry => metadata.get(entryKey(entry)) ?? { ...entry, selectable: false, reason: '该凭据已不在最新目录中，可移除后保存。' })
-  if (policyDraft.value && latest.policy) {
-    policyDraft.value = { ...policyDraft.value, revision: latest.policy.revision }
+  if (!wasPolicyDirty) {
+    policyDraft.value = latest.policy ? { ...latest.policy } : null
   }
   detail.value = latest
   conflict.value = false
@@ -622,17 +638,59 @@ function keepDraftOnLatestRevision() {
   announcement.value = '已保留草稿并采用最新版本，请检查顺序后再次保存。'
 }
 
+async function loadPolicyConflictLatest() {
+  if (policyConflictLoading.value || !detail.value) return
+  const modelId = selectedModelId.value
+  const generation = detailGeneration
+  policyConflictLoading.value = true
+  policyConflictError.value = ''
+  try {
+    const latest = await api.getModelRoutingPolicy(modelId)
+    if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value || !policyConflict.value) return
+    policyConflictLatest.value = latest
+    if (detail.value) detail.value = { ...detail.value, policy: { ...latest } }
+  } catch (cause) {
+    if (!disposed && generation === detailGeneration && modelId === selectedModelId.value && policyConflict.value) {
+      policyConflictError.value = errorMessage(cause)
+    }
+  } finally {
+    if (!disposed && generation === detailGeneration && modelId === selectedModelId.value) policyConflictLoading.value = false
+  }
+}
+
+function adoptLatestPolicy() {
+  const latest = policyConflictLatest.value
+  if (!latest || editorBusy.value) return
+  if (detail.value) detail.value = { ...detail.value, policy: { ...latest } }
+  policyDraft.value = { ...latest }
+  clearPolicyConflict()
+  saveError.value = ''
+  announcement.value = '已载入服务器最新调度策略，策略草稿已丢弃。'
+}
+
+function keepPolicyDraftOnLatestRevision() {
+  const latest = policyConflictLatest.value
+  if (!latest || !policyDraft.value || editorBusy.value) return
+  if (detail.value) detail.value = { ...detail.value, policy: { ...latest } }
+  policyDraft.value = { ...policyDraft.value, revision: latest.revision }
+  clearPolicyConflict()
+  saveError.value = ''
+  announcement.value = '已保留策略草稿并采用最新版本，请核对策略后再次保存。'
+}
+
 async function save() {
   if (!canSave.value || !detail.value) return
   const modelId = selectedModelId.value
   const generation = detailGeneration
-  const needRouteSave = routeDirty.value || !detail.value.configured
+  // 未配置模型仅在显式保存路由（含空路由）时才创建路由；仅修改策略不创建空手动路由。
+  const needRouteSave = routeDirty.value || (!detail.value.configured && !policyDirty.value)
   const needPolicySave = policyDirty.value && !!policyDraft.value
   const pendingPolicy = policyDraft.value ? normalizePolicyDraft(policyDraft.value) : null
   saving.value = true
   saveError.value = ''
   savedNotice.value = ''
   let routeSaved = false
+  let failed = false
   try {
     if (needRouteSave) {
       const payload = {
@@ -642,42 +700,55 @@ async function save() {
         entries: entries.value.map(identity),
         ...(mode.value !== 'manual' || (detail.value.mode && detail.value.mode !== 'manual') ? { mode: mode.value } : {}),
       }
-      const value = await api.updateModelRoute(payload)
-      if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
-      routeSaved = true
-      acceptDetail(
-        value,
-        needPolicySave && pendingPolicy
-          ? { ...pendingPolicy, revision: value.policy?.revision ?? pendingPolicy.revision }
-          : undefined,
-      )
-      void loadModels()
-    }
-    if (needPolicySave && pendingPolicy) {
-      const expectedRevision = detail.value?.policy?.revision ?? pendingPolicy.revision
-      const savedPolicy = await api.updateModelRoutingPolicy(modelId, {
-        strategy: pendingPolicy.strategy,
-        priorityMode: pendingPolicy.priorityMode,
-        topK: pendingPolicy.topK,
-        expectedRevision,
-      })
-      if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
-      if (detail.value) {
-        detail.value = { ...detail.value, policy: savedPolicy }
+      try {
+        const value = await api.updateModelRoute(payload)
+        if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
+        routeSaved = true
+        // 保留脏策略草稿关联的原始 revision，避免静默采用路由响应中的新版本。
+        acceptDetail(value, needPolicySave && pendingPolicy ? { ...pendingPolicy } : undefined)
+        void loadModels()
+      } catch (cause) {
+        if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
+        if (cause instanceof ApiError && cause.status === 409) {
+          conflict.value = true
+          await loadConflictLatest()
+        } else {
+          saveError.value = errorMessage(cause)
+        }
+        failed = true
       }
-      policyDraft.value = { ...savedPolicy }
     }
-    const message = needRouteSave ? '模型路由已保存' : '调度策略已保存'
-    savedNotice.value = message
-    notify(message)
-  } catch (cause) {
-    if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
-    if (!routeSaved && cause instanceof ApiError && cause.status === 409) {
-      conflict.value = true
-      await loadConflictLatest()
-    } else {
-      const reason = errorMessage(cause)
-      saveError.value = routeSaved ? `路由配置已保存，但调度策略保存失败：${reason}` : reason
+    if (!failed && needPolicySave && pendingPolicy) {
+      try {
+        // 始终使用草稿对应的 revision；并发修改由后端版本检查拒绝。
+        const savedPolicy = await api.updateModelRoutingPolicy(modelId, {
+          strategy: pendingPolicy.strategy,
+          priorityMode: pendingPolicy.priorityMode,
+          topK: pendingPolicy.topK,
+          expectedRevision: pendingPolicy.revision,
+        })
+        if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
+        if (detail.value) {
+          detail.value = { ...detail.value, policy: savedPolicy }
+        }
+        policyDraft.value = { ...savedPolicy }
+        clearPolicyConflict()
+      } catch (cause) {
+        if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
+        if (cause instanceof ApiError && cause.status === 409) {
+          policyConflict.value = true
+          await loadPolicyConflictLatest()
+        } else {
+          const reason = errorMessage(cause)
+          saveError.value = routeSaved ? `路由配置已保存，但调度策略保存失败：${reason}` : reason
+        }
+        failed = true
+      }
+    }
+    if (!failed) {
+      const message = routeSaved ? '模型路由已保存' : '调度策略已保存'
+      savedNotice.value = message
+      notify(message)
     }
   } finally {
     if (!disposed && generation === detailGeneration) saving.value = false
@@ -773,16 +844,19 @@ async function refreshEffectiveRoute() {
       conflictLatest.value = latest
       return
     }
+    const wasPolicyDirty = policyDirty.value
     if (!routeDirty.value) {
       entries.value = savedManualEntries(latest)
       mode.value = latest.mode || 'manual'
     }
-    if (!policyDirty.value) {
+    if (!wasPolicyDirty) {
       policyDraft.value = latest.policy ? { ...latest.policy } : null
-    } else if (policyDraft.value && latest.policy) {
-      policyDraft.value = { ...policyDraft.value, revision: latest.policy.revision }
     }
     detail.value = latest
+    // 只有草稿值与最新策略一致（不再有未保存修改）时才同步 revision。
+    if (wasPolicyDirty && policyDraft.value && latest.policy && policySnapshot(policyDraft.value) === policySnapshot(latest.policy)) {
+      policyDraft.value = { ...policyDraft.value, revision: latest.policy.revision }
+    }
   } catch (cause) {
     if (!disposed && generation === effectiveGeneration && current === detail.value) notify(errorMessage(cause), 'error')
   }
@@ -1109,6 +1183,17 @@ onBeforeUnmount(() => {
           </template>
           <button v-else-if="!conflictLoading" type="button" class="button ghost mini" @click="loadConflictLatest">重新读取最新版本</button>
         </div>
+        <div v-if="policyConflict && !perspectiveActive" class="callout warning route-policy-conflict" role="alert">
+          <strong>调度策略已被其他管理员更新，本次未保存。</strong>
+          <p>你的策略草稿已保留。请核对服务器最新策略，再选择载入最新策略或保留草稿后重试。</p>
+          <p v-if="policyConflictLoading" role="status">正在读取最新策略…</p>
+          <p v-if="policyConflictError" class="text-danger">{{ policyConflictError }}</p>
+          <template v-if="policyConflictLatest">
+            <p><strong>服务器策略版本 {{ policyConflictLatest.revision }}：{{ routingStrategyLabel(policyConflictLatest.strategy) }} · {{ priorityModeLabel(policyConflictLatest.priorityMode) }} · Top-K {{ policyConflictLatest.topK }}</strong></p>
+            <div class="route-inline-actions"><button type="button" class="button subtle mini" :disabled="editorBusy" @click="adoptLatestPolicy">载入最新策略，丢弃策略草稿</button><button type="button" class="button ghost mini" :disabled="editorBusy" @click="keepPolicyDraftOnLatestRevision">已核对，保留策略草稿并采用版本 {{ policyConflictLatest.revision }}</button></div>
+          </template>
+          <button v-else-if="!policyConflictLoading" type="button" class="button ghost mini" @click="loadPolicyConflictLatest">重新读取最新策略</button>
+        </div>
 
         <div v-if="!perspectiveActive && manualEditable" class="route-mobile-tabs" role="tablist" aria-label="切换已选凭据与添加凭据">
           <button type="button" role="tab" :aria-selected="mobilePane === 'selected'" class="route-mobile-tab" :class="{ 'is-active': mobilePane === 'selected' }" @click="mobilePane = 'selected'">
@@ -1265,7 +1350,7 @@ onBeforeUnmount(() => {
         <div class="route-save-bar">
           <span class="small" role="status">{{ saveBarStatus }}</span>
           <div class="route-inline-actions">
-            <button type="button" class="button ghost" :disabled="perspectiveActive || !dirty || editorBusy || conflict" @click="resetDraft">撤销修改</button>
+            <button type="button" class="button ghost" :disabled="perspectiveActive || !dirty || editorBusy || conflict || policyConflict" @click="resetDraft">撤销修改</button>
             <button type="button" class="button primary" :disabled="perspectiveActive || !canSave" @click="save">{{ saving ? '保存中…' : '保存路由' }}</button>
           </div>
         </div>
@@ -1390,8 +1475,8 @@ onBeforeUnmount(() => {
 .route-available-add { flex: 0 0 auto; min-height: 26px; padding: 3px 9px; }
 .route-save-bar { position: static; flex: 0 0 auto; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 10px -16px -14px; padding: 10px 16px; border-top: 1px solid var(--glass-line); border-radius: 0 0 14px 14px; background: var(--popover-surface, var(--panel)); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
 .route-save-bar > span { color: var(--muted); }
-.route-conflict { flex: 0 0 auto; margin-bottom: 12px; }
-.route-conflict p { line-height: 1.7; }
+.route-conflict, .route-policy-conflict { flex: 0 0 auto; margin-bottom: 12px; }
+.route-conflict p, .route-policy-conflict p { line-height: 1.7; }
 .route-conflict-order { padding-left: 22px; overflow-wrap: anywhere; line-height: 1.8; }
 .route-model:focus-visible, .route-entry-actions button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .route-model:disabled { cursor: wait; opacity: .65; }
