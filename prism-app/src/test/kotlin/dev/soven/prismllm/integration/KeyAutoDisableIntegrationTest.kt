@@ -440,8 +440,9 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun keyAutoDisableProbeFinallyReturnsLeaseWhenOutcomeAuditFails() = runBlocking {
+    fun keyAutoDisableProbeLeaseStaysPendingUntilDurableOutcomeAuditRecovers() = runBlocking {
         val channel = createAutoDisablePool(withBackup = false)
+        val keyId = channel.keys.single().id
         expireProbeKey(channel.keys.single(), System.currentTimeMillis())
         val key = createClientKey()
         DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
@@ -452,10 +453,20 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
         testApplication {
             application { app.install(this) }
             assertEquals(HttpStatusCode.OK, client.sendAutoDisableRequest(key).status)
-            val inconclusive = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
-            assertEquals(ChannelKeyState.AUTO_TEMPORARY, inconclusive.state)
-            assertNull(inconclusive.probeUntil)
-            assertEquals(1, fake.requests.size, "统计失败不能重放已经完成的上游")
+            val pending = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
+            assertEquals(ChannelKeyState.AUTO_TEMPORARY, pending.state)
+            assertNotNull(pending.probeUntil)
+            assertTrue(app.durableWriteOutbox.hasPendingOutcome(keyId))
+            assertEquals(1, fake.requests.size, "audit failure must not replay an already completed upstream request")
+            dropTemporaryConstraints()
+            app.replayPendingWrites()
+            val recovered = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
+            assertEquals(ChannelKeyState.ACTIVE, recovered.state)
+            assertNull(recovered.probeUntil)
+            assertFalse(app.durableWriteOutbox.hasPendingOutcome(keyId))
+            assertEquals(0, app.durableWriteOutbox.pendingCount())
+            assertEquals(1, app.adminAuditRepository.list(100).count { it.action == "channel_key.auto_recover" })
+            assertEquals(1, fake.requests.size)
         }
     }
 
@@ -593,6 +604,21 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
             val recovered = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
             assertNull(recovered.probeUntil)
         }
+    }
+
+    @Test
+    fun pendingProbeOutcomeSurvivesLeaseExpiryUntilReplay() = runBlocking {
+        val channel = createAutoDisablePool(withBackup = false)
+        val key = expireProbeKey(channel.keys.single(), System.currentTimeMillis())
+        val repository = app.keyAutoDisableRepository
+        val lease = assertNotNull(repository.claimProbe(key))
+        val signal = KeyAttemptSignal.UpstreamResponse(402, "INSUFFICIENT_BALANCE")
+        app.durableWriteOutbox.appendOutcome(key, signal, "pending-probe", lease)
+        assertTrue(repository.recoverExpired(lease.probeUntil).isEmpty())
+        app.replayPendingWrites()
+        val disabled = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
+        assertEquals(ChannelKeyState.AUTO_PERMANENT, disabled.state)
+        assertFalse(app.durableWriteOutbox.hasPendingOutcome(key.id))
     }
 
     @Test

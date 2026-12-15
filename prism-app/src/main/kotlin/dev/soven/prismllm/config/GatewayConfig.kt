@@ -58,6 +58,7 @@ data class GatewayConfig(
     val trustedProxyNetworks: List<TrustedProxyNetwork> = emptyList(),
     /** Responses 内置 web_search 的网关代执行配置。 */
     val webSearch: WebSearchConfig = WebSearchConfig(),
+    val durableWriteDirectory: Path = Path.of("data/compensation"),
 ) {
     companion object {
         /** 智商检测单次等待上游的硬上限；题目默认、环境变量与单次请求覆盖都不能超过它。 */
@@ -183,6 +184,7 @@ data class GatewayConfig(
                 routingAffinity = RoutingAffinityConfig.fromEnv(env),
                 drainTimeoutMs = longValue("DRAIN_TIMEOUT_MS", 30_000),
                 staticDir = Path.of(value("STATIC_DIR", "web/dist")),
+                durableWriteDirectory = Path.of(value("DURABLE_WRITE_DIRECTORY", "data/compensation")),
                 cookieSecure = value("COOKIE_SECURE", "false").toBooleanStrictOrNull()
                     ?: error("COOKIE_SECURE 必须是 true 或 false"),
                 retention = RetentionPolicy(

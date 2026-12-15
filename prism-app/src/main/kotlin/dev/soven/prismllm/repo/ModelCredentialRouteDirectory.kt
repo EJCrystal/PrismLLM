@@ -11,6 +11,7 @@ import dev.soven.prismllm.shared.domain.GatewayProtocol
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -48,8 +49,11 @@ internal data class ModelRouteCredential(
 internal class ModelCredentialRouteDirectorySnapshot(
     private val channels: Map<String, ModelRouteChannel>,
     private val credentials: Map<CredentialRouteIdentity, ModelRouteCredential>,
+    private val excludedChannelIds: Set<String>,
 ) {
     val modelIds: Set<String> = channels.values.filter { it.enabled }.flatMap { it.mappings.keys }.toSet()
+
+    fun isExcludedChannel(channelId: String): Boolean = channelId in excludedChannelIds
 
     fun available(modelId: String): List<ModelRouteCredentialMetadata> = credentials.keys
         .map { metadata(modelId, it) }
@@ -128,6 +132,7 @@ internal class ModelCredentialRouteDirectory(private val database: Database) {
                     models = keyModels[id].orEmpty().map { it[ChannelKeyModels.upstreamModel] }.toSet(),
                 )
             }.toMutableList()
-        return ModelCredentialRouteDirectorySnapshot(channels, credentials.associateBy { it.identity })
+        val excludedChannelIds = Channels.select(Channels.id).where { Channels.kind neq "custom" }.map { it[Channels.id] }.toSet()
+        return ModelCredentialRouteDirectorySnapshot(channels, credentials.associateBy { it.identity }, excludedChannelIds)
     }
 }

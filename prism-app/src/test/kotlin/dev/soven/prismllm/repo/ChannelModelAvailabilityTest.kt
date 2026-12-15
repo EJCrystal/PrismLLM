@@ -59,7 +59,15 @@ class ChannelModelAvailabilityTest {
         factory = TestDatabase(SharedPostgres.newDatabase(), postgres.username, postgres.password)
         channels = ChannelRepository(factory.database, cipher)
         routes = ModelCredentialRouteRepository(factory.database)
-        catalog = UpstreamModelCatalog(RoutingConfigurationSnapshotRepository(factory.database, channels, routes))
+        catalog = UpstreamModelCatalog(
+            RoutingConfigurationSnapshotRepository(
+                factory.database,
+                channels,
+                routes,
+                ModelRoutingSettingsRepository(factory.database),
+                ModelRouteRuleRepository(factory.database),
+            ),
+        )
     }
 
     @AfterAll

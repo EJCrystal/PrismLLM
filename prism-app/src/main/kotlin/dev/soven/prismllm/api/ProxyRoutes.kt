@@ -12,11 +12,17 @@ import dev.soven.prismllm.shared.error.toEnvelope
 import dev.soven.prismllm.shared.error.unauthorized
 
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
+import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.domain.channelKey
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.scheduling.CandidateLoadKey
+import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingPolicy
+import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingSettings
+import dev.soven.prismllm.routing.domain.candidate.ModelRouteMode
+import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
@@ -51,7 +57,6 @@ import dev.soven.prismllm.proxy.search.prepareResponsesSearchRequest
 import dev.soven.prismllm.proxy.search.syntheticWebSearchName
 import dev.soven.prismllm.proxy.search.webSearchAllowedDomains
 import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
-import dev.soven.prismllm.channel.persistence.KeyAutoDisablePendingException
 import dev.soven.prismllm.channel.persistence.KeyProbeLease
 import dev.soven.prismllm.proxy.CandidateAttemptResources
 import dev.soven.prismllm.proxy.trackResponse
@@ -265,6 +270,8 @@ private suspend fun handleProxyRequest(
     var upstreamModel: String? = null
     var upstreamProtocol: GatewayProtocol? = null
     var pricingModelId: String? = null
+    var pricingSnapshot: ResolvedModelPrice? = null
+    var pricingSnapshotCaptured = false
     var streamMode: Boolean? = null
     var reasoningEffort: String? = null
     var statusCode = HttpStatusCode.InternalServerError.value
@@ -279,6 +286,9 @@ private suspend fun handleProxyRequest(
     var recordedAttempts = 0
     var phase = FailureStage.REQUEST
 
+    if (!app.durableWriteOutbox.storageReady) {
+        throw serviceUnavailable("durable_storage_unavailable", "持久补偿存储不可用，请检查磁盘")
+    }
     try {
         clientKey = authenticate(call, app, protocol)
         requestLimitLease = app.requestLimitService.acquire(clientKey)
@@ -336,18 +346,6 @@ private suspend fun handleProxyRequest(
                 availability.retryAt?.let { it - System.currentTimeMillis() }?.takeIf { it > 0 },
             )
         }
-        val conversation = call.attributes[UPSTREAM_CONVERSATION]
-        val affinityKey = app.cacheAffinityRouter.affinityKey(
-            clientKeyId = clientKey.id,
-            model = alias,
-            routeRevision = availability.routeRevision,
-            promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)
-                ?.takeIf { it.isString }
-                ?.content
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() },
-            sessionId = conversation.threadId.takeIf { conversation.stable },
-        )
         // 搜索准备只在目录已完成存在性和授权分类、且存在授权候选后执行。
         // 搜索设置每次请求读取一次：管理台保存后立即生效，未保存时沿用环境变量默认值。
         // 读取失败只代表搜索不可用，不能影响本来可以透传的请求；也不回退环境变量，避免意外重新开启搜索。
@@ -369,7 +367,7 @@ private suspend fun handleProxyRequest(
         state.systemPromptSettings = app.systemPromptSettingsRepository.load()
         val headerProfiles = app.upstreamHeaderCatalogService.profiles()
 
-        phase = FailureStage.UPSTREAM
+        phase = FailureStage.ROUTING
 
         /** 记录候选在路由阶段被跳过的事件，保持与实际上游尝试的相对顺序。 */
         fun markSkipped(candidate: RouteCandidate, reason: String) {
@@ -424,16 +422,46 @@ private suspend fun handleProxyRequest(
             ordered.add(candidate)
         }
 
-        // 只在显式缓存键/稳定会话下启用亲和；没有稳定键的请求继续严格按保存顺序尝试。
-        val activeByCredential = if (affinityKey != null) {
-            app.upstreamOccupancy.snapshot().entries.groupBy { it.key.channelId to it.key.keyId }
-                .mapValues { (_, entries) -> entries.sumOf { it.value } }
-        } else {
-            emptyMap()
+        val activeByCredential = app.upstreamOccupancy.snapshot().entries
+            .groupBy { it.key.channelId to it.key.keyId }
+            .mapValues { (_, entries) -> entries.sumOf { it.value } }
+        val schedulerOccupancy = activeByCredential.entries.associate { (key, value) ->
+            CandidateLoadKey(key.first, key.second) to value
         }
-        val routed = app.cacheAffinityRouter.order(affinityKey, ordered) { candidate ->
-            (activeByCredential[candidate.channel.id to candidate.credential.id] ?: 0).toLong()
-        }
+        val routingSettings = runCatching { app.modelRoutingSettingsRepository.load() }
+            // 读取失败时不能用安装默认值重新打开调度：已关闭调度的部署必须保持 ORDERED。
+            .getOrElse { ModelRoutingSettings(schedulerEnabled = false) }
+        val policy = runCatching { app.modelRoutingPolicyRepository.find(alias) }
+            .getOrNull()
+            ?: ModelRoutingPolicy(alias, routingSettings.defaultStrategy, routingSettings.defaultPriorityMode, 0, 0)
+        val effectivePolicy = if (routingSettings.schedulerEnabled) policy else policy.copy(strategy = RoutingStrategy.ORDERED)
+        val conversation = call.attributes[UPSTREAM_CONVERSATION]
+        val affinityKey = app.cacheAffinityRouter.affinityKey(
+            clientKeyId = clientKey.id,
+            model = alias,
+            routeRevision = availability.routeRevision,
+            policyRevision = effectivePolicy.revision,
+            promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+            sessionId = conversation.threadId.takeIf { conversation.stable },
+        )
+        val scheduled = app.candidateScheduler.order(
+            model = alias,
+            candidates = ordered,
+            policy = effectivePolicy,
+            stats = app.routeCandidateStats,
+            occupancy = schedulerOccupancy,
+            stream = stream,
+            respectPriority = availability.routeMode != ModelRouteMode.MANUAL && availability.routeMode != ModelRouteMode.AUGMENT,
+        )
+        // 只在显式缓存键/会话下启用亲和；调度器已决定顺序时不再由亲和重选 home。
+        val routed = app.cacheAffinityRouter.order(
+            affinityKey,
+            scheduled,
+            loadScore = { candidate ->
+                (activeByCredential[candidate.channel.id to candidate.credential.id] ?: 0).toLong()
+            },
+            chooseHome = effectivePolicy.strategy == RoutingStrategy.ORDERED,
+        )
 
         /**
          * 尝试单个候选并把结果记入冷却。返回 null 表示响应已完成，返回异常交由外层决定是否继续。
@@ -443,15 +471,7 @@ private suspend fun handleProxyRequest(
             resources: CandidateAttemptResources,
         ): GatewayError? {
             val permit = checkNotNull(resources.cooldownPermit)
-            val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000
-            if (remainingMs <= 0) {
-                throw GatewayError(
-                    HttpStatusCode.GatewayTimeout,
-                    "upstream_timeout",
-                    "上游响应超时",
-                    "timeout_error",
-                )
-            }
+            if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
             // 首 token 软阈值按本次尝试计时，不继承前面候选消耗掉的时间。
             val attemptStartedNanos = System.nanoTime()
             state.attemptFirstTokenMs = null
@@ -460,7 +480,6 @@ private suspend fun handleProxyRequest(
             state.upstreamCallStarted = false
             state.streamError = null
             upstreamProtocol = null
-            upstreamAttempts += 1
             channelId = candidate.channel.id
             channelName = candidate.channel.name
             channelKeyId = candidate.credential.id
@@ -481,7 +500,26 @@ private suspend fun handleProxyRequest(
             attemptProtocol?.takeIf { it != protocol }?.let { target ->
                 app.metrics.protocolConversion(protocol.value, target.value)
             }
+            // 先解析候选价格，成功后才提交快照；解析失败时保留前一候选已产生用量的计价信息。
+            // 标记本次请求已做过价格预检，结算阶段不再重复查价或重复计入结算失败指标。
+            pricingSnapshotCaptured = true
+            val resolvedPricing = try {
+                withTimeout(remainingMs(deadlineNanos)) {
+                    app.modelPricingService.resolve(
+                        candidate.channel.id, candidate.upstreamModel, candidate.pricingModelId,
+                    )
+                }
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                app.metrics.requestSettlementFailed("pricing")
+                throw serviceUnavailable("pricing_unavailable", "价格查询暂时不可用，请稍后重试")
+            }
+            if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
             pricingModelId = candidate.pricingModelId
+            pricingSnapshot = resolvedPricing
+            upstreamAttempts += 1
+            phase = FailureStage.UPSTREAM
             retryFrom?.let { from ->
                 app.metrics.upstreamRetry(from, candidate.channel.name, retryReason ?: "upstream_error")
                 retryFrom = null
@@ -519,12 +557,14 @@ private suspend fun handleProxyRequest(
                     retryable = error?.retryable ?: false,
                 )
                 attemptEvents += attempt
+                app.routeCandidateStats.record(attempt, stream)
                 app.notificationRuntime.observe(attempt)
             }
             return try {
                 app.keyAvailabilityGate.withReader(candidate.credential.id) {
                     val channelKey = candidate.channelKey
                     if (channelKey != null) {
+                        if (app.durableWriteOutbox.hasPendingOutcome(channelKey.id)) throw CandidateUnavailableException()
                         if (!app.keyAutoDisableRepository.isAvailable(channelKey)) {
                             throw CandidateUnavailableException()
                         }
@@ -557,12 +597,12 @@ private suspend fun handleProxyRequest(
                     if (searchRuntime != null) {
                         if (stream) {
                             proxySearchStream(
-                                app, call, requestJson, candidate, alias, remainingMs, state,
+                                app, call, requestJson, candidate, alias, deadlineNanos, state,
                                 traceContext.traceparent, globalOverrides, headerProfiles, searchRuntime,
                             )
                         } else {
                             proxySearchJson(
-                                app, call, requestJson, candidate, alias, remainingMs, state,
+                                app, call, requestJson, candidate, alias, deadlineNanos, state,
                                 traceContext.traceparent, globalOverrides, headerProfiles, searchRuntime,
                             )
                         }
@@ -576,7 +616,7 @@ private suspend fun handleProxyRequest(
                             alias,
                             startedAt,
                             attemptStartedNanos,
-                            remainingMs,
+                            deadlineNanos,
                             state,
                             protocol,
                             attemptProtocol ?: protocol,
@@ -588,7 +628,7 @@ private suspend fun handleProxyRequest(
                         )
                     } else {
                         proxyJson(
-                            app, call, requestJson, alias, candidate, remainingMs, state, protocol,
+                            app, call, requestJson, alias, candidate, deadlineNanos, state, protocol,
                             attemptProtocol ?: protocol, traceContext.traceparent, globalOverrides, headerProfiles,
                             clientKey?.id,
                         )
@@ -734,7 +774,11 @@ private suspend fun handleProxyRequest(
             CandidateAttemptResources(
                 releaseCooldown = app.candidateCooldown::release,
                 releaseRateLimit = app.channelKeyRateLimiter::release,
-                releaseProbe = { app.keyAutoDisableRepository.releaseProbe(it) },
+                releaseProbe = { lease ->
+                    if (!app.durableWriteOutbox.hasPendingOutcome(lease.keyId)) {
+                        app.keyAutoDisableRepository.releaseProbe(lease)
+                    }
+                },
                 onReleaseFailure = { resource, cause ->
                     proxyLogger.error(
                         "候选资源归还失败，resource={}, keyId={}, requestId={}, exceptionType={}",
@@ -853,7 +897,7 @@ private suspend fun handleProxyRequest(
         errorCode = if (state.committed) "stream_timeout" else "upstream_timeout"
         failureStage = if (state.committed) FailureStage.STREAMING else FailureStage.UPSTREAM
         errorMessage = if (state.committed) "上游流式响应超时" else "上游响应超时"
-        throw GatewayError(HttpStatusCode.GatewayTimeout, "upstream_timeout", "上游响应超时", "timeout_error")
+        throw upstreamDeadlineExceeded()
     } catch (e: GatewayError) {
         if (e.code == "client_disconnect") {
             statusCode = e.status.value
@@ -976,6 +1020,8 @@ private suspend fun handleProxyRequest(
             ),
             lease = requestLimitLease,
             elapsedMs = { (System.nanoTime() - startedAt) / 1_000_000 },
+            priceSnapshot = pricingSnapshot,
+            priceSnapshotCaptured = pricingSnapshotCaptured,
         )
     }
 }
@@ -991,33 +1037,14 @@ private suspend fun recordKeyOutcome(
     probeLease: KeyProbeLease? = null,
 ) {
     val channelKey = candidate.channelKey ?: return
-    currentCoroutineContext().ensureActive()
-    try {
-        val reason = try {
-            app.keyAutoDisableRepository.recordOutcome(
-                channelKey, signal, requestId, allowDisable = false, probeLease = probeLease,
-            )
-        } catch (_: KeyAutoDisablePendingException) {
-            app.keyAvailabilityGate.withWriter(candidate.credential.id) {
-                app.keyAutoDisableRepository.recordOutcome(
-                    channelKey, signal, requestId, allowDisable = true, probeLease = probeLease,
-                )
-            }
-        }
-        reason?.let { reason ->
-            app.metrics.keyAutoDisabled(candidate.channel.name, reason)
-            proxyLogger.warn(
-                "上游密钥自动禁用，channelId={}, keyId={}, reason={}, requestId={}",
-                candidate.channel.id, channelKey.id, reason, requestId,
-            )
-        }
-    } catch (cause: CancellationException) {
-        throw cause
-    } catch (cause: Exception) {
-        runCatching { app.metrics.keyAutoDisableWriteFailed() }
-        runCatching {
+    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+        try {
+            val payload = app.durableWriteOutbox.outcomePayload(channelKey, signal, requestId, probeLease)
+            app.appendDurableWrite(payload, replayImmediately = true)
+        } catch (cause: Exception) {
+            app.metrics.keyAutoDisableWriteFailed()
             proxyLogger.error(
-                "密钥自动禁用统计或审计写入失败，keyId={}, requestId={}, exceptionType={}",
+                "密钥结果持久写入失败，keyId={}, requestId={}, exceptionType={}",
                 channelKey.id, requestId, cause.javaClass.simpleName,
             )
         }
@@ -1267,7 +1294,7 @@ private suspend fun proxySearchStream(
     requestJson: JsonObject,
     candidate: RouteCandidate,
     alias: String,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     traceparent: String,
     globalOverrides: UpstreamRequestOverrides,
@@ -1285,7 +1312,7 @@ private suspend fun proxySearchStream(
             emitter.created().forEach { writeSseLine(it) }
             val result = try {
                 runSearchConversation(
-                    app, call, requestJson, candidate, timeoutMs, state, traceparent, globalOverrides,
+                    app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides,
                     headerProfiles, webSearch,
                 ) { part -> emitter.part(part).forEach { writeSseLine(it) } }
             } catch (e: GatewayError) {
@@ -1306,7 +1333,7 @@ private suspend fun proxySearchJson(
     requestJson: JsonObject,
     candidate: RouteCandidate,
     alias: String,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     traceparent: String,
     globalOverrides: UpstreamRequestOverrides,
@@ -1314,7 +1341,7 @@ private suspend fun proxySearchJson(
     webSearch: WebSearchRuntime,
 ) {
     val result = runSearchConversation(
-        app, call, requestJson, candidate, timeoutMs, state, traceparent, globalOverrides, headerProfiles, webSearch,
+        app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides, headerProfiles, webSearch,
     )
     val responseId = "resp_" + UUID.randomUUID().toString().replace("-", "").take(24)
     val createdAt = System.currentTimeMillis() / 1000
@@ -1336,7 +1363,7 @@ private suspend fun runSearchConversation(
     call: ApplicationCall,
     requestJson: JsonObject,
     candidate: RouteCandidate,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     traceparent: String,
     globalOverrides: UpstreamRequestOverrides,
@@ -1365,7 +1392,7 @@ private suspend fun runSearchConversation(
     val previousUsage = state.usage
     var attemptUsage: Usage? = null
     try {
-        return withTimeout(timeoutMs) {
+        return withTimeout(remainingMs(deadlineNanos)) {
             SearchConversation(
                 toolName,
                 webSearch.service,
@@ -1547,7 +1574,6 @@ private data class PreparedUpstreamRequest(
     val policy: UpstreamRequestPolicy,
     val body: String,
     val egressProxy: Proxy?,
-    val callDeadlineNanos: Long,
 )
 
 /**
@@ -1561,7 +1587,6 @@ private suspend fun prepareUpstreamRequest(
     requestJson: JsonObject,
     candidate: RouteCandidate,
     alias: String,
-    timeoutMs: Long,
     state: ProxyState,
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
@@ -1603,7 +1628,6 @@ private suspend fun prepareUpstreamRequest(
     }
     val bodyJson = policy.body(usageRequest, candidate.upstreamModel, app.config.requestBodyLimitBytes)
     val egressProxy = channelEgressProxy(app, candidate.channel, candidate.credential)
-    val callDeadlineNanos = System.nanoTime() + timeoutMs * 1_000_000
     val body = bodyJson.toString()
     return PreparedUpstreamRequest(
         upstreamUrl = upstreamUrl,
@@ -1613,7 +1637,6 @@ private suspend fun prepareUpstreamRequest(
         policy = policy,
         body = body.toString(),
         egressProxy = egressProxy,
-        callDeadlineNanos = callDeadlineNanos,
     )
 }
 
@@ -1626,7 +1649,7 @@ private suspend fun proxyStream(
     alias: String,
     startedAt: Long,
     attemptStartedNanos: Long,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
@@ -1637,7 +1660,7 @@ private suspend fun proxyStream(
     clientKeyId: String? = null,
 ) {
     val prepared = prepareUpstreamRequest(
-        app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
+        app, call, requestJson, candidate, alias, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = true,
     )
     val converter = ProtocolConversion.streamConverter(
@@ -1649,7 +1672,7 @@ private suspend fun proxyStream(
 
     val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
-        withTimeout(remainingMs(prepared.callDeadlineNanos)) {
+        withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
                 egressClient.preparePost(prepared.upstreamUrl) {
@@ -1919,7 +1942,7 @@ private suspend fun proxyJson(
     requestJson: JsonObject,
     alias: String,
     candidate: RouteCandidate,
-    timeoutMs: Long,
+    deadlineNanos: Long,
     state: ProxyState,
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
@@ -1929,12 +1952,12 @@ private suspend fun proxyJson(
     clientKeyId: String? = null,
 ) {
     val prepared = prepareUpstreamRequest(
-        app, call, requestJson, candidate, alias, timeoutMs, state, protocol, upstreamProtocol,
+        app, call, requestJson, candidate, alias, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = false,
     )
     val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
-        withTimeout(remainingMs(prepared.callDeadlineNanos)) {
+        withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
                 val response = egressClient.post(prepared.upstreamUrl) {
@@ -2051,6 +2074,9 @@ internal suspend fun <Result> withUpstreamClient(app: GatewayApplication, proxy:
  * 调用方显式声明的会话标识。不能用 x-request-id / traceparent 这类每次请求都变的
  * 标识，否则多轮对话每轮都会换上游会话。
  */
+private fun upstreamDeadlineExceeded() =
+    GatewayError(HttpStatusCode.GatewayTimeout, "upstream_timeout", "上游响应超时", "timeout_error")
+
 /** 对话阶段可用的剩余预算；准备阶段耗尽时立即按超时处理。 */
 private fun remainingMs(deadlineNanos: Long): Long =
     ((deadlineNanos - System.nanoTime()) / 1_000_000).coerceAtLeast(0)

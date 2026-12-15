@@ -39,6 +39,98 @@ class RequestLimitServiceTest {
     }
 
     @Test
+    fun `rate limit rejection skips settlement recovery`() = runBlocking {
+        var pending = false
+        var recoveries = 0
+        val service = RequestLimitService(
+            clientKeyQuotaService = quotaService(),
+            rateLimiter = RequestRateLimiter(now = { 0L }),
+            ensureSettled = { _, _ ->
+                if (pending) recoveries++
+                !pending
+            },
+        )
+        val key = key(id = "key-b", quotas = ClientKeyQuotaLimits(requestsPerMinute = 1))
+
+        val lease = service.acquire(key)
+        assertEquals(0, recoveries)
+        pending = true
+        val rejected = assertFailsWith<GatewayError> { service.acquire(key) }
+        assertEquals("key_rate_limit_exceeded", rejected.code)
+        // 已超出分钟限额的请求不应先触发补偿回放或返回结算等待。
+        assertEquals(0, recoveries)
+        service.release(lease)
+    }
+
+    @Test
+    fun `pending settlement is settled before the next admission`() = runBlocking {
+        var recoveries = 0
+        val service = RequestLimitService(
+            clientKeyQuotaService = quotaService { assertEquals(1, recoveries) },
+            rateLimiter = RequestRateLimiter(now = { 0L }),
+            ensureSettled = { clientKeyId, period ->
+                assertEquals("key-c", clientKeyId)
+                assertEquals(0L, period)
+                recoveries++
+                true
+            },
+        )
+        val key = key(id = "key-c")
+
+        val lease = service.acquire(key)
+        assertEquals(1, recoveries)
+        service.release(lease)
+    }
+
+    @Test
+    fun `settlement completing during a usage read cannot admit on the stale balance`() = runBlocking {
+        var pending = true
+        val quota = ClientKeyQuotaService(
+            usageReader = { _, _ ->
+                val tokens = if (pending) 0L else 5L
+                pending = false
+                ClientKeyQuotaUsage(dailyTokens = tokens)
+            },
+            usageWriter = { _, _, _, _ -> },
+        )
+        val service = RequestLimitService(
+            clientKeyQuotaService = quota,
+            ensureSettled = { _, _ ->
+                pending = false
+                true
+            },
+        )
+        val client = key("quota-race", ClientKeyQuotaLimits(dailyTokens = 5))
+
+        val error = assertFailsWith<GatewayError> { service.acquire(client) }
+        assertEquals("daily_token_quota_exceeded", error.code)
+        assertEquals(emptyMap(), quota.activeRequestCounts())
+    }
+
+    @Test
+    fun `unresolved settlement still returns quota pending and releases the rate slot`() = runBlocking {
+        var pending = true
+        var recoveries = 0
+        val service = RequestLimitService(
+            clientKeyQuotaService = quotaService(),
+            rateLimiter = RequestRateLimiter(now = { 0L }),
+            ensureSettled = { _, _ ->
+                if (pending) recoveries++
+                !pending
+            },
+        )
+        val key = key(id = "key-d", quotas = ClientKeyQuotaLimits(requestsPerMinute = 1))
+
+        val error = assertFailsWith<GatewayError> { service.acquire(key) }
+        assertEquals("quota_settlement_pending", error.code)
+        assertEquals(503, error.status.value)
+        assertEquals(1, recoveries)
+        pending = false
+        val lease = service.acquire(key)
+        service.release(lease)
+    }
+
+    @Test
     fun `release frees concurrency from a cancelled coroutine context`() = runBlocking {
         val quotaService = quotaService()
         val service = RequestLimitService(clientKeyQuotaService = quotaService)

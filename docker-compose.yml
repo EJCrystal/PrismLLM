@@ -26,6 +26,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: jdbc:postgresql://postgres:5432/llm_gateway
+      DURABLE_WRITE_DIRECTORY: /var/lib/prism/compensation
     ports:
       - "8080:8080"
     extra_hosts:
@@ -33,11 +34,14 @@ services:
     # Put trusted quota-provider and IQ-judge JARs in ./plugins. The directory is read-only in the container.
     volumes:
       - ./plugins:/app/plugins:ro
+      - compensation:/var/lib/prism/compensation
     depends_on:
       postgres:
         condition: service_healthy
 
 volumes:
+  compensation:
+    name: prism-llm_compensation
   pgdata:
     name: prism-llm_pgdata
 

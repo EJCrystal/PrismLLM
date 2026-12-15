@@ -153,6 +153,7 @@ class UpstreamModelCatalog(
             accessDenied = accessDenied,
             modelAccessDenied = modelAccessDenied,
             routeRevision = route?.revision ?: 0,
+            routeMode = route?.mode,
         )
     }
 

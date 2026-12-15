@@ -1087,6 +1087,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 quota = request.quota?.toSettings() ?: ChannelQuotaSettings(),
                 quotaCredential = request.quota?.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt),
                 egressProxies = normalizeChannelProxies(app, request.egressProxies.orEmpty()),
+                tags = request.tags.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
             )
             call.respond(HttpStatusCode.Created, record.toResponse())
         }
@@ -1133,6 +1134,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         quotaCredential = request.quota?.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt),
                         clearQuotaCredential = request.quota?.clearCredential == true,
                         egressProxies = request.egressProxies?.let { normalizeChannelProxies(app, it, existing.egressProxies) },
+                        tags = request.tags?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
                         expectedModelMappingRevision = revision ?: existing.modelMappingRevision.takeIf { autoSyncKeyIds.isNotEmpty() },
                     ) ?: throw notFound("channel_not_found", "渠道不存在")
                     updated.keys.filter { key ->
@@ -1877,6 +1879,11 @@ private fun validateChannel(request: ChannelRequest, credentialRequired: Boolean
     if (request.priority != null && request.priority !in 1..1000) {
         throw badRequest("invalid_channel", "渠道优先级必须在 1..1000 之间")
     }
+    request.tags?.let { tags ->
+        if (tags.size > 50 || tags.any { it.trim().length !in 1..64 || it.any(Char::isISOControl) }) {
+            throw badRequest("invalid_channel", "渠道标签最多 50 个，每个 1..64 个字符且不能包含控制字符")
+        }
+    }
     if (!request.keys.isNullOrEmpty() && !request.credential.isNullOrBlank()) {
         throw badRequest("invalid_channel", "keys 与 credential 不能同时提交")
     }
@@ -1944,6 +1951,7 @@ private fun normalizeNewKeys(
             credential = key.credential ?: throw badRequest("invalid_channel", "新建渠道的每个密钥都必须提供上游凭据"),
             state = key.state ?: ChannelKeyState.ACTIVE,
             priority = key.priority,
+            weight = key.weight,
             models = key.models,
             rateLimit = key.rateLimit ?: ChannelKeyRateLimitPolicy(),
             egressProxyId = key.egressProxyId,
@@ -1986,6 +1994,7 @@ private fun normalizeUpdatedKeys(
                 credential = key.credential,
                 state = key.state,
                 priority = key.priority,
+                weight = key.weight,
                 models = key.models,
                 rateLimit = key.rateLimit,
                 stateVersion = key.stateVersion,
@@ -2022,6 +2031,7 @@ private fun normalizeUpdatedKeys(
             // 旧客户端未提交 state，保持现有状态，避免把自动停用误改成启用。
             state = current.state,
             priority = current.priority,
+            weight = current.weight,
             models = if (modelMappings != null) channelModels.toList() else current.models,
             rateLimit = null,
             stateVersion = current.stateVersion,
@@ -2035,6 +2045,7 @@ private data class NormalizedKey(
     val credential: dev.soven.prismllm.shared.crypto.EncryptedCredential?,
     val state: ChannelKeyState?,
     val priority: Int,
+    val weight: Int,
     val models: List<String>,
     val rateLimit: ChannelKeyRateLimitPolicy?,
     val stateVersion: Long?,
@@ -2069,6 +2080,8 @@ private fun normalizeKeys(
         if (keyId != null && !ids.add(keyId)) throw badRequest("invalid_channel", "密钥 id 不能重复: $keyId")
         val priority = key.priority ?: 1
         if (priority !in 1..1000) throw badRequest("invalid_channel", "密钥优先级必须在 1..1000 之间")
+        val weight = key.weight ?: 1
+        if (weight !in 1..1000) throw badRequest("invalid_channel", "密钥权重必须在 1..1000 之间")
         if (key.stateVersion != null && key.stateVersion < 0) {
             throw badRequest("invalid_channel", "密钥状态版本不能为负数")
         }
@@ -2098,6 +2111,7 @@ private fun normalizeKeys(
             credential = key.credential?.takeIf { it.isNotBlank() }?.let(app.credentialCipher::encrypt),
             state = key.state,
             priority = priority,
+            weight = weight,
             models = models,
             rateLimit = rateLimit,
             stateVersion = key.stateVersion,

@@ -5,6 +5,8 @@ import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.resilience.persistence.CooldownStateRepository
+import dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode
+import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.resilience.CooldownStateSnapshot
@@ -640,6 +642,11 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             "affinity-post-commit-model",
             failing to failing.keys.single(),
             backup to backup.keys.single(),
+        )
+        // 本用例验证亲和 home 失效后按负载改选，必须使用确定性的 ordered 调度；
+        // 默认 adaptive 会在 topK 内加权随机，无法断言固定的首选候选。
+        app.modelRoutingPolicyRepository.save(
+            "affinity-post-commit-model", RoutingStrategy.ORDERED, RoutingPriorityMode.HARD, topK = 0, expectedRevision = 0,
         )
         val key = createClientKey()
 

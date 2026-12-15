@@ -1,5 +1,6 @@
 package dev.soven.prismllm.routing.domain.candidate
 
+
 /**
  * 一次目录快照下解析模型的可用性。路由与「为什么不可用」的诊断判定都基于同一份快照，
  * 避免候选查询与诊断查询之间凭据恢复（临时停用到期、人工启用）导致自相矛盾的结论。
@@ -22,4 +23,5 @@ data class CandidateSet(
     val accessDenied: Boolean = false,
     val modelAccessDenied: Boolean = false,
     val routeRevision: Long = 0,
+    val routeMode: ModelRouteMode? = null,
 )

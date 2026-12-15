@@ -1,6 +1,7 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.admin.persistence.AdminAuditRepository
+import dev.soven.prismllm.shared.error.serviceUnavailable
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -39,11 +40,13 @@ private data class AuditState(
 /**
  * 管理写操作审计。响应发送时记录最终状态，失败记录不改变原响应。
  */
-fun adminAuditPlugin(
+internal fun adminAuditPlugin(
     repository: AdminAuditRepository,
     logger: Logger,
     onWriteFailure: () -> Unit,
     onMutation: () -> Unit = {},
+    persistAudit: (suspend (DurableAdminAudit) -> Unit)? = null,
+    storageReady: () -> Boolean = { true },
 ): ApplicationPlugin<Unit> = createApplicationPlugin("AdminAudit") {
     onCall { call ->
         val path = call.request.path()
@@ -55,8 +58,11 @@ fun adminAuditPlugin(
             method = call.request.httpMethod.value,
             path = path.take(500),
         )
-        call.attributes.put(AuditStateKey, state)
         call.response.header("X-Request-Id", requestId)
+        if (!storageReady() && state.action != "admin.logout") {
+            throw serviceUnavailable("durable_storage_unavailable", "持久补偿存储不可用，请检查磁盘")
+        }
+        call.attributes.put(AuditStateKey, state)
     }
 
     on(ResponseBodyReadyForSend) { call, content ->
@@ -71,11 +77,19 @@ fun adminAuditPlugin(
         }
         if (call.attributes.contains(AuditHandledKey)) return@on
         if (state.action == "admin.write" && actor == null) return@on
+        if (state.action == "admin.logout" && actor == null && !storageReady()) return@on
         val errorCode = call.attributes.getOrNull(AuditErrorCodeKey)
             ?: if (statusCode >= 400) "http_$statusCode" else null
         val sourceIp = call.request.origin.remoteAddress.take(100)
         try {
-            repository.record(
+            if (persistAudit != null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    persistAudit(DurableAdminAudit(
+                        actor, state.action, state.method, state.path, statusCode, state.requestId,
+                        sourceIp, errorCode, call.attributes.getOrNull(AuditDetailsKey),
+                    ))
+                }
+            } else repository.record(
                 actor = actor,
                 action = state.action,
                 method = state.method,
@@ -128,6 +142,14 @@ internal fun auditAction(method: String, path: String): String = when {
     method == "PUT" && path == "/admin/api/account/password" -> "account.password.update"
     method == "POST" && path == "/admin/api/model-suggestions" -> "admin.model_suggestions"
     method == "PUT" && path == "/admin/api/model-routes" -> "model_route.update"
+    method == "PUT" && path == "/admin/api/model-routing-settings" -> "model_routing_settings.update"
+    method == "PUT" && path.startsWith("/admin/api/model-routing-policies/") -> "model_routing_policy.update"
+    method == "POST" && path == "/admin/api/model-route-profiles" -> "model_route_profile.create"
+    method == "PUT" && path.startsWith("/admin/api/model-route-profiles/") -> "model_route_profile.update"
+    method == "DELETE" && path.startsWith("/admin/api/model-route-profiles/") -> "model_route_profile.delete"
+    method == "POST" && path == "/admin/api/model-route-rules" -> "model_route_rule.create"
+    method == "PUT" && path.startsWith("/admin/api/model-route-rules/") -> "model_route_rule.update"
+    method == "DELETE" && path.startsWith("/admin/api/model-route-rules/") -> "model_route_rule.delete"
     method == "POST" && path == "/admin/api/channels/model-discovery" -> "channel.discover_models"
     method == "POST" && CHANNEL_PROBE_PATTERN.matches(path) -> "channel.probe_protocols"
     method == "POST" && CHANNEL_MODEL_TEST_PATTERN.matches(path) -> "channel.model_test"

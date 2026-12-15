@@ -6,17 +6,20 @@ import dev.soven.prismllm.quota.domain.RequestRateLimitDecision
 import dev.soven.prismllm.quota.domain.RequestRateLease
 import dev.soven.prismllm.quota.domain.RequestRateLimiter
 import dev.soven.prismllm.shared.error.GatewayError
+import dev.soven.prismllm.shared.error.serviceUnavailable
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 
 /**
- * 统一请求准入与结算：先应用密钥速率限制，再应用密钥每日额度与并发。
+ * 统一请求准入与结算：先拒绝超过分钟限额的请求，再应用密钥每日额度与并发。
+ * 读取当日用量前先确认已完成请求的结算，避免使用补偿入库前的旧余额准入。
  */
 class RequestLimitService(
     private val clientKeyQuotaService: ClientKeyQuotaService,
     private val rateLimiter: RequestRateLimiter = RequestRateLimiter(),
+    private val ensureSettled: suspend (String, Long) -> Boolean = { _, _ -> true },
 ) {
     suspend fun acquire(clientKey: ClientKeyRecord): RequestLimitLease {
         val rateLease = when (
@@ -30,8 +33,19 @@ class RequestLimitService(
                 "rate_limit_error",
             )
         }
-        val quotaLease = clientKeyQuotaService.acquire(clientKey)
-        return RequestLimitLease(rateLease, quotaLease)
+        try {
+            val quotaLease = clientKeyQuotaService.acquire(clientKey) { clientKeyId, period ->
+                if (!ensureSettled(clientKeyId, period)) {
+                    throw serviceUnavailable(
+                        "quota_settlement_pending", "用量结算正在恢复，请稍后重试",
+                    )
+                }
+            }
+            return RequestLimitLease(rateLease, quotaLease)
+        } catch (cause: Throwable) {
+            withContext(NonCancellable) { rateLimiter.release(rateLease) }
+            throw cause
+        }
     }
 
     suspend fun settle(

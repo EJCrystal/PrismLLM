@@ -26,16 +26,41 @@ class ClientKeyQuotaRepository(private val database: Database) {
             ?: ClientKeyQuotaUsage()
     }
 
+    /** 该结算收据是否已落库；用于区分“额度已结算、日志仍待重试”的事件。 */
+    suspend fun hasQuotaReceipt(eventId: String): Boolean = suspendTransaction(database) {
+        maxAttempts = 1
+        queryTimeout = 3
+        exec(
+            "select 1 from durable_quota_receipts where event_id = ? limit 1",
+            listOf(TextColumnType() to eventId),
+            org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
+        ) { it.next() } ?: false
+    }
+
     suspend fun addUsage(
         clientKeyId: String,
         period: Long,
         tokens: Long,
         usdCost: BigDecimal,
+        eventId: String? = null,
     ): Unit = suspendTransaction(database) {
-        // 结算不是幂等操作；数据库异常直接交给调用方，不能自动重试累加。
         maxAttempts = 1
-        // 收尾不响应协程取消；仅限制本事务的语句（含锁等待），避免卡住后续日志与许可归还。
+        queryTimeout = 3
         exec("SET LOCAL statement_timeout = '3s'")
+        if (eventId != null) {
+            val inserted = exec(
+                "insert into durable_quota_receipts (event_id, created_at) values (?, ?) " +
+                    "on conflict (event_id) do nothing returning event_id",
+                listOf(TextColumnType() to eventId, LongColumnType() to System.currentTimeMillis()),
+                org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
+            ) { it.next() } ?: false
+            if (!inserted) return@suspendTransaction Unit
+            val clientExists = exec(
+                "select 1 from client_keys where id = ? for key share",
+                listOf(TextColumnType() to clientKeyId),
+            ) { it.next() } ?: false
+            if (!clientExists) return@suspendTransaction Unit
+        }
         val args = listOf<Pair<IColumnType<*>, Any?>>(
             TextColumnType() to clientKeyId,
             LongColumnType() to period,

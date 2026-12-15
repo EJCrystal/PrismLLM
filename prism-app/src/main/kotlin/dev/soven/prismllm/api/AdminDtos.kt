@@ -136,6 +136,7 @@ data class ChannelKeyRequest(
     val credential: String? = null,
     val state: ChannelKeyState? = null,
     val priority: Int? = null,
+    val weight: Int? = null,
     val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitRequest? = null,
     val stateVersion: Long? = null,
@@ -162,6 +163,7 @@ data class ChannelRequest(
     val protocolAuthTypes: Map<String, String>? = null,
     val quota: ChannelQuotaSettingsRequest? = null,
     val egressProxies: List<ChannelEgressProxyRequest>? = null,
+    val tags: List<String>? = null,
     val expectedModelMappingRevision: Long? = null,
 )
 
@@ -235,6 +237,7 @@ data class ChannelResponse(
     val models: List<String>,
     val modelMappings: List<ChannelModelMappingResponse>,
     val priority: Int,
+    val tags: List<String> = emptyList(),
     val keys: List<ChannelKeyResponse> = emptyList(),
     val egressProxies: List<ChannelEgressProxyResponse> = emptyList(),
     val modelMappingRevision: Long = 0,
@@ -268,6 +271,7 @@ data class ChannelKeyResponse(
     val egressProxyId: String? = null,
     val state: ChannelKeyState,
     val priority: Int,
+    val weight: Int,
     val credentialSet: Boolean,
     val models: List<String>,
     val rateLimit: ChannelKeyRateLimitResponse = ChannelKeyRateLimitResponse(),
@@ -287,6 +291,7 @@ fun ChannelKeyRecord.toResponse() = ChannelKeyResponse(
     egressProxyId = egressProxyId,
     state = state,
     priority = priority,
+    weight = weight,
     credentialSet = credentialSet,
     models = models,
     rateLimit = rateLimit.toResponse(),
@@ -392,6 +397,7 @@ fun ChannelRecord.toResponse() = ChannelResponse(
         )
     },
     priority = priority,
+    tags = tags,
     keys = keys.map { it.toResponse() },
     egressProxies = egressProxies.map { it.toResponse() },
     modelMappingRevision = modelMappingRevision,

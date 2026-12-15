@@ -326,6 +326,7 @@ abstract class GatewayIntegrationTestBase {
         drainTimeoutMs = 1_000,
         staticDir = Path.of("web/dist"),
         quotaPluginDir = quotaPluginDirectory,
+        durableWriteDirectory = java.nio.file.Files.createTempDirectory(quotaPluginDirectory, "compensation-"),
         manxueEnabled = true,
         manxueApiBaseUrl = fake.baseUrl + "/manxue",
         manxueTimeoutMs = 5_000,

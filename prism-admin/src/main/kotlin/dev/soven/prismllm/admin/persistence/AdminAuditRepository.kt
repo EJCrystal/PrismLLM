@@ -2,6 +2,8 @@ package dev.soven.prismllm.admin.persistence
 
 import dev.soven.prismllm.admin.domain.AdminAuditRecord
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.TextColumnType
+import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.and
@@ -34,6 +36,33 @@ class AdminAuditRepository(private val database: Database) {
         recordInTransaction(actor, action, method, path, statusCode, requestId, sourceIp, errorCode, details)
     }
 
+    suspend fun recordDurable(
+        actor: String?,
+        action: String,
+        method: String,
+        path: String,
+        statusCode: Int,
+        requestId: String,
+        sourceIp: String?,
+        errorCode: String?,
+        details: JsonObject?,
+        createdAt: Long,
+        eventId: String,
+    ): Unit = suspendTransaction(database) {
+        maxAttempts = 1
+        queryTimeout = 3
+        exec("SET LOCAL statement_timeout = '3s'")
+        val inserted = exec(
+            "insert into durable_admin_audit_receipts (event_id, created_at) values (?, ?) " +
+                "on conflict (event_id) do nothing returning event_id",
+            listOf(TextColumnType() to eventId, LongColumnType() to createdAt),
+            org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
+        ) { it.next() } ?: false
+        if (!inserted) return@suspendTransaction Unit
+        recordInTransaction(actor, action, method, path, statusCode, requestId, sourceIp, errorCode, details, createdAt)
+        Unit
+    }
+
     /** 与系统触发的密钥状态变更共用当前事务，审计写入失败时一并回滚。 */
     fun recordInTransaction(
         actor: String?,
@@ -45,8 +74,8 @@ class AdminAuditRepository(private val database: Database) {
         sourceIp: String?,
         errorCode: String?,
         details: JsonObject? = null,
+        createdAt: Long = System.currentTimeMillis(),
     ): AdminAuditRecord {
-        val createdAt = System.currentTimeMillis()
         val result = if (statusCode < 400) "success" else "failure"
         val id = AdminAuditLogs.insertReturning(listOf(AdminAuditLogs.id)) {
             it[AdminAuditLogs.actor] = actor

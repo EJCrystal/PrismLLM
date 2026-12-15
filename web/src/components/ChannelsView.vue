@@ -77,7 +77,7 @@ interface RequestOverridesEditorExpose {
   getSnapshot: () => string
 }
 
-type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'priority' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt'>> & {
+type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'priority' | 'weight' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt'>> & {
   enabled?: boolean
   rateLimit?: unknown
   quota?: ChannelQuotaSettings | null
@@ -403,6 +403,7 @@ function channelFormSnapshot(useEditor = true): string {
       protocols: form.protocols,
       enabled: form.enabled,
       priority: form.priority,
+      tags: form.tags,
       requestOverrides: useEditor && overrideEditor.value
         ? overrideEditor.value.getSnapshot()
         : requestOverrideDraftSnapshot(
@@ -415,11 +416,23 @@ function channelFormSnapshot(useEditor = true): string {
   })
 }
 
+// 输入框保留原始草稿（含末尾逗号与空格），避免按分隔符过滤后的数组回写导致无法继续输入下一个标签。
+const tagsDraft = ref('')
+function setTagsFromEvent(event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  tagsDraft.value = value
+  syncTagsFromDraft()
+}
+
+function syncTagsFromDraft() {
+  form.tags = tagsDraft.value.split(',').map(tag => tag.trim()).filter(Boolean)
+}
+
 // 换过凭据后旧密钥的手动记录不再代表当前上游，不计入未保存修改；
 // 没换凭据的密钥保留该字段，修改手动记录仍会提示未保存。
 function keyDirtySnapshot(key: ChannelKeyEditorDraft) {
   return {
-    id: key.id, name: key.name, credential: key.credential, state: key.state, priority: key.priority,
+    id: key.id, name: key.name, credential: key.credential, state: key.state, priority: key.priority, weight: key.weight,
     stateVersion: key.stateVersion, models: key.models, rateLimit: key.rateLimit,
     autoSyncModels: key.autoSyncModels,
     egressProxyId: key.egressProxyId,
@@ -480,6 +493,7 @@ const form = reactive<ChannelFormState>({
   protocols: ['chat_completions'],
   enabled: true,
   priority: 1,
+  tags: [],
   requestOverrides: normalizeRequestOverrides(),
 })
 
@@ -779,6 +793,7 @@ function newKeyDraft(overrides: NewKeyOverrides = {}): ChannelKeyEditorDraft {
     state,
     originalState: overrides.state || state,
     priority: overrides.priority ?? 1,
+    weight: overrides.weight ?? 1,
     stateVersion: overrides.stateVersion ?? null,
     egressProxyId: overrides.egressProxyId ?? null,
     autoDisableReason: overrides.autoDisableReason ?? null,
@@ -805,7 +820,7 @@ function addKey() {
   const names = new Set(channelKeys.value.map((key) => key.name.trim()))
   let index = channelKeys.value.length + 1
   while (names.has(`密钥 ${index}`)) index += 1
-  const key = newKeyDraft({ name: `密钥 ${index}`, priority: 1 })
+  const key = newKeyDraft({ name: `密钥 ${index}`, priority: 1, weight: 1 })
   channelKeys.value.push(key)
   selectedChannelKeyId.value = key.localId
   expandedChannelKeyId.value = key.localId
@@ -1169,8 +1184,10 @@ function openCreate() {
       protocols: ['chat_completions'],
       enabled: true,
       priority: 1,
+      tags: [],
       requestOverrides: normalizeRequestOverrides(),
     })
+    tagsDraft.value = ''
   } finally {
     hydratingChannelForm = false
   }
@@ -1222,8 +1239,10 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       protocols: channel.protocols?.length ? [...channel.protocols] : ['chat_completions'],
       enabled: channel.enabled,
       priority: channel.priority ?? 1,
+      tags: [...(channel.tags || [])],
       requestOverrides: channel.requestOverrides || {},
     })
+    tagsDraft.value = (channel.tags || []).join(', ')
   } finally {
     hydratingChannelForm = false
   }
@@ -1933,6 +1952,18 @@ onMounted(() => {
               <input v-model="form.baseUrl" placeholder="https://api.openai.com/v1" autocomplete="off" />
               <small>按协议自动追加端点；模型可读取或手动添加。</small>
             </label>
+            <div class="channel-form-row channel-form-row-two">
+              <label class="field">
+                <span>自动路由顺序</span>
+                <input v-model.number="form.priority" type="number" min="1" max="1000" />
+                <small>数值小的优先；仅自动路由使用，手动路由不受影响。</small>
+              </label>
+              <label class="field">
+                <span>渠道标签</span>
+                <input v-model="tagsDraft" placeholder="production, high-performance" @input="setTagsFromEvent" />
+                <small>逗号分隔；路由规则可按标签选择渠道。</small>
+              </label>
+            </div>
           </section>
 
           <section

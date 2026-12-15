@@ -17,17 +17,16 @@ fun Route.healthRoutes(app: GatewayApplication) {
         call.respondText("ok")
     }
     get("/health/ready") {
-        if (app.shuttingDown) {
-            app.metrics.databaseReady(false)
-            call.respondText("shutting down", status = HttpStatusCode.ServiceUnavailable)
-            return@get
-        }
-        if (app.databaseFactory.ping()) {
-            app.metrics.databaseReady(true)
-            call.respondText("ok")
-        } else {
-            app.metrics.databaseReady(false)
-            call.respondText("database unavailable", status = HttpStatusCode.ServiceUnavailable)
+        val storageReady = app.durableWriteOutbox.storageReady
+        val databaseReady = !app.shuttingDown && storageReady && app.databaseFactory.ping()
+        val shuttingDown = app.shuttingDown
+        if (shuttingDown || storageReady) app.metrics.databaseReady(databaseReady && !shuttingDown)
+        when {
+            shuttingDown -> call.respondText("shutting down", status = HttpStatusCode.ServiceUnavailable)
+            !storageReady || !app.durableWriteOutbox.storageReady ->
+                call.respondText("durable storage unavailable", status = HttpStatusCode.ServiceUnavailable)
+            !databaseReady -> call.respondText("database unavailable", status = HttpStatusCode.ServiceUnavailable)
+            else -> call.respondText("ok")
         }
     }
     get("/metrics") {

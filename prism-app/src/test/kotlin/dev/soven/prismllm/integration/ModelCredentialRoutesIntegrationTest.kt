@@ -6,6 +6,7 @@ import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.NewChannelKey
+import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingSettings
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 import io.ktor.client.HttpClient
@@ -48,6 +49,225 @@ import kotlin.test.assertTrue
 @Tag("shard-4")
 @Tag("channel")
 class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
+
+    @Test
+    fun `auto route resolves a new model without a saved route`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val model = "auto/new-model"
+            val channel = routeChannel("auto-route", model)
+            app.modelRoutingSettingsRepository.save(ModelRoutingSettings(autoRouteEnabled = true))
+
+            val candidates = app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES)
+            assertEquals(listOf(channel.keys.single().id), candidates.map { it.credential.id })
+            val detail = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals("auto", detail["mode"]!!.jsonPrimitive.content)
+            assertEquals(1, detail["entries"]!!.jsonArray.size)
+            assertEquals(0L, detail["revision"]!!.jsonPrimitive.long)
+
+            app.modelRoutingSettingsRepository.save(ModelRoutingSettings(autoRouteEnabled = false))
+            assertTrue(app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).isEmpty())
+        }
+    }
+
+    @Test
+    fun `route rules and profiles resolve a model in rules mode`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val model = "rules/model"
+            val channel = routeChannel("rules-route", model)
+            val profile = client.post("/admin/api/model-route-profiles") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"primary","selectors":[{"type":"channel","channelId":"${channel.id}"}]}""")
+            }.payload()
+            val profileId = profile["id"]!!.jsonPrimitive.content
+            val rule = client.post("/admin/api/model-route-rules") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"exact","matchType":"exact","modelPattern":"$model","profileId":"$profileId"}""")
+            }.payload()
+            assertEquals("exact", rule["name"]!!.jsonPrimitive.content)
+
+            val saved = client.saveRoute(model, 0, emptyList(), cookie, csrf, mode = "rules")
+            assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
+            val detail = saved.payload()
+            assertEquals("rules", detail["mode"]!!.jsonPrimitive.content)
+            assertEquals(listOf(channel.keys.single().id), detail.entryIds())
+            assertEquals(1, detail["matchingRules"]!!.jsonArray.size)
+
+            val preview = client.post("/admin/api/model-route-rules/preview") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"modelId":"$model"}""")
+            }.payload()
+            assertEquals(1, preview["entries"]!!.jsonArray.size)
+        }
+    }
+
+    @Test
+    fun savedEmptyAndDeletedRoutesRemainVisibleBeforeStatusPagination() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val disabled = routeChannel("retained-disabled", "retained/disabled")
+            val emptyAuto = routeChannel("retained-auto", "retained/auto")
+            val deleted = routeChannel("retained-deleted", "retained/deleted")
+            routeChannel("retained-active", "retained/active")
+            client.saveRoute("retained/disabled", 0, emptyList(), cookie, csrf, mode = "disabled")
+            client.saveRoute("retained/auto", 0, emptyList(), cookie, csrf, mode = "auto")
+            client.saveRoute("retained/deleted", 0, listOf(ModelCredentialRouteIdentityDto(deleted.id, "static", deleted.keys.single().id)), cookie, csrf)
+            execute("update channel_models set catalog_active = false where channel_id = ?", disabled.id)
+            execute("update channel_models set catalog_active = false where channel_id = ?", emptyAuto.id)
+            app.channelRepository.delete(deleted.id)
+            val listed = client.get("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("q", "retained/")
+            }.payload()
+            assertEquals(4, listed["total"]!!.jsonPrimitive.int)
+            val statuses = listed["items"]!!.jsonArray.associate {
+                it.jsonObject["modelId"]!!.jsonPrimitive.content to it.jsonObject["status"]!!.jsonPrimitive.content
+            }
+            assertEquals("disabled", statuses["retained/disabled"])
+            assertEquals("model_removed", statuses["retained/auto"])
+            assertEquals("model_removed", statuses["retained/deleted"])
+            val page = client.get("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("q", "retained/")
+                parameter("status", "model_removed")
+                parameter("offset", 1)
+                parameter("limit", 1)
+            }.payload()
+            assertEquals(2, page["total"]!!.jsonPrimitive.int)
+            assertEquals("retained/deleted", page["items"]!!.jsonArray.single().jsonObject["modelId"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun settingsAndSimulationRejectUnsupportedPolicyCombinations() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val settings = client.put("/admin/api/model-routing-settings") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"defaultStrategy":"round_robin","defaultPriorityMode":"soft"}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, settings.status, settings.bodyAsText())
+            for (payload in listOf(
+                """{"modelId":"model","topK":-1}""",
+                """{"modelId":"model","topK":101}""",
+                """{"modelId":"model","strategy":"least_busy","priorityMode":"soft"}""",
+            )) {
+                val response = client.post("/admin/api/model-routes/simulate") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody(payload)
+                }
+                assertEquals(HttpStatusCode.BadRequest, response.status, response.bodyAsText())
+            }
+        }
+    }
+
+    @Test
+    fun rulePreviewExcludesAutoFallbackAndSimulationReportsEffectiveStrategy() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val model = "preview/no-match"
+            routeChannel("preview-auto", model)
+            app.modelRoutingSettingsRepository.save(ModelRoutingSettings(autoRouteEnabled = true, schedulerEnabled = false))
+            val preview = client.post("/admin/api/model-route-rules/preview") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"modelId":"$model"}""")
+            }.payload()
+            assertTrue(preview["entries"]!!.jsonArray.isEmpty())
+            val simulation = client.post("/admin/api/model-routes/simulate") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"modelId":"$model","strategy":"round_robin"}""")
+            }.payload()
+            assertEquals("ordered", simulation["strategy"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun manualPriorityAndSimulationDoNotMutateLiveRoundRobinState() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val model = "policy/manual-priority"
+            val first = routeChannel("policy-first", model)
+            val second = routeChannel("policy-second", model)
+            execute("update channels set priority = 20 where id = ?", first.id)
+            execute("update channels set priority = 1 where id = ?", second.id)
+            val identities = listOf(first, second).map { ModelCredentialRouteIdentityDto(it.id, "static", it.keys.single().id) }
+            assertEquals(HttpStatusCode.OK, client.saveRoute(model, 0, identities, cookie, csrf).status)
+            val key = createClientKey()
+            val firstRequest = client.requestModel(model, GatewayProtocol.RESPONSES, false, key)
+            assertEquals(HttpStatusCode.OK, firstRequest.status, firstRequest.bodyAsText())
+            assertEquals(first.id, awaitRequestLog().channelId)
+            val policy = client.put("/admin/api/model-routing-policies/" + java.net.URLEncoder.encode(model, Charsets.UTF_8)) {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"strategy":"round_robin","priorityMode":"hard","expectedRevision":0}""")
+            }
+            assertEquals(HttpStatusCode.OK, policy.status, policy.bodyAsText())
+            repeat(1) {
+                val simulation = client.post("/admin/api/model-routes/simulate") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"modelId":"$model"}""")
+                }
+                assertEquals(HttpStatusCode.OK, simulation.status, simulation.bodyAsText())
+            }
+            val response = client.requestModel(model, GatewayProtocol.RESPONSES, false, key, sessionId = "rr-first")
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            assertEquals(first.id, awaitRequestLog().channelId)
+            val next = client.requestModel(model, GatewayProtocol.RESPONSES, false, key, sessionId = "rr-second")
+            assertEquals(HttpStatusCode.OK, next.status, next.bodyAsText())
+            assertEquals(second.id, awaitRequestLog().channelId)
+        }
+    }
+
+    @Test
+    fun matchingEmptyRuleBlocksAutomaticFallbackToUnselectedChannels() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val model = "rules/empty-profile"
+            val selected = routeChannel("rules-selected", model)
+            routeChannel("rules-unselected", model)
+            val profile = app.modelRouteRuleRepository.saveProfile(
+                null, "empty-profile", listOf(dev.soven.prismllm.routing.readmodel.ModelRouteSelector.Channel(selected.id)), 0,
+            )
+            app.modelRouteRuleRepository.saveRule(
+                null, "empty-rule", true, 0, dev.soven.prismllm.routing.readmodel.ModelRouteMatchType.EXACT,
+                model, profile.id, true, 0,
+            )
+            app.modelRoutingSettingsRepository.save(ModelRoutingSettings(autoRouteEnabled = true))
+            app.channelRepository.delete(selected.id)
+            val key = createClientKey()
+            val response = client.requestModel(model, GatewayProtocol.RESPONSES, false, key)
+            assertEquals(HttpStatusCode.ServiceUnavailable, response.status, response.bodyAsText())
+            assertEquals("model_credentials_unavailable", awaitRequestLog().errorCode)
+            assertTrue(fake.requests.isEmpty())
+        }
+    }
 
     @Test
     fun subscriptionEndpointsAreNotRegistered() = runBlocking {
@@ -177,6 +397,10 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             }.payload()
             assertEquals(0, listed["total"]!!.jsonPrimitive.int)
             assertTrue(listed["items"]!!.jsonArray.isEmpty())
+            val options = client.get("/admin/api/model-routes/options") {
+                header(HttpHeaders.Cookie, cookie)
+            }.payload()
+            assertTrue(options["models"]!!.jsonArray.isEmpty())
             val retained = client.get("/admin/api/model-routes/detail") {
                 header(HttpHeaders.Cookie, cookie)
                 parameter("modelId", model)
@@ -248,7 +472,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
                 assertFalse(saved.bodyAsText().contains(secret))
             }
             val metadataKeys = saved.payload()["entries"]!!.jsonArray.first().jsonObject.keys
-            assertTrue(metadataKeys.all { it in setOf("channelId", "credentialType", "credentialId", "channelName", "credentialName", "upstreamModels", "protocols", "selectable", "reason") })
+            assertTrue(metadataKeys.all { it in setOf("channelId", "credentialType", "credentialId", "channelName", "credentialName", "upstreamModels", "protocols", "selectable", "reason", "origin") })
 
             val options = client.get("/admin/api/model-routes/options") { header(HttpHeaders.Cookie, cookie) }
             assertEquals(HttpStatusCode.OK, options.status, options.bodyAsText())
@@ -277,7 +501,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(app.modelCredentialRouteRepository.find(model)!!.entries.isEmpty())
 
             val audit = app.adminAuditRepository.list(100).first { it.action == "model_route.update" && it.statusCode == 200 }
-            assertEquals(setOf("modelId", "revision", "entryCount"), assertNotNull(audit.details).keys)
+            assertEquals(setOf("modelId", "revision", "mode", "entryCount"), assertNotNull(audit.details).keys)
             assertEquals(model, audit.details!!["modelId"]!!.jsonPrimitive.content)
             assertEquals(3L, audit.details!!["revision"]!!.jsonPrimitive.long)
             assertEquals(0, audit.details!!["entryCount"]!!.jsonPrimitive.int)
@@ -427,7 +651,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
-    private suspend fun HttpClient.requestModel(model: String, protocol: GatewayProtocol, stream: Boolean, key: String): HttpResponse {
+    private suspend fun HttpClient.requestModel(model: String, protocol: GatewayProtocol, stream: Boolean, key: String, sessionId: String? = null): HttpResponse {
         val path = if (protocol == GatewayProtocol.GEMINI) {
             "/v1beta/models/$model:" + if (stream) "streamGenerateContent?alt=sse" else "generateContent"
         } else "/v1" + protocol.endpointPath
@@ -439,6 +663,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
         }
         return post(path) {
             header(HttpHeaders.Authorization, "Bearer $key")
+            sessionId?.let { header("X-Session-Id", it) }
             contentType(ContentType.Application.Json)
             setBody("""{"model":"$model","stream":$stream,$input}""")
         }
@@ -467,11 +692,12 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
         entries: List<ModelCredentialRouteIdentityDto>,
         cookie: String?,
         csrf: String?,
+        mode: String = "manual",
     ) = put("/admin/api/model-routes") {
         cookie?.let { header(HttpHeaders.Cookie, it) }
         csrf?.let { header("X-CSRF-Token", it) }
         contentType(ContentType.Application.Json)
-        setBody(Json.encodeToString(SaveModelCredentialRouteRequest(model, revision, entries)))
+        setBody(Json.encodeToString(SaveModelCredentialRouteRequest(model, revision, entries, mode)))
     }
 
     private suspend fun HttpResponse.payload(): JsonObject = Json.parseToJsonElement(bodyAsText()).jsonObject

@@ -53,6 +53,7 @@ class ModelCredentialRouteRepositoryTest {
         val cleared = repository.save(model, 1, emptyList())
         assertEquals(2L, cleared.revision)
         assertEquals(emptyList(), cleared.entries)
+        assertEquals(cleared, repository.find(model))
         assertEquals(cleared, repository.list().single { it.modelId == model })
     }
 

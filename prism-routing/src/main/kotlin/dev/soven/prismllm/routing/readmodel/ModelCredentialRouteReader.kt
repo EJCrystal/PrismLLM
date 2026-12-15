@@ -1,5 +1,7 @@
 package dev.soven.prismllm.routing.readmodel
 
+import dev.soven.prismllm.routing.domain.candidate.ModelRouteMode
+
 enum class CredentialRouteType(val value: String) {
     STATIC("static"),
     ;
@@ -7,6 +9,14 @@ enum class CredentialRouteType(val value: String) {
     companion object {
         fun fromValue(value: String): CredentialRouteType? = entries.firstOrNull { it.value == value }
     }
+}
+
+/** Where the effective entries came from; used by the admin detail view and audit. */
+enum class ModelRouteSource(val value: String) {
+    MANUAL("manual"),
+    AUTO("auto"),
+    RULE("rule"),
+    FALLBACK("fallback"),
 }
 
 /** 模型路由中可持久化的凭据身份；上游模型变体由目录在读取时展开。 */
@@ -22,6 +32,8 @@ data class ModelCredentialRouteSnapshot(
     val revision: Long,
     val entries: List<CredentialRouteIdentity>,
     val configured: Boolean = true,
+    val mode: ModelRouteMode = ModelRouteMode.MANUAL,
+    val source: ModelRouteSource = ModelRouteSource.MANUAL,
 )
 
 /** 应用组合根提供的只读端口；routing 不依赖跨上下文持久化实现。 */

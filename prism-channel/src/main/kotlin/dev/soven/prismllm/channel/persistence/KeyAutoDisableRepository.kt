@@ -25,6 +25,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.LongColumnType
+import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.isNull
@@ -69,7 +71,12 @@ data class KeyProbeLease internal constructor(
     val keyId: String,
     val stateVersion: Long,
     val probeUntil: Long,
-)
+) {
+    companion object {
+        fun restore(channelId: String, keyId: String, stateVersion: Long, probeUntil: Long) =
+            KeyProbeLease(channelId, keyId, stateVersion, probeUntil)
+    }
+}
 
 /** 事务已算出需要停用，但调用方尚未取得密钥写锁；回滚计数后由写锁路径重放。 */
 class KeyAutoDisablePendingException : RuntimeException(null, null, false, false)
@@ -82,6 +89,7 @@ class KeyAutoDisableRepository(
     private val database: Database,
     private val audit: KeyStateAudit,
     private val keyStateObserver: KeyStateObserver = KeyStateObserver {},
+    private val hasPendingOutcome: (String) -> Boolean = { false },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val logger = LoggerFactory.getLogger(KeyAutoDisableRepository::class.java)
@@ -277,6 +285,7 @@ class KeyAutoDisableRepository(
             .toList()
         rows.mapNotNull { row ->
             val keyId = row[ChannelKeys.id]
+            if (hasPendingOutcome(keyId)) return@mapNotNull null
             val updated = ChannelKeys.update({
                 (ChannelKeys.id eq keyId) and
                     (ChannelKeys.stateVersion eq row[ChannelKeys.stateVersion]) and
@@ -318,27 +327,51 @@ class KeyAutoDisableRepository(
         requestId: String,
         allowDisable: Boolean = true,
         probeLease: KeyProbeLease? = null,
+        eventId: String? = null,
+        observedAt: Long? = null,
     ): String? = suspendTransaction(database) {
+        if (eventId != null) {
+            maxAttempts = 1
+            queryTimeout = 3
+            exec("SET LOCAL statement_timeout = '3s'")
+        }
+        fun claimOutcomeReceipt(): Boolean {
+            val id = eventId ?: return true
+            val inserted = exec(
+                "insert into durable_key_outcome_receipts (event_id, created_at) values (?, ?) " +
+                    "on conflict (event_id) do nothing returning event_id",
+                listOf(TextColumnType() to id, LongColumnType() to System.currentTimeMillis()),
+                org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
+            ) { it.next() } ?: false
+            return inserted
+        }
+        fun acknowledgeOutcome(): String? {
+            // 重复、过期或不再适用的结果也要确认一次收据，避免补偿事件永久重试并阻塞该密钥。
+            claimOutcomeReceipt()
+            return null
+        }
         val row = ChannelKeys.selectAll().where { ChannelKeys.id eq key.id }.forUpdate().singleOrNull()
-            ?: return@suspendTransaction null
+            ?: return@suspendTransaction acknowledgeOutcome()
         val currentState = ChannelKeyState.fromValue(row[ChannelKeys.state])
-            ?: return@suspendTransaction null
-        val now = nowMs()
+            ?: return@suspendTransaction acknowledgeOutcome()
+        val now = observedAt ?: nowMs()
         val expectedVersion = probeLease?.stateVersion ?: key.stateVersion
         if (row[ChannelKeys.stateVersion] != expectedVersion || row[ChannelKeys.channelId] != key.channelId) {
-            return@suspendTransaction null
+            return@suspendTransaction acknowledgeOutcome()
         }
         if (probeLease == null) {
             // 临时停用无论租约是否到期都必须提供归属，不能用普通结果绕过 claim。
-            if (currentState != ChannelKeyState.ACTIVE) return@suspendTransaction null
+            if (currentState != ChannelKeyState.ACTIVE) return@suspendTransaction acknowledgeOutcome()
         } else if (
             probeLease.keyId != key.id || probeLease.channelId != key.channelId ||
             currentState != ChannelKeyState.AUTO_TEMPORARY ||
             row[ChannelKeys.probeUntil] != probeLease.probeUntil ||
             row[ChannelKeys.autoDisableUntil]?.let { it <= now } != true
         ) {
-            return@suspendTransaction null
+            return@suspendTransaction acknowledgeOutcome()
         }
+        // 确认状态归属后再以收据原子占位；重复事件在产生任何副作用前返回。
+        if (!claimOutcomeReceipt()) return@suspendTransaction null
         // 行锁串行检查与写入，写入仍带归属 CAS，旧结果不能改写释放或重新 claim 后的新状态。
         fun ownedKey() = ((ChannelKeys.id eq key.id) and
             (ChannelKeys.channelId eq key.channelId) and
@@ -475,7 +508,8 @@ class KeyAutoDisableRepository(
         errorCode: String? = null,
         allowDisable: Boolean = true,
         probeLease: KeyProbeLease? = null,
-    ): String? = recordOutcome(key, outcome.toSignal(httpStatus, errorCode), requestId, allowDisable, probeLease)
+        eventId: String? = null,
+    ): String? = recordOutcome(key, outcome.toSignal(httpStatus, errorCode), requestId, allowDisable, probeLease, eventId)
 
     private fun auditDisable(
         key: ChannelKeyRecord,

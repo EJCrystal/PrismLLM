@@ -2,11 +2,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { ApiError } from '../types/api'
-import type { ClientKey, ClientKeyAccessPolicy, ModelRouteCredential, ModelRouteDetail, ModelRouteIdentity, ModelRouteSummary } from '../types/api'
+import type { ClientKey, ClientKeyAccessPolicy, ModelRouteCredential, ModelRouteDetail, ModelRouteIdentity, ModelRouteSummary, ModelRoutingPolicy, ModelRoutingSettings } from '../types/api'
 import { channelAllowedByPolicy, staticKeyEffective } from '../utils/clientKeyAccessTree'
 import { notify } from '../toast'
 import ErrorState from './ErrorState.vue'
 import Icon from './Icon.vue'
+import ModelRouteRulesPanel from './ModelRouteRulesPanel.vue'
 
 const pageSize = 100
 const models = ref<ModelRouteSummary[]>([])
@@ -23,6 +24,12 @@ const detailError = ref('')
 const saving = ref(false)
 const saveError = ref('')
 const savedNotice = ref('')
+const mode = ref('manual')
+const statusFilter = ref<'all' | 'active' | 'pending' | 'no_credentials' | 'disabled' | 'model_removed'>('all')
+const routingSettings = ref<ModelRoutingSettings | null>(null)
+const settingsSaving = ref(false)
+const policySaving = ref(false)
+const policyDraft = ref<ModelRoutingPolicy | null>(null)
 const announcement = ref('')
 const selectedQuery = ref('')
 const credentialQuery = ref('')
@@ -46,6 +53,7 @@ let expiryTimer: ReturnType<typeof setTimeout> | undefined
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
 let listGeneration = 0
 let detailGeneration = 0
+let effectiveGeneration = 0
 let disposed = false
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 const root = ref<HTMLElement | null>(null)
@@ -61,6 +69,9 @@ function orderSnapshot(items: ModelRouteIdentity[]): string {
 }
 function cloneEntries(items: ModelRouteCredential[]): ModelRouteCredential[] {
   return items.map(entry => ({ ...entry, upstreamModels: [...entry.upstreamModels], protocols: [...entry.protocols] }))
+}
+function savedManualEntries(value: ModelRouteDetail): ModelRouteCredential[] {
+  return cloneEntries(value.manualEntries ?? ((value.mode || 'manual') === 'manual' ? value.entries : []))
 }
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause)
@@ -91,8 +102,15 @@ function unavailableReason(entry: ModelRouteCredential): string {
   return entry.reason ? unavailableReasons[entry.reason] || entry.reason : '凭据当前不可用，请在渠道中检查配置。'
 }
 function modelStatus(model: ModelRouteSummary): string {
-  if (!model.configured) return '待配置'
-  return model.entryCount ? '已配置' : '无路由凭据'
+  if (!model.status) return !model.configured ? '待配置' : model.entryCount ? '已配置' : '无路由凭据'
+  if (model.status === 'disabled') return '已停用'
+  if (model.status === 'model_removed') return '模型已移除'
+  if (model.status === 'pending') return '待配置'
+  if (model.status === 'no_credentials') return '无可用凭据'
+  if (model.mode === 'auto') return '自动'
+  if (model.mode === 'rules') return '规则'
+  if (model.mode === 'augment') return '规则+手动'
+  return '手动'
 }
 
 /** 调用方视角只影响展示，仍以全局模型路由为数据源。 */
@@ -150,9 +168,11 @@ function credentialScopeReason(entry: ModelRouteCredential): string {
 
 /** 视角预览读取已保存路由；若已拉取冲突最新版则优先使用，避免把旧版本标成“全局”。 */
 const viewEntries = computed(() => {
-  if (!perspectiveActive.value) return entries.value
-  if (conflict.value && conflictLatest.value) return conflictLatest.value.entries
-  return detail.value?.entries ?? []
+  if (perspectiveActive.value) {
+    if (conflict.value && conflictLatest.value) return conflictLatest.value.entries
+    return detail.value?.entries ?? []
+  }
+  return mode.value === 'manual' || mode.value === 'augment' ? entries.value : detail.value?.entries ?? []
 })
 
 const perspectiveUsableCount = computed(() =>
@@ -197,7 +217,13 @@ function matchesCredentialQuery(entry: ModelRouteCredential, search: string): bo
 }
 
 const sortedModels = computed(() => [...models.value].sort((a, b) => a.modelId.localeCompare(b.modelId)))
-const dirty = computed(() => !!detail.value && orderSnapshot(entries.value) !== orderSnapshot(detail.value.entries))
+const dirty = computed(() => {
+  if (!detail.value) return false
+  const savedMode = detail.value.mode || 'manual'
+  return mode.value !== savedMode
+    || ((mode.value === 'manual' || mode.value === 'augment')
+      && orderSnapshot(entries.value) !== orderSnapshot(savedManualEntries(detail.value)))
+})
 const editorBusy = computed(() => detailLoading.value || saving.value || conflictLoading.value)
 const selectedKeys = computed(() => new Set(entries.value.map(entryKey)))
 const selectedFilterActive = computed(() => selectedQuery.value.trim().length > 0)
@@ -217,6 +243,8 @@ const availableCredentials = computed(() => {
 const remainingCount = computed(() => (detail.value?.availableCredentials ?? []).filter(entry => !selectedKeys.value.has(entryKey(entry))).length)
 const unavailableRemainingCount = computed(() => (detail.value?.availableCredentials ?? []).filter(entry => !selectedKeys.value.has(entryKey(entry)) && !entry.selectable).length)
 const canSave = computed(() => !!detail.value && !perspectiveActive.value && (dirty.value || !detail.value.configured) && !editorBusy.value && !conflict.value)
+const filteredModels = computed(() => sortedModels.value)
+const manualEditable = computed(() => mode.value === 'manual' || mode.value === 'augment')
 
 function clearDrag() {
   draggedEntryKey.value = ''
@@ -248,7 +276,9 @@ function acceptDetail(value: ModelRouteDetail) {
   clearPositionEdit()
   recentlyMovedKey.value = ''
   detail.value = value
-  entries.value = cloneEntries(value.entries)
+  entries.value = savedManualEntries(value)
+  mode.value = value.mode || 'manual'
+  policyDraft.value = value.policy ? { ...value.policy } : null
   conflict.value = false
   conflictLatest.value = null
   conflictError.value = ''
@@ -261,7 +291,7 @@ async function loadModels() {
   listLoading.value = true
   listError.value = ''
   try {
-    const page = await api.listModelRoutes({ q: query.value, offset: offset.value, limit: pageSize })
+    const page = await api.listModelRoutes({ q: query.value, offset: offset.value, limit: pageSize, status: statusFilter.value })
     if (disposed || generation !== listGeneration) return
     models.value = page.items
     total.value = page.total
@@ -333,7 +363,7 @@ async function focusEntry(key: string, action: string, scroll = false) {
 }
 
 function moveToPosition(target: ModelRouteIdentity, targetPosition: number, focusAction = 'up', scroll = false) {
-  if (editorBusy.value || perspectiveActive.value || entries.value.length < 2) return
+  if (editorBusy.value || perspectiveActive.value || !manualEditable.value || entries.value.length < 2) return
   const key = entryKey(target)
   const index = entries.value.findIndex(entry => entryKey(entry) === key)
   if (index < 0) return
@@ -355,7 +385,7 @@ function moveEntry(target: ModelRouteIdentity, delta: -1 | 1) {
 }
 
 async function startPositionEdit(target: ModelRouteIdentity, index: number) {
-  if (editorBusy.value || perspectiveActive.value || entries.value.length < 2) return
+  if (editorBusy.value || perspectiveActive.value || !manualEditable.value || entries.value.length < 2) return
   const key = entryKey(target)
   editingPositionKey.value = key
   editingPositionValue.value = String(index + 1)
@@ -391,7 +421,7 @@ function commitPositionEdit(target: ModelRouteIdentity, restoreFocus = false) {
 }
 
 function dragStart(event: DragEvent, target: ModelRouteIdentity) {
-  if (editorBusy.value || perspectiveActive.value) {
+  if (editorBusy.value || perspectiveActive.value || !manualEditable.value) {
     event.preventDefault()
     return
   }
@@ -405,14 +435,14 @@ function dragStart(event: DragEvent, target: ModelRouteIdentity) {
 }
 
 function dragOver(event: DragEvent, target: ModelRouteIdentity) {
-  if (editorBusy.value || perspectiveActive.value || !draggedEntryKey.value) return
+  if (editorBusy.value || perspectiveActive.value || !manualEditable.value || !draggedEntryKey.value) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   dragOverEntryKey.value = entryKey(target)
 }
 
 function dropEntry(event: DragEvent, target: ModelRouteIdentity) {
-  if (editorBusy.value || perspectiveActive.value) {
+  if (editorBusy.value || perspectiveActive.value || !manualEditable.value) {
     clearDrag()
     return
   }
@@ -436,7 +466,7 @@ function isCompactWorkspace(): boolean {
 }
 
 function addEntry(entry: ModelRouteCredential) {
-  if (editorBusy.value || perspectiveActive.value || !entry.selectable || selectedKeys.value.has(entryKey(entry))) return
+  if (editorBusy.value || perspectiveActive.value || !manualEditable.value || !entry.selectable || selectedKeys.value.has(entryKey(entry))) return
   const addIndex = availableCredentials.value.findIndex(item => entryKey(item) === entryKey(entry))
   entries.value.push(...cloneEntries([entry]))
   changed()
@@ -457,7 +487,7 @@ function addEntry(entry: ModelRouteCredential) {
 }
 
 function removeEntry(target: ModelRouteIdentity) {
-  if (editorBusy.value || perspectiveActive.value) return
+  if (editorBusy.value || perspectiveActive.value || !manualEditable.value) return
   const targetKey = entryKey(target)
   const visibleBefore = filteredViewEntries.value
   const visibleIndex = visibleBefore.findIndex(item => entryKey(item.entry) === targetKey)
@@ -496,7 +526,8 @@ function resetDraft() {
   if (!detail.value || editorBusy.value || perspectiveActive.value) return
   if (dirty.value && !window.confirm('丢弃当前未保存的路由修改？')) return
   clearPositionEdit()
-  entries.value = cloneEntries(detail.value.entries)
+  entries.value = savedManualEntries(detail.value)
+  mode.value = detail.value.mode || 'manual'
   changed()
   announcement.value = '已恢复读取时的路由顺序。'
 }
@@ -528,7 +559,7 @@ function keepDraftOnLatestRevision() {
   const latest = conflictLatest.value
   if (!latest || editorBusy.value) return
   // Preserve order and stored references; refresh availability metadata by identity.
-  const metadata = new Map([...latest.entries, ...latest.availableCredentials].map(entry => [entryKey(entry), entry]))
+  const metadata = new Map([...latest.entries, ...latest.manualEntries, ...latest.availableCredentials].map(entry => [entryKey(entry), entry]))
   entries.value = entries.value.map(entry => metadata.get(entryKey(entry)) ?? { ...entry, selectable: false, reason: '该凭据已不在最新目录中，可移除后保存。' })
   detail.value = latest
   conflict.value = false
@@ -546,7 +577,14 @@ async function save() {
   saveError.value = ''
   savedNotice.value = ''
   try {
-    const value = await api.updateModelRoute({ modelId, expectedRevision: detail.value.revision, entries: entries.value.map(identity) })
+    const payload = {
+      modelId,
+      expectedRevision: detail.value.revision,
+      // 模式切换保留手动基线；entries 为空只来自用户显式清空或从未保存。
+      entries: entries.value.map(identity),
+      ...(mode.value !== 'manual' || (detail.value.mode && detail.value.mode !== 'manual') ? { mode: mode.value } : {}),
+    }
+    const value = await api.updateModelRoute(payload)
     if (disposed || generation !== detailGeneration) return
     acceptDetail(value)
     savedNotice.value = '模型路由已保存'
@@ -562,6 +600,100 @@ async function save() {
     }
   } finally {
     if (!disposed && generation === detailGeneration) saving.value = false
+  }
+}
+
+function setMode(next: string): boolean {
+  if (perspectiveActive.value || editorBusy.value) return false
+  if (next === mode.value) return true
+  if (dirty.value && !window.confirm('切换路由模式会丢弃当前未保存的顺序，确定继续吗？')) return false
+  mode.value = next
+  if (detail.value) entries.value = savedManualEntries(detail.value)
+  clearPositionEdit()
+  clearDrag()
+  changed()
+  return true
+}
+
+function onModeSelect(event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (!setMode(select.value)) select.value = mode.value
+}
+
+function convertToManual() {
+  if (!detail.value || perspectiveActive.value || editorBusy.value) return
+  mode.value = 'manual'
+  entries.value = cloneEntries(detail.value.entries)
+  changed()
+  announcement.value = '已复制当前有效顺序为手动草稿，保存后生效。'
+}
+
+async function loadRoutingSettings() {
+  try {
+    routingSettings.value = await api.getModelRoutingSettings()
+  } catch {
+    routingSettings.value = null
+  }
+}
+
+async function refreshEffectiveRoute() {
+  void loadModels()
+  const current = detail.value
+  if (!current) return
+  const generation = ++effectiveGeneration
+  try {
+    const latest = await api.getModelRoute(current.modelId)
+    if (disposed || generation !== effectiveGeneration || current !== detail.value) return
+    if (conflict.value || (dirty.value && latest.revision !== current.revision)) {
+      conflict.value = true
+      conflictLatest.value = latest
+      return
+    }
+    if (!dirty.value) {
+      entries.value = savedManualEntries(latest)
+      mode.value = latest.mode || 'manual'
+    }
+    detail.value = latest
+  } catch (cause) {
+    if (!disposed && generation === effectiveGeneration && current === detail.value) notify(errorMessage(cause), 'error')
+  }
+}
+
+async function toggleAutoRoute() {
+  if (perspectiveActive.value || !routingSettings.value || settingsSaving.value) return
+  settingsSaving.value = true
+  try {
+    routingSettings.value = await api.updateModelRoutingSettings({ autoRouteEnabled: !routingSettings.value.autoRouteEnabled })
+    notify(routingSettings.value.autoRouteEnabled ? '已开启自动路由' : '已关闭自动路由')
+    await refreshEffectiveRoute()
+  } catch (cause) {
+    notify(errorMessage(cause), 'error')
+  } finally {
+    settingsSaving.value = false
+  }
+}
+
+async function savePolicy() {
+  if (!detail.value || !policyDraft.value || perspectiveActive.value || policySaving.value) return
+  const modelId = detail.value.modelId
+  const generation = detailGeneration
+  const draft = { ...policyDraft.value }
+  policySaving.value = true
+  try {
+    const saved = await api.updateModelRoutingPolicy(modelId, {
+      strategy: draft.strategy,
+      priorityMode: draft.priorityMode,
+      topK: draft.topK,
+      expectedRevision: draft.revision,
+    })
+    if (!disposed && generation === detailGeneration && modelId === selectedModelId.value) {
+      policyDraft.value = { ...saved }
+      notify('调度策略已保存')
+    }
+  } catch (cause) {
+    notify(errorMessage(cause), 'error')
+  } finally {
+    policySaving.value = false
   }
 }
 
@@ -593,6 +725,11 @@ watch(selectedQuery, () => clearPositionEdit())
 watch(perspectiveKey, key => {
   if (!key && perspectiveKeyId.value) perspectiveKeyId.value = ''
 })
+watch(statusFilter, () => {
+  listGeneration++
+  offset.value = 0
+  void loadModels()
+})
 watch(query, () => {
   clearTimeout(searchTimer)
   // Invalidate a previous page immediately, including during the debounce interval.
@@ -604,6 +741,7 @@ watch(query, () => {
 onMounted(() => {
   void loadModels()
   void loadClientKeys()
+  void loadRoutingSettings()
   window.addEventListener('beforeunload', beforeUnload)
 })
 onBeforeUnmount(() => {
@@ -646,6 +784,14 @@ onBeforeUnmount(() => {
       <span v-else class="route-perspective-summary muted small" aria-live="polite">全局模式：保存会修改所有调用方共用的模型路由。</span>
     </div>
 
+    <div class="panel route-settings-bar" role="group" aria-label="自动路由设置">
+      <label class="route-auto-toggle">
+        <input type="checkbox" :checked="routingSettings?.autoRouteEnabled === true" :disabled="perspectiveActive || settingsSaving || !routingSettings" @change="toggleAutoRoute" />
+        <span>自动路由</span>
+      </label>
+      <span class="muted small">开启后，没有手动路由的模型会按渠道/密钥优先级自动生成候选；新模型和密钥自动生效。</span>
+    </div>
+
     <aside class="panel route-models" aria-labelledby="route-models-heading">
       <div class="route-panel-head">
         <div><h2 id="route-models-heading">对外模型</h2><p class="muted small">规范 ID 与自定义对外 ID</p></div>
@@ -655,12 +801,20 @@ onBeforeUnmount(() => {
         <Icon name="search" :size="16" />
         <input v-model="query" type="search" aria-label="搜索对外模型" placeholder="搜索对外模型 ID" autocomplete="off" />
       </label>
+      <select v-model="statusFilter" class="route-status-filter" aria-label="筛选路由状态">
+        <option value="all">全部状态</option>
+        <option value="active">已配置</option>
+        <option value="pending">待配置</option>
+        <option value="no_credentials">无可用凭据</option>
+        <option value="disabled">已停用</option>
+        <option value="model_removed">模型已移除</option>
+      </select>
       <ErrorState v-if="listError" :message="listError" title="模型列表读取失败" :busy="listLoading" @retry="loadModels" />
       <p v-if="listLoading" class="route-empty muted" role="status">正在读取模型…</p>
       <template v-else-if="!listError">
         <p v-if="!models.length" class="route-empty muted" role="status">{{ query.trim() ? '没有匹配的模型，请调整搜索。' : '还没有对外模型，请先在渠道中授权模型。' }}</p>
         <ul v-else class="route-model-list" aria-label="对外模型列表">
-          <li v-for="model in sortedModels" :key="model.modelId">
+          <li v-for="model in filteredModels" :key="model.modelId">
             <button type="button" class="route-model" :class="{ 'is-selected': selectedModelId === model.modelId, 'is-scope-denied': !!modelScopeReason(model.modelId) }" :aria-current="selectedModelId === model.modelId ? 'true' : undefined" :disabled="saving || conflictLoading" :data-model-id="model.modelId" @click="selectModel(model.modelId)">
               <strong>{{ model.modelId }}</strong>
               <span class="route-model-meta">
@@ -683,6 +837,45 @@ onBeforeUnmount(() => {
         <div><h2 id="route-editor-heading">{{ selectedModelId || '凭据顺序' }}</h2><p class="muted small">按列表顺序尝试凭据；同一凭据的多个上游模型一起排序。</p></div>
         <span v-if="detail" class="badge neutral">版本 {{ detail.revision }}</span>
       </div>
+      <div v-if="detail" class="route-mode-row">
+        <label class="route-mode-select">
+          <span>路由模式</span>
+          <select :value="mode" :disabled="perspectiveActive || editorBusy" @change="onModeSelect">
+            <option value="manual">手动顺序</option>
+            <option value="auto">自动顺序</option>
+            <option value="rules">规则</option>
+            <option value="augment">规则 + 手动</option>
+            <option value="disabled">停用</option>
+          </select>
+        </label>
+        <button v-if="mode !== 'manual'" type="button" class="button ghost mini" :disabled="perspectiveActive || editorBusy" @click="convertToManual">复制为手动</button>
+        <span class="muted small">{{ mode === 'auto' ? '按渠道/密钥优先级自动生成；手动编辑已禁用。' : mode === 'disabled' ? '保存后该模型停止接收请求。' : mode === 'rules' ? '按匹配规则生成；手动编辑已禁用。' : mode === 'augment' ? '手动条目在前，可编辑并单独保存；规则结果不会固化为手动条目。' : '拖动或上移/下移调整尝试顺序。' }}</span>
+      </div>
+      <div v-if="policyDraft" class="route-mode-row" role="group" aria-label="调度策略">
+        <label class="route-mode-select"><span>调度</span>
+          <select v-model="policyDraft.strategy" :disabled="perspectiveActive || policySaving">
+            <option value="ordered">ordered</option>
+            <option value="weighted">weighted</option>
+            <option value="adaptive">adaptive</option>
+            <option value="round_robin">round robin</option>
+            <option value="least_busy">least busy</option>
+          </select>
+        </label>
+        <label class="route-mode-select"><span>优先级</span>
+          <select v-model="policyDraft.priorityMode" :disabled="perspectiveActive || policySaving">
+            <option value="hard">hard</option>
+            <option value="soft">soft</option>
+          </select>
+        </label>
+        <label class="route-mode-select"><span>topK</span>
+          <input v-model.number="policyDraft.topK" type="number" min="0" max="100" class="route-position-input" :disabled="perspectiveActive || policySaving" />
+        </label>
+        <button type="button" class="button subtle mini" :disabled="perspectiveActive || policySaving" @click="savePolicy">{{ policySaving ? '保存中…' : '保存调度' }}</button>
+      </div>
+      <details v-if="detail" class="route-rules-details">
+        <summary>路由模板与规则</summary>
+        <ModelRouteRulesPanel :model-id="selectedModelId" :read-only="perspectiveActive" @changed="refreshEffectiveRoute" />
+      </details>
       <p v-if="!selectedModelId" class="route-empty muted">选择一个对外模型，配置跨渠道的凭据顺序。</p>
       <p v-else-if="detailLoading" class="route-empty muted" role="status">正在读取路由配置…</p>
       <ErrorState v-else-if="detailError" title="路由配置读取失败" :message="detailError" @retry="loadDetail(selectedModelId)" />
@@ -719,20 +912,25 @@ onBeforeUnmount(() => {
           <div class="route-selected-pane" :class="{ 'is-mobile-hidden': !perspectiveActive && mobilePane !== 'selected' }">
             <div class="route-section-head">
               <div class="route-section-title">
-                <h3>已选凭据</h3>
+                <h3>{{ !perspectiveActive && mode === 'augment' ? '手动凭据' : '已选凭据' }}</h3>
                 <span class="route-section-count muted small" role="status" aria-atomic="true">{{ selectedFilterActive ? `匹配 ${filteredViewEntries.length} / ${viewEntries.length} 个` : `${viewEntries.length} 个` }}</span>
               </div>
               <span v-if="dirty && !perspectiveActive" class="badge warning">未保存</span>
             </div>
             <label class="search-box route-credential-search"><Icon name="search" :size="16" /><input v-model="selectedQuery" type="search" aria-label="搜索已选凭据" placeholder="搜索渠道、凭据或上游模型" autocomplete="off" /></label>
             <p v-if="perspectiveActive" class="muted small">只读视角：全局路由共 {{ viewEntries.length }} 条，当前调用方可用 {{ perspectiveUsableCount }} 条。未保存草稿会保留，切回全局后可继续编辑。</p>
-            <p v-else id="route-order-help" class="muted small">支持拖动、上移/下移/置顶，或<strong>双击序号</strong>直接修改位次（其余自动顺延）。</p>
+            <p v-else-if="manualEditable" id="route-order-help" class="muted small">支持拖动、上移/下移/置顶，或<strong>双击序号</strong>直接修改位次（其余自动顺延）。</p>
+            <p v-else class="muted small">当前显示已保存的有效顺序，只读预览。复制为手动后才可编辑此顺序。</p>
             <div v-if="!viewEntries.length" class="route-empty route-empty-order">
               <Icon name="list" :size="25" />
               <strong>{{ perspectiveActive
                 ? (detail.configured ? '该模型没有全局路由凭据' : '该模型尚未配置路由')
+                : mode === 'augment' ? '尚未添加手动凭据'
                 : (!detail.configured ? '待配置，请添加凭据' : '尚未选择路由凭据') }}</strong>
-              <p>{{ perspectiveActive ? '该模型当前没有全局路由凭据。' : '从右侧添加凭据。空列表不会自动使用其他凭据，模型将无法接收请求。' }}</p>
+              <p v-if="perspectiveActive">该模型当前没有全局路由凭据。</p>
+              <p v-else-if="mode === 'augment'">手动列表为空时，仍会使用匹配规则生成的凭据。</p>
+              <p v-else-if="mode === 'manual'">从右侧添加凭据。空列表不会自动使用其他凭据，模型将无法接收请求。</p>
+              <p v-else>当前没有已保存的有效凭据，可在路由模板与规则中预览规则结果。</p>
               <template v-if="selectedFilterActive">
                 <p class="small" role="status">当前搜索条件已生效{{ perspectiveActive ? '。' : '，新增不匹配的凭据会被隐藏。' }}</p>
                 <button type="button" class="button ghost mini" @click="clearSelectedQuery">清除搜索</button>
@@ -742,10 +940,10 @@ onBeforeUnmount(() => {
               <span role="status">没有匹配的已选凭据。</span>
               <button type="button" class="button ghost mini" @click="clearSelectedQuery">清除搜索</button>
             </div>
-            <ol v-else class="route-entry-list" aria-label="已选凭据顺序" :aria-describedby="perspectiveActive ? undefined : 'route-order-help'">
-              <li v-for="{ entry, index } in filteredViewEntries" :key="entryKey(entry)" class="route-entry" :class="{ 'is-unavailable': !entry.selectable, 'is-scope-denied': !!credentialScopeReason(entry), 'is-dragging': draggedEntryKey === entryKey(entry), 'is-drag-over': dragOverEntryKey === entryKey(entry) && draggedEntryKey !== entryKey(entry), 'is-just-moved': recentlyMovedKey === entryKey(entry) }" :data-route-entry="entryKey(entry)" :draggable="!editorBusy && !perspectiveActive && editingPositionKey !== entryKey(entry)" @dragstart="dragStart($event, entry)" @dragover="dragOver($event, entry)" @drop="dropEntry($event, entry)" @dragend="clearDrag">
+            <ol v-else class="route-entry-list" aria-label="已选凭据顺序" :aria-describedby="!perspectiveActive && manualEditable ? 'route-order-help' : undefined">
+              <li v-for="{ entry, index } in filteredViewEntries" :key="entryKey(entry)" class="route-entry" :class="{ 'is-unavailable': !entry.selectable, 'is-scope-denied': !!credentialScopeReason(entry), 'is-dragging': draggedEntryKey === entryKey(entry), 'is-drag-over': dragOverEntryKey === entryKey(entry) && draggedEntryKey !== entryKey(entry), 'is-just-moved': recentlyMovedKey === entryKey(entry) }" :data-route-entry="entryKey(entry)" :draggable="!editorBusy && !perspectiveActive && manualEditable && editingPositionKey !== entryKey(entry)" @dragstart="dragStart($event, entry)" @dragover="dragOver($event, entry)" @drop="dropEntry($event, entry)" @dragend="clearDrag">
                 <div class="route-position-rail">
-                  <span v-if="!perspectiveActive && !editorBusy" class="route-drag-grip" aria-hidden="true"><Icon name="grip" :size="14" /></span>
+                  <span v-if="!perspectiveActive && manualEditable && !editorBusy" class="route-drag-grip" aria-hidden="true"><Icon name="grip" :size="14" /></span>
                   <input
                     v-if="editingPositionKey === entryKey(entry)"
                     v-model="editingPositionValue"
@@ -763,8 +961,8 @@ onBeforeUnmount(() => {
                   <span
                     v-else
                     class="route-position"
-                    :class="{ 'is-editable': !perspectiveActive && !editorBusy && entries.length > 1 }"
-                    :title="!perspectiveActive && entries.length > 1 ? '双击输入目标位次（按回车确认，其余顺延）' : undefined"
+                    :class="{ 'is-editable': !perspectiveActive && manualEditable && !editorBusy && entries.length > 1 }"
+                    :title="!perspectiveActive && manualEditable && entries.length > 1 ? '双击输入目标位次（按回车确认，其余顺延）' : undefined"
                     aria-hidden="true"
                     @dblclick.stop="startPositionEdit(entry, index)"
                   >{{ index + 1 }}</span>
@@ -779,10 +977,10 @@ onBeforeUnmount(() => {
                       <span v-if="perspectiveActive && credentialScopeReason(entry)" class="badge warning">调用方排除</span>
                     </div>
                     <div v-if="!perspectiveActive" class="route-entry-actions" :aria-label="credentialLabel(entry) + '的排序与移除操作'" role="group">
-                      <button type="button" class="icon-button" data-action="top" :aria-label="'置顶 ' + credentialLabel(entry)" title="置顶" :disabled="editorBusy || index === 0" @click="moveToPosition(entry, 1, 'top', true)"><Icon name="to-top" :size="16" /></button>
-                      <button type="button" class="icon-button" data-action="up" :aria-label="'上移 ' + credentialLabel(entry)" title="上移" :disabled="editorBusy || index === 0" @click="moveEntry(entry, -1)"><Icon name="up" :size="18" /></button>
-                      <button type="button" class="icon-button" data-action="down" :aria-label="'下移 ' + credentialLabel(entry)" title="下移" :disabled="editorBusy || index === entries.length - 1" @click="moveEntry(entry, 1)"><Icon name="down" :size="18" /></button>
-                      <button type="button" class="icon-button danger" data-action="remove" :aria-label="'移除 ' + credentialLabel(entry)" title="移除" :disabled="editorBusy" @click="removeEntry(entry)"><Icon name="trash" :size="16" /></button>
+                      <button type="button" class="icon-button" data-action="top" :aria-label="'置顶 ' + credentialLabel(entry)" title="置顶" :disabled="editorBusy || !manualEditable || index === 0" @click="moveToPosition(entry, 1, 'top', true)"><Icon name="to-top" :size="16" /></button>
+                      <button type="button" class="icon-button" data-action="up" :aria-label="'上移 ' + credentialLabel(entry)" title="上移" :disabled="editorBusy || !manualEditable || index === 0" @click="moveEntry(entry, -1)"><Icon name="up" :size="18" /></button>
+                      <button type="button" class="icon-button" data-action="down" :aria-label="'下移 ' + credentialLabel(entry)" title="下移" :disabled="editorBusy || !manualEditable || index === entries.length - 1" @click="moveEntry(entry, 1)"><Icon name="down" :size="18" /></button>
+                      <button type="button" class="icon-button danger" data-action="remove" :aria-label="'移除 ' + credentialLabel(entry)" title="移除" :disabled="editorBusy || !manualEditable" @click="removeEntry(entry)"><Icon name="trash" :size="16" /></button>
                     </div>
                   </div>
                   <div class="route-credential-meta">
@@ -796,7 +994,7 @@ onBeforeUnmount(() => {
             </ol>
           </div>
 
-          <div v-if="!perspectiveActive" class="route-add-section" :class="{ 'is-mobile-hidden': mobilePane !== 'add' }">
+          <div v-if="!perspectiveActive && manualEditable" class="route-add-section" :class="{ 'is-mobile-hidden': mobilePane !== 'add' }">
             <div class="route-section-head">
               <h3>添加凭据 <span class="muted small">{{ remainingCount }} 个未选择</span></h3>
               <label v-if="unavailableRemainingCount" class="route-available-filter small">
@@ -828,7 +1026,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="saveError && !perspectiveActive" class="callout danger" role="alert">{{ saveError }} 草稿已保留，可重试保存。</div>
-        <div v-if="!perspectiveActive && !entries.length && (dirty || !detail.configured)" class="callout warning" role="status">保存空列表后，该模型将停止接收请求。请确认不选择任何凭据。</div>
+        <div v-if="!perspectiveActive && mode === 'manual' && !entries.length && (dirty || !detail.configured)" class="callout warning" role="status">保存空列表后，该模型将停止接收请求。请确认不选择任何凭据。</div>
         <div class="route-save-bar">
           <span class="small" role="status">{{ perspectiveActive ? '调用方视角为只读预览，切回全局视角后编辑' : savedNotice || (dirty ? '有未保存修改' : !detail.configured ? '模型待配置，可添加凭据或保存空列表' : '当前配置未修改') }}</span>
           <div class="route-inline-actions"><button type="button" class="button ghost" :disabled="perspectiveActive || !dirty || editorBusy || conflict" @click="resetDraft">撤销修改</button><button type="button" class="button primary" :disabled="perspectiveActive || !canSave" @click="save">{{ saving ? '保存中…' : '保存路由' }}</button></div>
@@ -840,11 +1038,21 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.model-routes-view { display: grid; grid-template-columns: minmax(220px, 256px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); align-items: stretch; gap: 12px 14px; height: 100%; min-height: 0; min-width: 0; }
+.model-routes-view { display: grid; grid-template-columns: minmax(220px, 256px) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); align-items: stretch; gap: 12px 14px; height: 100%; min-height: 0; min-width: 0; }
 .route-models, .route-editor { min-width: 0; min-height: 0; }
 .route-models { position: static; display: flex; flex-direction: column; height: 100%; padding: 14px; overflow: hidden; }
 .route-editor { display: flex; flex-direction: column; height: 100%; padding: 14px 16px; overflow: hidden; }
 .route-perspective { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 12px; }
+.route-settings-bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; }
+.route-auto-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 650; }
+.route-status-filter { min-height: 32px; padding: 4px 28px 4px 9px; border: 1px solid var(--glass-line); border-radius: 9px; background-color: var(--glass-field); color: var(--ink); font: inherit; }
+.route-mode-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); }
+.route-mode-select { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 650; }
+.route-mode-select select { min-height: 30px; padding: 4px 28px 4px 9px; border: 1px solid var(--glass-line); border-radius: 8px; background-color: var(--panel); color: var(--ink); font: inherit; }
+.route-rules-details { margin-bottom: 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); }
+.route-rules-details > summary { padding: 9px 11px; cursor: pointer; font-size: 12.5px; font-weight: 650; }
+.route-rules-details[open] { padding-bottom: 10px; }
+.route-rules-details :deep(.route-rules-panel) { padding: 0 10px; }
 .route-perspective-select { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .route-perspective-select select { min-width: 180px; max-width: min(320px, 60vw); min-height: 30px; padding: 4px 28px 4px 9px; border: 1px solid var(--glass-line); border-radius: 9px; background-color: var(--glass-field); color: var(--ink); font: inherit; }
 .route-perspective-summary { margin-left: auto; overflow-wrap: anywhere; }

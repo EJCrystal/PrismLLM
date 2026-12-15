@@ -64,6 +64,7 @@ data class ChannelKeyRecord(
     val credentialKeyVersion: Int,
     val state: ChannelKeyState,
     override val priority: Int,
+    override val weight: Int = 1,
     override val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitPolicy = ChannelKeyRateLimitPolicy(),
     val createdAt: Long,
@@ -134,6 +135,8 @@ data class ChannelRecord(
     val keyDisableMode: ChannelKeyDisableMode = ChannelKeyDisableMode.INHERIT,
     /** 共享模型映射的独立乐观锁版本，不受渠道基础配置更新影响。 */
     val modelMappingRevision: Long = 0,
+    /** 渠道标签，供模型路由规则按标签选择渠道。 */
+    val tags: List<String> = emptyList(),
 ) {
     /** 是否配置了渠道级策略；只有继承全局时为 false。 */
     val keyDisablePolicySet: Boolean get() = keyDisableMode != ChannelKeyDisableMode.INHERIT

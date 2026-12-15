@@ -16,40 +16,66 @@ internal class RequestFinalizer(
     private val recordMetrics: (RequestLogRecord) -> Unit,
     private val submitRecord: (RequestLogRecord) -> Unit,
     private val onFailure: (RequestLogRecord, String, Exception) -> Unit,
+    private val persistRequest: (suspend (RequestLogRecord, RequestLimitLease?, Long, BigDecimal) -> Unit)? = null,
 ) {
     suspend fun finish(
         record: RequestLogRecord,
         lease: RequestLimitLease?,
         elapsedMs: () -> Long = { record.totalMs },
+        priceSnapshot: ResolvedModelPrice? = null,
+        priceSnapshotCaptured: Boolean = false,
     ) = withContext(NonCancellable) {
         val priced = try {
-            withCost(record)
+            if (priceSnapshotCaptured) withCost(record, priceSnapshot, true) else withCost(record)
         } catch (cause: Exception) {
             reportFailure(record, "pricing", cause)
             record
         }
-        if (lease != null) {
+        val tokens = quotaTokensFromUsage(priced.totalTokens, priced.inputTokens, priced.outputTokens)
+        val cost = priced.costAmount ?: BigDecimal.ZERO
+        val completed = priced.copy(totalMs = elapsedMs())
+        val persistentWriter = persistRequest
+        if (persistentWriter != null) {
             try {
-                // settleUsage 的 finally 负责唯一一次并发释放；失败时不能重复 release。
-                settleUsage(
-                    lease,
-                    quotaTokensFromUsage(priced.totalTokens, priced.inputTokens, priced.outputTokens),
-                    priced.costAmount ?: BigDecimal.ZERO,
-                )
+                persistentWriter(completed, lease, tokens, cost)
             } catch (cause: Exception) {
-                reportFailure(priced, "quota", cause)
+                // 可重试的磁盘/数据库故障由持久写入器保留在补偿队列中继续重放，不会抛到这里；
+                // 走到这里的失败表示事件未被接受，回退到原有同步结算与日志提交，避免用量丢失。
+                reportFailure(completed, "durable_write", cause)
+                if (lease != null) {
+                    try {
+                        settleUsage(lease, tokens, cost)
+                    } catch (fallback: Exception) {
+                        reportFailure(priced, "quota", fallback)
+                    }
+                }
+                try {
+                    submitRecord(completed)
+                } catch (fallback: Exception) {
+                    reportFailure(completed, "request_log", fallback)
+                }
+            }
+        } else {
+            if (lease != null) {
+                try {
+                    // settleUsage 的 finally 负责唯一一次并发释放；失败时不能重复 release。
+                    settleUsage(lease, tokens, cost)
+                } catch (cause: Exception) {
+                    reportFailure(priced, "quota", cause)
+                }
             }
         }
-        val completed = priced.copy(totalMs = elapsedMs())
         try {
             recordMetrics(completed)
         } catch (cause: Exception) {
             reportFailure(completed, "metrics", cause)
         }
-        try {
-            submitRecord(completed)
-        } catch (cause: Exception) {
-            reportFailure(completed, "request_log", cause)
+        if (persistentWriter == null) {
+            try {
+                submitRecord(completed)
+            } catch (cause: Exception) {
+                reportFailure(completed, "request_log", cause)
+            }
         }
     }
 
@@ -57,8 +83,13 @@ internal class RequestFinalizer(
         runCatching { onFailure(record, stage, cause) }
     }
 
-    private suspend fun withCost(record: RequestLogRecord): RequestLogRecord {
-        val price = resolvePrice(record) ?: return record
+    private suspend fun withCost(
+        record: RequestLogRecord,
+        snapshot: ResolvedModelPrice? = null,
+        snapshotCaptured: Boolean = false,
+    ): RequestLogRecord {
+        val price = if (snapshotCaptured) snapshot else resolvePrice(record)
+        price ?: return record
         // BillingCalculator 的统一计价入口拒绝非 USD 价格；新请求保持费用未知，不把原币金额当美元结算。
         val cost = BillingCalculator.calculate(record, price) ?: return record
         return record.copy(

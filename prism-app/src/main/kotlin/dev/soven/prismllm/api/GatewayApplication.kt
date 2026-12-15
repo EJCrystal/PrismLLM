@@ -23,8 +23,13 @@ import dev.soven.prismllm.proxy.RequestDrain
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.proxy.isGeminiRequestPath
 import dev.soven.prismllm.requestlog.infra.RequestLogWriter
+import dev.soven.prismllm.channel.domain.ChannelKeyRecord
+import dev.soven.prismllm.channel.domain.key.ChannelKeyState
+import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal
+import dev.soven.prismllm.channel.persistence.KeyProbeLease
 import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.proxy.routing.CacheAffinityRouter
+import dev.soven.prismllm.proxy.routing.startRouteCandidateStatsRefresh
 import dev.soven.prismllm.pricing.persistence.ModelPriceRepository
 import dev.soven.prismllm.pricing.persistence.ModelDefaultPriceRepository
 import dev.soven.prismllm.pricing.domain.ModelPricingService
@@ -38,8 +43,12 @@ import dev.soven.prismllm.repo.ChannelHealthDirectoryRepository
 import dev.soven.prismllm.repo.PricingChannelNames
 import dev.soven.prismllm.repo.RequestLogCurrentNames
 import dev.soven.prismllm.repo.ModelCredentialRouteRepository
+import dev.soven.prismllm.repo.ModelRoutingSettingsRepository
+import dev.soven.prismllm.repo.ModelRouteRuleRepository
+import dev.soven.prismllm.repo.ModelRoutingPolicyRepository
 import dev.soven.prismllm.repo.RoutingConfigurationSnapshotRepository
 import dev.soven.prismllm.channel.persistence.ChannelRepository
+import dev.soven.prismllm.channel.persistence.KeyAutoDisablePendingException
 import dev.soven.prismllm.quota.persistence.ClientKeyRepository
 import dev.soven.prismllm.quota.persistence.ClientKeyQuotaRepository
 import dev.soven.prismllm.resilience.persistence.CooldownStateRepository
@@ -89,6 +98,8 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.call
 import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.install
 import io.ktor.server.plugins.BadRequestException
@@ -121,11 +132,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
+import java.io.IOException
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import java.math.BigDecimal
 import java.util.concurrent.atomic.AtomicReference
 
 private const val REQUEST_ID_HEADER = "X-Request-Id"
@@ -299,8 +313,9 @@ class GatewayApplication(
     private val closed = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var upstreamModelSyncJob: Job? = null
-    internal val upstreamModelSyncInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var routeCandidateStatsJob: Job? = null
     private val upstreamModelSyncWakeup = Channel<Unit>(Channel.CONFLATED)
+    internal val upstreamModelSyncInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     internal suspend fun awaitUpstreamModelSyncReschedule() {
         upstreamModelSyncWakeup.receive()
@@ -332,13 +347,22 @@ class GatewayApplication(
     )
     val egressProxyPool = EgressProxyPool(databaseFactory.database)
     val modelCredentialRouteRepository = ModelCredentialRouteRepository(databaseFactory.database)
+    val modelRouteRuleRepository = ModelRouteRuleRepository(databaseFactory.database)
+    val modelRoutingPolicyRepository = ModelRoutingPolicyRepository(databaseFactory.database)
+    val modelRoutingSettingsRepository = ModelRoutingSettingsRepository(databaseFactory.database)
+    val modelRouteResolver = dev.soven.prismllm.routing.readmodel.ModelRouteResolver()
+    val candidateScheduler = dev.soven.prismllm.routing.domain.scheduling.CandidateScheduler()
+    val routeCandidateStats = dev.soven.prismllm.proxy.routing.RouteCandidateStatsCache(databaseFactory.database)
     val clientKeyRepository = ClientKeyRepository(databaseFactory.database)
     val clientKeyQuotaRepository = ClientKeyQuotaRepository(databaseFactory.database)
     val clientKeyQuotaService = ClientKeyQuotaService(
         usageReader = clientKeyQuotaRepository::usage,
-        usageWriter = clientKeyQuotaRepository::addUsage,
+        usageWriter = { keyId, period, tokens, cost -> clientKeyQuotaRepository.addUsage(keyId, period, tokens, cost) },
     )
-    val requestLimitService = RequestLimitService(clientKeyQuotaService)
+    val requestLimitService = RequestLimitService(
+        clientKeyQuotaService,
+        ensureSettled = ::ensureQuotaSettled,
+    )
     val adminUserRepository = AdminUserRepository(databaseFactory.database)
     val adminAuditRepository = AdminAuditRepository(databaseFactory.database)
     val keyStateAudit = KeyStateAudit { actor, action, method, path, statusCode, requestId, sourceIp, errorCode, details ->
@@ -354,13 +378,18 @@ class GatewayApplication(
             details = details,
         )
     }
-    val keyAutoDisableRepository = KeyAutoDisableRepository(
-        databaseFactory.database, keyStateAudit, keyStateObserver = notificationKeyObserver,
-    )
     val keyAvailabilityGate = KeyAvailabilityGate()
     val channelKeyRateLimiter = ChannelKeyRateLimiter()
     val upstreamOccupancy = UpstreamOccupancy()
     val requestLogRepository = RequestLogRepository(databaseFactory.database, RequestLogCurrentNames())
+    internal val durableWriteOutbox = DurableWriteOutbox(
+        config.masterKey,
+        config.durableWriteDirectory,
+    )
+    val keyAutoDisableRepository = KeyAutoDisableRepository(
+        databaseFactory.database, keyStateAudit, keyStateObserver = notificationKeyObserver,
+        hasPendingOutcome = durableWriteOutbox::hasPendingOutcome,
+    )
     val channelHealthRepository = dev.soven.prismllm.requestlog.infra.ChannelHealthRepository(
         databaseFactory.database,
         config.health,
@@ -399,6 +428,17 @@ class GatewayApplication(
         onChange = cooldownStateWriter::submit,
     )
     val metrics = GatewayMetrics()
+    init {
+        io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_pending", durableWriteOutbox) {
+            it.pendingCount().toDouble()
+        }.register(metrics.registry)
+        io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_storage_ready", durableWriteOutbox) {
+            if (it.storageReady) 1.0 else 0.0
+        }.register(metrics.registry)
+        io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_unpersisted", durableWriteOutbox) {
+            it.unpersistedCount().toDouble()
+        }.register(metrics.registry)
+    }
     private val notificationSender = notificationTransport ?: SafeNotificationTransport(notificationCredentials)
     val notificationRuntime = NotificationRuntime(
         repository = notificationRepository,
@@ -454,6 +494,31 @@ class GatewayApplication(
                 "request finalization failed, requestId={}, stage={}, exceptionType={}",
                 record.requestId, stage, cause.javaClass.simpleName,
             )
+        },
+        persistRequest = { record, lease, tokens, cost ->
+            var accepted = false
+            try {
+                val payload = durableWriteOutbox.requestPayload(
+                    record, lease?.clientKeyId, lease?.quotaLease?.period, tokens, cost,
+                )
+                try {
+                    appendDurableWrite(payload)
+                    accepted = true
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (cause: Exception) {
+                    // append 失败时事件可能已进入内存补偿队列；只有未入队时才交给收尾流程回退结算。
+                    if (!durableWriteOutbox.isPending(payload.id)) throw cause
+                    accepted = true
+                    metrics.requestSettlementFailed("durable_write")
+                    logger.warn(
+                        "request settlement queued for durable retry, requestId={}, exceptionType={}",
+                        record.requestId, cause.javaClass.simpleName,
+                    )
+                }
+            } finally {
+                if (accepted) lease?.let { requestLimitService.release(it) }
+            }
         },
     )
     val logRetentionService = LogRetentionService(requestLogRepository::deleteOlderThan, config.retention)
@@ -518,6 +583,9 @@ class GatewayApplication(
             databaseFactory.database,
             channelRepository,
             modelCredentialRouteRepository,
+            modelRoutingSettingsRepository,
+            modelRouteRuleRepository,
+            modelRouteResolver,
         ),
     )
     /** 显式缓存键/会话的进程内亲和；路由 revision 变化会立即失效。 */
@@ -531,6 +599,7 @@ class GatewayApplication(
     val channelQuotaService = ChannelQuotaService(channelQuotaProviderRegistry, credentialCipher, channelCredentials)
     fun install(app: Application) {
         databaseFactory.migrate()
+        durableWriteOutbox.start(scope, databaseFactory::ping, ::replayDurableWrite)
         runBlocking { fingerprintTestJobRepository.interruptRunning() }
         channelHealthIndexJob = dev.soven.prismllm.requestlog.infra.startChannelHealthIndexer(
             { cutoff -> requestLogRepository.indexHealthBatch(cutoff) },
@@ -542,6 +611,7 @@ class GatewayApplication(
         runBlocking { seedAdmin() }
         // 每次启动都处理 V54 留下的待搬迁账号；逐账号清除标记，上次失败的重启后继续。
         runBlocking { candidateCooldown.restore(cooldownStateRepository.loadAll()) }
+        runBlocking { runCatching { routeCandidateStats.refresh() } }
         val resumedJobs = runBlocking { iqTestJobs.running() }
         runBlocking {
             val storedCleanupEnabled = retentionSettingsRepository.loadCleanupEnabled()
@@ -678,7 +748,16 @@ class GatewayApplication(
                 }
             }
         }
-        app.install(adminAuditPlugin(adminAuditRepository, logger, metrics::adminAuditWriteFailed, adminEvents::providersChanged))
+        app.install(
+            adminAuditPlugin(
+                adminAuditRepository,
+                logger,
+                metrics::adminAuditWriteFailed,
+                onMutation = adminEvents::providersChanged,
+                persistAudit = ::persistAdminAudit,
+                storageReady = { durableWriteOutbox.storageReady },
+            ),
+        )
         app.install(CORS) {
             allowMethod(HttpMethod.Get)
             allowMethod(HttpMethod.Post)
@@ -727,6 +806,13 @@ class GatewayApplication(
             metrics.ownMeterBinders(meterBinders)
         }
 
+        app.intercept(ApplicationCallPipeline.Call) {
+            when (call.request.path()) {
+                "/health/live", "/health/ready", "/metrics" -> proceed()
+                else -> withContext(Dispatchers.IO) { proceed() }
+            }
+        }
+
         app.routing {
             healthRoutes(this@GatewayApplication)
             proxyRoutes(this@GatewayApplication)
@@ -740,6 +826,7 @@ class GatewayApplication(
         startChannelProxyAllowlistRefresh()
         runBlocking { notificationRuntime.start() }
         if (upstreamModelSyncJob == null) upstreamModelSyncJob = startUpstreamModelSync(this, scope)
+        if (routeCandidateStatsJob == null) routeCandidateStatsJob = startRouteCandidateStatsRefresh(routeCandidateStats, scope)
         runBlocking { syncLogRetentionJob() }
         resumeIqTestJobs(resumedJobs)
     }
@@ -849,6 +936,125 @@ class GatewayApplication(
         }
     }
 
+    private suspend fun ensureQuotaSettled(clientKeyId: String, period: Long): Boolean {
+        try {
+            for (event in durableWriteOutbox.pendingQuotaEvents(clientKeyId, period)) {
+                if (!clientKeyQuotaRepository.hasQuotaReceipt(requireNotNull(event.quotaReceiptId))) {
+                    settleDurableQuota(event)
+                }
+            }
+            return true
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (_: Exception) {
+            metrics.requestSettlementFailed("quota")
+            return false
+        }
+    }
+
+    private suspend fun settleDurableQuota(payload: DurableWritePayload) {
+        val clientKeyId = payload.clientKeyId ?: return
+        val period = payload.period ?: return
+        val cost = BigDecimal(payload.usdCost)
+        if (payload.tokens <= 0 && cost.signum() <= 0) return
+        clientKeyQuotaRepository.addUsage(clientKeyId, period, payload.tokens, cost, requireNotNull(payload.quotaReceiptId))
+    }
+
+    private suspend fun replayDurableWrite(payload: DurableWritePayload) {
+        when (payload.kind) {
+            "request" -> {
+                val record = requireNotNull(payload.requestLog).toRecord()
+                var requestLogFailure: Exception? = null
+                try {
+                    if (requestLogRepository.insert(record, requireNotNull(payload.logReceiptId))) {
+                        adminEvents.requestLogWritten()
+                    }
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (cause: Exception) {
+                    requestLogFailure = cause
+                }
+                var quotaFailure: Exception? = null
+                try {
+                    settleDurableQuota(payload)
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (cause: Exception) {
+                    metrics.requestSettlementFailed("quota")
+                    quotaFailure = cause
+                }
+                requestLogFailure?.let { throw it }
+                quotaFailure?.let { throw it }
+            }
+            "audit" -> {
+                val audit = requireNotNull(payload.audit)
+                adminAuditRepository.recordDurable(
+                    audit.actor, audit.action, audit.method, audit.path, audit.statusCode,
+                    audit.requestId, audit.sourceIp, audit.errorCode, audit.details, audit.createdAt, payload.id,
+                )
+            }
+            "outcome" -> {
+                val key = ChannelKeyRecord(
+                    id = requireNotNull(payload.keyId), channelId = requireNotNull(payload.channelId), name = "",
+                    credentialCiphertext = "", credentialNonce = "", credentialKeyVersion = 1,
+                    state = ChannelKeyState.ACTIVE, priority = 0, createdAt = 0, updatedAt = 0,
+                    stateVersion = payload.expectedStateVersion,
+                )
+                val signal = when (payload.signalType) {
+                    "success" -> KeyAttemptSignal.Success
+                    "ignored" -> KeyAttemptSignal.Ignored
+                    "response" -> KeyAttemptSignal.UpstreamResponse(
+                        requireNotNull(payload.httpStatus), payload.responseBody.orEmpty(), payload.upstreamCode,
+                    )
+                    "transport" -> KeyAttemptSignal.TransportFailure(payload.signalMessage.orEmpty())
+                    else -> error("unknown durable key outcome")
+                }
+                val probeLease = payload.probeUntil?.let {
+                    KeyProbeLease.restore(
+                        requireNotNull(payload.probeChannelId), requireNotNull(payload.probeKeyId),
+                        requireNotNull(payload.probeStateVersion), it,
+                    )
+                }
+                // 普通结果不等待在途请求；只有最终需要停用密钥时才升级为写锁。
+                // 写锁当前被长流占用时保留事件，下一轮非阻塞重试，避免持有全局回放锁等待。
+                val reason = try {
+                    keyAutoDisableRepository.recordOutcome(
+                        key, signal, payload.requestId, allowDisable = false, probeLease = probeLease,
+                        eventId = requireNotNull(payload.outcomeReceiptId), observedAt = payload.createdAt,
+                    )
+                } catch (_: KeyAutoDisablePendingException) {
+                    keyAvailabilityGate.tryWithWriter(key.id) {
+                        keyAutoDisableRepository.recordOutcome(
+                            key, signal, payload.requestId, allowDisable = true, probeLease = probeLease,
+                            eventId = requireNotNull(payload.outcomeReceiptId), observedAt = payload.createdAt,
+                        )
+                    } ?: throw DurableWriteDeferredException()
+                }
+                reason?.let { metrics.keyAutoDisabled(key.channelId, it) }
+            }
+            else -> error("unknown durable write kind")
+        }
+    }
+
+    internal suspend fun appendDurableWrite(payload: DurableWritePayload, replayImmediately: Boolean = false) {
+        try {
+            durableWriteOutbox.append(payload)
+        } catch (cause: IOException) {
+            replayPendingWrites()
+            if (durableWriteOutbox.isUnpersisted(payload.id)) throw cause
+            return
+        }
+        if (replayImmediately) replayPendingWrites()
+    }
+
+    internal suspend fun persistAdminAudit(audit: DurableAdminAudit) {
+        appendDurableWrite(DurableWritePayload(kind = "audit", audit = audit), replayImmediately = true)
+    }
+
+    internal suspend fun replayPendingWrites() {
+        if (databaseFactory.ping()) durableWriteOutbox.replay(::replayDurableWrite)
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         beginShutdown()
@@ -860,6 +1066,12 @@ class GatewayApplication(
         runBlocking { notificationRuntime.closeAndDrain() }
         (notificationSender as? AutoCloseable)?.close()
         runBlocking { channelHealthIndexJob?.cancelAndJoin() }
+        runBlocking {
+            if (durableWriteOutbox.pendingCount() > 0) {
+                withTimeoutOrNull(5_000) { replayPendingWrites() }
+            }
+            durableWriteOutbox.close()
+        }
         scope.cancel()
         metrics.close()
         iqJudgeService.close()

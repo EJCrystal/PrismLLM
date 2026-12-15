@@ -57,6 +57,12 @@ import type {
   ModelRouteListOptions,
   ModelRoutePage,
   ModelRouteUpdateRequest,
+  ModelRoutingSettings,
+  ModelRouteProfile,
+  ModelRouteRule,
+  ModelRouteSelector,
+  ModelRoutingPolicy,
+  SimulatedRouteEntry,
   ModelTestSettings,
   UpstreamModelSyncSettings,
   SystemPromptSettings,
@@ -204,6 +210,7 @@ export const api = {
   listModelRoutes: (options: ModelRouteListOptions = {}) => {
     const params = new URLSearchParams({ offset: String(options.offset ?? 0), limit: String(options.limit ?? 100) })
     if (options.q?.trim()) params.set('q', options.q.trim())
+    if (options.status && options.status !== 'all') params.set('status', options.status)
     return request<ModelRoutePage>('/model-routes?' + params)
   },
   getModelRoute: (modelId: string) =>
@@ -212,6 +219,31 @@ export const api = {
     request<ModelRouteAccessOptionsResponse>('/model-routes/options'),
   updateModelRoute: (payload: ModelRouteUpdateRequest) =>
     request<ModelRouteDetail>('/model-routes', { method: 'PUT', body: JSON.stringify(payload) }),
+  getModelRoutingSettings: () => request<ModelRoutingSettings>('/model-routing-settings'),
+  updateModelRoutingSettings: (payload: Partial<ModelRoutingSettings>) =>
+    request<ModelRoutingSettings>('/model-routing-settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  listModelRouteProfiles: () => request<{ items: ModelRouteProfile[] }>('/model-route-profiles'),
+  createModelRouteProfile: (payload: { name: string; selectors: ModelRouteSelector[]; expectedRevision?: number }) =>
+    request<ModelRouteProfile>('/model-route-profiles', { method: 'POST', body: JSON.stringify(payload) }),
+  updateModelRouteProfile: (id: string, payload: { name: string; selectors: ModelRouteSelector[]; expectedRevision: number }) =>
+    request<ModelRouteProfile>('/model-route-profiles/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteModelRouteProfile: (id: string, expectedRevision: number) =>
+    request<null>('/model-route-profiles/' + encodeURIComponent(id) + '?expectedRevision=' + encodeURIComponent(String(expectedRevision)), { method: 'DELETE' }),
+  listModelRouteRules: () => request<{ items: ModelRouteRule[] }>('/model-route-rules'),
+  createModelRouteRule: (payload: Omit<ModelRouteRule, 'id' | 'revision'> & { expectedRevision?: number }) =>
+    request<ModelRouteRule>('/model-route-rules', { method: 'POST', body: JSON.stringify(payload) }),
+  updateModelRouteRule: (id: string, payload: Omit<ModelRouteRule, 'id' | 'revision'> & { expectedRevision: number }) =>
+    request<ModelRouteRule>('/model-route-rules/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteModelRouteRule: (id: string, expectedRevision: number) =>
+    request<null>('/model-route-rules/' + encodeURIComponent(id) + '?expectedRevision=' + encodeURIComponent(String(expectedRevision)), { method: 'DELETE' }),
+  previewModelRouteRule: (modelId: string) =>
+    request<{ modelId: string; matchedRules: ModelRouteRule[]; entries: import('./types/api').ModelRouteCredential[] }>('/model-route-rules/preview', { method: 'POST', body: JSON.stringify({ modelId }) }),
+  getModelRoutingPolicy: (modelId: string) =>
+    request<ModelRoutingPolicy>('/model-routing-policies/' + encodeURIComponent(modelId)),
+  updateModelRoutingPolicy: (modelId: string, payload: { strategy: string; priorityMode: string; topK: number; expectedRevision: number }) =>
+    request<ModelRoutingPolicy>('/model-routing-policies/' + encodeURIComponent(modelId), { method: 'PUT', body: JSON.stringify(payload) }),
+  simulateModelRoute: (payload: { modelId: string; strategy?: string; priorityMode?: string; topK?: number; stream?: boolean }) =>
+    request<{ modelId: string; strategy: string; priorityMode: string; topK: number; entries: SimulatedRouteEntry[] }>('/model-routes/simulate', { method: 'POST', body: JSON.stringify(payload) }),
 
   listChannels: () => requestList<Channel>('/channels'),
   getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),
