@@ -56,6 +56,7 @@ const routingSettings = ref<ModelRoutingSettings | null>(null)
 const settingsSaving = ref(false)
 const policyDraft = ref<ModelRoutingPolicy | null>(null)
 const rulesModalOpen = ref(false)
+const rulesModal = ref<InstanceType<typeof ModelRouteRulesModal> | null>(null)
 const rulesModalTab = ref<RulesPanelTab>('rules')
 const rulesModalFocusRuleId = ref('')
 const ruleCounts = ref<{ profiles: number; rules: number } | null>(null)
@@ -887,15 +888,17 @@ function closeRulesModal() {
   rulesModalFocusRuleId.value = ''
 }
 
+const writePending = computed(() => saving.value || settingsSaving.value || !!rulesModal.value?.isBusy())
+
 function canLeave(): boolean {
-  if (editorBusy.value) return false
+  if (editorBusy.value || writePending.value) return false
   return !dirty.value || window.confirm('当前模型的路由或调度配置尚未保存，离开页面将丢弃修改。确定离开吗？')
 }
 
 defineExpose({ canLeave })
 
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (!dirty.value) return
+  if (!dirty.value && !writePending.value) return
   event.preventDefault()
   event.returnValue = ''
 }
@@ -1359,6 +1362,7 @@ onBeforeUnmount(() => {
 
     <ModelRouteRulesModal
       v-if="rulesModalOpen"
+      ref="rulesModal"
       :model-id="selectedModelId"
       :model-ids="modelIds"
       :read-only="perspectiveActive"

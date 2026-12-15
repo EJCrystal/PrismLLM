@@ -28,9 +28,15 @@ const emit = defineEmits<{
 
 const panel = ref<InstanceType<typeof ModelRouteRulesPanel> | null>(null)
 
+function isBusy() {
+  return panel.value?.isBusy() ?? false
+}
+
+defineExpose({ isBusy })
+
 function requestClose() {
   // 写操作完成前卸载面板会丢失 changed/counts 通知，父页将保留过期状态。
-  if (panel.value?.isBusy()) {
+  if (isBusy()) {
     notify('规则或模板正在保存，请等待完成后再关闭', 'warning')
     return
   }

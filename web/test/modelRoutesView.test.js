@@ -299,6 +299,8 @@ function dragData() {
 }
 
 describe('ModelRoutesView mounted credential-order editor', () => {
+  const viewRef = runtime.ref(null)
+  const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
   let server
   let view
   let app
@@ -346,7 +348,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     globalThis.fetch = window.fetch = fetchMock
     host = document.createElement('div')
     document.body.append(host)
-    app = createApp({ render: () => runtime.h(view) })
+    app = createApp({ render: () => runtime.h(view, { ref: viewRef }) })
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(host)
     await settle()
@@ -491,7 +493,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.match(text(panel), /目标模型：b\/model/)
   })
 
-  it('regression: blocks closing the rules modal while a write is pending', async () => {
+  it('regression: guards modal close, page navigation and unload until a rule write completes', async () => {
     await mount()
     host.querySelector('.route-rules-trigger').click()
     await settle()
@@ -500,13 +502,19 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     await settle()
     fixture.deferNextRuleDelete = true
     const confirmDeleteBtn = [...host.querySelectorAll('.route-rule-item button')].find(node => text(node) === '确认删除')
+    assert.equal(viewRef.value.canLeave(), true)
+    assert.equal(canUnload(), true)
     confirmDeleteBtn.click()
+    assert.equal(viewRef.value.canLeave(), false)
+    assert.equal(canUnload(), false)
     await delay(10)
     button('关闭').click()
     await settle()
     assert.ok(host.querySelector('.route-rules-panel'), '写入完成前不应卸载弹窗面板')
     fixture.resolveRuleDelete()
     await settle()
+    assert.equal(viewRef.value.canLeave(), true)
+    assert.equal(canUnload(), true)
     button('关闭').click()
     await settle()
     assert.equal(host.querySelector('.route-rules-panel'), null)
@@ -642,8 +650,11 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     button('停用').click()
     await nextTick()
     assert.equal(button('编辑').disabled, true)
+    assert.equal(viewRef.value.canLeave(), false)
     fixture.resolveRuleUpdate(new Response(JSON.stringify({ error: { message: '更新失败' } }), { status: 500 }))
     await settle()
+    assert.equal(viewRef.value.canLeave(), true)
+    assert.equal(canUnload(), true)
     assert.equal(button('刷新').disabled, false)
     button('编辑').click()
     await nextTick()
@@ -743,6 +754,9 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     fixture.deferNextPolicyWrite = true
     button('保存路由').click()
     await delay(10)
+    assert.equal(viewRef.value.canLeave(), false)
+    assert.equal(canUnload(), false)
+    assert.equal(confirmCalls, 1)
     assert.equal(fixture.writes.length, 0)
     assert.equal(fixture.policyWrites.length, 1)
     assert.equal(fixture.policyWrites[0].modelId, modelA)
@@ -753,6 +767,8 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(strategySelect().value, 'round_robin', '保存进行中不应切换模型')
     fixture.resolvePolicyWrite()
     await settle()
+    assert.equal(viewRef.value.canLeave(), true)
+    assert.equal(canUnload(), true)
     assert.equal(button('保存路由').disabled, true)
     assert.match(text(host.querySelector('.route-save-bar')), /调度策略已保存/)
 
