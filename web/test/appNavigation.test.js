@@ -114,8 +114,13 @@ describe('App navigation protects model route drafts', () => {
     server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, envFile: false, cacheDir: join(tmpdir(), 'prism-app-navigation-tests'), plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, proxy: {} }, appType: 'custom' })
     const icon = await loadClientComponent(server, 'Icon')
     const errorState = await loadClientComponent(server, 'ErrorState', { Icon: icon })
-    routeComponent = await loadClientComponent(server, 'ModelRoutesView', { Icon: icon, ErrorState: errorState })
     const inert = { render: () => h('div') }
+    routeComponent = await loadClientComponent(server, 'ModelRoutesView', {
+      Icon: icon,
+      ErrorState: errorState,
+      InfoPopover: inert,
+      ModelRouteRulesModal: inert,
+    })
     const channelsStub = {
       render: () => h('div'),
       setup(_, { expose }) {
