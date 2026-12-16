@@ -255,11 +255,7 @@ internal class RoutingLiveTraceStore(
         val builders = LinkedHashMap<String, RouteBuilder>()
         for (trace in orderedTraces) {
             val builder = builders.getOrPut(trace.modelId) { RouteBuilder(trace.modelId) }
-            builder.mode = builder.mode ?: trace.routeMode
-            builder.routeRevision = builder.routeRevision ?: trace.routeRevision
-            builder.strategy = builder.strategy ?: trace.strategy
-            builder.priorityMode = builder.priorityMode ?: trace.priorityMode
-            builder.schedulerEnabled = builder.schedulerEnabled ?: trace.schedulerEnabled
+            builder.mergeMetadata(trace)
             if (trace.candidates.isNotEmpty() && builder.candidates.isEmpty()) {
                 trace.candidates.forEachIndexed { index, candidate ->
                     builder.candidates[candidate.key] = RouteCandidateBuilder(
@@ -464,6 +460,14 @@ internal class RoutingLiveTraceStore(
         var activeRequests: Int = 0
         var lastUsedAt: Long? = null
         val candidates = LinkedHashMap<String, RouteCandidateBuilder>()
+
+        fun mergeMetadata(trace: MutableTrace) {
+            mode = mode ?: trace.routeMode
+            routeRevision = routeRevision ?: trace.routeRevision
+            strategy = strategy ?: trace.strategy
+            priorityMode = priorityMode ?: trace.priorityMode
+            schedulerEnabled = schedulerEnabled ?: trace.schedulerEnabled
+        }
 
         fun toSnapshot(now: Long): RoutingLiveRoute = RoutingLiveRoute(
             modelId = modelId,

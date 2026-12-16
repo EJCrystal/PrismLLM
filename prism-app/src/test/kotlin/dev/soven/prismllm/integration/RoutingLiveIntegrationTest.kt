@@ -20,6 +20,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -192,6 +193,27 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(2, candidates.size)
             assertEquals(listOf("m1", "m2"), candidates.map { it.jsonObject.getValue("upstreamModel").jsonPrimitive.content })
             assertEquals(listOf(0, 1), candidates.map { it.jsonObject.getValue("order").jsonPrimitive.int })
+        }
+    }
+
+    @Test
+    fun `routing live keeps model route metadata without candidates`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val handle = app.routingLiveTraces.start(
+                "no-candidate-request", "client", "Cindy", "missing-model", "chat_completions", false,
+            )
+            handle.route("manual", 12L)
+            handle.finish(403, "model_access_denied", null, 5, null, false)
+
+            val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val route = payload.getValue("routes").jsonArray.single().jsonObject
+            assertEquals("manual", route.getValue("mode").jsonPrimitive.content)
+            assertEquals(12L, route.getValue("routeRevision").jsonPrimitive.long)
+            assertTrue(route.getValue("candidates").jsonArray.isEmpty())
         }
     }
 
