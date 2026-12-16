@@ -8,11 +8,13 @@ import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.Usage
+import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
+@Tag("unit")
 class RoutingLiveTraceStoreTest {
     @Test
     fun `captures routing order attempts failover usage and completion`() {
