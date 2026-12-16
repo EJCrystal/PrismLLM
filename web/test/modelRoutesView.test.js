@@ -39,7 +39,30 @@ function createFixture() {
       { modelId: modelA, configured: true, mode: 'manual', status: 'active', entryCount: 2, availableCount: 4, revision: 5 },
     ],
     details: new Map([
-      [modelA, { modelId: modelA, revision: 5, configured: true, mode: 'manual', manualEntries: [clone(staticA), clone(staticB)], entries: [clone(staticA), clone(staticB)], availableCredentials: [clone(staticA), clone(staticB), clone(staticC), clone(staticD)], policy: { modelId: modelA, strategy: 'ordered', priorityMode: 'hard', topK: 0, revision: 1 } }],
+      [modelA, {
+        modelId: modelA, revision: 5, configured: true, mode: 'manual',
+        manualEntries: [clone(staticA), clone(staticB)], entries: [clone(staticA), clone(staticB)],
+        availableCredentials: [clone(staticA), clone(staticB), clone(staticC), clone(staticD)],
+        policy: { modelId: modelA, strategy: 'ordered', priorityMode: 'hard', topK: 0, revision: 1 },
+        decision: {
+          modelId: modelA, mode: 'manual', source: 'manual', configured: true, explicitMode: true,
+          modeSource: 'explicit', routeRevision: 5, effectiveRevision: 17, autoRouteEnabled: true,
+          manualApplied: true, rulesApplied: false, autoApplied: false,
+          manualEntryCount: 2, ruleEntryCount: 0, autoEntryCount: 0, finalEntryCount: 2, deduplicatedCount: 0,
+          matchedRules: [{
+            id: 'rule-a', name: '通用规则', priority: 0, matchType: 'glob', modelPattern: '*',
+            stop: false, stopped: false, profileId: 'profile-a', profileName: '通用模板', expandedEntries: 2,
+            selectors: [
+              { type: 'channel', channelId: 'channel-a', expandedEntries: 1 },
+              { type: 'channel_key', channelId: 'channel-b', keyId: 'key-b', expandedEntries: 1 },
+            ],
+          }],
+          entries: [
+            { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-a', origin: 'manual' },
+            { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-b', origin: 'manual' },
+          ],
+        },
+      }],
       [modelB, { modelId: modelB, revision: 0, configured: false, mode: 'manual', manualEntries: [], entries: [], availableCredentials: [clone(staticC)], policy: { modelId: modelB, strategy: 'least_busy', priorityMode: 'soft', topK: 4, revision: 3 } }],
     ]),
     clientKeys: [
@@ -140,6 +163,7 @@ function createFixture() {
     autoEntries: [clone(staticC), clone(staticA)],
     writes: [],
     requests: [],
+    simulateFail: false,
     conflictNextWrite: false,
     failNextWrite: false,
     failNextPolicyWrite: false,
@@ -217,6 +241,39 @@ function createFetch(fixture) {
       const detail = fixture.details.get(url.searchParams.get('modelId'))
       if (!detail) return new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 })
       return new Response(JSON.stringify(clone(detail)))
+    }
+    if (url.pathname === '/admin/api/model-routes/simulate' && method === 'POST') {
+      if (fixture.simulateFail) {
+        fixture.simulateFail = false
+        return new Response(JSON.stringify({ error: { message: '调度模拟暂不可用' } }), { status: 500 })
+      }
+      const detail = fixture.details.get(request.body.modelId)
+      if (!detail) return new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 })
+      const decision = clone(detail.decision ?? null)
+      const metadata = new Map([...detail.entries, ...(detail.manualEntries ?? []), ...detail.availableCredentials].map(entry => [keyFor(entry), entry]))
+      const entries = (decision?.entries ?? []).map((entry, index) => {
+        const meta = metadata.get(keyFor(entry))
+        return {
+          channelId: entry.channelId,
+          channelName: meta?.channelName ?? entry.channelId,
+          credentialId: entry.credentialId,
+          credentialName: meta?.credentialName ?? entry.credentialId,
+          upstreamModel: meta?.upstreamModels?.[0] ?? 'upstream',
+          position: index,
+          historicalSamples: index === 0 ? 25 : 4,
+          liveSamples: index === 0 ? 8 : 2,
+        }
+      })
+      return new Response(JSON.stringify({
+        modelId: request.body.modelId,
+        strategy: detail.policy?.strategy ?? 'ordered',
+        priorityMode: detail.policy?.priorityMode ?? 'hard',
+        topK: detail.policy?.topK ?? 0,
+        schedulerEnabled: fixture.routingSettings.schedulerEnabled,
+        respectPriority: !['manual', 'augment'].includes(detail.mode),
+        entries,
+        decision,
+      }))
     }
     if (url.pathname.startsWith('/admin/api/model-routing-policies/') && method === 'GET') {
       const modelId = decodeURIComponent(url.pathname.slice('/admin/api/model-routing-policies/'.length))
@@ -386,11 +443,17 @@ describe('ModelRoutesView mounted credential-order editor', () => {
       Modal: modalStub,
       ModelRouteRulesPanel: rulesPanel,
     })
+    const decisionModal = await loadClientComponent(server, 'ModelRouteDecisionModal', {
+      Icon: icon,
+      Modal: modalStub,
+      ErrorState: errorState,
+    })
     view = await loadClientComponent(server, 'ModelRoutesView', {
       Icon: icon,
       ErrorState: errorState,
       InfoPopover: infoPopover,
       ModelRouteRulesModal: rulesModal,
+      ModelRouteDecisionModal: decisionModal,
     })
   })
   beforeEach(() => { window.confirm = () => { throw new Error('Unexpected confirmation in route view test') } })
@@ -1575,5 +1638,89 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(text(selectedStatus()), '匹配 0 / 1 个')
     assert.match(text(host.querySelector('.route-filter-empty')), /没有匹配的已选凭据/)
     assert.equal(document.activeElement?.getAttribute('aria-label'), '添加 渠道 A / 主密钥')
+  })
+
+  it('opens the route decision modal with rules, selectors, base order, and scheduler simulation', async () => {
+    await mount()
+    const trigger = host.querySelector('.route-decision-trigger')
+    assert.ok(trigger)
+    assert.match(text(trigger), /路由决策/)
+
+    trigger.click()
+    await settle()
+    const modal = host.querySelector('.test-rules-modal')
+    assert.ok(modal)
+    assert.equal(modal.dataset.modalTitle, '路由决策')
+    const content = text(modal)
+    assert.match(content, /a\/vendor model/)
+    assert.match(content, /模式来源：显式保存/)
+    assert.match(content, /生效来源：手动/)
+    assert.match(content, /通用规则/)
+    assert.match(content, /通用模板/)
+    assert.match(content, /渠道 A/)
+    assert.match(content, /渠道密钥渠道 B \/ 备用密钥 B/)
+    assert.match(content, /基础候选顺序/)
+    assert.match(content, /渠道 A \/ 主密钥/)
+    assert.match(content, /渠道 B \/ 备用密钥 B/)
+    assert.match(content, /当前模式「手动顺序」不使用路由规则/)
+    assert.match(content, /策略 按序/)
+    assert.match(content, /忽略优先级分桶/)
+    assert.match(content, /历史样本 25 · 实时样本 8/)
+    assert.match(content, /历史样本 4 · 实时样本 2/)
+    assert.ok(fixture.requests.some(request => request.path === '/admin/api/model-routes/simulate'))
+    assert.equal(fixture.writes.length, 0)
+
+    const refresh = [...modal.querySelectorAll('button')].find(node => text(node) === '重新模拟')
+    refresh.click()
+    await settle()
+    assert.equal(fixture.requests.filter(request => request.path === '/admin/api/model-routes/simulate').length, 2)
+
+    const close = [...modal.querySelectorAll('button')].find(node => text(node) === '关闭')
+    close.click()
+    await settle()
+    assert.equal(host.querySelector('.test-rules-modal'), null)
+  })
+
+  it('does not label matched rules as applied in manual mode and keeps decision content read-only', async () => {
+    await mount(value => {
+      value.details.get(modelA).decision.autoRouteEnabled = false
+    })
+    host.querySelector('.route-decision-trigger').click()
+    await settle()
+    const modal = host.querySelector('.test-rules-modal')
+    assert.match(text(modal), /全局自动路由：关闭/)
+    assert.match(text(modal), /当前模式「手动顺序」不使用路由规则/)
+    assert.equal(modal.querySelector('input'), null)
+    assert.equal(modal.querySelector('select'), null)
+  })
+
+  it('shows a simulator error without hiding the decision record and allows retry', async () => {
+    await mount(value => { value.simulateFail = true })
+    host.querySelector('.route-decision-trigger').click()
+    await settle()
+    const modal = host.querySelector('.test-rules-modal')
+    assert.match(text(modal), /调度模拟失败/)
+    assert.match(text(modal), /调度模拟暂不可用/)
+    assert.match(text(modal), /基础候选顺序/)
+    const retry = [...modal.querySelectorAll('button')].find(node => text(node) === '重试')
+    assert.ok(retry)
+    retry.click()
+    await settle()
+    assert.match(text(modal), /策略 按序/)
+    assert.doesNotMatch(text(modal), /调度模拟失败/)
+  })
+
+  it('shows an empty decision explanation and closes the modal when switching models', async () => {
+    await mount()
+    host.querySelector('.route-decision-trigger').click()
+    await settle()
+    assert.equal(host.querySelector('.test-rules-modal')?.dataset.modalTitle, '路由决策')
+    host.querySelector(`[data-model-id="${modelB}"]`).click()
+    await settle()
+    assert.equal(host.querySelector('.test-rules-modal'), null)
+    host.querySelector('.route-decision-trigger').click()
+    await settle()
+    assert.match(text(host.querySelector('.test-rules-modal')), /没有可解释的路由决策记录/)
+    assert.match(text(host.querySelector('.test-rules-modal')), /没有可模拟的候选凭据/)
   })
 })
