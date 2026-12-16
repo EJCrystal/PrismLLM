@@ -364,6 +364,47 @@ class RoutingLiveTraceStoreTest {
     }
 
     @Test
+    fun `snapshot aggregates many models independently`() {
+        val store = RoutingLiveTraceStore()
+        repeat(40) { index ->
+            val handle = store.start("multi-$index", null, null, "multi-model-$index", "chat_completions", true)
+            handle.route("manual", index.toLong())
+        }
+
+        val snapshot = store.snapshot()
+        assertEquals(40, snapshot.traces.size)
+        assertEquals(40, snapshot.routes.size)
+        assertEquals((0 until 40).map { "multi-model-$it" }.toSet(), snapshot.routes.map { it.modelId }.toSet())
+    }
+
+    @Test
+    fun `same millisecond completion keeps the later request result`() {
+        val store = RoutingLiveTraceStore(clock = { 2_000L })
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+        val older = store.start("older-result", null, null, "same-ms-model", "chat_completions", false)
+        val newer = store.start("newer-result", null, null, "same-ms-model", "chat_completions", false)
+        older.configureCandidates("ordered", "hard", false, listOf(primary))
+        newer.configureCandidates("ordered", "hard", false, listOf(primary))
+        older.attemptStarted(primary, "chat_completions", null)
+        newer.attemptStarted(primary, "chat_completions", null)
+
+        older.attemptFinished(
+            attemptRecord(1, primary, statusCode = 500, errorCode = "upstream_error", elapsedMs = 100, firstTokenMs = null),
+            null,
+        )
+        older.finish(500, "upstream_error", null, 100, null, false)
+        newer.attemptFinished(
+            attemptRecord(1, primary, statusCode = 200, errorCode = null, elapsedMs = 100, firstTokenMs = null),
+            Usage(0, 1, null, null, null, 1),
+        )
+        newer.finish(200, null, null, 100, Usage(0, 1, null, null, null, 1), false)
+
+        val routeCandidate = store.snapshot().routes.single().candidates.single()
+        assertEquals("success", routeCandidate.state)
+        assertEquals(200, routeCandidate.lastStatusCode)
+    }
+
+    @Test
     fun `same millisecond eviction keeps the later completion`() {
         var now = 1_000L
         val store = RoutingLiveTraceStore(maxCompleted = 1, clock = { now })

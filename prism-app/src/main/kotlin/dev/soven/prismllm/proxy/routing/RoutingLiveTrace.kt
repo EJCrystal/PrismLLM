@@ -109,6 +109,7 @@ internal data class RoutingLiveTraceAttempt(
     val tokensPerSecond: Double?,
     val startedAt: Long,
     val finishedAt: Long?,
+    val eventSeq: Long,
 )
 
 internal data class RoutingLiveTraceSkip(
@@ -119,6 +120,7 @@ internal data class RoutingLiveTraceSkip(
     val upstreamModel: String,
     val reason: String,
     val at: Long,
+    val eventSeq: Long,
 )
 
 /**
@@ -135,6 +137,7 @@ internal class RoutingLiveTraceStore(
     private val lock = Any()
     private val traces = LinkedHashMap<String, MutableTrace>()
     private var sequence = 0L
+    private var eventSequence = 0L
 
     fun start(
         requestId: String,
@@ -239,51 +242,64 @@ internal class RoutingLiveTraceStore(
 
     fun snapshot(): RoutingLiveSnapshot {
         val now = clock()
-        synchronized(lock) {
-            val orderedTraces = traces.values.sortedWith(
+        val orderedTraces = synchronized(lock) {
+            traces.values.sortedWith(
                 compareBy<MutableTrace> { it.finishedAt != null }
                     .thenByDescending { it.startedAt },
-            )
-            return RoutingLiveSnapshot(
-                routes = buildRoutesLocked(orderedTraces).map { it.toSnapshot(now) },
-                traces = orderedTraces.map { it.toSnapshot(now) },
-            )
+            ).map { it.toSnapshot(now) }
         }
+        return RoutingLiveSnapshot(
+            routes = buildRoutes(orderedTraces).map { it.toSnapshot(now) },
+            traces = orderedTraces,
+        )
     }
 
-    private fun buildRoutesLocked(orderedTraces: List<MutableTrace>): List<RouteBuilder> {
+    private fun buildRoutes(orderedTraces: List<RoutingLiveTrace>): List<RouteBuilder> {
         val builders = LinkedHashMap<String, RouteBuilder>()
+        val tracesByModel = LinkedHashMap<String, MutableList<RoutingLiveTrace>>()
         for (trace in orderedTraces) {
-            val builder = builders.getOrPut(trace.modelId) { RouteBuilder(trace.modelId) }
+            tracesByModel.getOrPut(trace.modelId) { mutableListOf() }.add(trace)
+        }
+        for ((modelId, modelTraces) in tracesByModel) {
+            val builder = RouteBuilder(modelId)
+            for (trace in modelTraces) {
             builder.mergeMetadata(trace)
             if (trace.candidates.isNotEmpty() && builder.candidates.isEmpty()) {
                 trace.candidates.forEachIndexed { index, candidate ->
-                    builder.candidates[candidate.key] = RouteCandidateBuilder(
-                        definition = candidate,
+                    val definition = LiveCandidateDefinition(
+                        channelId = candidate.channelId,
+                        channelName = candidate.channelName,
+                        credentialId = candidate.credentialId,
+                        credentialName = candidate.credentialName,
+                        upstreamModel = candidate.upstreamModel,
+                        protocols = emptyList(),
+                        position = candidate.position,
+                    )
+                    builder.candidates[definition.key] = RouteCandidateBuilder(
+                        definition = definition,
                         order = index,
                     )
                 }
             }
-            if (builder.candidates.isEmpty() && trace.attempts.isNotEmpty()) {
-                trace.attempts.forEachIndexed { index, attempt ->
-                    val definition = LiveCandidateDefinition(
-                        channelId = attempt.channelId,
-                        channelName = attempt.channelName,
-                        credentialId = attempt.credentialId,
-                        credentialName = attempt.credentialName,
-                        upstreamModel = attempt.upstreamModel,
-                        protocols = emptyList(),
-                        position = index,
-                    )
-                    builder.candidates[definition.key] = RouteCandidateBuilder(definition, index)
-                }
-            }
             builder.lastUsedAt = maxOf(builder.lastUsedAt ?: 0L, trace.startedAt).takeIf { it > 0 }
             if (trace.finishedAt == null) builder.activeRequests += 1
-        }
-        for (builder in builders.values) {
-            for (trace in orderedTraces) {
-                if (trace.modelId != builder.modelId) continue
+            }
+            builders[modelId] = builder
+            for (trace in modelTraces) {
+                if (builder.candidates.isEmpty() && trace.attempts.isNotEmpty()) {
+                    trace.attempts.forEachIndexed { index, attempt ->
+                        val definition = LiveCandidateDefinition(
+                            channelId = attempt.channelId,
+                            channelName = attempt.channelName,
+                            credentialId = attempt.credentialId,
+                            credentialName = attempt.credentialName,
+                            upstreamModel = attempt.upstreamModel,
+                            protocols = emptyList(),
+                            position = index,
+                        )
+                        builder.candidates[definition.key] = RouteCandidateBuilder(definition, index)
+                    }
+                }
                 for (attempt in trace.attempts) {
                     val key = candidateKey(attempt.channelId, attempt.credentialId, attempt.upstreamModel)
                     val candidate = builder.candidates.getOrPut(key) {
@@ -309,8 +325,9 @@ internal class RoutingLiveTraceStore(
                             candidate.activeAttempt = attempt
                         }
                     }
-                    if (eventAt >= candidate.latestEventAt) {
+                    if (eventAt > candidate.latestEventAt || (eventAt == candidate.latestEventAt && attempt.eventSeq >= candidate.latestEventSeq)) {
                         candidate.latestEventAt = eventAt
+                        candidate.latestEventSeq = attempt.eventSeq
                         candidate.latestAttempt = attempt
                         candidate.latestSkipAt = null
                         candidate.latestSkipReason = null
@@ -332,8 +349,9 @@ internal class RoutingLiveTraceStore(
                             order = builder.candidates.size,
                         )
                     }
-                    if (skip.at >= candidate.latestEventAt) {
+                    if (skip.at > candidate.latestEventAt || (skip.at == candidate.latestEventAt && skip.eventSeq >= candidate.latestEventSeq)) {
                         candidate.latestEventAt = skip.at
+                        candidate.latestEventSeq = skip.eventSeq
                         candidate.latestSkipAt = skip.at
                         candidate.latestSkipReason = skip.reason
                     }
@@ -395,8 +413,9 @@ internal class RoutingLiveTraceStore(
         var attempts: Int = 0
         var activeRequests: Int = 0
         var latestEventAt: Long = Long.MIN_VALUE
-        var latestAttempt: MutableAttempt? = null
-        var activeAttempt: MutableAttempt? = null
+        var latestEventSeq: Long = Long.MIN_VALUE
+        var latestAttempt: RoutingLiveTraceAttempt? = null
+        var activeAttempt: RoutingLiveTraceAttempt? = null
         var latestSkipAt: Long? = null
         var latestSkipReason: String? = null
 
@@ -461,7 +480,7 @@ internal class RoutingLiveTraceStore(
         var lastUsedAt: Long? = null
         val candidates = LinkedHashMap<String, RouteCandidateBuilder>()
 
-        fun mergeMetadata(trace: MutableTrace) {
+        fun mergeMetadata(trace: RoutingLiveTrace) {
             mode = mode ?: trace.routeMode
             routeRevision = routeRevision ?: trace.routeRevision
             strategy = strategy ?: trace.strategy
@@ -584,6 +603,7 @@ internal class RoutingLiveTraceStore(
         var firstTokenMs: Long? = null,
         var outputTokens: Long? = null,
         var finishedAt: Long? = null,
+        var eventSeq: Long = 0,
     ) {
         fun toSnapshot(now: Long): RoutingLiveTraceAttempt {
             val elapsed = elapsedMs ?: maxOf(0L, now - startedAt)
@@ -606,6 +626,7 @@ internal class RoutingLiveTraceStore(
                 tokensPerSecond = tokensPerSecond(outputTokens, elapsed, firstTokenMs),
                 startedAt = startedAt,
                 finishedAt = finishedAt,
+                eventSeq = eventSeq,
             )
         }
     }
@@ -618,6 +639,7 @@ internal class RoutingLiveTraceStore(
         val upstreamModel: String,
         val reason: String,
         val at: Long,
+        val eventSeq: Long,
     ) {
         fun toSnapshot() = RoutingLiveTraceSkip(
             channelId = channelId,
@@ -627,6 +649,7 @@ internal class RoutingLiveTraceStore(
             upstreamModel = upstreamModel,
             reason = reason,
             at = at,
+            eventSeq = eventSeq,
         )
     }
 
@@ -682,6 +705,7 @@ internal class RoutingLiveTraceStore(
                 upstreamModel = candidate.upstreamModel,
                 reason = reason,
                 at = clock(),
+                eventSeq = ++eventSequence,
             )
             true
         }
@@ -710,6 +734,7 @@ internal class RoutingLiveTraceStore(
                 upstreamProtocol = upstreamProtocol,
                 startedAt = clock(),
                 baseOutputTokens = usage?.output ?: 0L,
+                eventSeq = ++eventSequence,
             )
             trace.state = "attempting"
             true
@@ -728,6 +753,7 @@ internal class RoutingLiveTraceStore(
                 ?: return@update false
             val now = clock()
             attempt.finishedAt = now
+            attempt.eventSeq = ++eventSequence
             attempt.elapsedMs = record.elapsedMs
             attempt.firstTokenMs = record.firstTokenMs
             attempt.statusCode = record.statusCode
