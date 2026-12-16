@@ -1,6 +1,7 @@
 package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.api.GatewayApplication
+import dev.soven.prismllm.api.toResponse
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
@@ -17,6 +18,7 @@ import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDisableMode
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.resilience.FailureKind
+import dev.soven.prismllm.requestlog.infra.UpstreamAttemptCodec
 import dev.soven.prismllm.channel.domain.key.KeyAutoDisablePolicy
 import dev.soven.prismllm.channel.domain.key.KeyDisableAction
 import dev.soven.prismllm.channel.domain.key.KeyDisablePolicy
@@ -603,6 +605,167 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
             }
             val recovered = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
             assertNull(recovered.probeUntil)
+        }
+    }
+
+    @Test
+    fun pendingKeyOutcomeSkipsCandidateAndRecordsRuntimeTrace() = runBlocking {
+        app.keyAutoDisableRepository.saveSettings(
+            KeyDisablePolicy(
+                rules = listOf(
+                    KeyDisableRule(
+                        id = "pending_auth",
+                        name = "待同步鉴权失败",
+                        statusCodes = listOf(401),
+                        threshold = 1,
+                        action = KeyDisableAction.PERMANENT,
+                    ),
+                ),
+            ),
+        )
+        val channel = createAutoDisablePool(withBackup = true)
+        val primary = channel.keys.first { it.name == "primary" }
+        val backup = channel.keys.first { it.name == "backup" }
+        val clientKey = createClientKey()
+        val outcomeBody = "pending-outcome-body-marker"
+
+        testApplication {
+            application { app.install(this) }
+            val gateHeld = CompletableDeferred<Unit>()
+            val releaseGate = CompletableDeferred<Unit>()
+            val gateReader = async {
+                app.keyAvailabilityGate.withReader(primary.id) {
+                    gateHeld.complete(Unit)
+                    releaseGate.await()
+                }
+            }
+            gateHeld.await()
+            try {
+                app.durableWriteOutbox.appendOutcome(
+                    primary,
+                    KeyAttemptSignal.UpstreamResponse(401, outcomeBody),
+                    requestId = "pending-outcome-history",
+                    probeLease = null,
+                )
+                assertTrue(app.durableWriteOutbox.hasPendingOutcome(primary.id))
+
+                val response = client.sendAutoDisableRequest(clientKey, requestId = "pending-outcome-trace")
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                val log = awaitRequestLog()
+                assertEquals("backup", log.channelKeyName)
+                assertEquals(1, log.upstreamAttempts)
+                assertEquals(2, log.attempts.size)
+                val skipped = log.attempts.first()
+                assertTrue(skipped.skipped)
+                assertEquals("key_pending_outcome", skipped.skipReason)
+                assertEquals(primary.id, skipped.channelKeyId)
+                assertNull(skipped.statusCode)
+                val attempted = log.attempts.last()
+                assertFalse(attempted.skipped)
+                assertEquals(backup.id, attempted.channelKeyId)
+                assertEquals(200, attempted.statusCode)
+                assertNull(attempted.failoverFromIndex)
+                val apiAttempts = log.toResponse().attempts
+                assertEquals("key_pending_outcome", apiAttempts.first().skipReason)
+                assertTrue(apiAttempts.first().skipped)
+                val encoded = UpstreamAttemptCodec.encode(log.attempts)
+                for (sensitive in listOf("private-test-prompt", clientKey, "key-primary", primary.credentialCiphertext, outcomeBody)) {
+                    assertFalse(encoded.contains(sensitive), sensitive)
+                }
+                assertTrue(app.durableWriteOutbox.hasPendingOutcome(primary.id))
+                assertEquals(
+                    ChannelKeyState.ACTIVE,
+                    assertNotNull(app.channelRepository.find(channel.id)).keys.first { it.id == primary.id }.state,
+                )
+            } finally {
+                releaseGate.complete(Unit)
+                gateReader.await()
+            }
+            app.replayPendingWrites()
+            assertFalse(app.durableWriteOutbox.hasPendingOutcome(primary.id))
+        }
+    }
+
+    @Test
+    fun probeBusyRaceSkipsCandidateAndRecordsRuntimeTrace() = runBlocking {
+        val channel = createAutoDisablePool(withBackup = true)
+        val initialPrimary = channel.keys.first { it.name == "primary" }
+        val backup = channel.keys.first { it.name == "backup" }
+        val clientKey = createClientKey()
+        val now = System.currentTimeMillis()
+        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.prepareStatement(
+                "update channel_keys set state = 'AUTO_TEMPORARY', auto_disabled_at = ?, auto_disable_until = ?, probe_until = null where id = ?",
+            ).use { statement ->
+                statement.setLong(1, now - 2)
+                statement.setLong(2, now - 1)
+                statement.setString(3, initialPrimary.id)
+                statement.executeUpdate()
+            }
+        }
+        val primary = assertNotNull(app.channelRepository.find(channel.id)).keys.first { it.id == initialPrimary.id }
+        assertTrue(app.keyAutoDisableRepository.isAvailable(primary))
+
+        testApplication {
+            application { app.install(this) }
+            DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { lock ->
+                lock.autoCommit = false
+                lock.prepareStatement("select id from channel_keys where id = ? for update").use { statement ->
+                    statement.setString(1, primary.id)
+                    statement.executeQuery().use { result ->
+                        assertTrue(result.next())
+                        assertEquals(primary.id, result.getString(1))
+                    }
+                }
+                val pending = async { client.sendAutoDisableRequest(clientKey, requestId = "probe-busy-trace") }
+                try {
+                    awaitCondition("claimProbe update waits on the locked key row") {
+                        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { probe ->
+                            probe.prepareStatement(
+                                "select count(*) from pg_stat_activity where datname = current_database() and state = 'active' and wait_event_type = 'Lock'",
+                            ).use { statement ->
+                                statement.executeQuery().use { result ->
+                                    result.next()
+                                    result.getInt(1) > 0
+                                }
+                            }
+                        }
+                    }
+                    lock.prepareStatement("update channel_keys set probe_until = ? where id = ?").use { statement ->
+                        statement.setLong(1, System.currentTimeMillis() + 60_000)
+                        statement.setString(2, primary.id)
+                        statement.executeUpdate()
+                    }
+                    lock.commit()
+
+                    val response = pending.await()
+                    assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                    val log = awaitRequestLog()
+                    assertEquals("backup", log.channelKeyName)
+                    assertEquals(1, log.upstreamAttempts)
+                    assertEquals(2, log.attempts.size)
+                    val skipped = log.attempts.first()
+                    assertTrue(skipped.skipped)
+                    assertEquals("key_probe_busy", skipped.skipReason)
+                    assertEquals(primary.id, skipped.channelKeyId)
+                    assertNull(skipped.statusCode)
+                    val attempted = log.attempts.last()
+                    assertFalse(attempted.skipped)
+                    assertEquals(backup.id, attempted.channelKeyId)
+                    assertEquals(200, attempted.statusCode)
+                    assertNull(attempted.failoverFromIndex)
+                    val apiAttempts = log.toResponse().attempts
+                    assertEquals("key_probe_busy", apiAttempts.first().skipReason)
+                    assertTrue(apiAttempts.first().skipped)
+                    val encoded = UpstreamAttemptCodec.encode(log.attempts)
+                    for (sensitive in listOf("private-test-prompt", clientKey, "key-primary", primary.credentialCiphertext, backup.credentialCiphertext)) {
+                        assertFalse(encoded.contains(sensitive), sensitive)
+                    }
+                } finally {
+                    runCatching { lock.rollback() }
+                    pending.cancel()
+                }
+            }
         }
     }
 
