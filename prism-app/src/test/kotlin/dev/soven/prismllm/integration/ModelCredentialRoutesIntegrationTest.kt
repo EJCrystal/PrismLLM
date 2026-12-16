@@ -230,7 +230,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun savedEmptyAndDeletedRoutesRemainVisibleBeforeStatusPagination() = runBlocking {
+    fun `removed models are excluded from list while saved routes remain stored`() = runBlocking {
         testApplication {
             application { app.install(this) }
             val (cookie, csrf) = client.loginAdmin()
@@ -248,22 +248,56 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
                 header(HttpHeaders.Cookie, cookie)
                 parameter("q", "retained/")
             }.payload()
-            assertEquals(4, listed["total"]!!.jsonPrimitive.int)
-            val statuses = listed["items"]!!.jsonArray.associate {
-                it.jsonObject["modelId"]!!.jsonPrimitive.content to it.jsonObject["status"]!!.jsonPrimitive.content
-            }
-            assertEquals("disabled", statuses["retained/disabled"])
-            assertEquals("model_removed", statuses["retained/auto"])
-            assertEquals("model_removed", statuses["retained/deleted"])
-            val page = client.get("/admin/api/model-routes") {
+            assertEquals(1, listed["total"]!!.jsonPrimitive.int)
+            assertEquals(
+                listOf("retained/active"),
+                listed["items"]!!.jsonArray.map { it.jsonObject["modelId"]!!.jsonPrimitive.content },
+            )
+            val removedFilter = client.get("/admin/api/model-routes") {
                 header(HttpHeaders.Cookie, cookie)
                 parameter("q", "retained/")
                 parameter("status", "model_removed")
-                parameter("offset", 1)
-                parameter("limit", 1)
+            }
+            assertEquals(HttpStatusCode.BadRequest, removedFilter.status)
+            assertNotNull(app.modelCredentialRouteRepository.find("retained/disabled"))
+            assertNotNull(app.modelCredentialRouteRepository.find("retained/auto"))
+            assertNotNull(app.modelCredentialRouteRepository.find("retained/deleted"))
+            val retained = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", "retained/deleted")
+            }
+            assertEquals(HttpStatusCode.OK, retained.status, retained.bodyAsText())
+        }
+    }
+
+    @Test
+    fun `model still in catalog remains listed when saved route references deleted channel`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val model = "retained/partial-deleted"
+            val deleted = routeChannel("partial-deleted", model)
+            val active = routeChannel("partial-active", model)
+            val deletedId = ModelCredentialRouteIdentityDto(deleted.id, "static", deleted.keys.single().id)
+            val activeId = ModelCredentialRouteIdentityDto(active.id, "static", active.keys.single().id)
+            assertEquals(HttpStatusCode.OK, client.saveRoute(model, 0, listOf(deletedId, activeId), cookie, csrf).status)
+            app.channelRepository.delete(deleted.id)
+
+            val listed = client.get("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("q", model)
             }.payload()
-            assertEquals(2, page["total"]!!.jsonPrimitive.int)
-            assertEquals("retained/deleted", page["items"]!!.jsonArray.single().jsonObject["modelId"]!!.jsonPrimitive.content)
+            assertEquals(1, listed["total"]!!.jsonPrimitive.int)
+            val item = listed["items"]!!.jsonArray.single().jsonObject
+            assertEquals(model, item["modelId"]!!.jsonPrimitive.content)
+            assertEquals("active", item["status"]!!.jsonPrimitive.content)
+
+            val detail = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals(listOf(deleted.keys.single().id, active.keys.single().id), detail.entryIds())
+            assertEquals("channel_missing", detail["entries"]!!.jsonArray.first().jsonObject["reason"]!!.jsonPrimitive.content)
         }
     }
 

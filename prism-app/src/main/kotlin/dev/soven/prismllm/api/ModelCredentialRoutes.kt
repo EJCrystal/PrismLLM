@@ -46,7 +46,7 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
             throw badRequest("invalid_model_route_query", "模型路由搜索条件无效")
         }
         val statusFilter = call.request.queryParameters["status"]?.takeUnless { it == "all" }
-        if (statusFilter != null && statusFilter !in setOf("active", "no_credentials", "pending", "model_removed", "disabled")) {
+        if (statusFilter != null && statusFilter !in setOf("active", "no_credentials", "pending", "disabled")) {
             throw badRequest("invalid_model_route_status", "模型路由状态无效")
         }
         val current = directory.load()
@@ -55,16 +55,13 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         val settings = app.modelRoutingSettingsRepository.load()
         val ruleList = app.modelRouteRuleRepository.listRules()
         val profiles = app.modelRouteRuleRepository.listProfiles().associateBy { it.id }
-        val visibleSaved = saved.filter { (modelId, route) ->
-            modelId in current.modelIds || route.entries.isEmpty() || route.entries.any { !current.isExcludedChannel(it.channelId) }
-        }
-        val modelIds = (current.modelIds + visibleSaved.keys)
+        val modelIds = current.modelIds
             .filter { it.contains(query, ignoreCase = true) }
             .sorted()
         val filtered = modelIds.mapNotNull { modelId ->
             val available = current.available(modelId)
-            if (modelId in current.modelIds && available.isEmpty()) return@mapNotNull null
-            val manual = visibleSaved[modelId]
+            if (available.isEmpty()) return@mapNotNull null
+            val manual = saved[modelId]
             val effective = app.modelRouteResolver.resolve(modelId, channels, manual, settings, ruleList, profiles)
             val status = routeStatus(modelId, manual, effective, current)
             ModelCredentialRouteListItem(
@@ -519,7 +516,6 @@ private fun routeStatus(
     current: ModelCredentialRouteDirectorySnapshot,
 ): String = when {
     manual?.mode == ModelRouteMode.DISABLED -> "disabled"
-    modelId !in current.modelIds -> "model_removed"
     effective == null -> "pending"
     effective.entries.none { current.metadata(modelId, it).selectable } -> "no_credentials"
     else -> "active"

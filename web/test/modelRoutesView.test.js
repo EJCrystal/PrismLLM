@@ -1233,6 +1233,14 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.ok(fixture.requests.some(request => request.path.includes('q=b%2Fmodel') || new URL(request.path, 'http://localhost').searchParams.get('q') === modelB))
   })
 
+  it('does not offer a removed-model status filter', async () => {
+    await mount()
+    const select = host.querySelector('.route-status-filter')
+    assert.ok(select)
+    assert.equal(select.querySelector('option[value="model_removed"]'), null)
+    assert.doesNotMatch(text(select), /模型已移除/)
+  })
+
   it('reorders with accessible controls and saves only identity fields with expected revision', async () => {
     await mount()
     const first = entryButton('down', keyFor(staticA))
