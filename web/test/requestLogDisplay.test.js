@@ -1,13 +1,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  attemptFailoverLabel,
   attemptFailureReason,
   attemptDurationPercent,
   attemptHasError,
   attemptResultLabel,
-  failoverReasonLabel,
-  hasFollowingAttempt,
   effectiveProtocolEndpoint,
   protocolConversion,
   protocolEndpoint,
@@ -19,7 +16,6 @@ import {
   tokenUsageLabel,
   tokenUsageState,
   summarizeAttemptTimings,
-  summarizeRouteTrace,
 } from '../src/utils/requestLogDisplay'
 
 describe('requestLogDisplay: 请求日志状态展示', () => {
@@ -194,47 +190,6 @@ describe('requestLogDisplay: 请求日志状态展示', () => {
     assert.equal(attemptResultLabel({ skipped: true, skipReason: 'oauth_cooldown' }), '跳过（订阅账号限流冷却中）')
     assert.equal(attemptFailureReason({ skipped: true, skipReason: 'oauth_window' }), '订阅账号窗口已用尽')
     assert.equal(attemptResultLabel({ skipped: true, skipReason: 'unknown' }), '路由跳过')
-  })
-
-  it('运行时跳过原因覆盖限流、密钥不可用与协议转换', () => {
-    assert.equal(attemptResultLabel({ skipped: true, skipReason: 'key_rate_limit_rpm' }), '跳过（密钥 RPM 限流）')
-    assert.equal(attemptResultLabel({ skipped: true, skipReason: 'key_rate_limit_concurrency' }), '跳过（密钥并发已满）')
-    assert.equal(attemptResultLabel({ skipped: true, skipReason: 'key_disabled' }), '跳过（密钥已停用）')
-    assert.equal(attemptResultLabel({ skipped: true, skipReason: 'key_pending_outcome' }), '跳过（密钥停用待同步）')
-    assert.equal(attemptResultLabel({ skipped: true, skipReason: 'key_probe_busy' }), '跳过（密钥探测中）')
-    assert.equal(attemptResultLabel({ skipped: true, skipReason: 'protocol_conversion_unsupported' }), '跳过（协议转换不支持）')
-    assert.equal(attemptFailureReason({ skipped: true, skipReason: 'key_rate_limit_concurrency' }), '密钥并发已满')
-    assert.equal(attemptFailureReason({ skipped: true, skipReason: 'protocol_conversion_unsupported' }), '协议转换不支持')
-  })
-
-  it('故障切换来源只使用序号和内部错误码', () => {
-    assert.equal(attemptFailoverLabel({ failoverFromIndex: 1, failoverReason: 'upstream_error' }), '故障切换自 #1 · 上游错误')
-    assert.equal(attemptFailoverLabel({ failoverFromIndex: 2 }), '故障切换自 #2')
-    assert.equal(attemptFailoverLabel({ failoverReason: 'rate_limit_error' }), '故障切换自 上一候选 · 上游限流')
-    assert.equal(attemptFailoverLabel({ failoverReason: 'custom_code' }), '故障切换自 上一候选 · custom_code')
-    assert.equal(attemptFailoverLabel({}), '')
-    assert.equal(attemptFailoverLabel({ skipped: true, failoverFromIndex: 1 }), '')
-    assert.equal(failoverReasonLabel(null), '')
-  })
-
-  it('按实际尝试统计跳过与故障切换，并兼容旧日志', () => {
-    const attempts = [
-      { skipped: true, skipReason: 'cooldown' },
-      { index: 1, statusCode: 500, errorCode: 'upstream_error' },
-      { skipped: true, skipReason: 'key_rate_limit_rpm' },
-      { index: 2, statusCode: 200, committed: true, failoverFromIndex: 1, failoverReason: 'upstream_error' },
-    ]
-    assert.deepEqual(summarizeRouteTrace(attempts), { callCount: 2, skippedCount: 2, failoverCount: 1 })
-    assert.equal(hasFollowingAttempt(attempts, 0), true)
-    assert.equal(hasFollowingAttempt(attempts, 1), true)
-    assert.equal(hasFollowingAttempt(attempts, 2), true)
-    assert.equal(hasFollowingAttempt(attempts, 3), false)
-    assert.equal(hasFollowingAttempt([{ index: 1, statusCode: 500, errorCode: 'upstream_error' }, { skipped: true }], 0), false)
-    assert.deepEqual(
-      summarizeRouteTrace([{ index: 1, statusCode: 500, errorCode: 'upstream_error' }, { skipped: true }]),
-      { callCount: 1, skippedCount: 1, failoverCount: 0 },
-    )
-    assert.deepEqual(summarizeRouteTrace([]), { callCount: 0, skippedCount: 0, failoverCount: 0 })
   })
 
   it('尝试记录区分成功、失败后切换和终止', () => {

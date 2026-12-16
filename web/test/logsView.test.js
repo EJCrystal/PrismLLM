@@ -332,49 +332,22 @@ describe('request log hierarchy', () => {
     const selected = fixture({ upstreamAttempts: 2, attempts: [
       { index: 1, skipped: true, skipReason: 'cooldown', elapsedMs: 9000, channelName: '冷却渠道' },
       { index: 2, statusCode: 200, upstreamErrorStatusCode: 429, elapsedMs: 400, errorMessage: '上游限流后切换渠道', retryable: true },
-      { index: 3, statusCode: 200, elapsedMs: 1600, firstTokenMs: 0, committed: true, failoverFromIndex: 2, failoverReason: 'upstream_error' },
+      { index: 3, statusCode: 200, elapsedMs: 1600, firstTokenMs: 0, committed: true },
     ] })
     const document = await render([selected], selected)
-    const summary = document.querySelector('.log-attempt-disclosure summary').textContent
-    assert.match(summary, /运行时路由轨迹/)
-    assert.match(summary, /实际尝试 2 次/)
-    assert.match(summary, /跳过 1/)
-    assert.match(summary, /故障切换 1 次/)
-    assert.match(document.querySelector('.attempt-trace-note').textContent, /不采集提示词、请求或响应正文与凭据/)
     const timeline = document.querySelector('ol.attempt-list')
-    assert.equal(timeline.getAttribute('aria-label'), '按发生顺序排列的运行时路由轨迹')
     assert.ok(timeline)
     const rows = timeline.querySelectorAll('li.attempt-row')
     assert.equal(rows.length, 3)
     assert.ok(rows[0].classList.contains('attempt-row-skipped'))
-    assert.match(rows[0].textContent, /冷却中/)
     assert.equal(rows[0].querySelector('.attempt-duration-track'), null)
     assert.ok(rows[1].classList.contains('attempt-row-failed'))
     assert.match(rows[1].textContent, /失败，已切换.*上游限流后切换渠道/s)
     assert.equal(rows[1].querySelector('.attempt-duration-track > span').style.width, '25%')
     assert.ok(rows[2].classList.contains('attempt-row-success'))
-    assert.match(rows[2].querySelector('.attempt-failover').textContent, /故障切换自 #2 · 上游错误/)
     assert.equal(rows[2].querySelector('.attempt-duration-track > span').style.width, '100%')
     assert.match(document.querySelector('.attempt-timing-summary').textContent, /2 s/)
     assert.ok(![...rows[1].querySelectorAll('.attempt-detail .attempt-label')].some(label => label.textContent === '首 token'))
-  })
-
-  it('shows runtime skip reasons and only marks switched when a later actual attempt exists', async () => {
-    const selected = fixture({ upstreamAttempts: 1, attempts: [
-      { index: 1, statusCode: 500, errorCode: 'upstream_error', errorMessage: '主渠道失败', retryable: true, elapsedMs: 120 },
-      { index: 0, skipped: true, skipReason: 'key_rate_limit_concurrency', channelName: '备用渠道', channelKeyName: '备用密钥' },
-    ] })
-    const document = await render([selected], selected)
-    const rows = document.querySelectorAll('ol.attempt-list li.attempt-row')
-    assert.equal(rows.length, 2)
-    assert.match(rows[0].querySelector('.attempt-result').textContent, /失败，终止/)
-    assert.equal(rows[0].querySelector('.attempt-failover'), null)
-    assert.match(rows[1].textContent, /备用渠道 · 备用密钥/)
-    assert.match(rows[1].textContent, /密钥并发已满/)
-    const summary = document.querySelector('.log-attempt-disclosure summary').textContent
-    assert.match(summary, /实际尝试 1 次/)
-    assert.match(summary, /跳过 1/)
-    assert.doesNotMatch(summary, /故障切换/)
   })
 
   it('keeps missing retry timing explicit and never invents historical attempts', async () => {

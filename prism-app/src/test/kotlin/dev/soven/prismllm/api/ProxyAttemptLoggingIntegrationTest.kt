@@ -10,7 +10,6 @@ import dev.soven.prismllm.channel.domain.key.KeyRuleMatchLogic
 import dev.soven.prismllm.channel.domain.key.KeyRuleRequestAction
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
-import dev.soven.prismllm.requestlog.infra.UpstreamAttemptCodec
 import dev.soven.prismllm.fake.FakeUpstream
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.requestlog.domain.RetentionPolicy
@@ -281,10 +280,6 @@ class ProxyAttemptLoggingIntegrationTest {
             assertNull(succeeded.upstreamErrorStatusCode)
             assertNull(succeeded.errorCode)
             assertTrue(succeeded.committed)
-            assertEquals(failed.index, succeeded.failoverFromIndex)
-            assertEquals("upstream_error", succeeded.failoverReason)
-            assertEquals(failed.index, log.toResponse().attempts.last().failoverFromIndex)
-            assertEquals("upstream_error", log.toResponse().attempts.last().failoverReason)
             assertTrue(app.candidateCooldown.isBlocked(primary.id, primary.keys.single().id, modelId))
         }
     }
@@ -725,62 +720,12 @@ class ProxyAttemptLoggingIntegrationTest {
             assertEquals("key-a", failed.channelKeyName)
             val skipped = log.attempts[1]
             assertTrue(skipped.skipped)
-            assertEquals("cooldown", skipped.skipReason)
             assertEquals("key-b", skipped.channelKeyName)
             assertNull(skipped.statusCode)
             val succeeded = log.attempts[2]
             assertFalse(succeeded.skipped)
             assertEquals(200, succeeded.statusCode)
             assertEquals("2-$modelId", succeeded.channelName)
-            assertEquals(failed.index, succeeded.failoverFromIndex)
-            assertEquals("upstream_error", succeeded.failoverReason)
-        }
-    }
-
-    @Test
-    fun `protocol conversion skip is logged before fallback attempt`() = runBlocking {
-        testApplication {
-            application { app.install(this) }
-            val modelId = "protocol-conversion-skip"
-            val upstreamSecret = "upstream-credential-marker-7f3a"
-            createChannel(
-                modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.MESSAGES, priority = 1,
-                credentialSecret = upstreamSecret,
-            )
-            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.CHAT_COMPLETIONS, priority = 2)
-            val requestId = UUID.randomUUID().toString()
-            val marker = "sensitive-prompt-marker-7f3a"
-            val requestCount = fake.requests.size
-
-            val response = client.post("/v1/chat/completions") {
-                header(HttpHeaders.Authorization, "Bearer $clientKey")
-                header("X-Request-Id", requestId)
-                contentType(ContentType.Application.Json)
-                setBody(
-                    """{"model":"$modelId","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"$marker","format":"wav"}}]}]}""",
-                )
-            }
-
-            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-            assertEquals(requestCount + 1, fake.requests.size)
-            val log = awaitRequestLog(requestId)
-            assertEquals(1, log.upstreamAttempts)
-            assertEquals(2, log.attempts.size)
-            val skipped = log.attempts.first()
-            assertTrue(skipped.skipped)
-            assertEquals("protocol_conversion_unsupported", skipped.skipReason)
-            assertEquals("1-$modelId", skipped.channelName)
-            assertNull(skipped.statusCode)
-            val attempted = log.attempts.last()
-            assertFalse(attempted.skipped)
-            assertEquals("2-$modelId", attempted.channelName)
-            assertEquals(200, attempted.statusCode)
-            assertNull(attempted.failoverFromIndex)
-            assertEquals("protocol_conversion_unsupported", log.toResponse().attempts.first().skipReason)
-            val encoded = UpstreamAttemptCodec.encode(log.attempts)
-            assertFalse(encoded.contains(marker))
-            assertFalse(encoded.contains(clientKey))
-            assertFalse(encoded.contains(upstreamSecret))
         }
     }
 
@@ -988,9 +933,8 @@ class ProxyAttemptLoggingIntegrationTest {
         protocol: GatewayProtocol = GatewayProtocol.CHAT_COMPLETIONS,
         priority: Int = 1,
         models: List<String> = listOf(modelId),
-        credentialSecret: String = UUID.randomUUID().toString(),
     ) {
-        val credential = app.credentialCipher.encrypt(credentialSecret)
+        val credential = app.credentialCipher.encrypt(UUID.randomUUID().toString())
         val channel = app.channelRepository.create(
             name = "$priority-$modelId",
             baseUrl = baseUrl,

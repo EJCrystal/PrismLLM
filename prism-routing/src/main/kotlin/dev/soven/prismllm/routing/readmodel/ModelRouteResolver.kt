@@ -21,9 +21,7 @@ class ModelRouteResolver {
         rules: List<ModelRouteRule> = emptyList(),
         profiles: Map<String, ModelRouteProfile> = emptyMap(),
         now: Long = System.currentTimeMillis(),
-    ): ModelCredentialRouteSnapshot? = resolveInternal(
-        model, channels, manual, settings, rules, profiles, now, includeDecision = false,
-    )
+    ): ModelCredentialRouteSnapshot? = resolveDetailed(model, channels, manual, settings, rules, profiles, now)
         ?.let { detailed ->
             ModelCredentialRouteSnapshot(
                 modelId = detailed.modelId,
@@ -43,25 +41,11 @@ class ModelRouteResolver {
         rules: List<ModelRouteRule> = emptyList(),
         profiles: Map<String, ModelRouteProfile> = emptyMap(),
         now: Long = System.currentTimeMillis(),
-    ): ResolvedModelRoute? = resolveInternal(
-        model, channels, manual, settings, rules, profiles, now, includeDecision = true,
-    )
-
-    private fun resolveInternal(
-        model: String,
-        channels: List<ChannelRecord>,
-        manual: ModelCredentialRouteSnapshot?,
-        settings: ModelRoutingSettings,
-        rules: List<ModelRouteRule>,
-        profiles: Map<String, ModelRouteProfile>,
-        now: Long,
-        includeDecision: Boolean,
     ): ResolvedModelRoute? {
         if (manual?.mode == ModelRouteMode.DISABLED) return null
 
         val matchingRules = matchingRules(model, rules)
-        val ruleExpansion = expandRules(matchingRules, profiles, channels, model, now, includeDecision)
-        val ruleEntries = ruleExpansion.entries
+        val ruleEntries = expandRules(matchingRules, profiles, channels, model, now)
         val manualEntries = manual?.entries.orEmpty().map { ResolvedRouteEntry(it, ModelRouteSource.MANUAL) }
         val autoEntries = autoEntries(model, channels, now)
         val hasMapping = hasActiveMapping(model, channels)
@@ -87,7 +71,6 @@ class ModelRouteResolver {
         if (manual == null && !configured && entries.isEmpty()) return null
         if (manual == null && mode == null && entries.isEmpty() && !hasMapping) return null
 
-        val effectiveMode = mode ?: if (matchingRules.isNotEmpty()) ModelRouteMode.RULES else ModelRouteMode.AUTO
         val source = when {
             mode == ModelRouteMode.AUTO -> ModelRouteSource.AUTO
             mode == ModelRouteMode.RULES -> ModelRouteSource.RULE
@@ -98,46 +81,14 @@ class ModelRouteResolver {
             mode == null && settings.autoRouteEnabled -> ModelRouteSource.AUTO
             else -> ModelRouteSource.MANUAL
         }
-        val effectiveRevision = revision(entries, manual, matchingRules, profiles)
-        val decision = if (includeDecision) {
-            val manualApplied = effectiveMode == ModelRouteMode.MANUAL || effectiveMode == ModelRouteMode.AUGMENT
-            val rulesApplied = effectiveMode == ModelRouteMode.RULES || effectiveMode == ModelRouteMode.AUGMENT
-            val autoApplied = effectiveMode == ModelRouteMode.AUTO
-            ModelRouteDecisionRecord(
-                modelId = model,
-                mode = effectiveMode,
-                source = source,
-                configured = configured,
-                explicitMode = manual != null,
-                modeSource = when {
-                    manual != null -> ModelRouteDecisionModeSource.EXPLICIT
-                    matchingRules.isNotEmpty() -> ModelRouteDecisionModeSource.MATCHED_RULE
-                    else -> ModelRouteDecisionModeSource.GLOBAL_AUTO
-                },
-                routeRevision = manual?.revision ?: 0,
-                effectiveRevision = effectiveRevision,
-                autoRouteEnabled = settings.autoRouteEnabled,
-                manualApplied = manualApplied,
-                rulesApplied = rulesApplied,
-                autoApplied = autoApplied,
-                manualEntryCount = if (manualApplied) manualEntries.size else 0,
-                ruleEntryCount = if (rulesApplied) ruleEntries.size else 0,
-                autoEntryCount = if (autoApplied) autoEntries.size else 0,
-                finalEntryCount = entries.size,
-                deduplicatedCount = selected.size - entries.size,
-                matchedRules = ruleExpansion.rules,
-                entries = entries,
-            )
-        } else null
         return ResolvedModelRoute(
             modelId = model,
-            revision = effectiveRevision,
+            revision = revision(entries, manual, matchingRules, profiles),
             entries = entries,
             configured = configured,
-            mode = effectiveMode,
+            mode = mode ?: if (matchingRules.isNotEmpty()) ModelRouteMode.RULES else ModelRouteMode.AUTO,
             source = source,
             matchedRuleIds = matchingRules.map { it.id },
-            decision = decision,
         )
     }
 
@@ -163,101 +114,47 @@ class ModelRouteResolver {
         return entries
     }
 
-    private data class RuleExpansionResult(
-        val entries: List<ResolvedRouteEntry>,
-        val rules: List<ModelRouteDecisionRule>,
-    )
-
     private fun expandRules(
         rules: List<ModelRouteRule>,
         profiles: Map<String, ModelRouteProfile>,
         channels: List<ChannelRecord>,
         model: String,
         now: Long,
-        includeDecision: Boolean,
-    ): RuleExpansionResult {
+    ): List<ResolvedRouteEntry> {
         val entries = mutableListOf<ResolvedRouteEntry>()
-        val decisionRules = if (includeDecision) mutableListOf<ModelRouteDecisionRule>() else null
         val channelsById = channels.associateBy { it.id }
-        for ((ruleIndex, rule) in rules.withIndex()) {
-            val profile = profiles[rule.profileId]
-            val ruleStart = entries.size
-            val decisionSelectors = if (includeDecision) mutableListOf<ModelRouteDecisionSelector>() else null
-            if (profile != null) {
-                for (selector in profile.selectors) {
-                    val selectorStart = entries.size
-                    val type = when (selector) {
-                        is ModelRouteSelector.Channel -> ModelRouteSelectorType.CHANNEL
-                        is ModelRouteSelector.ChannelKey -> ModelRouteSelectorType.CHANNEL_KEY
-                        is ModelRouteSelector.ChannelTag -> ModelRouteSelectorType.CHANNEL_TAG
+        for (rule in rules) {
+            val profile = profiles[rule.profileId] ?: continue
+            for (selector in profile.selectors) {
+                when (selector) {
+                    is ModelRouteSelector.Channel -> {
+                        val channel = channelsById[selector.channelId] ?: continue
+                        if (!channel.enabled) continue
+                        addChannelEntries(entries, channel, model, rule, now)
                     }
-                    when (selector) {
-                        is ModelRouteSelector.Channel -> {
-                            val channel = channelsById[selector.channelId]
-                            if (channel?.enabled == true) {
-                                addChannelEntries(entries, channel, model, rule, profile, type)
-                            }
-                        }
-                        is ModelRouteSelector.ChannelKey -> {
-                            val channel = channelsById[selector.channelId]
-                            if (channel?.enabled == true) {
-                                val key = channel.keys.firstOrNull { it.id == selector.keyId }
-                                if (key != null && keySupportsModel(channel, key, model)) {
-                                    entries += ResolvedRouteEntry(
-                                        identity = CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, key.id),
-                                        origin = ModelRouteSource.RULE,
-                                        ruleId = rule.id,
-                                        ruleName = rule.name,
-                                        profileId = profile.id,
-                                        profileName = profile.name,
-                                        selectorType = type,
-                                        selectorChannelId = channel.id,
-                                        selectorKeyId = key.id,
-                                    )
-                                }
-                            }
-                        }
-                        is ModelRouteSelector.ChannelTag -> {
-                            channels.asSequence()
-                                .filter { it.enabled && selector.tag in it.tags }
-                                .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
-                                .forEach { channel ->
-                                    addChannelEntries(entries, channel, model, rule, profile, type, selector.tag)
-                                }
+                    is ModelRouteSelector.ChannelKey -> {
+                        val channel = channelsById[selector.channelId] ?: continue
+                        if (!channel.enabled) continue
+                        val key = channel.keys.firstOrNull { it.id == selector.keyId } ?: continue
+                        if (keySupportsModel(channel, key, model)) {
+                            entries += ResolvedRouteEntry(
+                                CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, key.id),
+                                ModelRouteSource.RULE,
+                                rule.id,
+                                rule.name,
+                            )
                         }
                     }
-                    if (decisionSelectors != null) {
-                        decisionSelectors += ModelRouteDecisionSelector(
-                            type = type,
-                            channelId = when (selector) {
-                                is ModelRouteSelector.Channel -> selector.channelId
-                                is ModelRouteSelector.ChannelKey -> selector.channelId
-                                is ModelRouteSelector.ChannelTag -> null
-                            },
-                            keyId = (selector as? ModelRouteSelector.ChannelKey)?.keyId,
-                            tag = (selector as? ModelRouteSelector.ChannelTag)?.tag,
-                            expandedEntries = entries.size - selectorStart,
-                        )
+                    is ModelRouteSelector.ChannelTag -> {
+                        channels.asSequence()
+                            .filter { it.enabled && selector.tag in it.tags }
+                            .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
+                            .forEach { channel -> addChannelEntries(entries, channel, model, rule, now) }
                     }
                 }
             }
-            if (decisionRules != null) {
-                decisionRules += ModelRouteDecisionRule(
-                    id = rule.id,
-                    name = rule.name,
-                    priority = rule.priority,
-                    matchType = rule.matchType,
-                    modelPattern = rule.modelPattern,
-                    stop = rule.stop,
-                    stopped = rule.stop && ruleIndex == rules.lastIndex,
-                    profileId = rule.profileId,
-                    profileName = profile?.name,
-                    selectors = decisionSelectors.orEmpty(),
-                    expandedEntries = entries.size - ruleStart,
-                )
-            }
         }
-        return RuleExpansionResult(entries, decisionRules.orEmpty())
+        return entries
     }
 
     private fun addChannelEntries(
@@ -265,24 +162,17 @@ class ModelRouteResolver {
         channel: ChannelRecord,
         model: String,
         rule: ModelRouteRule,
-        profile: ModelRouteProfile,
-        selectorType: ModelRouteSelectorType,
-        selectorTag: String? = null,
+        now: Long,
     ) {
         channel.keys
             .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
             .filter { keySupportsModel(channel, it, model) }
             .forEach { key ->
                 entries += ResolvedRouteEntry(
-                    identity = CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, key.id),
-                    origin = ModelRouteSource.RULE,
-                    ruleId = rule.id,
-                    ruleName = rule.name,
-                    profileId = profile.id,
-                    profileName = profile.name,
-                    selectorType = selectorType,
-                    selectorChannelId = if (selectorType == ModelRouteSelectorType.CHANNEL) channel.id else null,
-                    selectorTag = selectorTag,
+                    CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, key.id),
+                    ModelRouteSource.RULE,
+                    rule.id,
+                    rule.name,
                 )
             }
     }

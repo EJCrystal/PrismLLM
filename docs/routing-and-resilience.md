@@ -99,18 +99,6 @@ P3 调度策略按模型配置 `ordered`、`weighted`、`adaptive`、`round_robi
 
 指标来自 `request_attempts` 的 24 小时聚合冷启动和进程内 EWMA；历史样本少于 20、实时样本少于 5 时使用中性分 0.5，所有候选都处于冷启动且无在途负载时保持路由顺序，不因权重或随机选择打乱；流式请求使用首 token 延迟，非流式延迟不混入流式总耗时。全局 `scheduler_enabled=false` 可紧急回到 `ordered`。
 
-### 5. 路由决策记录
-
-管理端模型路由详情与模拟接口返回只读的 `decision` 记录，用于解释路由结果而不改变路由语义：
-
-1. **模式来源**：记录显式保存的 `mode`，或未保存路由时生效的命中规则（`matched_rule`）/全局自动路由（`global_auto`），并标明 `manualApplied`、`rulesApplied`、`autoApplied`。
-2. **规则匹配**：按 `priority`、ID 顺序列出命中的规则、对应模板及每个选择器展开出的候选数；`stop=true` 的命中规则标记为截断后续规则。
-3. **候选展开与合并**：记录各生效来源的候选数、去重数量，以及最终每条凭据的来源（手动/自动/规则）、规则、模板和选择器引用。
-4. **调度模拟**：`POST /admin/api/model-routes/simulate` 在此基础上返回 `schedulerEnabled`、`respectPriority`、模拟后的候选顺序与历史/实时样本数；详情中的 `entries` 仍表示保存的基础顺序。
-5. **隐私边界**：决策记录只包含模型 ID、渠道/凭据 ID、规则/模板名称与引用、选择器配置和计数；不采集请求正文或提示词、请求头、会话/缓存键、上游密钥或密文、调用方密钥明文和上游错误正文。接口需要管理员身份并使用 `Cache-Control: no-store`。
-
-模型路由页顶部提供「路由决策」只读弹窗，展示模式来源、规则/模板/选择器展开、基础候选顺序和按已保存调度策略计算的模拟顺序；实际请求仍会受缓存亲和、在途负载、冷却和随机因素影响。
-
 ## 二、上游分组主动限流
 
 为避免将上游渠道打垮或因超出配额产生高额罚款，PrismLLM 支持在渠道密钥级别配置本地主动限流：
@@ -170,7 +158,7 @@ P3 调度策略按模型配置 `ordered`、`weighted`、`adaptive`、`round_robi
 
 - **Fail-Open 兜底**：若同一模型显式路由中的全部符合资格候选均处于冷却中，网关仍按已保存顺序尝试一次请求（Fail-Open），避免冷却启发式导致拒绝服务；不会加入该路由之外的候选。
 - **管理面可见性**：渠道列表展示冷却候选数、最近恢复时间和主因；渠道健康详情的「当前路由状态」按密钥与模型列出冷却原因和截止时间，并支持按渠道、密钥或候选手动解除。解除动作写入管理操作审计。冷却原因随状态写透 PostgreSQL，重启后仍可展示。
-- **运行时路由轨迹**：`request_logs.attempts_json` 按发生顺序记录实际上游尝试与路由跳过。跳过记录使用 `skipped=true` 和固定 `skipReason`（`cooldown`、`key_rate_limit_rpm`、`key_rate_limit_concurrency`、`key_disabled`、`key_pending_outcome`、`key_probe_busy`、`protocol_conversion_unsupported`）；这些记录不计入 `upstream_attempts` 和渠道健康度。上游失败后切换候选时，新尝试携带 `failoverFromIndex` 和内部网关错误码 `failoverReason`；管理台请求详情按发生顺序展示实际尝试、跳过原因与故障切换来源。轨迹只保存路由与结果元数据，不采集提示词、请求或响应正文、请求头、会话/缓存键、上游密钥或密文。
+- **请求日志可追溯**：`request_logs.attempts_json` 会为因冷却跳过的候选追加 `skipped=true`、`skipReason=cooldown` 的记录；这些记录不计入 `upstream_attempts` 和渠道健康度。
 
 ### 3. 调用方准入与请求终结
 
