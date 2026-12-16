@@ -17,7 +17,7 @@ internal data class RoutingLiveSnapshot(
 internal data class RoutingLiveRoute(
     val modelId: String,
     val mode: String?,
-    val routeRevision: Long?,
+    val routeFingerprint: Long?,
     val strategy: String?,
     val priorityMode: String?,
     val schedulerEnabled: Boolean?,
@@ -64,7 +64,7 @@ internal data class RoutingLiveTrace(
     val errorCode: String?,
     val failureStage: String?,
     val routeMode: String?,
-    val routeRevision: Long?,
+    val routeFingerprint: Long?,
     val strategy: String?,
     val priorityMode: String?,
     val schedulerEnabled: Boolean?,
@@ -473,7 +473,7 @@ internal class RoutingLiveTraceStore(
 
     private class RouteBuilder(val modelId: String) {
         var mode: String? = null
-        var routeRevision: Long? = null
+        var routeFingerprint: Long? = null
         var strategy: String? = null
         var priorityMode: String? = null
         var schedulerEnabled: Boolean? = null
@@ -483,7 +483,7 @@ internal class RoutingLiveTraceStore(
 
         fun mergeMetadata(trace: RoutingLiveTrace) {
             mode = mode ?: trace.routeMode
-            routeRevision = routeRevision ?: trace.routeRevision
+            routeFingerprint = routeFingerprint ?: trace.routeFingerprint
             strategy = strategy ?: trace.strategy
             priorityMode = priorityMode ?: trace.priorityMode
             schedulerEnabled = schedulerEnabled ?: trace.schedulerEnabled
@@ -492,7 +492,7 @@ internal class RoutingLiveTraceStore(
         fun toSnapshot(now: Long): RoutingLiveRoute = RoutingLiveRoute(
             modelId = modelId,
             mode = mode,
-            routeRevision = routeRevision,
+            routeFingerprint = routeFingerprint,
             strategy = strategy,
             priorityMode = priorityMode,
             schedulerEnabled = schedulerEnabled,
@@ -519,7 +519,7 @@ internal class RoutingLiveTraceStore(
         var errorCode: String? = null,
         var failureStage: String? = null,
         var routeMode: String? = null,
-        var routeRevision: Long? = null,
+        var routeFingerprint: Long? = null,
         var strategy: String? = null,
         var priorityMode: String? = null,
         var schedulerEnabled: Boolean? = null,
@@ -553,7 +553,7 @@ internal class RoutingLiveTraceStore(
                 errorCode = errorCode,
                 failureStage = failureStage,
                 routeMode = routeMode,
-                routeRevision = routeRevision,
+                routeFingerprint = routeFingerprint,
                 strategy = strategy,
                 priorityMode = priorityMode,
                 schedulerEnabled = schedulerEnabled,
@@ -681,11 +681,11 @@ internal class RoutingLiveTraceStore(
         }
     }
 
-    internal fun route(traceKey: String, mode: String?, revision: Long?) {
+    internal fun route(traceKey: String, mode: String?, fingerprint: Long?) {
         update(traceKey) { trace ->
-            if (trace.routeMode == mode && trace.routeRevision == revision) return@update false
+            if (trace.routeMode == mode && trace.routeFingerprint == fingerprint) return@update false
             trace.routeMode = mode
-            trace.routeRevision = revision
+            trace.routeFingerprint = fingerprint
             true
         }
     }
@@ -817,7 +817,7 @@ internal class RoutingLiveTraceHandle internal constructor(
     @Volatile
     private var lastProgressAt = 0L
 
-    fun route(mode: String?, revision: Long?) = store.route(traceKey, mode, revision)
+    fun route(mode: String?, fingerprint: Long?) = store.route(traceKey, mode, fingerprint)
 
     fun configureCandidates(
         strategy: String,

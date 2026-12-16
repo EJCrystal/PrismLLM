@@ -1385,7 +1385,8 @@ onBeforeUnmount(() => {
                 </span>
               </div>
               <p class="muted small live-trace-id">
-                请求 ID <code>{{ trace.requestId }}</code> · 协议 <code>{{ trace.protocol }}</code>{{ trace.stream ? ' · 流式' : '' }}<template v-if="trace.routeRevision != null"> · 路由版本 {{ trace.routeRevision }}</template>
+                请求 ID <code>{{ trace.requestId }}</code> · 协议 <code>{{ trace.protocol }}</code>{{ trace.stream ? ' · 流式' : '' }}
+                <template v-if="trace.routeFingerprint != null"> · 路由指纹 <code :title="trace.routeFingerprint">{{ trace.routeFingerprint.slice(0, 8) }}</code></template>
               </p>
             </div>
           </li>

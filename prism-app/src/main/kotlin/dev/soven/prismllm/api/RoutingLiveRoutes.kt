@@ -51,7 +51,7 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
         RoutingLiveRouteResponse(
             modelId = route.modelId,
             mode = route.mode,
-            routeRevision = route.routeRevision,
+            routeFingerprint = route.routeFingerprint?.toRouteFingerprint(),
             strategy = route.strategy,
             priorityMode = route.priorityMode,
             schedulerEnabled = route.schedulerEnabled,
@@ -82,7 +82,7 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
                 errorCode = trace.errorCode,
                 failureStage = trace.failureStage,
                 routeMode = trace.routeMode,
-                routeRevision = trace.routeRevision,
+                routeFingerprint = trace.routeFingerprint?.toRouteFingerprint(),
                 strategy = trace.strategy,
                 priorityMode = trace.priorityMode,
                 schedulerEnabled = trace.schedulerEnabled,
@@ -141,3 +141,5 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
         },
     )
 }
+
+private fun Long.toRouteFingerprint(): String = toULong().toString(16).padStart(16, '0')

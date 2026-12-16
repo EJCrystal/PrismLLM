@@ -336,7 +336,7 @@ private suspend fun handleProxyRequest(
         // 路由与「为什么不可用」的判定共用一次目录快照：分开查询会在凭据恢复的瞬间
         // 得出「无候选却又查不出原因」的自相矛盾结论，进而把已配置的模型误报成 404。
         val availability = app.modelCatalog.resolve(alias, protocol, scope = accessScope)
-        trace.route(availability.routeMode?.value, availability.routeRevision)
+        trace.route(availability.routeMode?.value, availability.routeFingerprint)
         if (availability.accessDenied) {
             val code = if (availability.modelAccessDenied) "model_access_denied" else "route_access_denied"
             val message = if (availability.modelAccessDenied) "调用方密钥无权访问模型 $alias"
@@ -454,7 +454,7 @@ private suspend fun handleProxyRequest(
         val affinityKey = app.cacheAffinityRouter.affinityKey(
             clientKeyId = clientKey.id,
             model = alias,
-            routeRevision = availability.routeRevision,
+            routeFingerprint = availability.routeFingerprint,
             policyRevision = effectivePolicy.revision,
             promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
             sessionId = conversation.threadId.takeIf { conversation.stable },

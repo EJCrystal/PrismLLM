@@ -50,13 +50,13 @@ class CacheAffinityRouter(
     val enabled: Boolean get() = policy.enabled
 
     /**
-     * 生成稳定的亲和键：调用方 + 对外模型 + 路由 revision + 显式缓存键/会话。
-     * 路由 revision 变化时键随之变化，管理员保存的新顺序立即生效。
+     * 生成稳定的亲和键：调用方 + 对外模型 + 路由指纹 + 显式缓存键/会话。
+     * 路由指纹变化时键随之变化，管理员保存的新顺序立即生效。
      */
     fun affinityKey(
         clientKeyId: String,
         model: String,
-        routeRevision: Long,
+        routeFingerprint: Long,
         promptCacheKey: String?,
         sessionId: String?,
         policyRevision: Long = 0,
@@ -69,7 +69,7 @@ class CacheAffinityRouter(
         digest.updatePart("cache-affinity-v1")
         digest.updatePart(clientKeyId)
         digest.updatePart(model)
-        digest.updatePart(routeRevision.toString())
+        digest.updatePart(routeFingerprint.toString())
         digest.updatePart(policyRevision.toString())
         digest.updatePart(source)
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }

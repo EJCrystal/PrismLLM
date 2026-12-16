@@ -359,7 +359,7 @@ class RoutingLiveTraceStoreTest {
 
         val route = store.snapshot().routes.single()
         assertEquals("manual", route.mode)
-        assertEquals(7L, route.routeRevision)
+        assertEquals(7L, route.routeFingerprint)
         assertEquals(emptyList(), route.candidates.map { it.channelId })
     }
 

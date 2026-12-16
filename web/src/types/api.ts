@@ -173,7 +173,7 @@ export interface RoutingLiveCandidate {
 export interface RoutingLiveRoute {
   modelId: string
   mode: string | null
-  routeRevision: number | null
+  routeFingerprint: string | null
   strategy: string | null
   priorityMode: string | null
   schedulerEnabled: boolean | null
@@ -230,7 +230,7 @@ export interface RoutingLiveTrace {
   errorCode: string | null
   failureStage: string | null
   routeMode: string | null
-  routeRevision: number | null
+  routeFingerprint: string | null
   strategy: string | null
   priorityMode: string | null
   schedulerEnabled: boolean | null

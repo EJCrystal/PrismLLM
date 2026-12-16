@@ -15,7 +15,7 @@ ADR 0011 把模型路由定义为每个对外模型显式保存的有序凭据�
 3. 新增路由模板与规则。模板是有序的渠道/渠道密钥/渠道标签选择器；规则按 exact/prefix/glob/regex 匹配模型，支持 `priority` 和 `stop`。规则只按模型匹配，不引入请求条件。
 4. 新增按模型调度策略：`ordered/weighted/adaptive/round_robin/least_busy`，默认 `adaptive`。策略只能在已授权候选内重排，不能扩大候选集合；`priority_mode=hard/soft`，`soft` 仅用于 `weighted/adaptive`。
 5. `adaptive` 使用 `request_attempts` 24 小时聚合冷启动与进程内 EWMA；历史样本 <20、实时样本 <5 时使用中性分，保持路由顺序。
-6. 管理 API 详情中的 `revision` 继续表示手动路由保存版本；`effectiveRevision` 表示有效顺序哈希。保存仍使用 `revision` 做乐观锁。
+6. 管理 API 详情中的 `revision` 继续表示手动路由保存版本；`effectiveRevision` 表示有效路由哈希，实时接口另以 `routeFingerprint` 字符串返回。保存仍使用 `revision` 做乐观锁。
 
 ## 后果
 

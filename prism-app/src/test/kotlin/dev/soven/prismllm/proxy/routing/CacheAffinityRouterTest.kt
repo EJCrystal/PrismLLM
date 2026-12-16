@@ -26,7 +26,7 @@ class CacheAffinityRouterTest {
     }
 
     @Test
-    fun `affinity key changes with route revision and caller`() {
+    fun `affinity key changes with route fingerprint and caller`() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
         val original = router.affinityKey("client-a", "m", 1, "cache", null)
 

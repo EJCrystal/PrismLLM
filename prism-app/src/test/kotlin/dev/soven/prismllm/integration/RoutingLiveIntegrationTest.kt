@@ -21,7 +21,6 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
 import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -198,6 +197,45 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `routing live returns lossless hexadecimal route fingerprints`() = runBlocking {
+        val cases = listOf(
+            0L to "0000000000000000",
+            7L to "0000000000000007",
+            Long.MAX_VALUE to "7fffffffffffffff",
+            Long.MIN_VALUE to "8000000000000000",
+            -1L to "ffffffffffffffff",
+        )
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            cases.forEachIndexed { index, (revision, _) ->
+                val handle = app.routingLiveTraces.start(
+                    "fingerprint-request-$index", "client", "Cindy", "fingerprint-model-$index", "responses", false,
+                )
+                handle.route("auto", revision)
+            }
+
+            val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val expectedByModel = cases.mapIndexed { index, (_, fingerprint) ->
+                "fingerprint-model-$index" to fingerprint
+            }.toMap()
+            for (collection in listOf("routes", "traces")) {
+                val records = payload.getValue(collection).jsonArray
+                assertEquals(cases.size, records.size)
+                records.forEach { record ->
+                    val fields = record.jsonObject
+                    val fingerprint = fields.getValue("routeFingerprint").jsonPrimitive
+                    assertTrue(fingerprint.isString)
+                    assertEquals(expectedByModel.getValue(fields.getValue("modelId").jsonPrimitive.content), fingerprint.content)
+                    assertFalse("routeRevision" in fields)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `routing live preserves configured candidate protocols`() = runBlocking {
         val protocols = listOf(GatewayProtocol.RESPONSES, GatewayProtocol.CHAT_COMPLETIONS)
         val channel = createChannel("live-protocols", "ok").copy(protocols = protocols)
@@ -238,7 +276,7 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
             val route = payload.getValue("routes").jsonArray.single().jsonObject
             assertEquals("manual", route.getValue("mode").jsonPrimitive.content)
-            assertEquals(12L, route.getValue("routeRevision").jsonPrimitive.long)
+            assertEquals("000000000000000c", route.getValue("routeFingerprint").jsonPrimitive.content)
             assertTrue(route.getValue("candidates").jsonArray.isEmpty())
         }
     }
