@@ -131,6 +131,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
     val channelUpdateMutex = Mutex()
     route("/admin/api") {
         adminEventRoutes(app)
+        routingLiveRoutes(app)
         modelCredentialRoutes(app)
         notificationRoutes(app)
         egressProxyRoutes(app)

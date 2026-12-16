@@ -58,6 +58,7 @@ internal fun Route.adminEventRoutes(app: GatewayApplication) {
                 try {
                     var logs = app.adminEvents.requestLogs
                     var providers = app.adminEvents.providers
+                    var routing = app.adminEvents.routing
                     var previousOccupancy: OccupancyResponse? = null
                     var heartbeatAt = System.nanoTime()
                     write("retry: 3000\nevent: ready\ndata: {}\n\n")
@@ -70,6 +71,7 @@ internal fun Route.adminEventRoutes(app: GatewayApplication) {
                         }
                         val nextLogs = app.adminEvents.requestLogs
                         val nextProviders = app.adminEvents.providers
+                        val nextRouting = app.adminEvents.routing
                         if (nextLogs != logs) {
                             write("event: request-logs\ndata: {}\n\n")
                             logs = nextLogs
@@ -77,6 +79,10 @@ internal fun Route.adminEventRoutes(app: GatewayApplication) {
                         if (nextProviders != providers) {
                             write("event: providers\ndata: {}\n\n")
                             providers = nextProviders
+                        }
+                        if (nextRouting != routing) {
+                            write("event: routing\ndata: {}\n\n")
+                            routing = nextRouting
                         }
                         val occupancy = app.occupancySnapshot()
                         if (occupancy.channels != previousOccupancy?.channels || occupancy.clientKeys != previousOccupancy?.clientKeys) {

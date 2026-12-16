@@ -1,0 +1,207 @@
+package dev.soven.prismllm.proxy.routing
+
+import dev.soven.prismllm.channel.domain.ChannelKeyRecord
+import dev.soven.prismllm.channel.domain.ChannelModelRecord
+import dev.soven.prismllm.channel.domain.ChannelRecord
+import dev.soven.prismllm.channel.domain.key.ChannelKeyState
+import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.shared.domain.Usage
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class RoutingLiveTraceStoreTest {
+    @Test
+    fun `captures routing order attempts failover usage and completion`() {
+        var now = 1_000L
+        var changes = 0
+        val store = RoutingLiveTraceStore(maxCompleted = 2, onChange = { changes += 1 }, clock = { now })
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+        val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 1)
+
+        val handle = store.start("req-1", "caller-a", "Cindy", "live-model", "chat_completions", true)
+        handle.route("manual", 7L)
+        handle.configureCandidates("adaptive", "hard", true, listOf(primary, backup))
+        handle.attemptStarted(primary, "chat_completions", Usage(10, 0, null, null, null, 0))
+        handle.firstToken(150)
+        handle.streamProgress(1024)
+        handle.streamProgress(2048)
+        handle.updateUsage(Usage(10, 20, null, null, null, 30))
+        now += 700
+        handle.attemptFinished(
+            attemptRecord(
+                index = 1,
+                candidate = primary,
+                statusCode = 429,
+                errorCode = "upstream_error",
+                elapsedMs = 700,
+                firstTokenMs = 150,
+            ),
+            Usage(10, 20, null, null, null, 30),
+        )
+
+        handle.attemptStarted(backup, "chat_completions", Usage(10, 20, null, null, null, 30))
+        now += 400
+        handle.attemptFinished(
+            attemptRecord(
+                index = 2,
+                candidate = backup,
+                statusCode = 200,
+                errorCode = null,
+                elapsedMs = 350,
+                firstTokenMs = null,
+                failoverFromIndex = 1,
+                failoverReason = "rate_limit_error",
+            ),
+            Usage(10, 40, null, null, null, 50),
+        )
+        handle.finish(
+            statusCode = 200,
+            errorCode = null,
+            failureStage = null,
+            totalMs = 1_100,
+            usage = Usage(10, 40, null, null, null, 50),
+            stream = true,
+        )
+
+        val snapshot = store.snapshot()
+        val trace = snapshot.traces.single()
+        assertEquals("succeeded", trace.state)
+        assertEquals("live-model", trace.modelId)
+        assertEquals("Cindy", trace.clientKeyName)
+        assertEquals(2, trace.attempts.size)
+        assertEquals(1, trace.attempts[1].failoverFromIndex)
+        assertEquals("rate_limit_error", trace.attempts[1].failoverReason)
+        assertEquals(20L, trace.attempts[0].outputTokens)
+        assertEquals(20L, trace.attempts[1].outputTokens)
+        assertEquals(3072L, trace.bytesOut)
+        assertEquals(50L, trace.totalTokens)
+        assertTrue((trace.tokensPerSecond ?: 0.0) > 0.0)
+        assertTrue(changes > 0)
+
+        val route = snapshot.routes.single()
+        assertEquals("manual", route.mode)
+        assertEquals("adaptive", route.strategy)
+        assertEquals(0, route.activeRequests)
+        assertEquals(listOf("failed", "success"), route.candidates.map { it.state })
+        assertEquals("渠道 A", route.candidates[0].channelName)
+        assertEquals("upstream-b", route.candidates[1].upstreamModel)
+    }
+
+    @Test
+    fun `records skipped candidate without turning it into an attempt`() {
+        var now = 1_000L
+        val store = RoutingLiveTraceStore(clock = { now })
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+        val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 1)
+
+        val handle = store.start("req-skip", null, null, "skip-model", "chat_completions", false)
+        handle.route("manual", 2L)
+        handle.configureCandidates("ordered", "hard", false, listOf(primary, backup))
+        handle.skip(primary, "cooldown")
+        handle.attemptStarted(backup, "chat_completions", null)
+        now += 200
+        handle.attemptFinished(
+            attemptRecord(1, backup, statusCode = 200, errorCode = null, elapsedMs = 120, firstTokenMs = null),
+            Usage(5, 5, null, null, null, 10),
+        )
+        handle.finish(200, null, null, 220, Usage(5, 5, null, null, null, 10), false)
+
+        val snapshot = store.snapshot()
+        val trace = snapshot.traces.single()
+        assertEquals(1, trace.attempts.size)
+        assertEquals("req-skip", trace.requestId)
+        assertEquals(1, trace.skipped.size)
+        assertEquals("cooldown", trace.skipped.single().reason)
+        val route = snapshot.routes.single()
+        assertEquals(listOf("skipped", "success"), route.candidates.map { it.state })
+        assertEquals("cooldown", route.candidates[0].skipReason)
+        assertEquals(0, route.candidates[0].attempts)
+        assertEquals(1, route.candidates[1].attempts)
+    }
+
+    @Test
+    fun `keeps active traces while trimming completed history`() {
+        var now = 1_000L
+        val store = RoutingLiveTraceStore(maxCompleted = 2, clock = { now })
+        val active = store.start("active", "caller", "Cindy", "active-model", "responses", true)
+        active.route("manual", 1L)
+        repeat(4) { index ->
+            now += 100
+            val handle = store.start("done-$index", "caller", "Cindy", "done-model", "responses", false)
+            now += 10
+            handle.finish(200, null, null, 10, null, false)
+        }
+
+        val snapshot = store.snapshot()
+        assertEquals(3, snapshot.traces.size)
+        assertNotNull(snapshot.traces.firstOrNull { it.requestId == "active" && it.state == "routing" })
+        assertEquals(setOf("done-2", "done-3"), snapshot.traces.filter { it.requestId != "active" }.map { it.requestId }.toSet())
+    }
+
+    private fun candidate(
+        channelId: String,
+        channelName: String,
+        keyId: String,
+        keyName: String,
+        upstreamModel: String,
+        position: Int,
+    ): RouteCandidate {
+        val key = ChannelKeyRecord(
+            id = keyId,
+            channelId = channelId,
+            name = keyName,
+            credentialCiphertext = "cipher",
+            credentialNonce = "nonce",
+            credentialKeyVersion = 1,
+            state = ChannelKeyState.ACTIVE,
+            priority = 0,
+            models = listOf(upstreamModel),
+            createdAt = 0,
+            updatedAt = 0,
+        )
+        val channel = ChannelRecord(
+            id = channelId,
+            name = channelName,
+            baseUrl = "http://127.0.0.1:1",
+            authType = "bearer",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS),
+            enabled = true,
+            createdAt = 0,
+            updatedAt = 0,
+            modelMappings = listOf(ChannelModelRecord(upstreamModel = upstreamModel)),
+            keys = listOf(key),
+        )
+        return RouteCandidate(channel, key, upstreamModel, position)
+    }
+
+    private fun attemptRecord(
+        index: Int,
+        candidate: RouteCandidate,
+        statusCode: Int?,
+        errorCode: String?,
+        elapsedMs: Long,
+        firstTokenMs: Long?,
+        failoverFromIndex: Int? = null,
+        failoverReason: String? = null,
+    ) = UpstreamAttemptRecord(
+        index = index,
+        channelId = candidate.channel.id,
+        channelName = candidate.channel.name,
+        channelKeyId = candidate.credential.id,
+        channelKeyName = candidate.credential.name,
+        upstreamModel = candidate.upstreamModel,
+        upstreamProtocol = GatewayProtocol.CHAT_COMPLETIONS,
+        statusCode = statusCode,
+        errorCode = errorCode,
+        elapsedMs = elapsedMs,
+        firstTokenMs = firstTokenMs,
+        committed = statusCode in 200..299,
+        retryable = errorCode != null,
+        failoverFromIndex = failoverFromIndex,
+        failoverReason = failoverReason,
+    )
+}

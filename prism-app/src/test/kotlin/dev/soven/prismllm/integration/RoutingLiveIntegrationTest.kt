@@ -1,0 +1,140 @@
+package dev.soven.prismllm.integration
+
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Tag
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@Tag("shard-2")
+class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
+    @Test
+    fun `routing live requires admin and starts empty`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            assertEquals(HttpStatusCode.Unauthorized, client.get("/admin/api/routing/live").status)
+            val (cookie, _) = client.loginAdmin()
+            val response = client.get("/admin/api/routing/live") {
+                header(HttpHeaders.Cookie, cookie)
+            }
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
+            val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            assertTrue(payload.getValue("sampledAt").jsonPrimitive.content.toLong() > 0)
+            assertTrue(payload.getValue("routes").jsonArray.isEmpty())
+            assertTrue(payload.getValue("traces").jsonArray.isEmpty())
+        }
+    }
+
+    @Test
+    fun `live trace shows in-flight attempt then completed request without prompt or secrets`() = runBlocking {
+        val channel = createChannel("live-hold", "concurrency-hold")
+        exposeAsModel("live-model", channel to "m1")
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            coroutineScope {
+                val release = fake.holdChatRequests()
+                val pending = async {
+                    client.post("/v1/chat/completions") {
+                        header(HttpHeaders.Authorization, "Bearer $key")
+                        header("X-Request-Id", "live-request-1")
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"model":"live-model","stream":true,"messages":[{"role":"user","content":"private-live-prompt"}]}""")
+                    }
+                }
+                try {
+                    awaitCondition("in-flight routing trace") {
+                        app.routingLiveTraces.snapshot().traces.any {
+                            it.requestId == "live-request-1" && it.state == "attempting" && it.attempts.singleOrNull()?.state == "active"
+                        }
+                    }
+                    val active = app.routingLiveTraces.snapshot()
+                    val route = active.routes.single { it.modelId == "live-model" }
+                    assertEquals(1, route.activeRequests)
+                    assertEquals("active", route.candidates.single().state)
+                    assertEquals(1, route.candidates.single().activeRequests)
+                    assertTrue(route.candidates.single().tokensPerSecond == null)
+                } finally {
+                    release.complete(Unit)
+                    val response = pending.await()
+                    assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                    fake.clearChatHold()
+                }
+                awaitCondition("completed routing trace") {
+                    app.routingLiveTraces.snapshot().traces.any {
+                        it.requestId == "live-request-1" && it.state == "succeeded" && it.finishedAt != null
+                    }
+                }
+                val snapshot = app.routingLiveTraces.snapshot()
+                val trace = snapshot.traces.single { it.requestId == "live-request-1" }
+                assertEquals(1, trace.attempts.size)
+                assertEquals("success", trace.attempts.single().state)
+                assertEquals(200, trace.attempts.single().statusCode)
+                assertEquals("live-model", trace.modelId)
+                assertTrue(trace.totalTokens != null && trace.totalTokens > 0)
+                val route = snapshot.routes.single { it.modelId == "live-model" }
+                assertEquals("success", route.candidates.single().state)
+
+                val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, response.status)
+                assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
+                val body = response.bodyAsText()
+                assertTrue(body.contains("live-request-1"))
+                assertTrue(body.contains("live-model"))
+                assertFalse(body.contains("private-live-prompt"))
+                assertFalse(body.contains("upstream-secret"))
+            }
+        }
+    }
+
+    @Test
+    fun `live trace records failover between candidates`() = runBlocking {
+        val primary = createChannel("live-primary", "pseudo-400")
+        val secondary = createChannel("live-secondary", "ok")
+        exposeAsModel("failover-live", primary to "m1", secondary to "m2")
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Request-Id", "live-failover-1")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"failover-live","stream":false,"messages":[{"role":"user","content":"hello"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            awaitCondition("failover routing trace") {
+                app.routingLiveTraces.snapshot().traces.any {
+                    it.requestId == "live-failover-1" && it.state == "succeeded" && it.attempts.size == 2
+                }
+            }
+            val snapshot = app.routingLiveTraces.snapshot()
+            val trace = snapshot.traces.single { it.requestId == "live-failover-1" }
+            assertEquals("failed", trace.attempts[0].state)
+            assertEquals("success", trace.attempts[1].state)
+            assertEquals(1, trace.attempts[1].failoverFromIndex)
+            val route = snapshot.routes.single { it.modelId == "failover-live" }
+            assertEquals(listOf("failed", "success"), route.candidates.map { it.state })
+        }
+    }
+}

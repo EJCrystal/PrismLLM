@@ -1,0 +1,816 @@
+package dev.soven.prismllm.proxy.routing
+
+import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.shared.domain.Usage
+import java.util.concurrent.atomic.AtomicLong
+
+/** Internal live snapshot consumed by the admin API; never persisted and never contains secrets or bodies. */
+internal data class RoutingLiveSnapshot(
+    val routes: List<RoutingLiveRoute>,
+    val traces: List<RoutingLiveTrace>,
+)
+
+internal data class RoutingLiveRoute(
+    val modelId: String,
+    val mode: String?,
+    val routeRevision: Long?,
+    val strategy: String?,
+    val priorityMode: String?,
+    val schedulerEnabled: Boolean?,
+    val activeRequests: Int,
+    val lastUsedAt: Long?,
+    val candidates: List<RoutingLiveRouteCandidate>,
+)
+
+internal data class RoutingLiveRouteCandidate(
+    val channelId: String,
+    val channelName: String,
+    val credentialId: String,
+    val credentialName: String,
+    val upstreamModel: String,
+    val protocols: List<String>,
+    val position: Int,
+    val order: Int,
+    val state: String,
+    val activeRequests: Int,
+    val attempts: Int,
+    val lastStatusCode: Int?,
+    val lastErrorCode: String?,
+    val lastElapsedMs: Long?,
+    val lastFirstTokenMs: Long?,
+    val lastUsedAt: Long?,
+    val tokensPerSecond: Double?,
+    val skipReason: String?,
+)
+
+internal data class RoutingLiveTrace(
+    val seq: Long,
+    val requestId: String,
+    val startedAt: Long,
+    val updatedAt: Long,
+    val finishedAt: Long?,
+    val clientKeyId: String?,
+    val clientKeyName: String?,
+    val modelId: String,
+    val protocol: String,
+    val stream: Boolean,
+    val state: String,
+    val statusCode: Int?,
+    val errorCode: String?,
+    val failureStage: String?,
+    val routeMode: String?,
+    val routeRevision: Long?,
+    val strategy: String?,
+    val priorityMode: String?,
+    val schedulerEnabled: Boolean?,
+    val elapsedMs: Long,
+    val firstTokenMs: Long?,
+    val inputTokens: Long?,
+    val outputTokens: Long?,
+    val totalTokens: Long?,
+    val bytesOut: Long,
+    val tokensPerSecond: Double?,
+    val attempts: List<RoutingLiveTraceAttempt>,
+    val skipped: List<RoutingLiveTraceSkip>,
+)
+
+internal data class RoutingLiveTraceAttempt(
+    val index: Int,
+    val channelId: String,
+    val channelName: String,
+    val credentialId: String,
+    val credentialName: String,
+    val upstreamModel: String,
+    val upstreamProtocol: String?,
+    val state: String,
+    val statusCode: Int?,
+    val errorCode: String?,
+    val failoverFromIndex: Int?,
+    val failoverReason: String?,
+    val elapsedMs: Long?,
+    val firstTokenMs: Long?,
+    val outputTokens: Long?,
+    val tokensPerSecond: Double?,
+    val startedAt: Long,
+    val finishedAt: Long?,
+)
+
+internal data class RoutingLiveTraceSkip(
+    val channelId: String,
+    val channelName: String,
+    val credentialId: String,
+    val credentialName: String,
+    val upstreamModel: String,
+    val reason: String,
+    val at: Long,
+)
+
+/**
+ * Process-local ring of the last few routing traces.
+ *
+ * The data plane only writes compact routing metadata; snapshot building and admin serialization
+ * happen outside the request lock. Nothing here is persisted or shared between instances.
+ */
+internal class RoutingLiveTraceStore(
+    private val maxCompleted: Int = 60,
+    private val onChange: () -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val lock = Any()
+    private val traces = LinkedHashMap<String, MutableTrace>()
+    private var sequence = 0L
+
+    fun start(
+        requestId: String,
+        clientKeyId: String?,
+        clientKeyName: String?,
+        modelId: String,
+        protocol: String,
+        stream: Boolean,
+    ): RoutingLiveTraceHandle {
+        val now = clock()
+        synchronized(lock) {
+            sequence += 1
+            traces[requestId] = MutableTrace(
+                seq = sequence,
+                requestId = requestId,
+                startedAt = now,
+                updatedAt = now,
+                clientKeyId = clientKeyId,
+                clientKeyName = clientKeyName,
+                modelId = modelId,
+                protocol = protocol,
+                stream = stream,
+            )
+            trimLocked()
+        }
+        onChange()
+        return RoutingLiveTraceHandle(this, requestId)
+    }
+
+    private fun update(requestId: String, change: (MutableTrace) -> Boolean) {
+        var changed = false
+        synchronized(lock) {
+            val trace = traces[requestId] ?: return
+            if (trace.finishedAt != null) return
+            changed = change(trace)
+            if (changed) {
+                touchLocked(trace)
+            }
+        }
+        if (changed) onChange()
+    }
+
+    internal fun addStreamBytes(requestId: String, bytes: Long) {
+        if (bytes <= 0) return
+        var changed = false
+        synchronized(lock) {
+            val trace = traces[requestId] ?: return
+            if (trace.finishedAt != null) return
+            trace.bytesOut += bytes
+            if (trace.state == "attempting") trace.state = "streaming"
+            touchLocked(trace)
+            changed = true
+        }
+        if (changed) onChange()
+    }
+
+    internal fun finish(
+        requestId: String,
+        statusCode: Int,
+        errorCode: String?,
+        failureStage: String?,
+        totalMs: Long,
+        usage: Usage?,
+        stream: Boolean,
+        pendingBytes: Long,
+    ) {
+        var changed = false
+        synchronized(lock) {
+            val trace = traces[requestId] ?: return
+            if (trace.finishedAt != null) return
+            val now = clock()
+            trace.finishedAt = now
+            sequence += 1
+            trace.seq = sequence
+            trace.updatedAt = now
+            trace.totalMs = maxOf(totalMs, now - trace.startedAt)
+            trace.statusCode = statusCode
+            trace.errorCode = errorCode
+            trace.failureStage = failureStage
+            trace.bytesOut += maxOf(0, pendingBytes)
+            applyUsage(trace, usage)
+            trace.state = when {
+                errorCode == "client_disconnect" || errorCode == "client_cancelled" || statusCode == 499 -> "cancelled"
+                errorCode == null && statusCode in 200..299 -> "succeeded"
+                else -> "failed"
+            }
+            val terminal = if (trace.state == "succeeded") "success" else "failed"
+            for (attempt in trace.attempts) {
+                if (attempt.state != "active") continue
+                attempt.state = terminal
+                attempt.finishedAt = now
+                attempt.elapsedMs = maxOf(attempt.elapsedMs ?: 0L, (now - attempt.startedAt).coerceAtLeast(0L))
+                if (attempt.errorCode == null && errorCode != null) attempt.errorCode = errorCode
+            }
+            trimLocked()
+            changed = true
+        }
+        if (changed) onChange()
+    }
+
+    fun snapshot(): RoutingLiveSnapshot {
+        val now = clock()
+        val rawTraces: List<MutableTrace>
+        val rawRoutes: List<RouteBuilder>
+        synchronized(lock) {
+            rawTraces = traces.values.sortedWith(
+                compareBy<MutableTrace> { it.finishedAt != null }
+                    .thenByDescending { it.startedAt },
+            )
+            rawRoutes = buildRoutesLocked(rawTraces)
+        }
+        return RoutingLiveSnapshot(
+            routes = rawRoutes.map { it.toSnapshot(now) },
+            traces = rawTraces.map { it.toSnapshot(now) },
+        )
+    }
+
+    private fun buildRoutesLocked(orderedTraces: List<MutableTrace>): List<RouteBuilder> {
+        val now = clock()
+        val builders = LinkedHashMap<String, RouteBuilder>()
+        for (trace in orderedTraces) {
+            val builder = builders.getOrPut(trace.modelId) { RouteBuilder(trace.modelId) }
+            if (trace.candidates.isNotEmpty() && builder.candidates.isEmpty()) {
+                builder.mode = trace.routeMode
+                builder.routeRevision = trace.routeRevision
+                builder.strategy = trace.strategy
+                builder.priorityMode = trace.priorityMode
+                builder.schedulerEnabled = trace.schedulerEnabled
+                trace.candidates.forEachIndexed { index, candidate ->
+                    builder.candidates[candidate.key] = RouteCandidateBuilder(
+                        definition = candidate,
+                        order = index,
+                    )
+                }
+            }
+            if (builder.candidates.isEmpty() && trace.attempts.isNotEmpty()) {
+                trace.attempts.forEachIndexed { index, attempt ->
+                    val definition = LiveCandidateDefinition(
+                        channelId = attempt.channelId,
+                        channelName = attempt.channelName,
+                        credentialId = attempt.credentialId,
+                        credentialName = attempt.credentialName,
+                        upstreamModel = attempt.upstreamModel,
+                        protocols = emptyList(),
+                        position = index,
+                    )
+                    builder.candidates[definition.key] = RouteCandidateBuilder(definition, index)
+                }
+            }
+            builder.lastUsedAt = maxOf(builder.lastUsedAt ?: 0L, trace.startedAt).takeIf { it > 0 }
+            if (trace.finishedAt == null) builder.activeRequests += 1
+        }
+        for (builder in builders.values) {
+            for (trace in orderedTraces) {
+                if (trace.modelId != builder.modelId) continue
+                for (attempt in trace.attempts) {
+                    val key = candidateKey(attempt.channelId, attempt.credentialId, attempt.upstreamModel)
+                    val candidate = builder.candidates.getOrPut(key) {
+                        RouteCandidateBuilder(
+                            definition = LiveCandidateDefinition(
+                                channelId = attempt.channelId,
+                                channelName = attempt.channelName,
+                                credentialId = attempt.credentialId,
+                                credentialName = attempt.credentialName,
+                                upstreamModel = attempt.upstreamModel,
+                                protocols = emptyList(),
+                                position = builder.candidates.size,
+                            ),
+                            order = builder.candidates.size,
+                        )
+                    }
+                    candidate.attempts += 1
+                    val eventAt = attempt.finishedAt ?: attempt.startedAt
+                    if (trace.finishedAt == null && attempt.state == "active") {
+                        candidate.activeRequests += 1
+                    }
+                    if (eventAt >= candidate.latestEventAt) {
+                        candidate.latestEventAt = eventAt
+                        candidate.latestAttempt = attempt
+                        candidate.latestSkipAt = null
+                        candidate.latestSkipReason = null
+                    }
+                    val attemptOutput = attempt.outputTokens
+                    val attemptElapsed = attempt.elapsedMs
+                    if (attemptOutput != null && attemptElapsed != null) {
+                        val elapsed = attemptElapsed
+                        val generation = (elapsed - (attempt.firstTokenMs ?: 0L)).coerceAtLeast(1L)
+                        candidate.tokensPerSecond = attemptOutput * 1000.0 / generation
+                    }
+                    if (trace.finishedAt == null && attempt.state == "active" && attemptOutput != null && attemptElapsed == null) {
+                        val elapsed = maxOf(1L, now - attempt.startedAt - (attempt.firstTokenMs ?: 0L))
+                        candidate.tokensPerSecond = attemptOutput * 1000.0 / elapsed
+                    }
+                }
+                for (skip in trace.skipped) {
+                    val key = candidateKey(skip.channelId, skip.credentialId, skip.upstreamModel)
+                    val candidate = builder.candidates.getOrPut(key) {
+                        RouteCandidateBuilder(
+                            definition = LiveCandidateDefinition(
+                                channelId = skip.channelId,
+                                channelName = skip.channelName,
+                                credentialId = skip.credentialId,
+                                credentialName = skip.credentialName,
+                                upstreamModel = skip.upstreamModel,
+                                protocols = emptyList(),
+                                position = builder.candidates.size,
+                            ),
+                            order = builder.candidates.size,
+                        )
+                    }
+                    if (skip.at >= candidate.latestEventAt) {
+                        candidate.latestEventAt = skip.at
+                        candidate.latestSkipAt = skip.at
+                        candidate.latestSkipReason = skip.reason
+                    }
+                }
+            }
+        }
+        return builders.values.sortedWith(
+            compareByDescending<RouteBuilder> { it.activeRequests }
+                .thenByDescending { it.lastUsedAt ?: 0L }
+                .thenBy { it.modelId },
+        )
+    }
+
+    private fun trimLocked() {
+        if (traces.size <= maxCompleted) return
+        val iterator = traces.entries.iterator()
+        var completed = traces.values.count { it.finishedAt != null }
+        while (iterator.hasNext() && completed > maxCompleted) {
+            val entry = iterator.next()
+            if (entry.value.finishedAt != null) {
+                iterator.remove()
+                completed -= 1
+            }
+        }
+    }
+
+    private fun touchLocked(trace: MutableTrace) {
+        sequence += 1
+        trace.seq = sequence
+        trace.updatedAt = clock()
+    }
+
+    private fun applyUsage(trace: MutableTrace, usage: Usage?) {
+        if (usage == null) return
+        usage.input?.let { trace.inputTokens = it }
+        usage.output?.let { trace.outputTokens = it }
+        usage.total?.let { trace.totalTokens = it }
+        if (trace.totalTokens == null && (trace.inputTokens != null || trace.outputTokens != null)) {
+            trace.totalTokens = (trace.inputTokens ?: 0L) + (trace.outputTokens ?: 0L)
+        }
+    }
+
+    private data class LiveCandidateDefinition(
+        val channelId: String,
+        val channelName: String,
+        val credentialId: String,
+        val credentialName: String,
+        val upstreamModel: String,
+        val protocols: List<String>,
+        val position: Int,
+    ) {
+        val key: String get() = candidateKey(channelId, credentialId, upstreamModel)
+    }
+
+    private class RouteCandidateBuilder(
+        val definition: LiveCandidateDefinition,
+        val order: Int,
+    ) {
+        var attempts: Int = 0
+        var activeRequests: Int = 0
+        var latestEventAt: Long = Long.MIN_VALUE
+        var latestAttempt: MutableAttempt? = null
+        var latestSkipAt: Long? = null
+        var latestSkipReason: String? = null
+        var tokensPerSecond: Double? = null
+
+        fun toSnapshot(now: Long): RoutingLiveRouteCandidate {
+            val active = activeRequests > 0
+            val latest = latestAttempt
+            val skipAt = latestSkipAt
+            val state = when {
+                active -> "active"
+                skipAt != null && skipAt >= (latest?.finishedAt ?: latest?.startedAt ?: Long.MIN_VALUE) -> "skipped"
+                latest?.state == "success" -> "success"
+                latest?.state == "failed" -> "failed"
+                else -> "idle"
+            }
+            val latestOutput = latest?.outputTokens
+            val liveSpeed = if (active && latest != null && latestOutput != null) {
+                val elapsed = maxOf(1L, now - latest.startedAt - (latest.firstTokenMs ?: 0L))
+                latestOutput * 1000.0 / elapsed
+            } else {
+                tokensPerSecond
+            }
+            return RoutingLiveRouteCandidate(
+                channelId = definition.channelId,
+                channelName = definition.channelName,
+                credentialId = definition.credentialId,
+                credentialName = definition.credentialName,
+                upstreamModel = definition.upstreamModel,
+                protocols = definition.protocols,
+                position = definition.position,
+                order = order,
+                state = state,
+                activeRequests = activeRequests,
+                attempts = attempts,
+                lastStatusCode = latest?.statusCode,
+                lastErrorCode = latest?.errorCode,
+                lastElapsedMs = latest?.elapsedMs ?: latest?.let { maxOf(0L, now - it.startedAt) },
+                lastFirstTokenMs = latest?.firstTokenMs,
+                lastUsedAt = maxOf(latest?.finishedAt ?: latest?.startedAt ?: 0L, latestSkipAt ?: 0L).takeIf { it > 0 },
+                tokensPerSecond = liveSpeed,
+                skipReason = if (state == "skipped") latestSkipReason else null,
+            )
+        }
+    }
+
+    private class RouteBuilder(val modelId: String) {
+        var mode: String? = null
+        var routeRevision: Long? = null
+        var strategy: String? = null
+        var priorityMode: String? = null
+        var schedulerEnabled: Boolean? = null
+        var activeRequests: Int = 0
+        var lastUsedAt: Long? = null
+        val candidates = LinkedHashMap<String, RouteCandidateBuilder>()
+
+        fun toSnapshot(now: Long): RoutingLiveRoute = RoutingLiveRoute(
+            modelId = modelId,
+            mode = mode,
+            routeRevision = routeRevision,
+            strategy = strategy,
+            priorityMode = priorityMode,
+            schedulerEnabled = schedulerEnabled,
+            activeRequests = activeRequests,
+            lastUsedAt = lastUsedAt,
+            candidates = candidates.values.map { it.toSnapshot(now) },
+        )
+    }
+
+    private class MutableTrace(
+        var seq: Long,
+        val requestId: String,
+        val startedAt: Long,
+        var updatedAt: Long,
+        var finishedAt: Long? = null,
+        val clientKeyId: String?,
+        val clientKeyName: String?,
+        val modelId: String,
+        val protocol: String,
+        val stream: Boolean,
+        var state: String = "routing",
+        var statusCode: Int? = null,
+        var errorCode: String? = null,
+        var failureStage: String? = null,
+        var routeMode: String? = null,
+        var routeRevision: Long? = null,
+        var strategy: String? = null,
+        var priorityMode: String? = null,
+        var schedulerEnabled: Boolean? = null,
+        var totalMs: Long? = null,
+        var firstTokenMs: Long? = null,
+        var inputTokens: Long? = null,
+        var outputTokens: Long? = null,
+        var totalTokens: Long? = null,
+        var bytesOut: Long = 0,
+        var candidates: List<LiveCandidateDefinition> = emptyList(),
+        val attempts: MutableList<MutableAttempt> = mutableListOf(),
+        val skipped: MutableList<LiveSkipEvent> = mutableListOf(),
+    ) {
+        fun toSnapshot(now: Long): RoutingLiveTrace {
+            val elapsed = finishedAt?.let { totalMs ?: (it - startedAt) } ?: maxOf(0L, now - startedAt)
+            return RoutingLiveTrace(
+                seq = seq,
+                requestId = requestId,
+                startedAt = startedAt,
+                updatedAt = updatedAt,
+                finishedAt = finishedAt,
+                clientKeyId = clientKeyId,
+                clientKeyName = clientKeyName,
+                modelId = modelId,
+                protocol = protocol,
+                stream = stream,
+                state = state,
+                statusCode = statusCode,
+                errorCode = errorCode,
+                failureStage = failureStage,
+                routeMode = routeMode,
+                routeRevision = routeRevision,
+                strategy = strategy,
+                priorityMode = priorityMode,
+                schedulerEnabled = schedulerEnabled,
+                elapsedMs = maxOf(0L, elapsed),
+                firstTokenMs = firstTokenMs,
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
+                totalTokens = totalTokens ?: if (inputTokens != null || outputTokens != null) {
+                    (inputTokens ?: 0L) + (outputTokens ?: 0L)
+                } else {
+                    null
+                },
+                bytesOut = bytesOut,
+                tokensPerSecond = tokensPerSecond(outputTokens, elapsed, firstTokenMs),
+                attempts = attempts.map { it.toSnapshot(now) },
+                skipped = skipped.map { it.toSnapshot() },
+            )
+        }
+    }
+
+    private class MutableAttempt(
+        val index: Int,
+        val channelId: String,
+        val channelName: String,
+        val credentialId: String,
+        val credentialName: String,
+        val upstreamModel: String,
+        val upstreamProtocol: String?,
+        val startedAt: Long,
+        val baseOutputTokens: Long,
+        var state: String = "active",
+        var statusCode: Int? = null,
+        var errorCode: String? = null,
+        var failoverFromIndex: Int? = null,
+        var failoverReason: String? = null,
+        var elapsedMs: Long? = null,
+        var firstTokenMs: Long? = null,
+        var outputTokens: Long? = null,
+        var finishedAt: Long? = null,
+    ) {
+        fun toSnapshot(now: Long): RoutingLiveTraceAttempt {
+            val elapsed = elapsedMs ?: maxOf(0L, now - startedAt)
+            return RoutingLiveTraceAttempt(
+                index = index,
+                channelId = channelId,
+                channelName = channelName,
+                credentialId = credentialId,
+                credentialName = credentialName,
+                upstreamModel = upstreamModel,
+                upstreamProtocol = upstreamProtocol,
+                state = state,
+                statusCode = statusCode,
+                errorCode = errorCode,
+                failoverFromIndex = failoverFromIndex,
+                failoverReason = failoverReason,
+                elapsedMs = elapsed,
+                firstTokenMs = firstTokenMs,
+                outputTokens = outputTokens,
+                tokensPerSecond = tokensPerSecond(outputTokens, elapsed, firstTokenMs),
+                startedAt = startedAt,
+                finishedAt = finishedAt,
+            )
+        }
+    }
+
+    private data class LiveSkipEvent(
+        val channelId: String,
+        val channelName: String,
+        val credentialId: String,
+        val credentialName: String,
+        val upstreamModel: String,
+        val reason: String,
+        val at: Long,
+    ) {
+        fun toSnapshot() = RoutingLiveTraceSkip(
+            channelId = channelId,
+            channelName = channelName,
+            credentialId = credentialId,
+            credentialName = credentialName,
+            upstreamModel = upstreamModel,
+            reason = reason,
+            at = at,
+        )
+    }
+
+    internal fun configureCandidates(
+        requestId: String,
+        strategy: String,
+        priorityMode: String,
+        schedulerEnabled: Boolean,
+        candidates: List<RouteCandidate>,
+    ) {
+        update(requestId) { trace ->
+            trace.strategy = strategy
+            trace.priorityMode = priorityMode
+            trace.schedulerEnabled = schedulerEnabled
+            trace.candidates = candidates.map { candidate ->
+                LiveCandidateDefinition(
+                    channelId = candidate.channel.id,
+                    channelName = candidate.channel.name,
+                    credentialId = candidate.credential.id,
+                    credentialName = candidate.credential.name,
+                    upstreamModel = candidate.upstreamModel,
+                    protocols = candidate.channel.protocols.map { it.value },
+                    position = candidate.position,
+                )
+            }
+            true
+        }
+    }
+
+    internal fun route(requestId: String, mode: String?, revision: Long?) {
+        update(requestId) { trace ->
+            if (trace.routeMode == mode && trace.routeRevision == revision) return@update false
+            trace.routeMode = mode
+            trace.routeRevision = revision
+            true
+        }
+    }
+
+    internal fun skip(requestId: String, candidate: RouteCandidate, reason: String) {
+        update(requestId) { trace ->
+            if (trace.skipped.any {
+                    it.channelId == candidate.channel.id &&
+                        it.credentialId == candidate.credential.id &&
+                        it.upstreamModel == candidate.upstreamModel &&
+                        it.reason == reason
+                }
+            ) return@update false
+            trace.skipped += LiveSkipEvent(
+                channelId = candidate.channel.id,
+                channelName = candidate.channel.name,
+                credentialId = candidate.credential.id,
+                credentialName = candidate.credential.name,
+                upstreamModel = candidate.upstreamModel,
+                reason = reason,
+                at = clock(),
+            )
+            true
+        }
+    }
+
+    internal fun attemptStarted(
+        requestId: String,
+        candidate: RouteCandidate,
+        upstreamProtocol: String?,
+        usage: Usage?,
+    ) {
+        update(requestId) { trace ->
+            val active = trace.attempts.lastOrNull()
+            if (active != null && active.state == "active" &&
+                active.channelId == candidate.channel.id &&
+                active.credentialId == candidate.credential.id &&
+                active.upstreamModel == candidate.upstreamModel
+            ) return@update false
+            trace.attempts += MutableAttempt(
+                index = trace.attempts.size + 1,
+                channelId = candidate.channel.id,
+                channelName = candidate.channel.name,
+                credentialId = candidate.credential.id,
+                credentialName = candidate.credential.name,
+                upstreamModel = candidate.upstreamModel,
+                upstreamProtocol = upstreamProtocol,
+                startedAt = clock(),
+                baseOutputTokens = usage?.output ?: 0L,
+            )
+            trace.state = "attempting"
+            true
+        }
+    }
+
+    internal fun attemptFinished(requestId: String, record: UpstreamAttemptRecord, usage: Usage?) {
+        update(requestId) { trace ->
+            val attempt = trace.attempts.firstOrNull { it.index == record.index }
+                ?: trace.attempts.lastOrNull {
+                    it.state == "active" &&
+                        it.channelId == record.channelId &&
+                        it.credentialId == record.channelKeyId &&
+                        it.upstreamModel == record.upstreamModel
+                }
+                ?: return@update false
+            val now = clock()
+            attempt.finishedAt = now
+            attempt.elapsedMs = record.elapsedMs
+            attempt.firstTokenMs = record.firstTokenMs
+            attempt.statusCode = record.statusCode
+            attempt.errorCode = record.errorCode
+            attempt.failoverFromIndex = record.failoverFromIndex
+            attempt.failoverReason = record.failoverReason
+            attempt.state = if (record.errorCode == null && (record.statusCode ?: 200) < 400) "success" else "failed"
+            val output = usage?.output ?: 0L
+            val delta = (output - attempt.baseOutputTokens).coerceAtLeast(0L)
+            if (delta > 0) attempt.outputTokens = delta
+            applyUsage(trace, usage)
+            true
+        }
+    }
+
+    internal fun firstToken(requestId: String, firstTokenMs: Long, attemptFirstTokenMs: Long? = null) {
+        update(requestId) { trace ->
+            var changed = false
+            if (trace.firstTokenMs == null) {
+                trace.firstTokenMs = firstTokenMs
+                changed = true
+            }
+            val active = trace.attempts.lastOrNull { it.state == "active" }
+            if (active != null && active.firstTokenMs == null) {
+                active.firstTokenMs = attemptFirstTokenMs ?: firstTokenMs
+                changed = true
+            }
+            changed
+        }
+    }
+
+    internal fun updateUsage(requestId: String, usage: Usage?) {
+        if (usage == null) return
+        update(requestId) { trace ->
+            val beforeInput = trace.inputTokens
+            val beforeOutput = trace.outputTokens
+            val beforeTotal = trace.totalTokens
+            applyUsage(trace, usage)
+            val changed = beforeInput != trace.inputTokens || beforeOutput != trace.outputTokens || beforeTotal != trace.totalTokens
+            val active = trace.attempts.lastOrNull { it.state == "active" }
+            val usageOutput = usage.output
+            if (active != null && usageOutput != null) {
+                val delta = (usageOutput - active.baseOutputTokens).coerceAtLeast(0L)
+                if (delta > 0 && active.outputTokens != delta) {
+                    active.outputTokens = delta
+                    return@update true
+                }
+            }
+            changed
+        }
+    }
+}
+
+internal class RoutingLiveTraceHandle internal constructor(
+    private val store: RoutingLiveTraceStore,
+    val requestId: String,
+) {
+    private val pendingBytes = AtomicLong()
+    @Volatile
+    private var lastProgressAt = 0L
+
+    fun route(mode: String?, revision: Long?) = store.route(requestId, mode, revision)
+
+    fun configureCandidates(
+        strategy: String,
+        priorityMode: String,
+        schedulerEnabled: Boolean,
+        candidates: List<RouteCandidate>,
+    ) = store.configureCandidates(requestId, strategy, priorityMode, schedulerEnabled, candidates)
+
+    fun skip(candidate: RouteCandidate, reason: String) = store.skip(requestId, candidate, reason)
+
+    fun attemptStarted(candidate: RouteCandidate, upstreamProtocol: String?, usage: Usage?) =
+        store.attemptStarted(requestId, candidate, upstreamProtocol, usage)
+
+    fun attemptFinished(record: UpstreamAttemptRecord, usage: Usage?) =
+        store.attemptFinished(requestId, record, usage)
+
+    fun firstToken(firstTokenMs: Long, attemptFirstTokenMs: Long? = null) =
+        store.firstToken(requestId, firstTokenMs, attemptFirstTokenMs)
+
+    fun updateUsage(usage: Usage?) = store.updateUsage(requestId, usage)
+
+    fun streamProgress(bytes: Long) {
+        if (bytes <= 0) return
+        pendingBytes.addAndGet(bytes)
+        val now = System.currentTimeMillis()
+        if (now - lastProgressAt < 500) return
+        lastProgressAt = now
+        val delta = pendingBytes.getAndSet(0)
+        if (delta > 0) store.addStreamBytes(requestId, delta)
+    }
+
+    fun finish(
+        statusCode: Int,
+        errorCode: String?,
+        failureStage: String?,
+        totalMs: Long,
+        usage: Usage?,
+        stream: Boolean,
+    ) = store.finish(
+        requestId = requestId,
+        statusCode = statusCode,
+        errorCode = errorCode,
+        failureStage = failureStage,
+        totalMs = totalMs,
+        usage = usage,
+        stream = stream,
+        pendingBytes = pendingBytes.getAndSet(0),
+    )
+}
+
+private fun candidateKey(channelId: String, credentialId: String, upstreamModel: String): String =
+    "$channelId\u0000$credentialId\u0000$upstreamModel"
+
+private fun tokensPerSecond(outputTokens: Long?, elapsedMs: Long, firstTokenMs: Long?): Double? {
+    if (outputTokens == null || outputTokens <= 0 || elapsedMs <= 0) return null
+    val generationMs = (elapsedMs - (firstTokenMs ?: 0L)).coerceAtLeast(1L)
+    return outputTokens * 1000.0 / generationMs
+}

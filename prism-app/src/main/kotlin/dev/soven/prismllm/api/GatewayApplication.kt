@@ -19,6 +19,7 @@ import dev.soven.prismllm.db.DatabaseFactory
 import dev.soven.prismllm.proxy.GatewayMetrics
 import dev.soven.prismllm.proxy.ReasoningCarryCache
 import dev.soven.prismllm.proxy.RequestFinalizer
+import dev.soven.prismllm.proxy.routing.RoutingLiveTraceStore
 import dev.soven.prismllm.proxy.RequestDrain
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.proxy.isGeminiRequestPath
@@ -421,6 +422,7 @@ class GatewayApplication(
     val modelPricingService = ModelPricingService(modelPriceRepository, modelDefaultPriceRepository)
     val sessions = AdminSessions()
     internal val adminEvents = AdminEvents()
+    internal val routingLiveTraces = RoutingLiveTraceStore(onChange = adminEvents::routingChanged)
     val cooldownStateRepository = CooldownStateRepository(databaseFactory.database)
     val cooldownStateWriter = CooldownStateWriter(cooldownStateRepository, scope)
     val candidateCooldown = CandidateCooldown(
