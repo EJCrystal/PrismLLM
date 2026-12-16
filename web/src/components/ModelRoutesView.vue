@@ -52,7 +52,7 @@ const saving = ref(false)
 const saveError = ref('')
 const savedNotice = ref('')
 const mode = ref('manual')
-const statusFilter = ref<'all' | 'active' | 'pending' | 'no_credentials' | 'disabled' | 'model_removed'>('all')
+const statusFilter = ref<'all' | 'active' | 'pending' | 'no_credentials' | 'disabled'>('all')
 const routingSettings = ref<ModelRoutingSettings | null>(null)
 const settingsSaving = ref(false)
 const policyDraft = ref<ModelRoutingPolicy | null>(null)
@@ -140,7 +140,6 @@ function unavailableReason(entry: ModelRouteCredential): string {
 function modelStatus(model: ModelRouteSummary): string {
   if (!model.status) return !model.configured ? '待配置' : model.entryCount ? '已配置' : '无路由凭据'
   if (model.status === 'disabled') return '已停用'
-  if (model.status === 'model_removed') return '模型已移除'
   if (model.status === 'pending') return '待配置'
   if (model.status === 'no_credentials') return '无可用凭据'
   if (model.mode === 'auto') return '自动'
@@ -1052,7 +1051,6 @@ onBeforeUnmount(() => {
         <option value="pending">待配置</option>
         <option value="no_credentials">无可用凭据</option>
         <option value="disabled">已停用</option>
-        <option value="model_removed">模型已移除</option>
       </select>
       <ErrorState v-if="listError" :message="listError" title="模型列表读取失败" :busy="listLoading" @retry="loadModels" />
       <p v-if="listLoading" class="route-empty muted" role="status">正在读取模型…</p>

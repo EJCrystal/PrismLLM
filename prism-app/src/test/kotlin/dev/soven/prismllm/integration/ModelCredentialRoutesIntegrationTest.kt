@@ -230,7 +230,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun savedEmptyAndDeletedRoutesRemainVisibleBeforeStatusPagination() = runBlocking {
+    fun `removed models are excluded from list while saved routes remain stored`() = runBlocking {
         testApplication {
             application { app.install(this) }
             val (cookie, csrf) = client.loginAdmin()
@@ -248,22 +248,25 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
                 header(HttpHeaders.Cookie, cookie)
                 parameter("q", "retained/")
             }.payload()
-            assertEquals(4, listed["total"]!!.jsonPrimitive.int)
-            val statuses = listed["items"]!!.jsonArray.associate {
-                it.jsonObject["modelId"]!!.jsonPrimitive.content to it.jsonObject["status"]!!.jsonPrimitive.content
-            }
-            assertEquals("disabled", statuses["retained/disabled"])
-            assertEquals("model_removed", statuses["retained/auto"])
-            assertEquals("model_removed", statuses["retained/deleted"])
-            val page = client.get("/admin/api/model-routes") {
+            assertEquals(1, listed["total"]!!.jsonPrimitive.int)
+            assertEquals(
+                listOf("retained/active"),
+                listed["items"]!!.jsonArray.map { it.jsonObject["modelId"]!!.jsonPrimitive.content },
+            )
+            val removedFilter = client.get("/admin/api/model-routes") {
                 header(HttpHeaders.Cookie, cookie)
                 parameter("q", "retained/")
                 parameter("status", "model_removed")
-                parameter("offset", 1)
-                parameter("limit", 1)
-            }.payload()
-            assertEquals(2, page["total"]!!.jsonPrimitive.int)
-            assertEquals("retained/deleted", page["items"]!!.jsonArray.single().jsonObject["modelId"]!!.jsonPrimitive.content)
+            }
+            assertEquals(HttpStatusCode.BadRequest, removedFilter.status)
+            assertNotNull(app.modelCredentialRouteRepository.find("retained/disabled"))
+            assertNotNull(app.modelCredentialRouteRepository.find("retained/auto"))
+            assertNotNull(app.modelCredentialRouteRepository.find("retained/deleted"))
+            val retained = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", "retained/deleted")
+            }
+            assertEquals(HttpStatusCode.OK, retained.status, retained.bodyAsText())
         }
     }
 
