@@ -1866,8 +1866,8 @@ private suspend fun proxyStream(
                                 var lastWriteNanos = System.nanoTime()
                                 suspend fun emitLine(line: String) {
                                     writeLock.withLock {
-                                        writeSseLine(line)
-                                        state.liveTrace?.streamProgress((line.length + 1).toLong())
+                                        val written = writeSseLine(line)
+                                        state.liveTrace?.streamProgress(written.toLong())
                                         lastWriteNanos = System.nanoTime()
                                     }
                                 }
@@ -2345,9 +2345,11 @@ private fun retryAfterMillis(value: String?): Long? =
         ?.coerceAtMost(86_400L)
         ?.times(1_000L)
 
-private suspend fun ByteWriteChannel.writeSseLine(line: String) {
-    writeFully((line + "\n").toByteArray(Charsets.UTF_8))
+private suspend fun ByteWriteChannel.writeSseLine(line: String): Int {
+    val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
+    writeFully(bytes)
     flush()
+    return bytes.size
 }
 
 private fun markFirstToken(

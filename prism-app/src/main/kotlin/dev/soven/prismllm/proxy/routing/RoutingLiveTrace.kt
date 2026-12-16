@@ -232,13 +232,13 @@ internal class RoutingLiveTraceStore(
                     .thenByDescending { it.startedAt },
             )
             return RoutingLiveSnapshot(
-                routes = buildRoutesLocked(orderedTraces, now).map { it.toSnapshot(now) },
+                routes = buildRoutesLocked(orderedTraces).map { it.toSnapshot(now) },
                 traces = orderedTraces.map { it.toSnapshot(now) },
             )
         }
     }
 
-    private fun buildRoutesLocked(orderedTraces: List<MutableTrace>, now: Long): List<RouteBuilder> {
+    private fun buildRoutesLocked(orderedTraces: List<MutableTrace>): List<RouteBuilder> {
         val builders = LinkedHashMap<String, RouteBuilder>()
         for (trace in orderedTraces) {
             val builder = builders.getOrPut(trace.modelId) { RouteBuilder(trace.modelId) }
@@ -301,17 +301,6 @@ internal class RoutingLiveTraceStore(
                         candidate.latestAttempt = attempt
                         candidate.latestSkipAt = null
                         candidate.latestSkipReason = null
-                    }
-                    val attemptOutput = attempt.outputTokens
-                    val attemptElapsed = attempt.elapsedMs
-                    if (attemptOutput != null && attemptElapsed != null) {
-                        val elapsed = attemptElapsed
-                        val generation = (elapsed - (attempt.firstTokenMs ?: 0L)).coerceAtLeast(1L)
-                        candidate.tokensPerSecond = attemptOutput * 1000.0 / generation
-                    }
-                    if (trace.finishedAt == null && attempt.state == "active" && attemptOutput != null && attemptElapsed == null) {
-                        val elapsed = maxOf(1L, now - attempt.startedAt - (attempt.firstTokenMs ?: 0L))
-                        candidate.tokensPerSecond = attemptOutput * 1000.0 / elapsed
                     }
                 }
                 for (skip in trace.skipped) {
@@ -394,7 +383,6 @@ internal class RoutingLiveTraceStore(
         var latestAttempt: MutableAttempt? = null
         var latestSkipAt: Long? = null
         var latestSkipReason: String? = null
-        var tokensPerSecond: Double? = null
 
         fun toSnapshot(now: Long): RoutingLiveRouteCandidate {
             val active = activeRequests > 0
@@ -408,11 +396,15 @@ internal class RoutingLiveTraceStore(
                 else -> "idle"
             }
             val latestOutput = latest?.outputTokens
-            val liveSpeed = if (active && latest != null && latestOutput != null) {
-                val elapsed = maxOf(1L, now - latest.startedAt - (latest.firstTokenMs ?: 0L))
-                latestOutput * 1000.0 / elapsed
-            } else {
-                tokensPerSecond
+            val liveSpeed = when {
+                active && latest != null && latestOutput != null -> {
+                    val elapsed = maxOf(1L, now - latest.startedAt - (latest.firstTokenMs ?: 0L))
+                    latestOutput * 1000.0 / elapsed
+                }
+                latest != null -> latest.elapsedMs?.let { elapsed ->
+                    tokensPerSecond(latestOutput, elapsed, latest.firstTokenMs)
+                }
+                else -> null
             }
             return RoutingLiveRouteCandidate(
                 channelId = definition.channelId,

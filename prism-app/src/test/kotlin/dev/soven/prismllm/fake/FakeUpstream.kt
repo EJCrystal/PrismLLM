@@ -390,6 +390,11 @@ class FakeUpstream {
                         writeEvent(FINAL_WITH_USAGE)
                         writeDone()
                     }
+                    "unicode" -> {
+                        writeEvent("""{"id":"fake","choices":[{"delta":{"content":"你好🙂"}}]}""")
+                        writeEvent(FINAL_WITH_USAGE)
+                        writeDone()
+                    }
                     else -> {
                         writeEvent(CHUNK_HEL)
                         delay(10)

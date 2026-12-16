@@ -142,6 +142,35 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `stream byte count uses utf8 bytes for non ascii content`() = runBlocking {
+        val channel = createChannel("live-unicode", "unicode")
+        exposeAsModel("live-unicode-model", channel to "m1")
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Request-Id", "live-unicode-1")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"live-unicode-model","stream":true,"messages":[{"role":"user","content":"hi"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val body = response.bodyAsText()
+            assertTrue(body.contains("你好🙂"))
+            awaitCondition("unicode routing trace") {
+                app.routingLiveTraces.snapshot().traces.any {
+                    it.requestId == "live-unicode-1" && it.state == "succeeded" && it.finishedAt != null
+                }
+            }
+            val trace = app.routingLiveTraces.snapshot().traces.single { it.requestId == "live-unicode-1" }
+            val utf8Bytes = body.toByteArray(Charsets.UTF_8).size.toLong()
+            assertTrue(utf8Bytes > body.length.toLong())
+            assertEquals(utf8Bytes, trace.bytesOut)
+        }
+    }
+
+    @Test
     fun `shared upstream slot does not mark an idle public model as active`() = runBlocking {
         val channel = createChannel("shared-slot", "ok")
         testApplication {

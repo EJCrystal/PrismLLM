@@ -1303,6 +1303,35 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(host.querySelector('.live-wire.is-active').getAttribute('d'), /540 426$/)
     assert.match(host.querySelector('.live-wire.is-failed').getAttribute('d'), /540 486$/)
   })
+
+  it('同一调用方并发访问共享候选时两个模型各自保留活动连线', async () => {
+    snapshot = makeSnapshot()
+    const base = snapshot.routes[0]
+    const sharedCandidate = { ...clone(base.candidates[0]), state: 'active', activeRequests: 1 }
+    const routeA = { ...clone(base), modelId: 'shared/source-a', activeRequests: 1, candidates: [sharedCandidate] }
+    const routeB = { ...clone(base), modelId: 'shared/source-b', activeRequests: 1, candidates: [clone(sharedCandidate)] }
+    snapshot.routes = [routeA, routeB]
+    const template = snapshot.traces[0]
+    snapshot.traces = [routeA.modelId, routeB.modelId].map((modelId, index) => {
+      const trace = clone(template)
+      trace.requestId = `shared-source-${index}`
+      trace.traceKey = `shared-source-key-${index}`
+      trace.modelId = modelId
+      trace.clientKeyId = 'key-cindy'
+      trace.clientKeyName = 'Cindy'
+      trace.state = 'streaming'
+      trace.attempts = [{ ...clone(template.attempts[0]), index: 1 }]
+      return trace
+    })
+    await mount()
+
+    const wires = [...host.querySelectorAll('.live-wire.is-active')]
+    assert.equal(wires.length, 2, 'each model should keep its own active wire')
+    const paths = wires.map(wire => wire.getAttribute('d')).sort()
+    assert.match(paths[0], /540 106$/)
+    assert.match(paths[1], /540 426$/)
+    assert.equal(host.querySelectorAll('.live-flight:not(.is-return)').length, 2)
+  })
 })
 
 async function loadClientComponent(server, name, components = {}) {

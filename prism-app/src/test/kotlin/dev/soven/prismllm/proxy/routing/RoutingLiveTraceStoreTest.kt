@@ -253,6 +253,43 @@ class RoutingLiveTraceStoreTest {
         assertEquals(2, completed.traces.map { it.traceKey }.distinct().size)
     }
 
+    @Test
+    fun `candidate speed follows the latest completed attempt`() {
+        var now = 1_000L
+        val store = RoutingLiveTraceStore(clock = { now })
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+
+        val older = store.start("rate-older", "caller", "Cindy", "rate-model", "chat_completions", false)
+        older.route("manual", 1L)
+        older.configureCandidates("ordered", "hard", false, listOf(primary))
+        older.attemptStarted(primary, "chat_completions", null)
+
+        now = 1_500L
+        val newer = store.start("rate-newer", "caller", "Cindy", "rate-model", "chat_completions", false)
+        newer.route("manual", 1L)
+        newer.configureCandidates("ordered", "hard", false, listOf(primary))
+        newer.attemptStarted(primary, "chat_completions", null)
+
+        now = 2_000L
+        older.attemptFinished(
+            attemptRecord(1, primary, statusCode = 200, errorCode = null, elapsedMs = 1_000, firstTokenMs = null),
+            Usage(0, 10, null, null, null, 10),
+        )
+        older.finish(200, null, null, 1_000, Usage(0, 10, null, null, null, 10), false)
+
+        now = 3_000L
+        newer.attemptFinished(
+            attemptRecord(1, primary, statusCode = 200, errorCode = null, elapsedMs = 1_500, firstTokenMs = null),
+            Usage(0, 150, null, null, null, 150),
+        )
+        newer.finish(200, null, null, 1_500, Usage(0, 150, null, null, null, 150), false)
+
+        val routeCandidate = store.snapshot().routes.single().candidates.single()
+        assertEquals("success", routeCandidate.state)
+        assertEquals(1_500L, routeCandidate.lastElapsedMs)
+        assertEquals(100.0, routeCandidate.tokensPerSecond ?: 0.0, 0.001)
+    }
+
     private fun candidate(
         channelId: String,
         channelName: String,

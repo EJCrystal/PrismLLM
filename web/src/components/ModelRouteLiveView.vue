@@ -817,7 +817,7 @@ function refreshWires(): void {
       else sourceOnly.set(sourceKey, { sourceRect, tone, selected })
       continue
     }
-    const groupKey = `${sourceKey}|${endpoint.targetKey}`
+    const groupKey = `${sourceKey}|${trace.modelId}|${endpoint.targetKey}`
     let group = groups.get(groupKey)
     if (!group) {
       group = {
