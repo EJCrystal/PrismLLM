@@ -351,6 +351,19 @@ class RoutingLiveTraceStoreTest {
     }
 
     @Test
+    fun `keeps route metadata when a request fails before candidate selection`() {
+        val store = RoutingLiveTraceStore()
+        val handle = store.start("no-candidate", null, null, "missing-model", "chat_completions", false)
+        handle.route("manual", 7L)
+        handle.finish(403, "model_access_denied", null, 10, null, false)
+
+        val route = store.snapshot().routes.single()
+        assertEquals("manual", route.mode)
+        assertEquals(7L, route.routeRevision)
+        assertEquals(emptyList(), route.candidates.map { it.channelId })
+    }
+
+    @Test
     fun `same millisecond eviction keeps the later completion`() {
         var now = 1_000L
         val store = RoutingLiveTraceStore(maxCompleted = 1, clock = { now })

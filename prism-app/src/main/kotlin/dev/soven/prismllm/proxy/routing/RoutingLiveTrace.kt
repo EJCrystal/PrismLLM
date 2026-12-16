@@ -255,12 +255,12 @@ internal class RoutingLiveTraceStore(
         val builders = LinkedHashMap<String, RouteBuilder>()
         for (trace in orderedTraces) {
             val builder = builders.getOrPut(trace.modelId) { RouteBuilder(trace.modelId) }
+            builder.mode = builder.mode ?: trace.routeMode
+            builder.routeRevision = builder.routeRevision ?: trace.routeRevision
+            builder.strategy = builder.strategy ?: trace.strategy
+            builder.priorityMode = builder.priorityMode ?: trace.priorityMode
+            builder.schedulerEnabled = builder.schedulerEnabled ?: trace.schedulerEnabled
             if (trace.candidates.isNotEmpty() && builder.candidates.isEmpty()) {
-                builder.mode = trace.routeMode
-                builder.routeRevision = trace.routeRevision
-                builder.strategy = trace.strategy
-                builder.priorityMode = trace.priorityMode
-                builder.schedulerEnabled = trace.schedulerEnabled
                 trace.candidates.forEachIndexed { index, candidate ->
                     builder.candidates[candidate.key] = RouteCandidateBuilder(
                         definition = candidate,
