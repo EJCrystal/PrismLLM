@@ -7,6 +7,7 @@ import ToastStack from './components/ToastStack.vue'
 import LoginView from './components/LoginView.vue'
 import ChannelsView from './components/ChannelsView.vue'
 import ModelRoutesView from './components/ModelRoutesView.vue'
+import ModelRouteLiveView from './components/ModelRouteLiveView.vue'
 import ClientKeysView from './components/ClientKeysView.vue'
 import LogsView from './components/LogsView.vue'
 import UsageReportsView from './components/UsageReportsView.vue'
@@ -19,6 +20,7 @@ import InfoPopover from './components/InfoPopover.vue'
 const navItems = [
   { id: 'channels', label: '提供商', icon: 'channels' },
   { id: 'model-routes', label: '模型路由', icon: 'list' },
+  { id: 'live-routing', label: '实时路由', icon: 'activity' },
   { id: 'client-keys', label: '调用方密钥', icon: 'keys' },
   { id: 'logs', label: '请求日志', icon: 'logs' },
   { id: 'usage-reports', label: '用量报表', icon: 'chart' },
@@ -34,6 +36,10 @@ const meta = {
   'model-routes': {
     title: '模型路由',
     desc: '按对外模型配置凭据顺序、自动路由、规则模板与调度策略；支持调用方只读视角预览。',
+  },
+  'live-routing': {
+    title: '实时路由',
+    desc: '实时查看网关正在做的路由决定：请求从调用方进入，经模型路由选择凭据，再到上游尝试、故障切换与恢复。',
   },
   'client-keys': {
     title: '调用方密钥',
@@ -66,7 +72,7 @@ const modelRoutesView = ref<InstanceType<typeof ModelRoutesView> | null>(null)
 const channelsView = ref<InstanceType<typeof ChannelsView> | null>(null)
 const pendingBinding = ref<ProxyBinding | null>(null)
 const currentMeta = computed(() => meta[view.value] || meta.channels)
-const isDataView = computed(() => view.value === 'channels' || view.value === 'model-routes' || view.value === 'logs' || view.value === 'audit-logs')
+const isDataView = computed(() => view.value === 'channels' || view.value === 'model-routes' || view.value === 'live-routing' || view.value === 'logs' || view.value === 'audit-logs')
 /** 列表/分栏视图：固定视口框架 + 内部滚动，避免外层出现多余滚动条。 */
 const isListView = computed(
   () =>
@@ -243,7 +249,8 @@ onBeforeUnmount(() => {
 
       <main class="content" :class="{ 'content-data': isDataView, 'content-fill': isListView }">
         <ChannelsView v-if="view === 'channels'" ref="channelsView" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" />
-        <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" />
+        <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" @open-live-routing="selectView('live-routing')" />
+        <ModelRouteLiveView v-else-if="view === 'live-routing'" />
         <ClientKeysView v-else-if="view === 'client-keys'" />
         <LogsView v-else-if="view === 'logs'" />
         <UsageReportsView v-else-if="view === 'usage-reports'" />

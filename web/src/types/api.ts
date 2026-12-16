@@ -145,6 +145,111 @@ export interface SimulateModelRouteResponse {
   decision?: ModelRouteDecision | null
 }
 
+/** 实时路由候选；只包含路由元数据，不包含请求/响应正文或凭据密文。 */
+export interface RoutingLiveCandidate {
+  channelId: string
+  channelName: string
+  credentialId: string
+  credentialName: string
+  upstreamModel: string
+  protocols: string[]
+  position: number
+  order: number
+  state: 'idle' | 'active' | 'success' | 'failed' | 'skipped' | string
+  activeRequests: number
+  attempts: number
+  lastStatusCode: number | null
+  lastErrorCode: string | null
+  lastElapsedMs: number | null
+  lastFirstTokenMs: number | null
+  lastUsedAt: number | null
+  tokensPerSecond: number | null
+  skipReason: string | null
+  cooldownUntil: number | null
+  cooldownReason: string | null
+  cooldownScope: string | null
+}
+
+export interface RoutingLiveRoute {
+  modelId: string
+  mode: string | null
+  routeRevision: number | null
+  strategy: string | null
+  priorityMode: string | null
+  schedulerEnabled: boolean | null
+  activeRequests: number
+  lastUsedAt: number | null
+  candidates: RoutingLiveCandidate[]
+}
+
+export interface RoutingLiveAttempt {
+  index: number
+  channelId: string
+  channelName: string
+  credentialId: string
+  credentialName: string
+  upstreamModel: string
+  upstreamProtocol: string | null
+  state: 'active' | 'success' | 'failed' | string
+  statusCode: number | null
+  errorCode: string | null
+  failoverFromIndex: number | null
+  failoverReason: string | null
+  elapsedMs: number | null
+  firstTokenMs: number | null
+  outputTokens: number | null
+  tokensPerSecond: number | null
+  startedAt: number
+  finishedAt: number | null
+}
+
+export interface RoutingLiveSkip {
+  channelId: string
+  channelName: string
+  credentialId: string
+  credentialName: string
+  upstreamModel: string
+  reason: string
+  at: number
+}
+
+export interface RoutingLiveTrace {
+  seq: number
+  requestId: string
+  startedAt: number
+  updatedAt: number
+  finishedAt: number | null
+  clientKeyId: string | null
+  clientKeyName: string | null
+  modelId: string
+  protocol: string
+  stream: boolean
+  state: 'routing' | 'attempting' | 'streaming' | 'succeeded' | 'failed' | 'cancelled' | string
+  statusCode: number | null
+  errorCode: string | null
+  failureStage: string | null
+  routeMode: string | null
+  routeRevision: number | null
+  strategy: string | null
+  priorityMode: string | null
+  schedulerEnabled: boolean | null
+  elapsedMs: number
+  firstTokenMs: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+  bytesOut: number
+  tokensPerSecond: number | null
+  attempts: RoutingLiveAttempt[]
+  skipped: RoutingLiveSkip[]
+}
+
+export interface RoutingLiveSnapshot {
+  sampledAt: number
+  routes: RoutingLiveRoute[]
+  traces: RoutingLiveTrace[]
+}
+
 export interface ModelRouteDecisionSelector {
   type: string
   channelId?: string | null

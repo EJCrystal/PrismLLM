@@ -62,6 +62,7 @@ import type {
   ModelRouteRule,
   ModelRouteSelector,
   ModelRoutingPolicy,
+  RoutingLiveSnapshot,
   SimulateModelRouteResponse,
   ModelTestSettings,
   UpstreamModelSyncSettings,
@@ -244,6 +245,7 @@ export const api = {
     request<ModelRoutingPolicy>('/model-routing-policies/' + encodeURIComponent(modelId), { method: 'PUT', body: JSON.stringify(payload) }),
   simulateModelRoute: (payload: { modelId: string; strategy?: string; priorityMode?: string; topK?: number; stream?: boolean }) =>
     request<SimulateModelRouteResponse>('/model-routes/simulate', { method: 'POST', body: JSON.stringify(payload) }),
+  getRoutingLive: (options: RequestOptions = {}) => request<RoutingLiveSnapshot>('/routing/live', options),
 
   listChannels: () => requestList<Channel>('/channels'),
   getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),

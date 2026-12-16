@@ -162,6 +162,7 @@ function createFixture() {
     ruleEntries: [clone(staticC)],
     autoEntries: [clone(staticC), clone(staticA)],
     writes: [],
+    events: [],
     requests: [],
     simulateFail: false,
     conflictNextWrite: false,
@@ -405,7 +406,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     globalThis.fetch = window.fetch = fetchMock
     host = document.createElement('div')
     document.body.append(host)
-    app = createApp({ render: () => runtime.h(view, { ref: viewRef }) })
+    app = createApp({ render: () => runtime.h(view, { ref: viewRef, onOpenLiveRouting: () => fixture.events.push('open-live-routing') }) })
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(host)
     await settle()
@@ -443,17 +444,11 @@ describe('ModelRoutesView mounted credential-order editor', () => {
       Modal: modalStub,
       ModelRouteRulesPanel: rulesPanel,
     })
-    const decisionModal = await loadClientComponent(server, 'ModelRouteDecisionModal', {
-      Icon: icon,
-      Modal: modalStub,
-      ErrorState: errorState,
-    })
     view = await loadClientComponent(server, 'ModelRoutesView', {
       Icon: icon,
       ErrorState: errorState,
       InfoPopover: infoPopover,
       ModelRouteRulesModal: rulesModal,
-      ModelRouteDecisionModal: decisionModal,
     })
   })
   beforeEach(() => { window.confirm = () => { throw new Error('Unexpected confirmation in route view test') } })
@@ -1648,87 +1643,18 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(document.activeElement?.getAttribute('aria-label'), '添加 渠道 A / 主密钥')
   })
 
-  it('opens the route decision modal with rules, selectors, base order, and scheduler simulation', async () => {
+  it('opens the live routing view instead of the removed static decision modal', async () => {
     await mount()
-    const trigger = host.querySelector('.route-decision-trigger')
+    const trigger = host.querySelector('.route-live-trigger')
     assert.ok(trigger)
-    assert.match(text(trigger), /路由决策/)
+    assert.match(text(trigger), /实时路由/)
+    assert.equal(host.querySelector('.route-decision-trigger'), null)
 
     trigger.click()
     await settle()
-    const modal = host.querySelector('.test-rules-modal')
-    assert.ok(modal)
-    assert.equal(modal.dataset.modalTitle, '路由决策')
-    const content = text(modal)
-    assert.match(content, /a\/vendor model/)
-    assert.match(content, /模式来源：显式保存/)
-    assert.match(content, /生效来源：手动/)
-    assert.match(content, /通用规则/)
-    assert.match(content, /通用模板/)
-    assert.match(content, /渠道 A/)
-    assert.match(content, /渠道密钥渠道 B \/ 备用密钥 B/)
-    assert.match(content, /基础候选顺序/)
-    assert.match(content, /渠道 A \/ 主密钥/)
-    assert.match(content, /渠道 B \/ 备用密钥 B/)
-    assert.match(content, /当前模式「手动顺序」不使用路由规则/)
-    assert.match(content, /策略 按序/)
-    assert.match(content, /忽略优先级分桶/)
-    assert.match(content, /历史样本 25 · 实时样本 8/)
-    assert.match(content, /历史样本 4 · 实时样本 2/)
-    assert.ok(fixture.requests.some(request => request.path === '/admin/api/model-routes/simulate'))
+    assert.deepEqual(fixture.events, ['open-live-routing'])
+    assert.equal(host.querySelector('.test-rules-modal'), null)
+    assert.equal(fixture.requests.some(request => request.path === '/admin/api/model-routes/simulate'), false)
     assert.equal(fixture.writes.length, 0)
-
-    const refresh = [...modal.querySelectorAll('button')].find(node => text(node) === '重新模拟')
-    refresh.click()
-    await settle()
-    assert.equal(fixture.requests.filter(request => request.path === '/admin/api/model-routes/simulate').length, 2)
-
-    const close = [...modal.querySelectorAll('button')].find(node => text(node) === '关闭')
-    close.click()
-    await settle()
-    assert.equal(host.querySelector('.test-rules-modal'), null)
-  })
-
-  it('does not label matched rules as applied in manual mode and keeps decision content read-only', async () => {
-    await mount(value => {
-      value.details.get(modelA).decision.autoRouteEnabled = false
-    })
-    host.querySelector('.route-decision-trigger').click()
-    await settle()
-    const modal = host.querySelector('.test-rules-modal')
-    assert.match(text(modal), /全局自动路由：关闭/)
-    assert.match(text(modal), /当前模式「手动顺序」不使用路由规则/)
-    assert.equal(modal.querySelector('input'), null)
-    assert.equal(modal.querySelector('select'), null)
-  })
-
-  it('shows a simulator error without hiding the decision record and allows retry', async () => {
-    await mount(value => { value.simulateFail = true })
-    host.querySelector('.route-decision-trigger').click()
-    await settle()
-    const modal = host.querySelector('.test-rules-modal')
-    assert.match(text(modal), /调度模拟失败/)
-    assert.match(text(modal), /调度模拟暂不可用/)
-    assert.match(text(modal), /基础候选顺序/)
-    const retry = [...modal.querySelectorAll('button')].find(node => text(node) === '重试')
-    assert.ok(retry)
-    retry.click()
-    await settle()
-    assert.match(text(modal), /策略 按序/)
-    assert.doesNotMatch(text(modal), /调度模拟失败/)
-  })
-
-  it('shows an empty decision explanation and closes the modal when switching models', async () => {
-    await mount()
-    host.querySelector('.route-decision-trigger').click()
-    await settle()
-    assert.equal(host.querySelector('.test-rules-modal')?.dataset.modalTitle, '路由决策')
-    host.querySelector(`[data-model-id="${modelB}"]`).click()
-    await settle()
-    assert.equal(host.querySelector('.test-rules-modal'), null)
-    host.querySelector('.route-decision-trigger').click()
-    await settle()
-    assert.match(text(host.querySelector('.test-rules-modal')), /没有可解释的路由决策记录/)
-    assert.match(text(host.querySelector('.test-rules-modal')), /没有可模拟的候选凭据/)
   })
 })
