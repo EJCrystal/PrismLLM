@@ -897,6 +897,12 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(queryListeners.size, 0, 'media query listeners should be released on unmount')
   })
 
+  it('窄屏统计脚注使用自身高度，不按横向宽度基准撑高', () => {
+    const source = readFileSync(new URL('../src/components/ModelRouteLiveView.vue', import.meta.url), 'utf8')
+    const narrow = source.split('@media (max-width: 600px)')[1]?.split('@media (max-width: 380px)')[0] ?? ''
+    assert.match(narrow, /\.live-stage-caption\s*\{[^}]*flex:\s*0 0 auto/)
+  })
+
   it('冷却到期改变候选行位置后重新绘制连线', async () => {
     snapshot = makeSnapshot()
     const now = Date.now()

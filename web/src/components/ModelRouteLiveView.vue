@@ -1633,7 +1633,7 @@ onBeforeUnmount(() => {
   .live-trace-path { gap: 3px 4px; }
   .live-trace-detail { padding: 9px 10px; }
   .live-stage-foot { align-items: flex-start; flex-direction: column; }
-  .live-stage-caption { min-height: 0; }
+  .live-stage-caption { flex: 0 0 auto; min-height: 0; }
   .live-stats { width: 100%; justify-content: space-between; gap: 8px 10px; }
 }
 
