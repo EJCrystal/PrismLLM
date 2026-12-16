@@ -1332,6 +1332,79 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(paths[1], /540 426$/)
     assert.equal(host.querySelectorAll('.live-flight:not(.is-return)').length, 2)
   })
+
+  it('共享候选只有其中一个模型在途时不会高亮或展开另一个模型', async () => {
+    snapshot = makeSnapshot()
+    const base = snapshot.routes[0]
+    const shared = clone(base.candidates[0])
+    const idleCandidate = (index) => ({
+      ...clone(base.candidates[1]),
+      credentialId: `key-idle-${index}`,
+      credentialName: `备用密钥 ${index}`,
+      order: index,
+      position: index,
+      state: 'idle',
+      activeRequests: 0,
+      attempts: 0,
+      lastUsedAt: null,
+      lastStatusCode: null,
+      lastErrorCode: null,
+      tokensPerSecond: null,
+    })
+    const sharedIdle = {
+      ...clone(shared),
+      order: 4,
+      position: 4,
+      state: 'idle',
+      activeRequests: 0,
+      attempts: 0,
+      lastUsedAt: null,
+      lastStatusCode: null,
+      lastErrorCode: null,
+      tokensPerSecond: null,
+    }
+    const sharedActive = { ...clone(shared), order: 4, position: 4, state: 'active', activeRequests: 1 }
+    const routeA = {
+      ...clone(base),
+      modelId: 'shared/highlight-a',
+      activeRequests: 1,
+      candidates: [0, 1, 2, 3].map(idleCandidate).concat([sharedActive]),
+    }
+    const routeB = {
+      ...clone(base),
+      modelId: 'shared/highlight-b',
+      activeRequests: 0,
+      candidates: [0, 1, 2, 3].map(idleCandidate).concat([sharedIdle]),
+    }
+    snapshot.routes = [routeA, routeB]
+    const trace = clone(snapshot.traces[0])
+    trace.requestId = 'highlight-trace'
+    trace.traceKey = 'highlight-trace-key'
+    trace.modelId = routeA.modelId
+    trace.state = 'streaming'
+    trace.attempts = [{
+      ...clone(trace.attempts[0]),
+      index: 1,
+      channelId: shared.channelId,
+      credentialId: shared.credentialId,
+      upstreamModel: shared.upstreamModel,
+    }]
+    snapshot.traces = [trace]
+    await mount()
+
+    const routes = [...host.querySelectorAll('.live-route-card')]
+    assert.equal(routes.length, 2)
+    const sharedKey = `${shared.channelId}|${shared.credentialId}|${shared.upstreamModel}`
+    const idleRoute = routes[1]
+    assert.equal(idleRoute.querySelectorAll('.live-candidate').length, 4)
+    assert.equal(idleRoute.querySelector(`[data-candidate-key="${sharedKey}"]`), null)
+
+    idleRoute.querySelector('.live-route-toggle').click()
+    await settle()
+    const sharedElement = idleRoute.querySelector(`[data-candidate-key="${sharedKey}"]`)
+    assert.ok(sharedElement, 'shared candidate should appear after explicit expansion')
+    assert.doesNotMatch(sharedElement.className, /(^|\s)tone-/)
+  })
 })
 
 async function loadClientComponent(server, name, components = {}) {

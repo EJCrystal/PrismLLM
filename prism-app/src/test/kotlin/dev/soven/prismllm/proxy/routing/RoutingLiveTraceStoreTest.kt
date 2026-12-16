@@ -290,6 +290,57 @@ class RoutingLiveTraceStoreTest {
         assertEquals(100.0, routeCandidate.tokensPerSecond ?: 0.0, 0.001)
     }
 
+    @Test
+    fun `derived total tokens recalculates when usage lacks total`() {
+        var now = 1_000L
+        val store = RoutingLiveTraceStore(clock = { now })
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+        val handle = store.start("usage-total", "caller", "Cindy", "usage-model", "chat_completions", true)
+        handle.route("manual", 1L)
+        handle.configureCandidates("ordered", "hard", false, listOf(primary))
+        handle.attemptStarted(primary, "chat_completions", null)
+
+        handle.updateUsage(Usage(10, 1, null, null, null, null))
+        assertEquals(11L, store.snapshot().traces.single().totalTokens)
+        now = 1_500L
+        handle.updateUsage(Usage(10, 20, null, null, null, null))
+        assertEquals(30L, store.snapshot().traces.single().totalTokens)
+
+        handle.finish(200, null, null, 500, Usage(10, 20, null, null, null, null), true)
+        assertEquals(30L, store.snapshot().traces.single().totalTokens)
+    }
+
+    @Test
+    fun `candidate live speed uses the active attempt when a newer request already completed`() {
+        var now = 1_000L
+        val store = RoutingLiveTraceStore(clock = { now })
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+
+        val longRunning = store.start("speed-long", "caller", "Cindy", "speed-model", "chat_completions", true)
+        longRunning.route("manual", 1L)
+        longRunning.configureCandidates("ordered", "hard", false, listOf(primary))
+        longRunning.attemptStarted(primary, "chat_completions", null)
+        longRunning.updateUsage(Usage(0, 100, null, null, null, 100))
+
+        now = 2_000L
+        val short = store.start("speed-short", "caller", "Cindy", "speed-model", "chat_completions", false)
+        short.route("manual", 1L)
+        short.configureCandidates("ordered", "hard", false, listOf(primary))
+        short.attemptStarted(primary, "chat_completions", null)
+        now = 3_000L
+        short.attemptFinished(
+            attemptRecord(1, primary, statusCode = 200, errorCode = null, elapsedMs = 1_000, firstTokenMs = null),
+            Usage(0, 50, null, null, null, 50),
+        )
+        short.finish(200, null, null, 1_000, Usage(0, 50, null, null, null, 50), false)
+
+        now = 4_000L
+        val candidate = store.snapshot().routes.single().candidates.single()
+        assertEquals("active", candidate.state)
+        assertEquals(1, candidate.activeRequests)
+        assertEquals(100.0 * 1_000.0 / 3_000.0, candidate.tokensPerSecond ?: 0.0, 0.001)
+    }
+
     private fun candidate(
         channelId: String,
         channelName: String,

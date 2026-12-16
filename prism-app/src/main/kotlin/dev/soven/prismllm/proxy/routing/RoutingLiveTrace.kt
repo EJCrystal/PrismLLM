@@ -295,6 +295,10 @@ internal class RoutingLiveTraceStore(
                     val eventAt = attempt.finishedAt ?: attempt.startedAt
                     if (trace.finishedAt == null && attempt.state == "active") {
                         candidate.activeRequests += 1
+                        val active = candidate.activeAttempt
+                        if (active == null || attempt.startedAt >= active.startedAt) {
+                            candidate.activeAttempt = attempt
+                        }
                     }
                     if (eventAt >= candidate.latestEventAt) {
                         candidate.latestEventAt = eventAt
@@ -355,9 +359,11 @@ internal class RoutingLiveTraceStore(
         if (usage == null) return
         usage.input?.let { trace.inputTokens = it }
         usage.output?.let { trace.outputTokens = it }
-        usage.total?.let { trace.totalTokens = it }
-        if (trace.totalTokens == null && (trace.inputTokens != null || trace.outputTokens != null)) {
-            trace.totalTokens = (trace.inputTokens ?: 0L) + (trace.outputTokens ?: 0L)
+        usage.total?.let { trace.reportedTotalTokens = it }
+        trace.totalTokens = trace.reportedTotalTokens ?: if (trace.inputTokens != null || trace.outputTokens != null) {
+            (trace.inputTokens ?: 0L) + (trace.outputTokens ?: 0L)
+        } else {
+            null
         }
     }
 
@@ -381,6 +387,7 @@ internal class RoutingLiveTraceStore(
         var activeRequests: Int = 0
         var latestEventAt: Long = Long.MIN_VALUE
         var latestAttempt: MutableAttempt? = null
+        var activeAttempt: MutableAttempt? = null
         var latestSkipAt: Long? = null
         var latestSkipReason: String? = null
 
@@ -397,9 +404,15 @@ internal class RoutingLiveTraceStore(
             }
             val latestOutput = latest?.outputTokens
             val liveSpeed = when {
-                active && latest != null && latestOutput != null -> {
-                    val elapsed = maxOf(1L, now - latest.startedAt - (latest.firstTokenMs ?: 0L))
-                    latestOutput * 1000.0 / elapsed
+                active -> {
+                    val current = activeAttempt
+                    val currentOutput = current?.outputTokens
+                    if (current != null && currentOutput != null) {
+                        val elapsed = maxOf(1L, now - current.startedAt - (current.firstTokenMs ?: 0L))
+                        currentOutput * 1000.0 / elapsed
+                    } else {
+                        null
+                    }
                 }
                 latest != null -> latest.elapsedMs?.let { elapsed ->
                     tokensPerSecond(latestOutput, elapsed, latest.firstTokenMs)
@@ -477,6 +490,7 @@ internal class RoutingLiveTraceStore(
         var firstTokenMs: Long? = null,
         var inputTokens: Long? = null,
         var outputTokens: Long? = null,
+        var reportedTotalTokens: Long? = null,
         var totalTokens: Long? = null,
         var bytesOut: Long = 0,
         var candidates: List<LiveCandidateDefinition> = emptyList(),

@@ -204,7 +204,7 @@ const activeCandidateTones = computed(() => {
   for (const trace of activeTraces.value) {
     const tone = sourceTone(liveSourceKey(trace))
     for (const attempt of trace.attempts) {
-      const key = liveCandidateKey(attempt)
+      const key = modelCandidateKey(trace.modelId, attempt)
       if (attempt.state === 'active' && !map.has(key)) map.set(key, tone)
     }
   }
@@ -219,8 +219,12 @@ const activeRouteTones = computed(() => {
   return map
 })
 
-function candidateTone(candidate: RoutingLiveCandidate): FlowTone | '' {
-  return activeCandidateTones.value.get(liveCandidateKey(candidate)) ?? ''
+function modelCandidateKey(modelId: string, candidate: Pick<RoutingLiveCandidate, 'channelId' | 'credentialId' | 'upstreamModel'>): string {
+  return `${modelId}|${liveCandidateKey(candidate)}`
+}
+
+function candidateTone(route: RoutingLiveRoute, candidate: RoutingLiveCandidate): FlowTone | '' {
+  return activeCandidateTones.value.get(modelCandidateKey(route.modelId, candidate)) ?? ''
 }
 
 function routeTone(route: RoutingLiveRoute): FlowTone | '' {
@@ -293,7 +297,7 @@ function visibleCandidates(route: RoutingLiveRoute): RoutingLiveCandidate[] {
   const chosen = new Set<string>()
   const keep = (candidate: RoutingLiveCandidate) => chosen.add(liveCandidateKey(candidate))
   for (const candidate of list) {
-    if (candidate.activeRequests > 0 || candidateTone(candidate)) keep(candidate)
+    if (candidate.activeRequests > 0 || candidateTone(route, candidate)) keep(candidate)
   }
   const selected = selectedTrace.value
   if (selected?.modelId === route.modelId) {
@@ -538,12 +542,12 @@ function markSnapshotTransitions(previous: RoutingLiveSnapshot | null, next: Rou
   if (!previous) return
   const previousStates = new Map<string, string>()
   for (const route of previous.routes) {
-    for (const candidate of route.candidates) previousStates.set(liveCandidateKey(candidate), candidate.state)
+    for (const candidate of route.candidates) previousStates.set(modelCandidateKey(route.modelId, candidate), candidate.state)
   }
   const nextStates = new Map<string, string>()
   for (const route of next.routes) {
     for (const candidate of route.candidates) {
-      const key = liveCandidateKey(candidate)
+      const key = modelCandidateKey(route.modelId, candidate)
       nextStates.set(key, candidate.state)
       const previousState = previousStates.get(key)
       if (candidate.state === 'failed' && previousState !== undefined && previousState !== 'failed') {
@@ -1199,8 +1203,8 @@ onBeforeUnmount(() => {
                     class="live-candidate"
                     :class="[
                       `is-${candidateStatus(candidate).tone}`,
-                      candidateTone(candidate) ? `tone-${candidateTone(candidate)}` : '',
-                      { 'is-hit': hitCandidates.has(liveCandidateKey(candidate)) },
+                      candidateTone(route, candidate) ? `tone-${candidateTone(route, candidate)}` : '',
+                      { 'is-hit': hitCandidates.has(modelCandidateKey(route.modelId, candidate)) },
                     ]"
                     :data-candidate-key="liveCandidateKey(candidate)"
                   >
