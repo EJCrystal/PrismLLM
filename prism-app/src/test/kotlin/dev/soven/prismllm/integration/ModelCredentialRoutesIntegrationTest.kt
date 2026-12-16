@@ -271,6 +271,37 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `model still in catalog remains listed when saved route references deleted channel`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val model = "retained/partial-deleted"
+            val deleted = routeChannel("partial-deleted", model)
+            val active = routeChannel("partial-active", model)
+            val deletedId = ModelCredentialRouteIdentityDto(deleted.id, "static", deleted.keys.single().id)
+            val activeId = ModelCredentialRouteIdentityDto(active.id, "static", active.keys.single().id)
+            assertEquals(HttpStatusCode.OK, client.saveRoute(model, 0, listOf(deletedId, activeId), cookie, csrf).status)
+            app.channelRepository.delete(deleted.id)
+
+            val listed = client.get("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("q", model)
+            }.payload()
+            assertEquals(1, listed["total"]!!.jsonPrimitive.int)
+            val item = listed["items"]!!.jsonArray.single().jsonObject
+            assertEquals(model, item["modelId"]!!.jsonPrimitive.content)
+            assertEquals("active", item["status"]!!.jsonPrimitive.content)
+
+            val detail = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals(listOf(deleted.keys.single().id, active.keys.single().id), detail.entryIds())
+            assertEquals("channel_missing", detail["entries"]!!.jsonArray.first().jsonObject["reason"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
     fun settingsAndSimulationRejectUnsupportedPolicyCombinations() = runBlocking {
         testApplication {
             application { app.install(this) }

@@ -52,7 +52,7 @@ PrismLLM 定位为单实例自托管网关，在 PostgreSQL 持久化配置、�
 
 每个模型路由保存有序身份列表，每项由 `channelId`、`credentialType`（仅 `static`）和 `credentialId` 组成。不同渠道的同名密钥按渠道 ID 区分。列表顺序是基础尝试顺序：管理员可以把协议转换候选排在原生候选之前。请求带显式 `prompt_cache_key` 或稳定会话时，缓存亲和可以把同一缓存键上次成功的凭据提前；否则按当前调度策略尝试。一个身份所支持的多个上游模型别名按稳定顺序展开，并保持相邻，不会与其他凭据交错。渠道协议不匹配时保留列表位置但标记不可用，不生成候选，也不曝光对应模型。
 
-- `GET /admin/api/model-routes?q=&status=&offset=&limit=` 提供搜索和状态筛选，筛选后分页。当前目录中无凭据授权的模型会被过滤，保存过的路由不能替代授权。已获授权但凭据停用的模型仍可见，已移出目录或引用已删除渠道的历史路由不再出现在列表中。
+- `GET /admin/api/model-routes?q=&status=&offset=&limit=` 提供搜索和状态筛选，筛选后分页。当前目录中无凭据授权的模型会被过滤，保存过的路由不能替代授权。已获授权但凭据停用的模型仍可见，已移出当前目录的模型不再出现在列表中；仍存在但路由引用已删除渠道的模型会保留，并在详情中标记不可用条目。
 - `GET /admin/api/model-routes/detail?modelId=` 返回有效凭据 `entries`、手动条目 `manualEntries`、可选目录 `availableCredentials`、匹配规则和调度策略。`revision` 用于保存时校验版本，`effectiveRevision` 用于识别有效路由的变化。
 - `PUT /admin/api/model-routes` 按 `modelId` 和 `expectedRevision` 替换模型的路由配置。`mode` 默认为 `manual`，切换模式不会清空已保存的手动列表；只有显式提交空 `entries` 才删除手动基线。版本冲突返回 HTTP 409 `model_route_revision_changed`，应刷新并核对后重试。
 
