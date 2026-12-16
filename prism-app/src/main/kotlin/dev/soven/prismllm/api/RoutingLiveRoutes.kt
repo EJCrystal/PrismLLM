@@ -63,6 +63,7 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
         traces = snapshot.traces.map { trace ->
             RoutingLiveTraceResponse(
                 seq = trace.seq,
+                traceKey = trace.traceKey,
                 requestId = trace.requestId,
                 startedAt = trace.startedAt,
                 updatedAt = trace.updatedAt,

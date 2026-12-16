@@ -83,7 +83,7 @@ const error = ref('')
 const now = ref(Date.now())
 const realtimeEnabled = ref(true)
 const maskNames = ref(readMaskPreference())
-const selectedRequestId = ref('')
+const selectedTraceKey = ref('')
 const onlyIssues = ref(false)
 const modelFilter = ref('')
 const traceListLimit = ref(TRACE_PAGE_SIZE)
@@ -271,7 +271,7 @@ const stats = computed(() => {
   }
 })
 
-const selectedTrace = computed(() => traces.value.find(trace => trace.requestId === selectedRequestId.value) ?? null)
+const selectedTrace = computed(() => traces.value.find(trace => traceIdentity(trace) === selectedTraceKey.value) ?? null)
 
 const visibleRouteCards = computed<RoutingLiveRoute[]>(() => {
   const list = routeCards.value
@@ -393,8 +393,12 @@ function attemptFailoverText(attempt: RoutingLiveTrace['attempts'][number]): str
   return attemptFailoverLabel(attempt)
 }
 
-function toggleTrace(requestId: string): void {
-  selectedRequestId.value = selectedRequestId.value === requestId ? '' : requestId
+function traceIdentity(trace: Pick<RoutingLiveTrace, 'traceKey' | 'requestId'>): string {
+  return trace.traceKey || trace.requestId
+}
+
+function toggleTrace(traceKey: string): void {
+  selectedTraceKey.value = selectedTraceKey.value === traceKey ? '' : traceKey
   scheduleWires()
 }
 
@@ -529,8 +533,8 @@ function handleViewportChange(): void {
 }
 
 function markSnapshotTransitions(previous: RoutingLiveSnapshot | null, next: RoutingLiveSnapshot): void {
-  const previousActive = new Set((previous?.traces ?? []).filter(liveTraceActive).map(trace => trace.requestId))
-  if (next.traces.some(trace => liveTraceActive(trace) && !previousActive.has(trace.requestId))) pulseHub()
+  const previousActive = new Set((previous?.traces ?? []).filter(liveTraceActive).map(traceIdentity))
+  if (next.traces.some(trace => liveTraceActive(trace) && !previousActive.has(traceIdentity(trace)))) pulseHub()
   if (!previous) return
   const previousStates = new Map<string, string>()
   for (const route of previous.routes) {
@@ -739,11 +743,17 @@ function clearWireState(): void {
   heldDots.value = []
 }
 
+function findCandidateInRoute(route: HTMLElement, candidate: RoutingLiveTrace['attempts'][number]): HTMLElement | null {
+  const key = liveCandidateKey(candidate)
+  return [...route.querySelectorAll<HTMLElement>('[data-candidate-key]')]
+    .find(element => element.getAttribute('data-candidate-key') === key) ?? null
+}
+
 function traceEndpoint(trace: RoutingLiveTrace, canvas: HTMLElement, canvasHeight: number) {
   const currentAttempt = [...trace.attempts].reverse().find(attempt => attempt.state === 'active')
     ?? trace.attempts[trace.attempts.length - 1]
-  const candidate = currentAttempt ? findElement('data-candidate-key', liveCandidateKey(currentAttempt)) : null
   const route = findElement('data-route-key', trace.modelId)
+  const candidate = currentAttempt && route ? findCandidateInRoute(route, currentAttempt) : null
   let target: HTMLElement | null = candidate
   let targetRect = candidate ? relativeRect(candidate, canvas) : null
   if (!target || !targetRect || !rectVisible(targetRect, canvasHeight)) {
@@ -799,7 +809,7 @@ function refreshWires(): void {
     const sourceRect = source ? relativeRect(source, canvas) : null
     if (!source || !sourceRect) continue
     const tone = sourceTone(sourceKey)
-    const selected = selectedRequestId.value === trace.requestId
+    const selected = selectedTraceKey.value === traceIdentity(trace)
     const endpoint = traceEndpoint(trace, canvas, canvasHeight)
     if (!endpoint.targetRect) {
       const existing = sourceOnly.get(sourceKey)
@@ -905,14 +915,14 @@ function refreshWires(): void {
       const endpoint = traceEndpoint(trace, canvas, canvasHeight)
       if (endpoint.targetRect) {
         wires.push({
-          key: `selected:${trace.requestId}`,
+          key: `selected:${traceIdentity(trace)}`,
           d: combinedPath(curveSegment(sourceRect, hubRect), curveSegment(hubRect, endpoint.targetRect)),
           kind: 'selected',
           tone,
           selected: true,
         })
       } else {
-        wires.push({ key: `selected:${trace.requestId}:source`, d: segmentPath(curveSegment(sourceRect, hubRect)), kind: 'selected', tone, selected: true })
+        wires.push({ key: `selected:${traceIdentity(trace)}:source`, d: segmentPath(curveSegment(sourceRect, hubRect)), kind: 'selected', tone, selected: true })
       }
     }
   }
@@ -922,11 +932,12 @@ function refreshWires(): void {
   if (selectedTrace.value && !liveTraceActive(selectedTrace.value)) tracesForFailures.push(selectedTrace.value)
   for (const trace of tracesForFailures) {
     const tone = sourceTone(liveSourceKey(trace))
+    const route = findElement('data-route-key', trace.modelId)
     for (const attempt of trace.attempts) {
       if (attempt.state !== 'failed') continue
-      const key = liveCandidateKey(attempt)
+      const key = `${trace.modelId}|${liveCandidateKey(attempt)}`
       if (failedTargets.has(key)) continue
-      const element = findElement('data-candidate-key', key)
+      const element = route ? findCandidateInRoute(route, attempt) : null
       const rect = element ? relativeRect(element, canvas) : null
       if (!rect || !rectVisible(rect, canvasHeight)) continue
       failedTargets.set(key, { rect, tone })
@@ -969,13 +980,13 @@ function scheduleWires(): void {
   })
 }
 
-watch([snapshot, selectedRequestId, maskNames], async () => {
+watch([snapshot, selectedTraceKey, maskNames], async () => {
   await nextTick()
   scheduleWires()
 })
 watch(visibleTraces, list => {
-  if (selectedRequestId.value && !list.some(trace => trace.requestId === selectedRequestId.value)) {
-    selectedRequestId.value = ''
+  if (selectedTraceKey.value && !list.some(trace => traceIdentity(trace) === selectedTraceKey.value)) {
+    selectedTraceKey.value = ''
   }
 })
 watch(modelOptions, options => {
@@ -1277,11 +1288,11 @@ onBeforeUnmount(() => {
         <ol v-if="visibleTraces.length" class="live-trace-list">
           <li
             v-for="trace in visibleTraces"
-            :key="trace.requestId"
+            :key="traceIdentity(trace)"
             class="live-trace"
-            :class="[`is-${traceTone(trace)}`, traceToneClass(trace), { 'is-selected': selectedRequestId === trace.requestId }]"
+            :class="[`is-${traceTone(trace)}`, traceToneClass(trace), { 'is-selected': selectedTraceKey === traceIdentity(trace) }]"
           >
-            <button type="button" class="live-trace-button" :aria-expanded="selectedRequestId === trace.requestId" @click="toggleTrace(trace.requestId)">
+            <button type="button" class="live-trace-button" :aria-expanded="selectedTraceKey === traceIdentity(trace)" @click="toggleTrace(traceIdentity(trace))">
               <span class="live-trace-status-dot" aria-hidden="true"></span>
               <span class="live-trace-main">
                 <span class="live-trace-title">
@@ -1324,7 +1335,7 @@ onBeforeUnmount(() => {
               <Icon name="chevron" :size="14" class="live-trace-chevron" />
             </button>
 
-            <div v-if="selectedRequestId === trace.requestId" class="live-trace-detail">
+            <div v-if="selectedTraceKey === traceIdentity(trace)" class="live-trace-detail">
               <ol v-if="trace.attempts.length" class="live-attempt-list">
                 <li v-for="(attempt, attemptIndex) in trace.attempts" :key="attempt.index" class="live-attempt-row">
                   <span class="live-attempt-index">#{{ attempt.index }}</span>

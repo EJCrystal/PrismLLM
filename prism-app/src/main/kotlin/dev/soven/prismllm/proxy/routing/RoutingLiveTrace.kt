@@ -4,6 +4,7 @@ import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.Usage
 import java.util.concurrent.atomic.AtomicLong
+import java.util.UUID
 
 /** Internal live snapshot consumed by the admin API; never persisted and never contains secrets or bodies. */
 internal data class RoutingLiveSnapshot(
@@ -46,6 +47,7 @@ internal data class RoutingLiveRouteCandidate(
 
 internal data class RoutingLiveTrace(
     val seq: Long,
+    val traceKey: String,
     val requestId: String,
     val startedAt: Long,
     val updatedAt: Long,
@@ -130,9 +132,11 @@ internal class RoutingLiveTraceStore(
         stream: Boolean,
     ): RoutingLiveTraceHandle {
         val now = clock()
+        val traceKey = UUID.randomUUID().toString()
         synchronized(lock) {
             sequence += 1
-            traces[requestId] = MutableTrace(
+            traces[traceKey] = MutableTrace(
+                traceKey = traceKey,
                 seq = sequence,
                 requestId = requestId,
                 startedAt = now,
@@ -146,13 +150,13 @@ internal class RoutingLiveTraceStore(
             trimLocked()
         }
         onChange()
-        return RoutingLiveTraceHandle(this, requestId)
+        return RoutingLiveTraceHandle(this, traceKey)
     }
 
-    private fun update(requestId: String, change: (MutableTrace) -> Boolean) {
+    private fun update(traceKey: String, change: (MutableTrace) -> Boolean) {
         var changed = false
         synchronized(lock) {
-            val trace = traces[requestId] ?: return
+            val trace = traces[traceKey] ?: return
             if (trace.finishedAt != null) return
             changed = change(trace)
             if (changed) {
@@ -162,11 +166,11 @@ internal class RoutingLiveTraceStore(
         if (changed) onChange()
     }
 
-    internal fun addStreamBytes(requestId: String, bytes: Long) {
+    internal fun addStreamBytes(traceKey: String, bytes: Long) {
         if (bytes <= 0) return
         var changed = false
         synchronized(lock) {
-            val trace = traces[requestId] ?: return
+            val trace = traces[traceKey] ?: return
             if (trace.finishedAt != null) return
             trace.bytesOut += bytes
             if (trace.state == "attempting") trace.state = "streaming"
@@ -177,7 +181,7 @@ internal class RoutingLiveTraceStore(
     }
 
     internal fun finish(
-        requestId: String,
+        traceKey: String,
         statusCode: Int,
         errorCode: String?,
         failureStage: String?,
@@ -188,7 +192,7 @@ internal class RoutingLiveTraceStore(
     ) {
         var changed = false
         synchronized(lock) {
-            val trace = traces[requestId] ?: return
+            val trace = traces[traceKey] ?: return
             if (trace.finishedAt != null) return
             val now = clock()
             trace.finishedAt = now
@@ -349,7 +353,7 @@ internal class RoutingLiveTraceStore(
         completed.sortedWith(
             compareBy<MutableTrace> { it.finishedAt ?: Long.MAX_VALUE }
                 .thenBy { it.startedAt },
-        ).take(overflow).forEach { traces.remove(it.requestId) }
+        ).take(overflow).forEach { traces.remove(it.traceKey) }
     }
 
     private fun touchLocked(trace: MutableTrace) {
@@ -457,6 +461,7 @@ internal class RoutingLiveTraceStore(
     }
 
     private class MutableTrace(
+        val traceKey: String,
         var seq: Long,
         val requestId: String,
         val startedAt: Long,
@@ -490,6 +495,7 @@ internal class RoutingLiveTraceStore(
             val elapsed = finishedAt?.let { totalMs ?: (it - startedAt) } ?: maxOf(0L, now - startedAt)
             return RoutingLiveTrace(
                 seq = seq,
+                traceKey = traceKey,
                 requestId = requestId,
                 startedAt = startedAt,
                 updatedAt = updatedAt,
@@ -591,13 +597,13 @@ internal class RoutingLiveTraceStore(
     }
 
     internal fun configureCandidates(
-        requestId: String,
+        traceKey: String,
         strategy: String,
         priorityMode: String,
         schedulerEnabled: Boolean,
         candidates: List<RouteCandidate>,
     ) {
-        update(requestId) { trace ->
+        update(traceKey) { trace ->
             trace.strategy = strategy
             trace.priorityMode = priorityMode
             trace.schedulerEnabled = schedulerEnabled
@@ -616,8 +622,8 @@ internal class RoutingLiveTraceStore(
         }
     }
 
-    internal fun route(requestId: String, mode: String?, revision: Long?) {
-        update(requestId) { trace ->
+    internal fun route(traceKey: String, mode: String?, revision: Long?) {
+        update(traceKey) { trace ->
             if (trace.routeMode == mode && trace.routeRevision == revision) return@update false
             trace.routeMode = mode
             trace.routeRevision = revision
@@ -625,8 +631,8 @@ internal class RoutingLiveTraceStore(
         }
     }
 
-    internal fun skip(requestId: String, candidate: RouteCandidate, reason: String) {
-        update(requestId) { trace ->
+    internal fun skip(traceKey: String, candidate: RouteCandidate, reason: String) {
+        update(traceKey) { trace ->
             if (trace.skipped.any {
                     it.channelId == candidate.channel.id &&
                         it.credentialId == candidate.credential.id &&
@@ -648,12 +654,12 @@ internal class RoutingLiveTraceStore(
     }
 
     internal fun attemptStarted(
-        requestId: String,
+        traceKey: String,
         candidate: RouteCandidate,
         upstreamProtocol: String?,
         usage: Usage?,
     ) {
-        update(requestId) { trace ->
+        update(traceKey) { trace ->
             val active = trace.attempts.lastOrNull()
             if (active != null && active.state == "active" &&
                 active.channelId == candidate.channel.id &&
@@ -676,8 +682,8 @@ internal class RoutingLiveTraceStore(
         }
     }
 
-    internal fun attemptFinished(requestId: String, record: UpstreamAttemptRecord, usage: Usage?) {
-        update(requestId) { trace ->
+    internal fun attemptFinished(traceKey: String, record: UpstreamAttemptRecord, usage: Usage?) {
+        update(traceKey) { trace ->
             val attempt = trace.attempts.firstOrNull { it.index == record.index }
                 ?: trace.attempts.lastOrNull {
                     it.state == "active" &&
@@ -703,8 +709,8 @@ internal class RoutingLiveTraceStore(
         }
     }
 
-    internal fun firstToken(requestId: String, firstTokenMs: Long, attemptFirstTokenMs: Long? = null) {
-        update(requestId) { trace ->
+    internal fun firstToken(traceKey: String, firstTokenMs: Long, attemptFirstTokenMs: Long? = null) {
+        update(traceKey) { trace ->
             var changed = false
             if (trace.firstTokenMs == null) {
                 trace.firstTokenMs = firstTokenMs
@@ -719,9 +725,9 @@ internal class RoutingLiveTraceStore(
         }
     }
 
-    internal fun updateUsage(requestId: String, usage: Usage?) {
+    internal fun updateUsage(traceKey: String, usage: Usage?) {
         if (usage == null) return
-        update(requestId) { trace ->
+        update(traceKey) { trace ->
             val beforeInput = trace.inputTokens
             val beforeOutput = trace.outputTokens
             val beforeTotal = trace.totalTokens
@@ -743,33 +749,33 @@ internal class RoutingLiveTraceStore(
 
 internal class RoutingLiveTraceHandle internal constructor(
     private val store: RoutingLiveTraceStore,
-    val requestId: String,
+    val traceKey: String,
 ) {
     private val pendingBytes = AtomicLong()
     @Volatile
     private var lastProgressAt = 0L
 
-    fun route(mode: String?, revision: Long?) = store.route(requestId, mode, revision)
+    fun route(mode: String?, revision: Long?) = store.route(traceKey, mode, revision)
 
     fun configureCandidates(
         strategy: String,
         priorityMode: String,
         schedulerEnabled: Boolean,
         candidates: List<RouteCandidate>,
-    ) = store.configureCandidates(requestId, strategy, priorityMode, schedulerEnabled, candidates)
+    ) = store.configureCandidates(traceKey, strategy, priorityMode, schedulerEnabled, candidates)
 
-    fun skip(candidate: RouteCandidate, reason: String) = store.skip(requestId, candidate, reason)
+    fun skip(candidate: RouteCandidate, reason: String) = store.skip(traceKey, candidate, reason)
 
     fun attemptStarted(candidate: RouteCandidate, upstreamProtocol: String?, usage: Usage?) =
-        store.attemptStarted(requestId, candidate, upstreamProtocol, usage)
+        store.attemptStarted(traceKey, candidate, upstreamProtocol, usage)
 
     fun attemptFinished(record: UpstreamAttemptRecord, usage: Usage?) =
-        store.attemptFinished(requestId, record, usage)
+        store.attemptFinished(traceKey, record, usage)
 
     fun firstToken(firstTokenMs: Long, attemptFirstTokenMs: Long? = null) =
-        store.firstToken(requestId, firstTokenMs, attemptFirstTokenMs)
+        store.firstToken(traceKey, firstTokenMs, attemptFirstTokenMs)
 
-    fun updateUsage(usage: Usage?) = store.updateUsage(requestId, usage)
+    fun updateUsage(usage: Usage?) = store.updateUsage(traceKey, usage)
 
     fun streamProgress(bytes: Long) {
         if (bytes <= 0) return
@@ -778,7 +784,7 @@ internal class RoutingLiveTraceHandle internal constructor(
         if (now - lastProgressAt < 500) return
         lastProgressAt = now
         val delta = pendingBytes.getAndSet(0)
-        if (delta > 0) store.addStreamBytes(requestId, delta)
+        if (delta > 0) store.addStreamBytes(traceKey, delta)
     }
 
     fun finish(
@@ -789,7 +795,7 @@ internal class RoutingLiveTraceHandle internal constructor(
         usage: Usage?,
         stream: Boolean,
     ) = store.finish(
-        requestId = requestId,
+        traceKey = traceKey,
         statusCode = statusCode,
         errorCode = errorCode,
         failureStage = failureStage,

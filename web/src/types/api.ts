@@ -215,6 +215,7 @@ export interface RoutingLiveSkip {
 
 export interface RoutingLiveTrace {
   seq: number
+  traceKey: string
   requestId: string
   startedAt: number
   updatedAt: number

@@ -51,6 +51,7 @@ data class RoutingLiveCandidateResponse(
 @Serializable
 data class RoutingLiveTraceResponse(
     val seq: Long,
+    val traceKey: String,
     val requestId: String,
     val startedAt: Long,
     val updatedAt: Long,

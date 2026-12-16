@@ -220,6 +220,39 @@ class RoutingLiveTraceStoreTest {
         assertTrue(failures.isEmpty(), failures.joinToString("\n") { it.stackTraceToString() })
     }
 
+    @Test
+    fun `duplicate external request ids keep independent traces`() {
+        val store = RoutingLiveTraceStore(maxCompleted = 10)
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+        val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 1)
+        val first = store.start("same-request-id", "caller", "Cindy", "model-a", "chat_completions", true)
+        first.route("manual", 1L)
+        first.configureCandidates("ordered", "hard", false, listOf(primary))
+        val second = store.start("same-request-id", "caller", "Cindy", "model-b", "chat_completions", true)
+        second.route("manual", 1L)
+        second.configureCandidates("ordered", "hard", false, listOf(backup))
+
+        first.attemptStarted(primary, "chat_completions", null)
+        second.attemptStarted(backup, "chat_completions", null)
+        val active = store.snapshot()
+        assertEquals(2, active.traces.size)
+        assertEquals(2, active.traces.map { it.traceKey }.distinct().size)
+        assertEquals(setOf("same-request-id"), active.traces.map { it.requestId }.toSet())
+
+        first.finish(200, null, null, 10, null, true)
+        val afterFirst = store.snapshot()
+        val firstTrace = afterFirst.traces.single { it.modelId == "model-a" }
+        val secondTrace = afterFirst.traces.single { it.modelId == "model-b" }
+        assertEquals("succeeded", firstTrace.state)
+        assertEquals("attempting", secondTrace.state)
+        assertEquals(1, secondTrace.attempts.count { it.state == "active" })
+
+        second.finish(200, null, null, 10, null, true)
+        val completed = store.snapshot()
+        assertEquals(2, completed.traces.count { it.state == "succeeded" })
+        assertEquals(2, completed.traces.map { it.traceKey }.distinct().size)
+    }
+
     private fun candidate(
         channelId: String,
         channelName: String,

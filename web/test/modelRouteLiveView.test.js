@@ -165,8 +165,11 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       }
       if (this.dataset?.candidateKey) {
         const list = this.parentElement
+        const route = list?.closest('.live-route-card')
+        const routeList = route?.parentElement
+        const routeIndex = routeList ? [...routeList.querySelectorAll('.live-route-card')].indexOf(route) : 0
         const nodes = list ? [...list.querySelectorAll('.live-candidate')] : [this]
-        return box(mockViewport.width - 360, 80 + Math.max(0, nodes.indexOf(this)) * 60, 320, 52)
+        return box(mockViewport.width - 360, 80 + Math.max(0, routeIndex) * 320 + Math.max(0, nodes.indexOf(this)) * 60, 320, 52)
       }
       return box(0, 0, 0, 0)
     }
@@ -1208,6 +1211,97 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(text(host.querySelector('.live-trace')), /no_candidate|other\/model/)
     assert.equal(host.querySelector('.live-trace-detail'), null)
     assert.equal(host.querySelectorAll('.live-trace.is-selected').length, 0)
+  })
+
+  it('重复外部请求 ID 的轨迹按内部轨迹键独立选中', async () => {
+    snapshot = makeSnapshot()
+    const first = clone(snapshot.traces[0])
+    first.requestId = 'duplicate-request-id'
+    first.traceKey = 'trace-key-a'
+    first.modelId = 'model-a'
+    const second = clone(snapshot.traces[1])
+    second.requestId = 'duplicate-request-id'
+    second.traceKey = 'trace-key-b'
+    second.modelId = 'model-b'
+    snapshot.traces = [first, second]
+    await mount()
+    const buttons = [...host.querySelectorAll('.live-trace-button')]
+    assert.equal(buttons.length, 2)
+
+    buttons[0].click()
+    await settle()
+    assert.equal(host.querySelectorAll('.live-trace.is-selected').length, 1)
+    assert.match(text(host.querySelector('.live-trace.is-selected')), /model-a/)
+
+    buttons[1].click()
+    await settle()
+    assert.equal(host.querySelectorAll('.live-trace.is-selected').length, 1)
+    assert.match(text(host.querySelector('.live-trace.is-selected')), /model-b/)
+  })
+
+  it('共享候选凭据的双模型连线定位到各自模型卡片', async () => {
+    snapshot = makeSnapshot()
+    const base = snapshot.routes[0]
+    const idleCandidates = base.candidates.map(candidate => ({
+      ...clone(candidate),
+      state: 'idle',
+      activeRequests: 0,
+      attempts: 0,
+      lastUsedAt: null,
+      lastStatusCode: null,
+      lastErrorCode: null,
+      tokensPerSecond: null,
+    }))
+    const routeA = { ...clone(base), modelId: 'shared/model-a', activeRequests: 0, candidates: idleCandidates }
+    const routeB = {
+      ...clone(base),
+      modelId: 'shared/model-b',
+      activeRequests: 1,
+      candidates: [
+        { ...clone(base.candidates[0]), state: 'active', activeRequests: 1 },
+        { ...clone(base.candidates[1]), state: 'failed', activeRequests: 0, lastStatusCode: 502, lastErrorCode: 'upstream_error' },
+      ],
+    }
+    snapshot.routes = [routeA, routeB]
+    const trace = clone(snapshot.traces[0])
+    trace.requestId = 'shared-candidate-trace'
+    trace.traceKey = 'shared-candidate-trace-key'
+    trace.modelId = 'shared/model-b'
+    trace.state = 'attempting'
+    const templateAttempt = trace.attempts[0]
+    trace.attempts = [
+      {
+        ...clone(templateAttempt),
+        index: 1,
+        channelId: base.candidates[1].channelId,
+        channelName: base.candidates[1].channelName,
+        credentialId: base.candidates[1].credentialId,
+        credentialName: base.candidates[1].credentialName,
+        upstreamModel: base.candidates[1].upstreamModel,
+        state: 'failed',
+        statusCode: 502,
+        errorCode: 'upstream_error',
+        finishedAt: Date.now() - 100,
+      },
+      {
+        ...clone(templateAttempt),
+        index: 2,
+        channelId: base.candidates[0].channelId,
+        channelName: base.candidates[0].channelName,
+        credentialId: base.candidates[0].credentialId,
+        credentialName: base.candidates[0].credentialName,
+        upstreamModel: base.candidates[0].upstreamModel,
+        state: 'active',
+        failoverFromIndex: 1,
+        failoverReason: 'rate_limit_error',
+        finishedAt: null,
+      },
+    ]
+    snapshot.traces = [trace]
+    await mount()
+
+    assert.match(host.querySelector('.live-wire.is-active').getAttribute('d'), /540 426$/)
+    assert.match(host.querySelector('.live-wire.is-failed').getAttribute('d'), /540 486$/)
   })
 })
 
