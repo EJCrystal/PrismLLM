@@ -449,6 +449,21 @@ class RoutingLiveTraceStoreTest {
         assertEquals(192L, store.snapshot().traces.single().bytesOut)
     }
 
+    @Test
+    fun `snapshot preserves configured candidate protocols during aggregation`() {
+        val store = RoutingLiveTraceStore()
+        val protocols = listOf(GatewayProtocol.RESPONSES, GatewayProtocol.CHAT_COMPLETIONS)
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0, protocols)
+        val handle = store.start("protocols", "caller", "Cindy", "protocol-model", "responses", false)
+        handle.configureCandidates("ordered", "hard", false, listOf(primary))
+
+        val active = store.snapshot()
+        assertEquals(protocols.map { it.value }, active.routes.single().candidates.single().protocols)
+        handle.finish(200, null, null, 100, null, false)
+        val completed = store.snapshot()
+        assertEquals(protocols.map { it.value }, completed.routes.single().candidates.single().protocols)
+    }
+
     private fun candidate(
         channelId: String,
         channelName: String,
@@ -456,6 +471,7 @@ class RoutingLiveTraceStoreTest {
         keyName: String,
         upstreamModel: String,
         position: Int,
+        protocols: List<GatewayProtocol> = listOf(GatewayProtocol.CHAT_COMPLETIONS),
     ): RouteCandidate {
         val key = ChannelKeyRecord(
             id = keyId,
@@ -475,7 +491,7 @@ class RoutingLiveTraceStoreTest {
             name = channelName,
             baseUrl = "http://127.0.0.1:1",
             authType = "bearer",
-            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS),
+            protocols = protocols,
             enabled = true,
             createdAt = 0,
             updatedAt = 0,

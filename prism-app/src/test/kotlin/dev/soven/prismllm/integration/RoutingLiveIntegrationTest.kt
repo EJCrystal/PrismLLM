@@ -2,6 +2,7 @@ package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -193,6 +194,31 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(2, candidates.size)
             assertEquals(listOf("m1", "m2"), candidates.map { it.jsonObject.getValue("upstreamModel").jsonPrimitive.content })
             assertEquals(listOf(0, 1), candidates.map { it.jsonObject.getValue("order").jsonPrimitive.int })
+        }
+    }
+
+    @Test
+    fun `routing live preserves configured candidate protocols`() = runBlocking {
+        val protocols = listOf(GatewayProtocol.RESPONSES, GatewayProtocol.CHAT_COMPLETIONS)
+        val channel = createChannel("live-protocols", "ok").copy(protocols = protocols)
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val candidate = RouteCandidate(channel, channel.keys.single(), "m1", 0)
+            val handle = app.routingLiveTraces.start(
+                "protocol-request", "client", "Cindy", "protocol-model", "responses", false,
+            )
+            handle.configureCandidates("ordered", "hard", false, listOf(candidate))
+
+            val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val route = payload.getValue("routes").jsonArray.single().jsonObject
+            val candidateResponse = route.getValue("candidates").jsonArray.single().jsonObject
+            assertEquals(
+                protocols.map { it.value },
+                candidateResponse.getValue("protocols").jsonArray.map { it.jsonPrimitive.content },
+            )
         }
     }
 

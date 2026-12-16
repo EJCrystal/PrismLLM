@@ -86,6 +86,7 @@ internal data class RoutingLiveTraceCandidate(
     val credentialId: String,
     val credentialName: String,
     val upstreamModel: String,
+    val protocols: List<String>,
     val position: Int,
     val order: Int,
 )
@@ -263,26 +264,26 @@ internal class RoutingLiveTraceStore(
         for ((modelId, modelTraces) in tracesByModel) {
             val builder = RouteBuilder(modelId)
             for (trace in modelTraces) {
-            builder.mergeMetadata(trace)
-            if (trace.candidates.isNotEmpty() && builder.candidates.isEmpty()) {
-                trace.candidates.forEachIndexed { index, candidate ->
-                    val definition = LiveCandidateDefinition(
-                        channelId = candidate.channelId,
-                        channelName = candidate.channelName,
-                        credentialId = candidate.credentialId,
-                        credentialName = candidate.credentialName,
-                        upstreamModel = candidate.upstreamModel,
-                        protocols = emptyList(),
-                        position = candidate.position,
-                    )
-                    builder.candidates[definition.key] = RouteCandidateBuilder(
-                        definition = definition,
-                        order = index,
-                    )
+                builder.mergeMetadata(trace)
+                if (trace.candidates.isNotEmpty() && builder.candidates.isEmpty()) {
+                    trace.candidates.forEachIndexed { index, candidate ->
+                        val definition = LiveCandidateDefinition(
+                            channelId = candidate.channelId,
+                            channelName = candidate.channelName,
+                            credentialId = candidate.credentialId,
+                            credentialName = candidate.credentialName,
+                            upstreamModel = candidate.upstreamModel,
+                            protocols = candidate.protocols,
+                            position = candidate.position,
+                        )
+                        builder.candidates[definition.key] = RouteCandidateBuilder(
+                            definition = definition,
+                            order = index,
+                        )
+                    }
                 }
-            }
-            builder.lastUsedAt = maxOf(builder.lastUsedAt ?: 0L, trace.startedAt).takeIf { it > 0 }
-            if (trace.finishedAt == null) builder.activeRequests += 1
+                builder.lastUsedAt = maxOf(builder.lastUsedAt ?: 0L, trace.startedAt).takeIf { it > 0 }
+                if (trace.finishedAt == null) builder.activeRequests += 1
             }
             builders[modelId] = builder
             for (trace in modelTraces) {
@@ -574,6 +575,7 @@ internal class RoutingLiveTraceStore(
                         credentialId = candidate.credentialId,
                         credentialName = candidate.credentialName,
                         upstreamModel = candidate.upstreamModel,
+                        protocols = candidate.protocols,
                         position = candidate.position,
                         order = index,
                     )

@@ -1887,7 +1887,8 @@ private suspend fun proxyStream(
                                             if (idleNs >= keepaliveIntervalMs * 1_000_000L) {
                                                 writeLock.withLock {
                                                     if (System.nanoTime() - lastWriteNanos >= keepaliveIntervalMs * 1_000_000L) {
-                                                        writeSseLine(": keepalive")
+                                                        val written = writeSseLine(": keepalive")
+                                                        state.liveTrace?.streamProgress(written.toLong(), markStreaming = false)
                                                         lastWriteNanos = System.nanoTime()
                                                     }
                                                 }
