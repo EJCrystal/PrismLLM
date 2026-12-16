@@ -241,11 +241,23 @@ export interface RoutingLiveTrace {
   totalTokens: number | null
   bytesOut: number
   tokensPerSecond: number | null
+  candidates: RoutingLiveTraceCandidate[]
   attempts: RoutingLiveAttempt[]
   skipped: RoutingLiveSkip[]
 }
 
+export interface RoutingLiveTraceCandidate {
+  channelId: string
+  channelName: string
+  credentialId: string
+  credentialName: string
+  upstreamModel: string
+  position: number
+  order: number
+}
+
 export interface RoutingLiveSnapshot {
+  instanceId: string
   sampledAt: number
   routes: RoutingLiveRoute[]
   traces: RoutingLiveTrace[]

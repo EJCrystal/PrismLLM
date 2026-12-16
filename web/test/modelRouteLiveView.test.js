@@ -49,6 +49,7 @@ function makeSnapshot() {
     cooldownUntil: now + 30_000, cooldownReason: 'rate_limited', cooldownScope: 'candidate',
   }
   return {
+    instanceId: 'test-instance',
     sampledAt: now,
     routes: [{
       modelId: 'deepseek-v4.1-flash', mode: 'manual', routeRevision: 7, strategy: 'adaptive', priorityMode: 'hard',
@@ -63,6 +64,11 @@ function makeSnapshot() {
         routeMode: 'manual', routeRevision: 7, strategy: 'adaptive', priorityMode: 'hard', schedulerEnabled: true,
         elapsedMs: 1200, firstTokenMs: 180, inputTokens: 120, outputTokens: 448, totalTokens: 568, bytesOut: 56000,
         tokensPerSecond: null,
+        candidates: [
+          { channelId: 'channel-workbuddy', channelName: 'WorkBuddy AI', credentialId: 'key-workbuddy-a', credentialName: 'demo-user@example.com', upstreamModel: 'deepseek-v4.1-flash', position: 0, order: 0 },
+          { channelId: 'channel-workbuddy', channelName: 'WorkBuddy', credentialId: 'key-workbuddy-b', credentialName: '团队备用密钥', upstreamModel: 'deepseek-v4.1-flash', position: 1, order: 1 },
+          { channelId: 'channel-prism', channelName: 'Prism', credentialId: 'key-prism-c', credentialName: 'prism-main-key', upstreamModel: 'deepseek-flash', position: 2, order: 2 },
+        ],
         attempts: [{
           index: 1, channelId: 'channel-workbuddy', channelName: 'WorkBuddy AI', credentialId: 'key-workbuddy-a', credentialName: 'demo-user@example.com',
           upstreamModel: 'deepseek-v4.1-flash', upstreamProtocol: 'chat_completions', state: 'active', statusCode: null,
@@ -219,6 +225,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(content, /回答中/)
     assert.match(content, /冷却中/)
     assert.match(content, /重试成功/)
+    assert.match(content, /仅统计保留轨迹/)
     assert.equal(host.querySelectorAll('.live-candidate').length, 3)
     assert.equal(host.querySelectorAll('.live-trace').length, 3)
     assert.equal(host.querySelector('.route-decision-trigger'), null)
@@ -248,6 +255,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     const detail = host.querySelector('.live-trace-detail')
     assert.ok(detail)
     assert.match(text(detail), /req-active/)
+    assert.match(text(detail), /候选顺序/)
+    assert.match(text(detail), /#1 demo-user@example\.com \/ deepseek-v4\.1-flash/)
     assert.match(text(detail), /路由跳过/)
     assert.match(text(detail), /冷却中/)
 
@@ -785,6 +794,27 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(text(host), /新候选名/)
   })
 
+  it('切换实例后接受采样时间更早的快照，不沿用旧实例轨迹', async () => {
+    snapshot = makeSnapshot()
+    snapshot.sampledAt = 5000
+    await mount()
+    assert.ok(host.querySelector('.live-wire.is-active'))
+
+    snapshot = {
+      instanceId: 'instance-b',
+      sampledAt: 4000,
+      routes: [],
+      traces: [],
+    }
+    fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
+    await delay(200)
+    await settle()
+
+    assert.equal(host.querySelectorAll('.live-trace').length, 0)
+    assert.equal(host.querySelectorAll('.live-wire.is-active').length, 0)
+    assert.ok(host.querySelector('.live-routes-empty'))
+  })
+
   it('请求短时间大量涌入时限频刷新并保持单个聚合链路与有界列表', async () => {
     await mount()
     const burst = makeSnapshot()
@@ -867,6 +897,65 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(queryListeners.size, 0, 'media query listeners should be released on unmount')
   })
 
+  it('冷却到期改变候选行位置后重新绘制连线', async () => {
+    snapshot = makeSnapshot()
+    const now = Date.now()
+    const base = snapshot.routes[0]
+    const idleCandidate = (index) => ({
+      ...clone(base.candidates[1]),
+      credentialId: `key-cooldown-${index}`,
+      credentialName: `冷却候选 ${index + 1}`,
+      order: index,
+      position: index,
+      state: 'idle',
+      activeRequests: 0,
+      attempts: 0,
+      lastUsedAt: null,
+      lastStatusCode: null,
+      lastErrorCode: null,
+      tokensPerSecond: null,
+      cooldownUntil: null,
+      cooldownReason: null,
+      cooldownScope: null,
+    })
+    const active = { ...idleCandidate(3), state: 'active', activeRequests: 1 }
+    const cooling = {
+      ...idleCandidate(4),
+      state: 'idle',
+      skipReason: null,
+      cooldownUntil: now + 400,
+      cooldownReason: 'rate_limited',
+      cooldownScope: 'candidate',
+    }
+    const route = {
+      ...clone(base),
+      modelId: 'cooldown/model',
+      activeRequests: 1,
+      candidates: [idleCandidate(0), idleCandidate(1), idleCandidate(2), active, cooling],
+    }
+    snapshot.routes = [route]
+    const trace = clone(snapshot.traces[0])
+    trace.requestId = 'cooldown-trace'
+    trace.traceKey = 'cooldown-trace-key'
+    trace.modelId = route.modelId
+    trace.attempts = [{
+      ...clone(trace.attempts[0]),
+      index: 1,
+      channelId: active.channelId,
+      channelName: active.channelName,
+      credentialId: active.credentialId,
+      credentialName: active.credentialName,
+      upstreamModel: active.upstreamModel,
+    }]
+    snapshot.traces = [trace]
+    await mount()
+
+    assert.match(host.querySelector('.live-wire.is-active').getAttribute('d'), /540 226$/)
+    await delay(1300)
+    await settle()
+    assert.match(host.querySelector('.live-wire.is-active').getAttribute('d'), /540 286$/)
+  })
+
   it('长时间运行后清理已消失路由的展开状态，重新出现时恢复默认折叠', async () => {
     snapshot = makeSnapshot()
     snapshot.sampledAt = 5000
@@ -916,6 +1005,33 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.ok(cardAgain)
     assert.equal(cardAgain.querySelectorAll('.live-candidate').length, 4)
     assert.match(text(cardAgain.querySelector('.live-route-toggle')), /展开其余 2 个候选/)
+  })
+
+  it('选中较早轨迹时保留它的调用方节点并绘制选中连线', async () => {
+    snapshot = makeSnapshot()
+    const template = clone(snapshot.traces[1])
+    const now = Date.now()
+    snapshot.traces = Array.from({ length: 7 }, (_, index) => ({
+      ...clone(template),
+      requestId: `source-${index}`,
+      traceKey: `source-key-${index}`,
+      clientKeyId: `client-${index}`,
+      clientKeyName: `调用方${index + 1}`,
+      startedAt: now - 4000 - index * 1000,
+      finishedAt: now - 3000 - index * 1000,
+    }))
+    await mount()
+    assert.equal(host.querySelectorAll('.live-source-node').length, 6)
+    assert.doesNotMatch(text(host.querySelector('.live-sources')), /调用方7/)
+
+    const target = [...host.querySelectorAll('.live-trace-button')].find(button => text(button).includes('调用方7'))
+    assert.ok(target)
+    target.click()
+    await settle()
+
+    assert.equal(host.querySelectorAll('.live-source-node').length, 6)
+    assert.match(text(host.querySelector('.live-sources')), /调用方7/)
+    assert.ok(host.querySelector('.live-wire.is-selected'))
   })
 
   it('慢请求被新刷新取代，晚到的旧响应不会覆盖新快照或当前选择', async () => {
@@ -1023,24 +1139,37 @@ describe('ModelRouteLiveView 实时路由页面', () => {
   })
 
   it('重连后的首次快照刷新失败会立即重试恢复，不等待长轮询间隔', async () => {
-    await mount()
-    const source = fakeSources[0]
-    source.onerror?.()
-    api.getRoutingLive = async () => { throw new Error('restarting') }
-    source.dispatchEvent(new MessageEvent('ready', { data: '{}' }))
-    await delay(200)
-    await settle()
-    assert.match(text(host), /实时刷新失败，正在显示上次结果/)
+    const intervals = []
+    const originalSetInterval = globalThis.setInterval
+    globalThis.setInterval = (callback, ms) => {
+      const id = 10_000 + intervals.length
+      intervals.push({ id, callback, ms })
+      return id
+    }
+    try {
+      await mount()
+      const source = fakeSources[0]
+      source.onerror?.()
+      api.getRoutingLive = async () => { throw new Error('restarting') }
+      source.dispatchEvent(new MessageEvent('ready', { data: '{}' }))
+      await delay(200)
+      await settle()
+      assert.match(text(host), /实时刷新失败，正在显示上次结果/)
 
-    snapshot = { sampledAt: (snapshot.sampledAt || 0) + 6000, routes: [], traces: [] }
-    const before = loadCalls
-    api.getRoutingLive = async () => { loadCalls += 1; return clone(snapshot) }
-    source.dispatchEvent(new MessageEvent('ready', { data: '{}' }))
-    await settle()
-    assert.ok(loadCalls > before)
-    assert.equal(host.querySelector('.live-refresh-error'), null)
-    assert.equal(host.querySelectorAll('.live-trace').length, 0)
-    assert.equal(host.querySelectorAll('.live-wire.is-active').length, 0)
+      snapshot = { instanceId: 'test-instance', sampledAt: (snapshot.sampledAt || 0) + 6000, routes: [], traces: [] }
+      const before = loadCalls
+      api.getRoutingLive = async () => { loadCalls += 1; return clone(snapshot) }
+      const fallbackTimer = intervals.find(timer => timer.ms === 2_000)
+      assert.ok(fallbackTimer, 'error state should poll every two seconds')
+      fallbackTimer.callback()
+      await settle()
+      assert.ok(loadCalls > before)
+      assert.equal(host.querySelector('.live-refresh-error'), null)
+      assert.equal(host.querySelectorAll('.live-trace').length, 0)
+      assert.equal(host.querySelectorAll('.live-wire.is-active').length, 0)
+    } finally {
+      globalThis.setInterval = originalSetInterval
+    }
   })
 
   it('反复挂载和离开页面时窗口与文档监听器全部释放，不累积残留', async () => {

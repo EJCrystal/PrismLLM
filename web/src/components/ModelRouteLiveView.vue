@@ -245,7 +245,7 @@ const sourceNodes = computed<SourceNode[]>(() => {
       key,
       rawName,
       name: trace.clientKeyName?.trim() ? maskLiveName(trace.clientKeyName, maskNames.value) : fallback,
-      avatar: rawName.slice(0, 1).toUpperCase(),
+      avatar: maskNames.value ? '••' : rawName.slice(0, 1).toUpperCase(),
       tone: sourceTone(key),
       active: 0,
       total: 0,
@@ -256,9 +256,18 @@ const sourceNodes = computed<SourceNode[]>(() => {
     current.lastAt = Math.max(current.lastAt, trace.startedAt)
     map.set(key, current)
   }
-  return [...map.values()]
+  const sorted = [...map.values()]
     .sort((left, right) => right.active - left.active || right.lastAt - left.lastAt || right.total - left.total)
-    .slice(0, 6)
+  const visible = sorted.slice(0, 6)
+  const selected = traces.value.find(trace => traceIdentity(trace) === selectedTraceKey.value)
+  if (selected) {
+    const selectedKey = liveSourceKey(selected)
+    if (!visible.some(node => node.key === selectedKey)) {
+      const selectedNode = map.get(selectedKey)
+      if (selectedNode) visible[visible.length - 1] = selectedNode
+    }
+  }
+  return visible
 })
 
 const stats = computed(() => {
@@ -320,6 +329,10 @@ function visibleCandidates(route: RoutingLiveRoute): RoutingLiveCandidate[] {
   }
   return list.filter(candidate => chosen.has(liveCandidateKey(candidate)))
 }
+
+const visibleCandidateSignature = computed(() => routeCards.value
+  .map(route => `${route.modelId}:${visibleCandidates(route).map(candidate => liveCandidateKey(candidate)).join(',')}`)
+  .join('|'))
 
 function candidateRemaining(route: RoutingLiveRoute): number {
   return Math.max(0, route.candidates.length - visibleCandidates(route).length)
@@ -388,8 +401,8 @@ function attemptStateLabel(attempt: RoutingLiveTrace['attempts'][number], attemp
   if (attempt.state === 'success') return '成功'
   if (attempt.errorCode === 'client_disconnect') return '客户端断开'
   if (attempt.errorCode === 'client_cancelled') return '客户端取消'
-  if (attempt.statusCode == null) return '未收到上游响应'
   const hasFollowing = trace.attempts.slice(attemptIndex + 1).length > 0
+  if (attempt.statusCode == null) return `${attempt.errorCode ?? '未收到上游响应'}${hasFollowing ? '，已切换' : '，终止'}`
   return hasFollowing ? '失败，已切换' : '失败，终止'
 }
 
@@ -614,7 +627,7 @@ async function loadSnapshot(force = false, supersede = false): Promise<void> {
     const result = await api.getRoutingLive({ signal: controller.signal })
     if (disposed || seq !== requestSeq) return
     const current = snapshot.value
-    if (current && result.sampledAt < current.sampledAt) {
+    if (current && current.instanceId === result.instanceId && result.sampledAt < current.sampledAt) {
       error.value = ''
       return
     }
@@ -999,6 +1012,10 @@ watch(modelOptions, options => {
 watch(sourceNodes, () => { scheduleWires() })
 watch(routeCards, () => { scheduleWires() })
 watch([onlyIssues, modelFilter], () => { traceListLimit.value = TRACE_PAGE_SIZE })
+watch(visibleCandidateSignature, async () => {
+  await nextTick()
+  scheduleWires()
+})
 watch([expandedRoutes, expandedCandidateRoutes], async () => {
   await nextTick()
   scheduleWires()
@@ -1262,11 +1279,12 @@ onBeforeUnmount(() => {
 
         <footer class="live-stage-foot">
           <p class="live-stage-caption" aria-live="polite">{{ stageCaption }}</p>
-          <div class="live-stats" aria-label="实时统计">
+          <div class="live-stats" aria-label="实时统计（仅统计保留轨迹）">
             <span><strong>{{ stats.active }}</strong> 在途</span>
             <span><strong>{{ stats.recent }}</strong> 近 1 分钟</span>
             <span><strong>{{ stats.failovers }}</strong> 故障切换</span>
             <span><strong>{{ stats.failures }}</strong> 失败</span>
+            <span class="muted small">仅统计保留轨迹</span>
           </div>
         </footer>
       </section>
@@ -1354,6 +1372,12 @@ onBeforeUnmount(() => {
                   <span v-if="attemptFailoverText(attempt)" class="live-attempt-failover">{{ attemptFailoverText(attempt) }}</span>
                 </li>
               </ol>
+              <div v-if="trace.candidates?.length" class="live-skip-list">
+                <span class="muted small">候选顺序：</span>
+                <span v-for="(candidate, candidateIndex) in trace.candidates" :key="`${candidate.channelId}-${candidate.credentialId}-${candidateIndex}`" class="live-skip-chip">
+                  #{{ candidateIndex + 1 }} {{ maskCredential(candidate.credentialName) }} / <code>{{ candidate.upstreamModel }}</code>
+                </span>
+              </div>
               <div v-if="trace.skipped.length" class="live-skip-list">
                 <span class="muted small">路由跳过：</span>
                 <span v-for="(skip, skipIndex) in trace.skipped" :key="`${skip.channelId}-${skip.credentialId}-${skipIndex}`" class="live-skip-chip">

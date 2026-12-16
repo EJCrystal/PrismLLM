@@ -171,6 +171,31 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `routing live returns each trace candidate order`() = runBlocking {
+        val channel = createChannel("trace-order", "ok")
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val candidateA = RouteCandidate(channel, channel.keys.single(), "m1", 0)
+            val candidateB = RouteCandidate(channel, channel.keys.single(), "m2", 1)
+            val handle = app.routingLiveTraces.start(
+                "order-request", "client", "Cindy", "order-model", "chat_completions", false,
+            )
+            handle.route("manual", 1L)
+            handle.configureCandidates("ordered", "hard", false, listOf(candidateA, candidateB))
+
+            val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val trace = payload.getValue("traces").jsonArray.single().jsonObject
+            val candidates = trace.getValue("candidates").jsonArray
+            assertEquals(2, candidates.size)
+            assertEquals(listOf("m1", "m2"), candidates.map { it.jsonObject.getValue("upstreamModel").jsonPrimitive.content })
+            assertEquals(listOf(0, 1), candidates.map { it.jsonObject.getValue("order").jsonPrimitive.int })
+        }
+    }
+
+    @Test
     fun `shared upstream slot does not mark an idle public model as active`() = runBlocking {
         val channel = createChannel("shared-slot", "ok")
         testApplication {

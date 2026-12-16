@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 /** 管理面实时路由快照；只包含路由元数据，不包含提示词、请求/响应正文或凭据密文。 */
 @Serializable
 data class RoutingLiveSnapshotResponse(
+    val instanceId: String,
     val sampledAt: Long,
     val routes: List<RoutingLiveRouteResponse> = emptyList(),
     val traces: List<RoutingLiveTraceResponse> = emptyList(),
@@ -77,8 +78,20 @@ data class RoutingLiveTraceResponse(
     val totalTokens: Long? = null,
     val bytesOut: Long = 0,
     val tokensPerSecond: Double? = null,
+    val candidates: List<RoutingLiveTraceCandidateResponse> = emptyList(),
     val attempts: List<RoutingLiveAttemptResponse> = emptyList(),
     val skipped: List<RoutingLiveSkipResponse> = emptyList(),
+)
+
+@Serializable
+data class RoutingLiveTraceCandidateResponse(
+    val channelId: String,
+    val channelName: String,
+    val credentialId: String,
+    val credentialName: String,
+    val upstreamModel: String,
+    val position: Int = 0,
+    val order: Int = 0,
 )
 
 @Serializable

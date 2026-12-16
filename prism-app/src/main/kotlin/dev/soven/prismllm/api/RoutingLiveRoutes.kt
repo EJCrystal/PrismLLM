@@ -4,6 +4,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
+import java.util.UUID
+
+private val routingLiveInstanceId = UUID.randomUUID().toString()
 
 internal fun Route.routingLiveRoutes(app: GatewayApplication) {
     get("/routing/live") {
@@ -58,6 +61,7 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
         )
     }
     return RoutingLiveSnapshotResponse(
+        instanceId = routingLiveInstanceId,
         sampledAt = System.currentTimeMillis(),
         routes = routes,
         traces = snapshot.traces.map { trace ->
@@ -89,6 +93,17 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
                 totalTokens = trace.totalTokens,
                 bytesOut = trace.bytesOut,
                 tokensPerSecond = trace.tokensPerSecond,
+                candidates = trace.candidates.mapIndexed { index, candidate ->
+                    RoutingLiveTraceCandidateResponse(
+                        channelId = candidate.channelId,
+                        channelName = candidate.channelName,
+                        credentialId = candidate.credentialId,
+                        credentialName = candidate.credentialName,
+                        upstreamModel = candidate.upstreamModel,
+                        position = candidate.position,
+                        order = index,
+                    )
+                },
                 attempts = trace.attempts.map { attempt ->
                     RoutingLiveAttemptResponse(
                         index = attempt.index,

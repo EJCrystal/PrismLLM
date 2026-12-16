@@ -1379,19 +1379,23 @@ private suspend fun proxySearchStream(
     state.statusCode = HttpStatusCode.OK.value
     try {
         call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
+            suspend fun emit(line: String, markStreaming: Boolean) {
+                val written = writeSseLine(line)
+                state.liveTrace?.streamProgress(written.toLong(), markStreaming)
+            }
             // 先发 response.created，客户端立即拿到首个事件；搜索与文本产出时再增量发送。
-            emitter.created().forEach { writeSseLine(it) }
+            emitter.created().forEach { emit(it, markStreaming = false) }
             val result = try {
                 runSearchConversation(
                     app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides,
                     headerProfiles, webSearch,
-                ) { part -> emitter.part(part).forEach { writeSseLine(it) } }
+                ) { part -> emitter.part(part).forEach { emit(it, markStreaming = true) } }
             } catch (e: GatewayError) {
                 state.errorCode = e.code
-                emitter.failed(e).forEach { writeSseLine(it) }
+                emitter.failed(e).forEach { emit(it, markStreaming = false) }
                 return@respondBytesWriter
             }
-            emitter.completed(result).forEach { writeSseLine(it) }
+            emitter.completed(result).forEach { emit(it, markStreaming = false) }
         }
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
@@ -1753,7 +1757,7 @@ private suspend fun proxyStream(
         withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
-                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, state.usage)
+                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
                 egressClient.preparePost(prepared.upstreamUrl) {
                     applyUpstreamAuthentication(
                         credential = prepared.credential,
@@ -2040,7 +2044,7 @@ private suspend fun proxyJson(
         withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
-                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, state.usage)
+                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
                 val response = egressClient.post(prepared.upstreamUrl) {
                     applyUpstreamAuthentication(
                         credential = prepared.credential,

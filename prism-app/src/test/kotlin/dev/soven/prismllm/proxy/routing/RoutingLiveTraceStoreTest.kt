@@ -341,6 +341,60 @@ class RoutingLiveTraceStoreTest {
         assertEquals(100.0 * 1_000.0 / 3_000.0, candidate.tokensPerSecond ?: 0.0, 0.001)
     }
 
+    @Test
+    fun `bounds retained model id length`() {
+        val store = RoutingLiveTraceStore()
+        store.start("long-alias", null, null, "m".repeat(10_000), "chat_completions", false)
+
+        val trace = store.snapshot().traces.single()
+        assertEquals(512, trace.modelId.length)
+    }
+
+    @Test
+    fun `same millisecond eviction keeps the later completion`() {
+        var now = 1_000L
+        val store = RoutingLiveTraceStore(maxCompleted = 1, clock = { now })
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+        val first = store.start("evict-first", null, null, "evict-model", "chat_completions", false)
+        val second = store.start("evict-second", null, null, "evict-model", "chat_completions", false)
+        first.configureCandidates("ordered", "hard", false, listOf(primary))
+        second.configureCandidates("ordered", "hard", false, listOf(primary))
+        first.attemptStarted(primary, "chat_completions", null)
+        second.attemptStarted(primary, "chat_completions", null)
+
+        now = 2_000L
+        second.attemptFinished(
+            attemptRecord(1, primary, statusCode = 200, errorCode = null, elapsedMs = 100, firstTokenMs = null),
+            Usage(0, 1, null, null, null, 1),
+        )
+        second.finish(200, null, null, 100, Usage(0, 1, null, null, null, 1), false)
+        first.attemptFinished(
+            attemptRecord(1, primary, statusCode = 200, errorCode = null, elapsedMs = 100, firstTokenMs = null),
+            Usage(0, 1, null, null, null, 1),
+        )
+        first.finish(200, null, null, 100, Usage(0, 1, null, null, null, 1), false)
+
+        assertEquals(listOf("evict-first"), store.snapshot().traces.map { it.requestId })
+    }
+
+    @Test
+    fun `stream progress can record bytes without marking a search response as streaming`() {
+        val store = RoutingLiveTraceStore()
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+        val handle = store.start("search-progress", null, null, "search-model", "responses", true)
+        handle.configureCandidates("ordered", "hard", false, listOf(primary))
+        handle.attemptStarted(primary, "chat_completions", null)
+
+        handle.streamProgress(128, markStreaming = false)
+        assertEquals("attempting", store.snapshot().traces.single().state)
+        assertEquals(128L, store.snapshot().traces.single().bytesOut)
+
+        Thread.sleep(550)
+        handle.streamProgress(64)
+        assertEquals("streaming", store.snapshot().traces.single().state)
+        assertEquals(192L, store.snapshot().traces.single().bytesOut)
+    }
+
     private fun candidate(
         channelId: String,
         channelName: String,

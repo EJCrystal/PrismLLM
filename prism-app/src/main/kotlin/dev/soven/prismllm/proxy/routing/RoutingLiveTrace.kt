@@ -6,6 +6,8 @@ import dev.soven.prismllm.shared.domain.Usage
 import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
 
+private const val MAX_LIVE_MODEL_ID_LENGTH = 512
+
 /** Internal live snapshot consumed by the admin API; never persisted and never contains secrets or bodies. */
 internal data class RoutingLiveSnapshot(
     val routes: List<RoutingLiveRoute>,
@@ -73,8 +75,19 @@ internal data class RoutingLiveTrace(
     val totalTokens: Long?,
     val bytesOut: Long,
     val tokensPerSecond: Double?,
+    val candidates: List<RoutingLiveTraceCandidate>,
     val attempts: List<RoutingLiveTraceAttempt>,
     val skipped: List<RoutingLiveTraceSkip>,
+)
+
+internal data class RoutingLiveTraceCandidate(
+    val channelId: String,
+    val channelName: String,
+    val credentialId: String,
+    val credentialName: String,
+    val upstreamModel: String,
+    val position: Int,
+    val order: Int,
 )
 
 internal data class RoutingLiveTraceAttempt(
@@ -143,7 +156,7 @@ internal class RoutingLiveTraceStore(
                 updatedAt = now,
                 clientKeyId = clientKeyId,
                 clientKeyName = clientKeyName,
-                modelId = modelId,
+                modelId = modelId.take(MAX_LIVE_MODEL_ID_LENGTH),
                 protocol = protocol,
                 stream = stream,
             )
@@ -166,14 +179,14 @@ internal class RoutingLiveTraceStore(
         if (changed) onChange()
     }
 
-    internal fun addStreamBytes(traceKey: String, bytes: Long) {
+    internal fun addStreamBytes(traceKey: String, bytes: Long, markStreaming: Boolean = true) {
         if (bytes <= 0) return
         var changed = false
         synchronized(lock) {
             val trace = traces[traceKey] ?: return
             if (trace.finishedAt != null) return
             trace.bytesOut += bytes
-            if (trace.state == "attempting") trace.state = "streaming"
+            if (markStreaming && trace.state == "attempting") trace.state = "streaming"
             touchLocked(trace)
             changed = true
         }
@@ -345,7 +358,7 @@ internal class RoutingLiveTraceStore(
         val overflow = completed.size - maxCompleted
         completed.sortedWith(
             compareBy<MutableTrace> { it.finishedAt ?: Long.MAX_VALUE }
-                .thenBy { it.startedAt },
+                .thenBy { it.seq },
         ).take(overflow).forEach { traces.remove(it.traceKey) }
     }
 
@@ -531,6 +544,17 @@ internal class RoutingLiveTraceStore(
                 },
                 bytesOut = bytesOut,
                 tokensPerSecond = tokensPerSecond(outputTokens, elapsed, firstTokenMs),
+                candidates = candidates.mapIndexed { index, candidate ->
+                    RoutingLiveTraceCandidate(
+                        channelId = candidate.channelId,
+                        channelName = candidate.channelName,
+                        credentialId = candidate.credentialId,
+                        credentialName = candidate.credentialName,
+                        upstreamModel = candidate.upstreamModel,
+                        position = candidate.position,
+                        order = index,
+                    )
+                },
                 attempts = attempts.map { it.toSnapshot(now) },
                 skipped = skipped.map { it.toSnapshot() },
             )
@@ -783,14 +807,14 @@ internal class RoutingLiveTraceHandle internal constructor(
 
     fun updateUsage(usage: Usage?) = store.updateUsage(traceKey, usage)
 
-    fun streamProgress(bytes: Long) {
+    fun streamProgress(bytes: Long, markStreaming: Boolean = true) {
         if (bytes <= 0) return
         pendingBytes.addAndGet(bytes)
         val now = System.currentTimeMillis()
         if (now - lastProgressAt < 500) return
         lastProgressAt = now
         val delta = pendingBytes.getAndSet(0)
-        if (delta > 0) store.addStreamBytes(traceKey, delta)
+        if (delta > 0) store.addStreamBytes(traceKey, delta, markStreaming)
     }
 
     fun finish(
