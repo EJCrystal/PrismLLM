@@ -395,6 +395,7 @@ private suspend fun handleProxyRequest(
         var lastError: GatewayError? = null
         var conversionError: ProtocolConversionException? = null
         var retryFrom: String? = null
+        var retryFromAttemptIndex: Int? = null
         var retryReason: String? = null
         var rateLimitRetryAfterMs: Long? = null
         var rateLimitReason: ChannelKeyRateLimitReason? = null
@@ -416,7 +417,7 @@ private suspend fun handleProxyRequest(
             if (app.candidateCooldown.isBlocked(candidate.channel.id, candidate.credential.id, candidate.upstreamModel)) {
                 app.metrics.upstreamCooldownSkipped(candidate.channel.name)
                 blocked.add(candidate)
-                markSkipped(candidate, "cooldown")
+                markSkipped(candidate, RouteSkipReasons.COOLDOWN)
                 continue
             }
             ordered.add(candidate)
@@ -520,11 +521,9 @@ private suspend fun handleProxyRequest(
             pricingSnapshot = resolvedPricing
             upstreamAttempts += 1
             phase = FailureStage.UPSTREAM
-            retryFrom?.let { from ->
-                app.metrics.upstreamRetry(from, candidate.channel.name, retryReason ?: "upstream_error")
-                retryFrom = null
-                retryReason = null
-            }
+            val pendingRetryFrom = retryFrom
+            val pendingRetryFromAttemptIndex = retryFromAttemptIndex
+            val pendingRetryReason = retryReason
             var attemptRecorded = false
             fun recordAttempt(status: Int?, error: GatewayError?, committed: Boolean, errorCode: String? = null) {
                 if (attemptRecorded) return
@@ -532,6 +531,17 @@ private suspend fun handleProxyRequest(
                 if (!state.upstreamCallStarted) {
                     upstreamAttempts -= 1
                     return
+                }
+                // 只有真正发出上游尝试才消费故障切换上下文；中途跳过的候选不应吞掉上一条失败尝试的切换来源。
+                val failoverFromIndex = pendingRetryFromAttemptIndex
+                val failoverReason = safeTraceErrorCode(pendingRetryReason)
+                pendingRetryFrom?.let { from ->
+                    app.metrics.upstreamRetry(from, candidate.channel.name, pendingRetryReason ?: "upstream_error")
+                    if (retryFrom == from) {
+                        retryFrom = null
+                        retryFromAttemptIndex = null
+                        retryReason = null
+                    }
                 }
                 skippedEvents.remove(candidate)?.let { attemptEvents.remove(it) }
                 upstreamProtocol = attemptProtocol
@@ -555,6 +565,8 @@ private suspend fun handleProxyRequest(
                     firstTokenMs = state.attemptFirstTokenMs,
                     committed = committed,
                     retryable = error?.retryable ?: false,
+                    failoverFromIndex = failoverFromIndex,
+                    failoverReason = failoverReason,
                 )
                 attemptEvents += attempt
                 app.routeCandidateStats.record(attempt, stream)
@@ -564,9 +576,11 @@ private suspend fun handleProxyRequest(
                 app.keyAvailabilityGate.withReader(candidate.credential.id) {
                     val channelKey = candidate.channelKey
                     if (channelKey != null) {
-                        if (app.durableWriteOutbox.hasPendingOutcome(channelKey.id)) throw CandidateUnavailableException()
+                        if (app.durableWriteOutbox.hasPendingOutcome(channelKey.id)) {
+                            throw CandidateUnavailableException(RouteSkipReasons.KEY_PENDING_OUTCOME)
+                        }
                         if (!app.keyAutoDisableRepository.isAvailable(channelKey)) {
-                            throw CandidateUnavailableException()
+                            throw CandidateUnavailableException(RouteSkipReasons.KEY_DISABLED)
                         }
                         // 到期临时密钥先原子抢探测租约；抢不到说明已有并发探测，直接换候选。
                         if (channelKey.state == ChannelKeyState.AUTO_TEMPORARY) {
@@ -591,7 +605,7 @@ private suspend fun handleProxyRequest(
                             val probeLease = resources.claimProbe {
                                 app.keyAutoDisableRepository.claimProbe(channelKey, leaseMs = leaseMs)
                             }
-                            if (probeLease == null) throw CandidateUnavailableException()
+                            if (probeLease == null) throw CandidateUnavailableException(RouteSkipReasons.KEY_PROBE_BUSY)
                         }
                     }
                     if (searchRuntime != null) {
@@ -661,8 +675,9 @@ private suspend fun handleProxyRequest(
                     }
                 }
                 null
-            } catch (_: CandidateUnavailableException) {
+            } catch (e: CandidateUnavailableException) {
                 upstreamAttempts -= 1
+                markSkipped(candidate, e.skipReason)
                 GatewayError(
                     HttpStatusCode.BadGateway, "no_candidate", "密钥已停用，请尝试其他候选", "api_error",
                     retryable = true,
@@ -732,6 +747,7 @@ private suspend fun handleProxyRequest(
                 if (!state.upstreamCallStarted) {
                     upstreamAttempts -= 1
                     conversionError = e
+                    markSkipped(candidate, RouteSkipReasons.PROTOCOL_CONVERSION_UNSUPPORTED)
                     return GatewayError(
                         HttpStatusCode.BadGateway,
                         "no_candidate",
@@ -798,7 +814,7 @@ private suspend fun handleProxyRequest(
                 if (permit == null) {
                     app.metrics.upstreamCooldownSkipped(candidate.channel.name)
                     blocked.add(candidate)
-                    markSkipped(candidate, "cooldown")
+                    markSkipped(candidate, RouteSkipReasons.COOLDOWN)
                     return@use GatewayError(
                         HttpStatusCode.BadGateway, "no_candidate", "候选处于冷却，请尝试其他候选", "api_error",
                         retryable = true,
@@ -811,6 +827,11 @@ private suspend fun handleProxyRequest(
                 if (rateDecision is ChannelKeyRateLimitDecision.Denied) {
                     app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, rateDecision.reason.metricValue)
                     rememberRateLimitDenial(candidate, rateDecision)
+                    val skipReason = when (rateDecision.reason) {
+                        ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> RouteSkipReasons.KEY_RATE_LIMIT_RPM
+                        ChannelKeyRateLimitReason.CONCURRENCY -> RouteSkipReasons.KEY_RATE_LIMIT_CONCURRENCY
+                    }
+                    markSkipped(candidate, skipReason)
                     return@use GatewayError(
                         HttpStatusCode.BadGateway, "no_candidate", "密钥准入被限流，请尝试其他候选", "api_error",
                         retryable = true,
@@ -822,6 +843,7 @@ private suspend fun handleProxyRequest(
         var index = 0
         while (index < routed.candidates.size && upstreamAttempts < app.config.maxAttempts) {
             val candidate = routed.candidates[index++]
+            val recordedBefore = recordedAttempts
             val error = admitAndAttempt(candidate, failOpen = false)
             if (error == null) {
                 // 返回 null 只表示响应处理结束；提交后以 response.failed 等方式失败的流仍设置了 errorCode。
@@ -841,6 +863,7 @@ private suspend fun handleProxyRequest(
             if (error.code == "no_candidate") continue
             if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
             retryFrom = candidate.channel.name
+            retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
             retryReason = error.code
         }
         // 冷却 fail-open 只重试本模型已配置的候选，严格沿用列表顺序。
@@ -849,6 +872,7 @@ private suspend fun handleProxyRequest(
         for (candidate in candidates) {
             if (candidate !in blockedSet) continue
             if (upstreamAttempts >= app.config.maxAttempts) break
+            val recordedBefore = recordedAttempts
             val error = admitAndAttempt(candidate, failOpen = true)
             if (error == null) {
                 if (state.errorCode == null) {
@@ -866,6 +890,7 @@ private suspend fun handleProxyRequest(
             if (error.code == "no_candidate") continue
             if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
             retryFrom = candidate.channel.name
+            retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
             retryReason = error.code
         }
         if (
@@ -1119,7 +1144,21 @@ private fun GatewayError.toKeyAttemptSignal(actualHttpStatus: Int? = null): KeyA
     }
 }
 
-private class CandidateUnavailableException : RuntimeException(null, null, false, false)
+private object RouteSkipReasons {
+    const val COOLDOWN = "cooldown"
+    const val KEY_RATE_LIMIT_RPM = "key_rate_limit_rpm"
+    const val KEY_RATE_LIMIT_CONCURRENCY = "key_rate_limit_concurrency"
+    const val KEY_DISABLED = "key_disabled"
+    const val KEY_PENDING_OUTCOME = "key_pending_outcome"
+    const val KEY_PROBE_BUSY = "key_probe_busy"
+    const val PROTOCOL_CONVERSION_UNSUPPORTED = "protocol_conversion_unsupported"
+}
+
+private fun safeTraceErrorCode(value: String?): String? = value
+    ?.trim()
+    ?.takeIf { code -> code.length in 1..80 && code.all { it in 'a'..'z' || it in '0'..'9' || it == '_' } }
+
+private class CandidateUnavailableException(val skipReason: String) : RuntimeException(null, null, false, false)
 
 /**
  * 把上游异常映射为冷却分类的粗分类；null 表示不参与冷却记账（400/422 等请求侧错误）。

@@ -406,12 +406,22 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         )
         validateRoutingPolicy(policy.strategy, policy.priorityMode, policy.topK)
         val effectivePolicy = if (settings.schedulerEnabled) policy else policy.copy(strategy = RoutingStrategy.ORDERED)
-        val routeMode = app.modelCredentialRouteRepository.find(modelId)?.mode
+        val route = app.modelCredentialRouteRepository.find(modelId)
+        val routeMode = route?.mode
+        val detailed = app.modelRouteResolver.resolveDetailed(
+            modelId,
+            app.channelRepository.list(),
+            route,
+            settings,
+            app.modelRouteRuleRepository.listRules(),
+            app.modelRouteRuleRepository.listProfiles().associateBy { it.id },
+        )
         val candidates = app.modelCatalog.findCandidates(modelId, null)
         val occupancy = app.upstreamOccupancy.snapshot().entries
             .groupBy { it.key.channelId to it.key.keyId }
             .mapValues { (_, entries) -> entries.sumOf { it.value } }
             .entries.associate { (key, value) -> dev.soven.prismllm.routing.domain.scheduling.CandidateLoadKey(key.first, key.second) to value }
+        val respectPriority = routeMode != ModelRouteMode.MANUAL && routeMode != ModelRouteMode.AUGMENT
         val ordered = CandidateScheduler().order(
             modelId,
             candidates,
@@ -419,7 +429,7 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
             app.routeCandidateStats,
             occupancy,
             request.stream,
-            respectPriority = routeMode != ModelRouteMode.MANUAL && routeMode != ModelRouteMode.AUGMENT,
+            respectPriority = respectPriority,
         )
         call.response.headers.append("Cache-Control", "no-store")
         call.respond(
@@ -428,6 +438,8 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
                 strategy = effectivePolicy.strategy.value,
                 priorityMode = effectivePolicy.priorityMode.value,
                 topK = effectivePolicy.topK,
+                schedulerEnabled = settings.schedulerEnabled,
+                respectPriority = respectPriority,
                 entries = ordered.map { candidate ->
                     val stats = app.routeCandidateStats.stats(candidate)
                     SimulatedRouteEntryResponse(
@@ -441,6 +453,7 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
                         liveSamples = stats.liveSamples,
                     )
                 },
+                decision = detailed?.decision?.toResponse(),
             ),
         )
     }
@@ -533,6 +546,7 @@ private fun modelRouteDetail(
     availableCredentials = current.available(modelId).map { it.toResponse() },
     matchingRules = matchingRules.map { it.toResponse() },
     policy = policy?.toResponse(),
+    decision = detailed?.decision?.toResponse(),
 )
 
 private fun validateRouteRuleName(value: String): String {
