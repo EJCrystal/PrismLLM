@@ -62,7 +62,7 @@ import type {
   ModelRouteRule,
   ModelRouteSelector,
   ModelRoutingPolicy,
-  SimulatedRouteEntry,
+  SimulateModelRouteResponse,
   ModelTestSettings,
   UpstreamModelSyncSettings,
   SystemPromptSettings,
@@ -243,7 +243,7 @@ export const api = {
   updateModelRoutingPolicy: (modelId: string, payload: { strategy: string; priorityMode: string; topK: number; expectedRevision: number }) =>
     request<ModelRoutingPolicy>('/model-routing-policies/' + encodeURIComponent(modelId), { method: 'PUT', body: JSON.stringify(payload) }),
   simulateModelRoute: (payload: { modelId: string; strategy?: string; priorityMode?: string; topK?: number; stream?: boolean }) =>
-    request<{ modelId: string; strategy: string; priorityMode: string; topK: number; entries: SimulatedRouteEntry[] }>('/model-routes/simulate', { method: 'POST', body: JSON.stringify(payload) }),
+    request<SimulateModelRouteResponse>('/model-routes/simulate', { method: 'POST', body: JSON.stringify(payload) }),
 
   listChannels: () => requestList<Channel>('/channels'),
   getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),

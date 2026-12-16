@@ -5,6 +5,9 @@ import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
 import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.routing.domain.candidate.ModelRouteMode
 import dev.soven.prismllm.routing.readmodel.ModelRouteMatchType
+import dev.soven.prismllm.routing.readmodel.ModelRouteDecisionRecord
+import dev.soven.prismllm.routing.readmodel.ModelRouteDecisionRule
+import dev.soven.prismllm.routing.readmodel.ModelRouteDecisionSelector
 import dev.soven.prismllm.routing.readmodel.ModelRouteProfile
 import dev.soven.prismllm.routing.readmodel.ModelRouteRule
 import dev.soven.prismllm.routing.readmodel.ModelRouteSelector
@@ -57,6 +60,7 @@ data class ModelCredentialRouteDetailResponse(
     val availableCredentials: List<ModelCredentialRouteCredentialResponse>,
     val matchingRules: List<ModelRouteRuleResponse> = emptyList(),
     val policy: ModelRoutingPolicyResponse? = null,
+    val decision: ModelRouteDecisionResponse? = null,
 )
 
 @Serializable
@@ -160,7 +164,74 @@ data class SimulateModelRouteResponse(
     val strategy: String,
     val priorityMode: String,
     val topK: Int,
+    val schedulerEnabled: Boolean,
+    val respectPriority: Boolean,
     val entries: List<SimulatedRouteEntryResponse>,
+    val decision: ModelRouteDecisionResponse? = null,
+)
+
+@Serializable
+data class ModelRouteDecisionSelectorResponse(
+    val type: String,
+    val channelId: String? = null,
+    val keyId: String? = null,
+    val tag: String? = null,
+    val expandedEntries: Int,
+)
+
+@Serializable
+data class ModelRouteDecisionRuleResponse(
+    val id: String,
+    val name: String,
+    val priority: Int,
+    val matchType: String,
+    val modelPattern: String,
+    val stop: Boolean,
+    val stopped: Boolean,
+    val profileId: String,
+    val profileName: String? = null,
+    val selectors: List<ModelRouteDecisionSelectorResponse> = emptyList(),
+    val expandedEntries: Int,
+)
+
+@Serializable
+data class ModelRouteDecisionEntryResponse(
+    val channelId: String,
+    val credentialType: String,
+    val credentialId: String,
+    val origin: String,
+    val ruleId: String? = null,
+    val ruleName: String? = null,
+    val profileId: String? = null,
+    val profileName: String? = null,
+    val selectorType: String? = null,
+    val selectorChannelId: String? = null,
+    val selectorKeyId: String? = null,
+    val selectorTag: String? = null,
+)
+
+/** Admin-only, non-sensitive route decision metadata. */
+@Serializable
+data class ModelRouteDecisionResponse(
+    val modelId: String,
+    val mode: String,
+    val source: String,
+    val configured: Boolean,
+    val explicitMode: Boolean,
+    val modeSource: String,
+    val routeRevision: Long,
+    val effectiveRevision: Long,
+    val autoRouteEnabled: Boolean,
+    val manualApplied: Boolean,
+    val rulesApplied: Boolean,
+    val autoApplied: Boolean,
+    val manualEntryCount: Int,
+    val ruleEntryCount: Int,
+    val autoEntryCount: Int,
+    val finalEntryCount: Int,
+    val deduplicatedCount: Int,
+    val matchedRules: List<ModelRouteDecisionRuleResponse> = emptyList(),
+    val entries: List<ModelRouteDecisionEntryResponse> = emptyList(),
 )
 
 @Serializable
@@ -267,6 +338,65 @@ internal fun ModelRouteRule.toResponse() = ModelRouteRuleResponse(
     profileId = profileId,
     stop = stop,
     revision = revision,
+)
+
+internal fun ModelRouteDecisionRecord.toResponse() = ModelRouteDecisionResponse(
+    modelId = modelId,
+    mode = mode.value,
+    source = source.value,
+    configured = configured,
+    explicitMode = explicitMode,
+    modeSource = modeSource.value,
+    routeRevision = routeRevision,
+    effectiveRevision = effectiveRevision,
+    autoRouteEnabled = autoRouteEnabled,
+    manualApplied = manualApplied,
+    rulesApplied = rulesApplied,
+    autoApplied = autoApplied,
+    manualEntryCount = manualEntryCount,
+    ruleEntryCount = ruleEntryCount,
+    autoEntryCount = autoEntryCount,
+    finalEntryCount = finalEntryCount,
+    deduplicatedCount = deduplicatedCount,
+    matchedRules = matchedRules.map { it.toResponse() },
+    entries = entries.map { entry ->
+        ModelRouteDecisionEntryResponse(
+            channelId = entry.identity.channelId,
+            credentialType = entry.identity.credentialType.value,
+            credentialId = entry.identity.credentialId,
+            origin = entry.origin.value,
+            ruleId = entry.ruleId,
+            ruleName = entry.ruleName,
+            profileId = entry.profileId,
+            profileName = entry.profileName,
+            selectorType = entry.selectorType?.value,
+            selectorChannelId = entry.selectorChannelId,
+            selectorKeyId = entry.selectorKeyId,
+            selectorTag = entry.selectorTag,
+        )
+    },
+)
+
+internal fun ModelRouteDecisionRule.toResponse() = ModelRouteDecisionRuleResponse(
+    id = id,
+    name = name,
+    priority = priority,
+    matchType = matchType.value,
+    modelPattern = modelPattern,
+    stop = stop,
+    stopped = stopped,
+    profileId = profileId,
+    profileName = profileName,
+    selectors = selectors.map { it.toResponse() },
+    expandedEntries = expandedEntries,
+)
+
+internal fun ModelRouteDecisionSelector.toResponse() = ModelRouteDecisionSelectorResponse(
+    type = type.value,
+    channelId = channelId,
+    keyId = keyId,
+    tag = tag,
+    expandedEntries = expandedEntries,
 )
 
 internal fun ModelRouteSelectorDto.toDomain(): ModelRouteSelector {
