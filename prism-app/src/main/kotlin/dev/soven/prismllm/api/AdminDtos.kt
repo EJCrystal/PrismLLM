@@ -1097,6 +1097,8 @@ data class UpstreamAttemptResponse(
     val retryable: Boolean = false,
     val skipped: Boolean = false,
     val skipReason: String? = null,
+    val failoverFromIndex: Int? = null,
+    val failoverReason: String? = null,
 )
 
 fun RequestLogRecord.toResponse() = RequestLogResponse(
@@ -1165,6 +1167,8 @@ fun RequestLogRecord.toResponse() = RequestLogResponse(
             retryable = attempt.retryable,
             skipped = attempt.skipped,
             skipReason = attempt.skipReason,
+            failoverFromIndex = attempt.failoverFromIndex,
+            failoverReason = attempt.failoverReason,
         )
     },
     requestBodySizeBytes = requestBodySizeBytes,

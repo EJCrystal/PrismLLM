@@ -202,6 +202,8 @@ export interface AttemptDisplayInput {
   retryable?: boolean
   skipped?: boolean
   skipReason?: string | null
+  failoverFromIndex?: number | null
+  failoverReason?: string | null
   elapsedMs?: number | null
 }
 
@@ -226,6 +228,12 @@ export function attemptDurationPercent(attempt: AttemptDisplayInput, maxMs: numb
 
 const SKIP_REASON_LABELS: Record<string, string> = {
   cooldown: '冷却中',
+  key_rate_limit_rpm: '密钥 RPM 限流',
+  key_rate_limit_concurrency: '密钥并发已满',
+  key_disabled: '密钥已停用',
+  key_pending_outcome: '密钥停用结果待同步',
+  key_probe_busy: '密钥探测进行中',
+  protocol_conversion_unsupported: '协议转换不支持',
   oauth_window: '订阅账号窗口已用尽',
   oauth_concurrency: '订阅账号并发已满',
   oauth_cooldown: '订阅账号限流冷却中',
@@ -233,9 +241,26 @@ const SKIP_REASON_LABELS: Record<string, string> = {
 
 const SKIP_REASON_RESULT_LABELS: Record<string, string> = {
   cooldown: '冷却',
+  key_rate_limit_rpm: '密钥 RPM 限流',
+  key_rate_limit_concurrency: '密钥并发已满',
+  key_disabled: '密钥已停用',
+  key_pending_outcome: '密钥停用待同步',
+  key_probe_busy: '密钥探测中',
+  protocol_conversion_unsupported: '协议转换不支持',
   oauth_window: '订阅账号窗口已用尽',
   oauth_concurrency: '订阅账号并发已满',
   oauth_cooldown: '订阅账号限流冷却中',
+}
+
+const FAILOVER_REASON_LABELS: Record<string, string> = {
+  upstream_error: '上游错误',
+  upstream_timeout: '上游超时',
+  upstream_unreachable: '无法连接上游',
+  upstream_empty_stream: '上游空流',
+  stream_interrupted: '上游流中断',
+  stream_timeout: '上游流超时',
+  rate_limit_error: '上游限流',
+  protocol_conversion_failed: '协议转换失败',
 }
 
 export function skipReasonLabel(value: string | null | undefined): string {
@@ -306,4 +331,34 @@ export function attemptFailureReason(attempt: AttemptDisplayInput | null | undef
   if (!attempt) return '—'
   if (attempt.skipped) return skipReasonLabel(attempt.skipReason) || '路由跳过'
   return attempt.errorMessage || attempt.upstreamErrorCode || attempt.errorCode || '—'
+}
+
+export function failoverReasonLabel(value: string | null | undefined): string {
+  const normalized = String(value ?? '').trim()
+  if (!normalized) return ''
+  return FAILOVER_REASON_LABELS[normalized] || normalized
+}
+
+export function attemptFailoverLabel(attempt: AttemptDisplayInput | null | undefined): string {
+  if (!attempt || attempt.skipped || attempt.failoverFromIndex == null && !attempt.failoverReason) return ''
+  const from = attempt.failoverFromIndex != null ? '#' + attempt.failoverFromIndex : '上一候选'
+  const reason = failoverReasonLabel(attempt.failoverReason)
+  return reason ? '故障切换自 ' + from + ' · ' + reason : '故障切换自 ' + from
+}
+
+export function hasFollowingAttempt(attempts: AttemptDisplayInput[], attemptIndex: number): boolean {
+  return attempts.slice(attemptIndex + 1).some(attempt => !attempt.skipped)
+}
+
+export function summarizeRouteTrace(attempts: AttemptDisplayInput[]) {
+  const calls = attempts.filter(attempt => !attempt.skipped)
+  const failoverCount = calls.reduce((count, attempt, index) => {
+    if (!attemptHasError(attempt)) return count
+    return count + (calls.slice(index + 1).length > 0 ? 1 : 0)
+  }, 0)
+  return {
+    callCount: calls.length,
+    skippedCount: attempts.length - calls.length,
+    failoverCount,
+  }
 }

@@ -5488,6 +5488,10 @@ textarea:disabled {
   line-height: 1.6;
 }
 
+.attempt-trace-note {
+  margin: 0 0 10px;
+}
+
 .attempt-timing-summary > .small {
   display: block;
 }
@@ -5573,6 +5577,13 @@ textarea:disabled {
 .attempt-result {
   font-size: 12px;
   font-weight: 600;
+}
+
+.attempt-failover {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* neutral 徽标不能只靠底色区分：补边框，保证 sepia 与高对比度主题下仍可辨。 */

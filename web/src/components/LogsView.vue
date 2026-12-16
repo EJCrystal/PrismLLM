@@ -21,10 +21,12 @@ import { useAdminEvents } from '../composables/useAdminEvents'
 import { createCursorPager } from '../utils/cursorPager'
 import { requestModeClass, requestModeLabel } from '../utils/requestMode'
 import {
+  attemptFailoverLabel,
   attemptFailureReason,
   attemptDurationPercent,
   attemptHasError,
   attemptResultLabel,
+  hasFollowingAttempt,
   protocolConversion,
   protocolEndpoint,
   protocolLabel,
@@ -36,6 +38,7 @@ import {
   tokenUsageLabel,
   tokenUsageState,
   summarizeAttemptTimings,
+  summarizeRouteTrace,
 } from '../utils/requestLogDisplay'
 import { requestLogCustomRange, requestLogPresetRange, requestLogTimePresets, shouldOpenRequestLog } from '../utils/requestLogQuery'
 import { toDatetimeLocalValue } from '../utils/usageReport'
@@ -294,12 +297,13 @@ function reportedModelTitle(log: RequestLog): string {
 // totalMs 是整个请求耗时，upstreamAttempts 也可能是多次调用。
 const selectedAttempts = computed<RequestLogAttempt[]>(() => selected.value?.attempts || [])
 const attemptTimings = computed(() => summarizeAttemptTimings(selectedAttempts.value))
+const routeTrace = computed(() => summarizeRouteTrace(selectedAttempts.value))
 const selectedReasoningEffort = computed(() => {
   const effort = reasoningEffortLabel(selected.value?.reasoningEffort)
   return effort === 'none' ? null : effort
 })
 const hasAttemptDetail = computed(() => selectedAttempts.value.length > 0)
-const skippedAttemptCount = computed(() => selectedAttempts.value.filter((attempt) => attempt.skipped).length)
+const skippedAttemptCount = computed(() => routeTrace.value.skippedCount)
 const compactSingleAttempt = computed(() => selected.value && requestLogOutcome(selected.value) === 'success' && selectedAttempts.value.length === 1 && !selectedAttempts.value[0].skipped && !attemptHasError(selectedAttempts.value[0]))
 const detailIndex = computed(() => selected.value ? logs.value.findIndex(log => log.id === selected.value!.id) : -1)
 const navigating = ref(false)
@@ -1069,17 +1073,18 @@ onBeforeUnmount(() => {
 
             <details :key="selected.requestId" class="detail-card detail-block log-attempt-disclosure" :open="!compactSingleAttempt">
               <summary v-if="hasAttemptDetail">
-                尝试记录（{{ selectedAttempts.length }} 条<span v-if="skippedAttemptCount"> · 跳过 {{ skippedAttemptCount }}</span> · 上游调用 {{ selected.upstreamAttempts ?? selectedAttempts.filter((attempt) => !attempt.skipped).length }} 次）
+                运行时路由轨迹（实际尝试 {{ routeTrace.callCount }} 次<span v-if="skippedAttemptCount"> · 跳过 {{ skippedAttemptCount }}</span><span v-if="routeTrace.failoverCount"> · 故障切换 {{ routeTrace.failoverCount }} 次</span>）
                 <span v-if="compactSingleAttempt" class="muted small">成功 · {{ selectedAttempts[0].channelName || selected.channelName || '未命名渠道' }} · {{ formatDuration(selectedAttempts[0].elapsedMs) }}</span>
               </summary>
-              <summary v-else>尝试记录</summary>
+              <summary v-else>运行时路由轨迹</summary>
               <p v-if="!hasAttemptDetail" class="muted small">无尝试明细</p>
+              <p v-if="hasAttemptDetail" class="muted small attempt-trace-note">按发生顺序记录候选尝试、跳过原因与故障切换；仅包含路由与结果元数据，不采集提示词、请求或响应正文与凭据。</p>
               <p v-if="attemptTimings.callCount > 1 && attemptTimings.measuredCount" class="attempt-timing-summary">
                 已记录上游调用耗时 <strong>{{ formatDuration(attemptTimings.recordedMs) }}</strong>
                 <span v-if="attemptTimings.measuredCount < attemptTimings.callCount">（{{ attemptTimings.measuredCount }} / {{ attemptTimings.callCount }} 次有记录）</span>
                 <span class="muted small">条形长度按最长单次调用比较，不含路由与退避等待。</span>
               </p>
-              <ol v-if="hasAttemptDetail" class="attempt-list" aria-label="按发生顺序排列的上游尝试">
+              <ol v-if="hasAttemptDetail" class="attempt-list" aria-label="按发生顺序排列的运行时路由轨迹">
                 <li
                   v-for="(attempt, attemptIndex) in selectedAttempts"
                   :key="attempt.index + '-' + attemptIndex"
@@ -1106,7 +1111,7 @@ onBeforeUnmount(() => {
                       <span
                         class="badge attempt-status"
                         :class="attemptStatusClass(attempt)"
-                        :aria-label="attemptStatusAriaLabel(attempt, attemptIndex < selectedAttempts.length - 1)"
+                        :aria-label="attemptStatusAriaLabel(attempt, hasFollowingAttempt(selectedAttempts, attemptIndex))"
                       >
                         HTTP {{ attempt.statusCode ?? '—' }}
                       </span>
@@ -1114,10 +1119,11 @@ onBeforeUnmount(() => {
                         v-if="attempt.upstreamErrorStatusCode != null && attempt.upstreamErrorStatusCode !== attempt.statusCode"
                         class="badge danger"
                       >错误状态 {{ attempt.upstreamErrorStatusCode }}</span>
-                      <span class="attempt-result" role="status">{{ attemptResultLabel(attempt, attemptIndex < selectedAttempts.length - 1) }}</span>
+                      <span class="attempt-result" role="status">{{ attemptResultLabel(attempt, hasFollowingAttempt(selectedAttempts, attemptIndex)) }}</span>
                       <span class="sr-only">第 {{ attempt.index }} 次尝试</span>
                       <span class="attempt-duration">{{ attemptDurationPercent(attempt, attemptTimings.maxMs) == null ? '耗时未记录' : formatDuration(attempt.elapsedMs) }}</span>
                     </div>
+                    <div v-if="attemptFailoverLabel(attempt)" class="attempt-failover">{{ attemptFailoverLabel(attempt) }}</div>
                     <div v-if="attemptTimings.callCount > 1 && attemptTimings.maxMs > 0 && attemptDurationPercent(attempt, attemptTimings.maxMs) != null" class="attempt-duration-track" aria-hidden="true">
                       <span :style="{ width: attemptDurationPercent(attempt, attemptTimings.maxMs) + '%' }"></span>
                     </div>

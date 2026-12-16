@@ -276,6 +276,11 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(3, successfulLogs.size)
             val rejectedLog = logs.single { it.statusCode == HttpStatusCode.TooManyRequests.value }
             assertEquals(0, rejectedLog.upstreamAttempts)
+            assertEquals(2, rejectedLog.attempts.size)
+            assertEquals(
+                listOf("key_rate_limit_concurrency", "key_rate_limit_concurrency"),
+                rejectedLog.attempts.map { it.skipReason },
+            )
             assertTrue(
                 app.metrics.scrape().contains(
                     """gateway_upstream_key_rate_limit_skips_total{channel="concurrency-end-to-end",reason="concurrency"}""",
@@ -373,6 +378,15 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
             val log = awaitRequestLog()
             assertEquals("backup", log.channelKeyName)
             assertEquals(1, log.upstreamAttempts)
+            assertEquals(2, log.attempts.size)
+            val skipped = log.attempts.first()
+            assertTrue(skipped.skipped)
+            assertEquals("key_rate_limit_rpm", skipped.skipReason)
+            assertEquals("primary", skipped.channelKeyName)
+            val attempted = log.attempts.last()
+            assertFalse(attempted.skipped)
+            assertEquals("backup", attempted.channelKeyName)
+            assertNull(attempted.failoverFromIndex)
             assertTrue(app.metrics.scrape().contains("gateway_upstream_key_rate_limit_skips_total"))
             assertEquals(0, scalarInt("select count(*) from channel_key_health"))
         }
@@ -467,6 +481,12 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 val body = response.bodyAsText()
                 assertTrue(body.contains("no_candidate"))
                 assertFalse(body.contains("upstream_key_rate_limit_exceeded"))
+                val log = awaitRequestLog()
+                assertEquals(0, log.upstreamAttempts)
+                assertEquals(2, log.attempts.size)
+                assertEquals("key_rate_limit_rpm", log.attempts[0].skipReason)
+                assertEquals("key_disabled", log.attempts[1].skipReason)
+                assertTrue(log.attempts.all { it.skipped })
             }
         } finally {
             releaseGate.complete(Unit)

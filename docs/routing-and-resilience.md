@@ -170,7 +170,7 @@ P3 调度策略按模型配置 `ordered`、`weighted`、`adaptive`、`round_robi
 
 - **Fail-Open 兜底**：若同一模型显式路由中的全部符合资格候选均处于冷却中，网关仍按已保存顺序尝试一次请求（Fail-Open），避免冷却启发式导致拒绝服务；不会加入该路由之外的候选。
 - **管理面可见性**：渠道列表展示冷却候选数、最近恢复时间和主因；渠道健康详情的「当前路由状态」按密钥与模型列出冷却原因和截止时间，并支持按渠道、密钥或候选手动解除。解除动作写入管理操作审计。冷却原因随状态写透 PostgreSQL，重启后仍可展示。
-- **请求日志可追溯**：`request_logs.attempts_json` 会为因冷却跳过的候选追加 `skipped=true`、`skipReason=cooldown` 的记录；这些记录不计入 `upstream_attempts` 和渠道健康度。
+- **运行时路由轨迹**：`request_logs.attempts_json` 按发生顺序记录实际上游尝试与路由跳过。跳过记录使用 `skipped=true` 和固定 `skipReason`（`cooldown`、`key_rate_limit_rpm`、`key_rate_limit_concurrency`、`key_disabled`、`key_pending_outcome`、`key_probe_busy`、`protocol_conversion_unsupported`）；这些记录不计入 `upstream_attempts` 和渠道健康度。上游失败后切换候选时，新尝试携带 `failoverFromIndex` 和内部网关错误码 `failoverReason`；管理台请求详情按发生顺序展示实际尝试、跳过原因与故障切换来源。轨迹只保存路由与结果元数据，不采集提示词、请求或响应正文、请求头、会话/缓存键、上游密钥或密文。
 
 ### 3. 调用方准入与请求终结
 
