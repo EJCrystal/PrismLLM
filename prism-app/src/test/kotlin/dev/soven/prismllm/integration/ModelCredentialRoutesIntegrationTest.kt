@@ -68,12 +68,6 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("auto", detail["mode"]!!.jsonPrimitive.content)
             assertEquals(1, detail["entries"]!!.jsonArray.size)
             assertEquals(0L, detail["revision"]!!.jsonPrimitive.long)
-            val decision = detail["decision"]!!.jsonObject
-            assertEquals("auto", decision["mode"]!!.jsonPrimitive.content)
-            assertEquals("global_auto", decision["modeSource"]!!.jsonPrimitive.content)
-            assertTrue(decision["autoApplied"]!!.jsonPrimitive.boolean)
-            assertFalse(decision["explicitMode"]!!.jsonPrimitive.boolean)
-            assertEquals(1, decision["finalEntryCount"]!!.jsonPrimitive.int)
 
             app.modelRoutingSettingsRepository.save(ModelRoutingSettings(autoRouteEnabled = false))
             assertTrue(app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).isEmpty())
@@ -116,116 +110,6 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
                 setBody("""{"modelId":"$model"}""")
             }.payload()
             assertEquals(1, preview["entries"]!!.jsonArray.size)
-        }
-    }
-
-    @Test
-    fun `route decision records provenance and excludes secrets`() = runBlocking {
-        testApplication {
-            application { app.install(this) }
-            val (cookie, csrf) = client.loginAdmin()
-            val model = "decision/provenance"
-            val firstSecret = UUID.randomUUID().toString()
-            val secondSecret = UUID.randomUUID().toString()
-            val first = routeChannel("decision-first", model, credential = firstSecret)
-            val second = routeChannel("decision-second", model, credential = secondSecret)
-            val profile = client.post("/admin/api/model-route-profiles") {
-                header(HttpHeaders.Cookie, cookie)
-                header("X-CSRF-Token", csrf)
-                contentType(ContentType.Application.Json)
-                setBody(
-                    """{"name":"decision-profile","selectors":[{"type":"channel","channelId":"${first.id}"},{"type":"channel_key","channelId":"${second.id}","keyId":"${second.keys.single().id}"}]}""",
-                )
-            }.payload()
-            val profileId = profile["id"]!!.jsonPrimitive.content
-            val rule = client.post("/admin/api/model-route-rules") {
-                header(HttpHeaders.Cookie, cookie)
-                header("X-CSRF-Token", csrf)
-                contentType(ContentType.Application.Json)
-                setBody(
-                    """{"name":"decision-rule","matchType":"exact","modelPattern":"$model","profileId":"$profileId","stop":true}""",
-                )
-            }.payload()
-            val ruleId = rule["id"]!!.jsonPrimitive.content
-            assertEquals(HttpStatusCode.OK, client.saveRoute(model, 0, emptyList(), cookie, csrf, mode = "rules").status)
-
-            val detailResponse = client.get("/admin/api/model-routes/detail") {
-                header(HttpHeaders.Cookie, cookie)
-                parameter("modelId", model)
-            }
-            assertEquals(HttpStatusCode.OK, detailResponse.status, detailResponse.bodyAsText())
-            assertEquals("no-store", detailResponse.headers[HttpHeaders.CacheControl])
-            val detail = detailResponse.payload()
-            val decision = detail["decision"]!!.jsonObject
-            assertEquals("rules", decision["mode"]!!.jsonPrimitive.content)
-            assertEquals("rule", decision["source"]!!.jsonPrimitive.content)
-            assertEquals("explicit", decision["modeSource"]!!.jsonPrimitive.content)
-            assertTrue(decision["explicitMode"]!!.jsonPrimitive.boolean)
-            assertTrue(decision["rulesApplied"]!!.jsonPrimitive.boolean)
-            assertFalse(decision["manualApplied"]!!.jsonPrimitive.boolean)
-            assertFalse(decision["autoApplied"]!!.jsonPrimitive.boolean)
-            assertEquals(1L, decision["routeRevision"]!!.jsonPrimitive.long)
-            assertEquals(2, decision["ruleEntryCount"]!!.jsonPrimitive.int)
-            assertEquals(2, decision["finalEntryCount"]!!.jsonPrimitive.int)
-            assertEquals(0, decision["deduplicatedCount"]!!.jsonPrimitive.int)
-
-            val matchedRule = decision["matchedRules"]!!.jsonArray.single().jsonObject
-            assertEquals(ruleId, matchedRule["id"]!!.jsonPrimitive.content)
-            assertEquals("decision-rule", matchedRule["name"]!!.jsonPrimitive.content)
-            assertEquals(true, matchedRule["stopped"]!!.jsonPrimitive.boolean)
-            assertEquals(profileId, matchedRule["profileId"]!!.jsonPrimitive.content)
-            assertEquals("decision-profile", matchedRule["profileName"]!!.jsonPrimitive.content)
-            assertEquals(2, matchedRule["expandedEntries"]!!.jsonPrimitive.int)
-            val selectors = matchedRule["selectors"]!!.jsonArray.map { it.jsonObject }
-            assertEquals(listOf("channel", "channel_key"), selectors.map { it["type"]!!.jsonPrimitive.content })
-            assertEquals(listOf(first.id, second.id), selectors.map { it["channelId"]!!.jsonPrimitive.content })
-            assertEquals(second.keys.single().id, selectors[1]["keyId"]!!.jsonPrimitive.content)
-            assertEquals(listOf(1, 1), selectors.map { it["expandedEntries"]!!.jsonPrimitive.int })
-
-            val decisionEntries = decision["entries"]!!.jsonArray.map { it.jsonObject }
-            assertEquals(listOf(first.keys.single().id, second.keys.single().id), decisionEntries.map { it["credentialId"]!!.jsonPrimitive.content })
-            assertEquals(listOf("rule", "rule"), decisionEntries.map { it["origin"]!!.jsonPrimitive.content })
-            assertEquals(listOf(ruleId, ruleId), decisionEntries.map { it["ruleId"]!!.jsonPrimitive.content })
-            assertEquals(listOf("decision-profile", "decision-profile"), decisionEntries.map { it["profileName"]!!.jsonPrimitive.content })
-            assertEquals(listOf("channel", "channel_key"), decisionEntries.map { it["selectorType"]!!.jsonPrimitive.content })
-
-            val simulationResponse = client.post("/admin/api/model-routes/simulate") {
-                header(HttpHeaders.Cookie, cookie)
-                header("X-CSRF-Token", csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"modelId":"$model"}""")
-            }
-            assertEquals(HttpStatusCode.OK, simulationResponse.status, simulationResponse.bodyAsText())
-            val simulation = simulationResponse.payload()
-            assertEquals(true, simulation["schedulerEnabled"]!!.jsonPrimitive.boolean)
-            assertEquals(true, simulation["respectPriority"]!!.jsonPrimitive.boolean)
-            assertEquals(2, simulation["entries"]!!.jsonArray.size)
-            assertEquals(ruleId, simulation["decision"]!!.jsonObject["matchedRules"]!!.jsonArray.single().jsonObject["id"]!!.jsonPrimitive.content)
-
-            val forbidden = listOf(
-                firstSecret, secondSecret,
-                first.keys.single().credentialCiphertext, first.keys.single().credentialNonce,
-                "decision-prompt", "prompt_cache_key", "x-session-id", "Authorization",
-            )
-            listOf(detailResponse.bodyAsText(), simulationResponse.bodyAsText()).forEach { body ->
-                forbidden.forEach { value -> assertFalse(body.contains(value), "route decision leaked sensitive value: $value") }
-            }
-            assertTrue(decision.keys.all { it in setOf(
-                "modelId", "mode", "source", "configured", "explicitMode", "modeSource", "routeRevision",
-                "effectiveRevision", "autoRouteEnabled", "manualApplied", "rulesApplied", "autoApplied",
-                "manualEntryCount", "ruleEntryCount", "autoEntryCount", "finalEntryCount", "deduplicatedCount",
-                "matchedRules", "entries",
-            ) })
-            assertTrue(decisionEntries.all { entry ->
-                entry.keys.all { it in setOf(
-                    "channelId", "credentialType", "credentialId", "origin", "ruleId", "ruleName",
-                    "profileId", "profileName", "selectorType", "selectorChannelId", "selectorKeyId", "selectorTag",
-                ) }
-            })
-            assertTrue(matchedRule.keys.all { it in setOf(
-                "id", "name", "priority", "matchType", "modelPattern", "stop", "stopped",
-                "profileId", "profileName", "selectors", "expandedEntries",
-            ) })
         }
     }
 
@@ -317,12 +201,6 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
                 setBody("""{"modelId":"$model","strategy":"round_robin"}""")
             }.payload()
             assertEquals("ordered", simulation["strategy"]!!.jsonPrimitive.content)
-            assertEquals(false, simulation["schedulerEnabled"]!!.jsonPrimitive.boolean)
-            assertEquals(true, simulation["respectPriority"]!!.jsonPrimitive.boolean)
-            val decision = simulation["decision"]!!.jsonObject
-            assertEquals("auto", decision["mode"]!!.jsonPrimitive.content)
-            assertEquals("global_auto", decision["modeSource"]!!.jsonPrimitive.content)
-            assertTrue(decision["autoApplied"]!!.jsonPrimitive.boolean)
         }
     }
 

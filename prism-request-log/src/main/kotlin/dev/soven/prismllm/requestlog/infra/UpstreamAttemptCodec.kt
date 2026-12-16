@@ -29,8 +29,6 @@ object UpstreamAttemptCodec {
         val retryable: Boolean = false,
         val skipped: Boolean = false,
         val skipReason: String? = null,
-        val failoverFromIndex: Int? = null,
-        val failoverReason: String? = null,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -59,8 +57,6 @@ object UpstreamAttemptCodec {
                 retryable = attempt.retryable,
                 skipped = attempt.skipped,
                 skipReason = attempt.skipReason,
-                failoverFromIndex = attempt.failoverFromIndex,
-                failoverReason = attempt.failoverReason,
             )
         },
     )
@@ -91,8 +87,6 @@ object UpstreamAttemptCodec {
                     retryable = attempt.retryable,
                     skipped = attempt.skipped,
                     skipReason = attempt.skipReason,
-                    failoverFromIndex = attempt.failoverFromIndex,
-                    failoverReason = attempt.failoverReason,
                 )
             }
     }

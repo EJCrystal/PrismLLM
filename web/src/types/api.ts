@@ -55,7 +55,6 @@ export interface ModelRouteDetail {
   availableCredentials: ModelRouteCredential[]
   matchingRules?: ModelRouteRule[]
   policy?: ModelRoutingPolicy | null
-  decision?: ModelRouteDecision | null
 }
 
 /** 调用方访问范围使用的紧凑路由选项；不包含凭据名称或明文。 */
@@ -132,76 +131,6 @@ export interface SimulatedRouteEntry {
   position: number
   historicalSamples: number
   liveSamples: number
-}
-
-export interface SimulateModelRouteResponse {
-  modelId: string
-  strategy: string
-  priorityMode: string
-  topK: number
-  schedulerEnabled: boolean
-  respectPriority: boolean
-  entries: SimulatedRouteEntry[]
-  decision?: ModelRouteDecision | null
-}
-
-export interface ModelRouteDecisionSelector {
-  type: string
-  channelId?: string | null
-  keyId?: string | null
-  tag?: string | null
-  expandedEntries: number
-}
-
-export interface ModelRouteDecisionRule {
-  id: string
-  name: string
-  priority: number
-  matchType: string
-  modelPattern: string
-  stop: boolean
-  stopped: boolean
-  profileId: string
-  profileName?: string | null
-  selectors: ModelRouteDecisionSelector[]
-  expandedEntries: number
-}
-
-export interface ModelRouteDecisionEntry {
-  channelId: string
-  credentialType: string
-  credentialId: string
-  origin: string
-  ruleId?: string | null
-  ruleName?: string | null
-  profileId?: string | null
-  profileName?: string | null
-  selectorType?: string | null
-  selectorChannelId?: string | null
-  selectorKeyId?: string | null
-  selectorTag?: string | null
-}
-
-export interface ModelRouteDecision {
-  modelId: string
-  mode: string
-  source: string
-  configured: boolean
-  explicitMode: boolean
-  modeSource: string
-  routeRevision: number
-  effectiveRevision: number
-  autoRouteEnabled: boolean
-  manualApplied: boolean
-  rulesApplied: boolean
-  autoApplied: boolean
-  manualEntryCount: number
-  ruleEntryCount: number
-  autoEntryCount: number
-  finalEntryCount: number
-  deduplicatedCount: number
-  matchedRules: ModelRouteDecisionRule[]
-  entries: ModelRouteDecisionEntry[]
 }
 
 export type HealthWindow = '24h' | '7d' | '15d' | '30d'
@@ -917,8 +846,6 @@ export interface RequestLogAttempt {
   retryable: boolean
   skipped?: boolean
   skipReason?: string | null
-  failoverFromIndex?: number | null
-  failoverReason?: string | null
 }
 
 export interface ChannelModel {

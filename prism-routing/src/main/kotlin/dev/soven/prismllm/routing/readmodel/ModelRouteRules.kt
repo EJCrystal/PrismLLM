@@ -51,12 +51,6 @@ data class ResolvedRouteEntry(
     val origin: ModelRouteSource,
     val ruleId: String? = null,
     val ruleName: String? = null,
-    val profileId: String? = null,
-    val profileName: String? = null,
-    val selectorType: ModelRouteSelectorType? = null,
-    val selectorChannelId: String? = null,
-    val selectorKeyId: String? = null,
-    val selectorTag: String? = null,
 )
 
 /** Effective route with provenance for the management plane. */
@@ -68,5 +62,4 @@ data class ResolvedModelRoute(
     val mode: ModelRouteMode,
     val source: ModelRouteSource,
     val matchedRuleIds: List<String> = emptyList(),
-    val decision: ModelRouteDecisionRecord? = null,
 )

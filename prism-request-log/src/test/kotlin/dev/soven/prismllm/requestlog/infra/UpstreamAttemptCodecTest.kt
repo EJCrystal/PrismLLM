@@ -42,30 +42,5 @@ class UpstreamAttemptCodecTest {
         assertNull(attempts.single().upstreamReportedModel)
         assertEquals(false, attempts.single().skipped)
         assertNull(attempts.single().skipReason)
-        assertNull(attempts.single().failoverFromIndex)
-        assertNull(attempts.single().failoverReason)
-    }
-
-    @Test
-    fun `round trips runtime skip reasons and failover link`() {
-        val skipped = UpstreamAttemptRecord(
-            index = 0,
-            channelId = "limited-channel",
-            elapsedMs = 0,
-            skipped = true,
-            skipReason = "key_rate_limit_concurrency",
-        )
-        val switched = UpstreamAttemptRecord(
-            index = 2,
-            channelId = "backup-channel",
-            elapsedMs = 25,
-            committed = true,
-            failoverFromIndex = 1,
-            failoverReason = "upstream_error",
-        )
-
-        val attempts = UpstreamAttemptCodec.decode(UpstreamAttemptCodec.encode(listOf(skipped, switched)))
-
-        assertEquals(listOf(skipped, switched), attempts)
     }
 }
