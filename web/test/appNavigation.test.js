@@ -127,12 +127,14 @@ describe('App navigation protects model route drafts', () => {
         expose({ canLeave: () => channelsCanLeave })
       },
     }
+    const liveRoutingStub = { render: () => h('div', { class: 'test-live-routing' }) }
     const components = {
       Icon: icon,
       ToastStack: inert,
       LoginView: inert,
       ChannelsView: channelsStub,
       ModelRoutesView: routeComponent,
+      ModelRouteLiveView: liveRoutingStub,
       ClientKeysView: inert,
       LogsView: inert,
       UsageReportsView: inert,
@@ -191,6 +193,14 @@ describe('App navigation protects model route drafts', () => {
     button(host.querySelector('nav'), '模型路由').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '模型路由')
+  })
+
+  it('opens the live routing view from navigation', async () => {
+    await mount()
+    button(host.querySelector('nav'), '实时路由').click()
+    await settle()
+    assert.equal(text(host.querySelector('h1')), '实时路由')
+    assert.ok(host.querySelector('.test-live-routing'))
   })
 
   it('protects dirty drafts on explicit logout with the same confirmation', async () => {

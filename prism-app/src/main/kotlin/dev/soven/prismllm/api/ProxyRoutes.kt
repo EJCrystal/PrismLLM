@@ -36,6 +36,7 @@ import dev.soven.prismllm.proxy.UpstreamConversation
 import io.ktor.util.AttributeKey
 import dev.soven.prismllm.proxy.upstreamRequestUrl
 import dev.soven.prismllm.quota.infra.RequestLimitLease
+import dev.soven.prismllm.proxy.routing.RoutingLiveTraceHandle
 import dev.soven.prismllm.protocol.ReasoningEffort
 import dev.soven.prismllm.protocol.ShapeRefusal
 import dev.soven.prismllm.shared.domain.TraceContextFactory
@@ -285,6 +286,7 @@ private suspend fun handleProxyRequest(
     val skippedEvents = mutableMapOf<RouteCandidate, UpstreamAttemptRecord>()
     var recordedAttempts = 0
     var phase = FailureStage.REQUEST
+    var liveTrace: RoutingLiveTraceHandle? = null
 
     if (!app.durableWriteOutbox.storageReady) {
         throw serviceUnavailable("durable_storage_unavailable", "持久补偿存储不可用，请检查磁盘")
@@ -320,10 +322,21 @@ private suspend fun handleProxyRequest(
                 "推理档位必须是 none、minimal、low、medium、high、xhigh 或 max",
             )
         }
+        val trace = app.routingLiveTraces.start(
+            requestId = requestId,
+            clientKeyId = clientKey.id,
+            clientKeyName = clientKey.name,
+            modelId = alias,
+            protocol = protocol.value,
+            stream = streamMode == true,
+        )
+        liveTrace = trace
+        state.liveTrace = trace
         phase = FailureStage.ROUTING
         // 路由与「为什么不可用」的判定共用一次目录快照：分开查询会在凭据恢复的瞬间
         // 得出「无候选却又查不出原因」的自相矛盾结论，进而把已配置的模型误报成 404。
         val availability = app.modelCatalog.resolve(alias, protocol, scope = accessScope)
+        trace.route(availability.routeMode?.value, availability.routeRevision)
         if (availability.accessDenied) {
             val code = if (availability.modelAccessDenied) "model_access_denied" else "route_access_denied"
             val message = if (availability.modelAccessDenied) "调用方密钥无权访问模型 $alias"
@@ -390,6 +403,7 @@ private suspend fun handleProxyRequest(
             )
             attemptEvents += event
             skippedEvents[candidate] = event
+            state.liveTrace?.skip(candidate, reason)
         }
 
         var lastError: GatewayError? = null
@@ -462,6 +476,14 @@ private suspend fun handleProxyRequest(
                 (activeByCredential[candidate.channel.id to candidate.credential.id] ?: 0).toLong()
             },
             chooseHome = effectivePolicy.strategy == RoutingStrategy.ORDERED,
+        )
+        trace.configureCandidates(
+            strategy = effectivePolicy.strategy.value,
+            priorityMode = effectivePolicy.priorityMode.value,
+            schedulerEnabled = routingSettings.schedulerEnabled,
+            candidates = (routed.candidates + blocked).distinctBy {
+                Triple(it.channel.id, it.credential.id, it.upstreamModel)
+            },
         )
 
         /**
@@ -569,6 +591,7 @@ private suspend fun handleProxyRequest(
                     failoverReason = failoverReason,
                 )
                 attemptEvents += attempt
+                state.liveTrace?.attemptFinished(attempt, state.usage)
                 app.routeCandidateStats.record(attempt, stream)
                 app.notificationRuntime.observe(attempt)
             }
@@ -996,6 +1019,14 @@ private suspend fun handleProxyRequest(
         val usage = state.usage
         val totalMs = (System.nanoTime() - startedAt) / 1_000_000
         val finalAttempts = attemptEvents.toList()
+        liveTrace?.finish(
+            statusCode = statusCode,
+            errorCode = errorCode ?: state.errorCode,
+            failureStage = failureStage?.value,
+            totalMs = totalMs,
+            usage = usage,
+            stream = streamMode ?: false,
+        )
         app.requestFinalizer.finish(
             record = RequestLogRecord(
                 requestId = requestId,
@@ -1203,6 +1234,7 @@ private class ProxyState {
     var streamError: GatewayError? = null
     var errorCode: String? = null
     var upstreamErrorBody: String? = null
+    var liveTrace: RoutingLiveTraceHandle? = null
 }
 
 internal suspend fun authenticate(
@@ -1347,19 +1379,23 @@ private suspend fun proxySearchStream(
     state.statusCode = HttpStatusCode.OK.value
     try {
         call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
+            suspend fun emit(line: String, markStreaming: Boolean) {
+                val written = writeSseLine(line)
+                state.liveTrace?.streamProgress(written.toLong(), markStreaming)
+            }
             // 先发 response.created，客户端立即拿到首个事件；搜索与文本产出时再增量发送。
-            emitter.created().forEach { writeSseLine(it) }
+            emitter.created().forEach { emit(it, markStreaming = false) }
             val result = try {
                 runSearchConversation(
                     app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides,
                     headerProfiles, webSearch,
-                ) { part -> emitter.part(part).forEach { writeSseLine(it) } }
+                ) { part -> emitter.part(part).forEach { emit(it, markStreaming = true) } }
             } catch (e: GatewayError) {
                 state.errorCode = e.code
-                emitter.failed(e).forEach { writeSseLine(it) }
+                emitter.failed(e).forEach { emit(it, markStreaming = false) }
                 return@respondBytesWriter
             }
-            emitter.completed(result).forEach { writeSseLine(it) }
+            emitter.completed(result).forEach { emit(it, markStreaming = false) }
         }
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
@@ -1441,8 +1477,12 @@ private suspend fun runSearchConversation(
                 .run(messages, caller, followUpCaller, finalCaller, onPart) { roundUsage ->
                     attemptUsage = addUsage(attemptUsage, roundUsage)
                     state.usage = addUsage(previousUsage, attemptUsage)
+                    state.liveTrace?.updateUsage(state.usage)
                 }
-                .also { result -> state.usage = addUsage(previousUsage, result.usage) }
+                .also { result ->
+                    state.usage = addUsage(previousUsage, result.usage)
+                    state.liveTrace?.updateUsage(state.usage)
+                }
         }
     } catch (e: TimeoutCancellationException) {
         throw GatewayError(
@@ -1563,6 +1603,7 @@ private suspend fun searchChatCaller(
             val requestBody = policy.body(body, candidate.upstreamModel, app.config.requestBodyLimitBytes).toString()
             app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
                 state.upstreamCallStarted = true
+                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, state.usage)
                 val response = egressClient.post(upstreamUrl) {
                     applyUpstreamAuthentication(
                         credential = credential,
@@ -1578,8 +1619,10 @@ private suspend fun searchChatCaller(
                 }
                 state.upstreamStatus = response.status.value
                 if (state.attemptFirstTokenMs == null) {
-                    state.attemptFirstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
-                    state.firstTokenMs = state.attemptFirstTokenMs
+                    val firstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
+                    state.attemptFirstTokenMs = firstTokenMs
+                    state.firstTokenMs = firstTokenMs
+                    state.liveTrace?.firstToken(firstTokenMs)
                 }
                 val text = readSearchResponseBody(response)
                 if (!response.status.isSuccess()) {
@@ -1714,6 +1757,7 @@ private suspend fun proxyStream(
         withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
+                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
                 egressClient.preparePost(prepared.upstreamUrl) {
                     applyUpstreamAuthentication(
                         credential = prepared.credential,
@@ -1826,7 +1870,8 @@ private suspend fun proxyStream(
                                 var lastWriteNanos = System.nanoTime()
                                 suspend fun emitLine(line: String) {
                                     writeLock.withLock {
-                                        writeSseLine(line)
+                                        val written = writeSseLine(line)
+                                        state.liveTrace?.streamProgress(written.toLong())
                                         lastWriteNanos = System.nanoTime()
                                     }
                                 }
@@ -1842,7 +1887,8 @@ private suspend fun proxyStream(
                                             if (idleNs >= keepaliveIntervalMs * 1_000_000L) {
                                                 writeLock.withLock {
                                                     if (System.nanoTime() - lastWriteNanos >= keepaliveIntervalMs * 1_000_000L) {
-                                                        writeSseLine(": keepalive")
+                                                        val written = writeSseLine(": keepalive")
+                                                        state.liveTrace?.streamProgress(written.toLong(), markStreaming = false)
                                                         lastWriteNanos = System.nanoTime()
                                                     }
                                                 }
@@ -1999,6 +2045,7 @@ private suspend fun proxyJson(
         withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy) { egressClient ->
                 state.upstreamCallStarted = true
+                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
                 val response = egressClient.post(prepared.upstreamUrl) {
                     applyUpstreamAuthentication(
                         credential = prepared.credential,
@@ -2303,9 +2350,11 @@ private fun retryAfterMillis(value: String?): Long? =
         ?.coerceAtMost(86_400L)
         ?.times(1_000L)
 
-private suspend fun ByteWriteChannel.writeSseLine(line: String) {
-    writeFully((line + "\n").toByteArray(Charsets.UTF_8))
+private suspend fun ByteWriteChannel.writeSseLine(line: String): Int {
+    val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
+    writeFully(bytes)
     flush()
+    return bytes.size
 }
 
 private fun markFirstToken(
@@ -2335,6 +2384,7 @@ private fun markFirstToken(
         // 首 token 软阈值按本次尝试计时：快速兜底不应继承前面候选撞掉的秒数。
             val attemptFirstTokenMs = (nowNanos - attemptStartedNanos) / 1_000_000
             state.attemptFirstTokenMs = attemptFirstTokenMs
+            state.liveTrace?.firstToken(state.firstTokenMs ?: attemptFirstTokenMs, attemptFirstTokenMs)
             if (app.candidateCooldown.recordFirstToken(
                 permit,
                 attemptFirstTokenMs,
@@ -2358,7 +2408,10 @@ private fun recordUsage(line: String, state: ProxyState, protocol: GatewayProtoc
         GatewayProtocol.MESSAGES -> UsageParser.fromAnthropicJson(json)
         GatewayProtocol.GEMINI -> UsageParser.fromGeminiJson(json)
     }
-    if (usage != null) state.usage = state.usage?.mergeWith(usage, protocol) ?: usage
+    if (usage != null) {
+        state.usage = state.usage?.mergeWith(usage, protocol) ?: usage
+        state.liveTrace?.updateUsage(state.usage)
+    }
 }
 
 private fun recordReportedModel(line: String, state: ProxyState, protocol: GatewayProtocol) {

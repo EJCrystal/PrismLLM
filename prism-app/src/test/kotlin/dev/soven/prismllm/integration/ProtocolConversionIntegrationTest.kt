@@ -1359,6 +1359,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             http.preparePost("http://127.0.0.1:$port/v1/messages") {
                 header("x-api-key", key)
                 header("anthropic-version", "2023-06-01")
+                header("X-Request-Id", "keepalive-live-bytes")
                 contentType(ContentType.Application.Json)
                 setBody("""{"model":"gemini-thought","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}""")
             }.execute { response ->
@@ -1380,6 +1381,16 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
                 assertTrue(firstKeepaliveAt < answerSentAt, "expected : keepalive before upstream answer")
                 assertTrue(lines.any { it.contains(""""text":"OK"""") }, "expected final text delta, LINES=${lines.joinToString("\n")}")
                 assertTrue(lines.any { it == "event: message_stop" }, "expected message_stop, LINES=${lines.joinToString("\n")}")
+                awaitCondition("completed keepalive live trace") {
+                    app.routingLiveTraces.snapshot().traces.any {
+                        it.requestId == "keepalive-live-bytes" && it.finishedAt != null
+                    }
+                }
+                val trace = app.routingLiveTraces.snapshot().traces.single { it.requestId == "keepalive-live-bytes" }
+                assertEquals(
+                    lines.sumOf { (it + "\n").toByteArray(Charsets.UTF_8).size.toLong() },
+                    trace.bytesOut,
+                )
             }
 
             val log = awaitRequestLog()

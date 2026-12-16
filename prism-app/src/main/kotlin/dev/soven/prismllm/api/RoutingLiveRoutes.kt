@@ -1,0 +1,143 @@
+package dev.soven.prismllm.api
+
+import io.ktor.http.HttpHeaders
+import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.get
+import java.util.UUID
+
+private val routingLiveInstanceId = UUID.randomUUID().toString()
+
+internal fun Route.routingLiveRoutes(app: GatewayApplication) {
+    get("/routing/live") {
+        call.requireAdmin(app)
+        call.response.headers.append(HttpHeaders.CacheControl, "no-store")
+        call.respond(app.routingLiveSnapshot())
+    }
+}
+
+private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotResponse {
+    val snapshot = routingLiveTraces.snapshot()
+    val routes = snapshot.routes.map { route ->
+        val candidates = route.candidates.map { candidate ->
+            val activeRequests = candidate.activeRequests
+            val cooldown = candidateCooldown.cooldownState(
+                candidate.channelId, candidate.credentialId, candidate.upstreamModel,
+            )
+            RoutingLiveCandidateResponse(
+                channelId = candidate.channelId,
+                channelName = candidate.channelName,
+                credentialId = candidate.credentialId,
+                credentialName = candidate.credentialName,
+                upstreamModel = candidate.upstreamModel,
+                protocols = candidate.protocols,
+                position = candidate.position,
+                order = candidate.order,
+                state = if (activeRequests > 0) "active" else candidate.state,
+                activeRequests = activeRequests,
+                attempts = candidate.attempts,
+                lastStatusCode = candidate.lastStatusCode,
+                lastErrorCode = candidate.lastErrorCode,
+                lastElapsedMs = candidate.lastElapsedMs,
+                lastFirstTokenMs = candidate.lastFirstTokenMs,
+                lastUsedAt = candidate.lastUsedAt,
+                tokensPerSecond = candidate.tokensPerSecond,
+                skipReason = candidate.skipReason,
+                cooldownUntil = cooldown?.until,
+                cooldownReason = cooldown?.reason,
+                cooldownScope = cooldown?.scope,
+            )
+        }
+        RoutingLiveRouteResponse(
+            modelId = route.modelId,
+            mode = route.mode,
+            routeRevision = route.routeRevision,
+            strategy = route.strategy,
+            priorityMode = route.priorityMode,
+            schedulerEnabled = route.schedulerEnabled,
+            activeRequests = maxOf(route.activeRequests, candidates.sumOf { it.activeRequests }),
+            lastUsedAt = route.lastUsedAt,
+            candidates = candidates,
+        )
+    }
+    return RoutingLiveSnapshotResponse(
+        instanceId = routingLiveInstanceId,
+        sampledAt = System.currentTimeMillis(),
+        routes = routes,
+        traces = snapshot.traces.map { trace ->
+            RoutingLiveTraceResponse(
+                seq = trace.seq,
+                traceKey = trace.traceKey,
+                requestId = trace.requestId,
+                startedAt = trace.startedAt,
+                updatedAt = trace.updatedAt,
+                finishedAt = trace.finishedAt,
+                clientKeyId = trace.clientKeyId,
+                clientKeyName = trace.clientKeyName,
+                modelId = trace.modelId,
+                protocol = trace.protocol,
+                stream = trace.stream,
+                state = trace.state,
+                statusCode = trace.statusCode,
+                errorCode = trace.errorCode,
+                failureStage = trace.failureStage,
+                routeMode = trace.routeMode,
+                routeRevision = trace.routeRevision,
+                strategy = trace.strategy,
+                priorityMode = trace.priorityMode,
+                schedulerEnabled = trace.schedulerEnabled,
+                elapsedMs = trace.elapsedMs,
+                firstTokenMs = trace.firstTokenMs,
+                inputTokens = trace.inputTokens,
+                outputTokens = trace.outputTokens,
+                totalTokens = trace.totalTokens,
+                bytesOut = trace.bytesOut,
+                tokensPerSecond = trace.tokensPerSecond,
+                candidates = trace.candidates.mapIndexed { index, candidate ->
+                    RoutingLiveTraceCandidateResponse(
+                        channelId = candidate.channelId,
+                        channelName = candidate.channelName,
+                        credentialId = candidate.credentialId,
+                        credentialName = candidate.credentialName,
+                        upstreamModel = candidate.upstreamModel,
+                        position = candidate.position,
+                        order = index,
+                    )
+                },
+                attempts = trace.attempts.map { attempt ->
+                    RoutingLiveAttemptResponse(
+                        index = attempt.index,
+                        channelId = attempt.channelId,
+                        channelName = attempt.channelName,
+                        credentialId = attempt.credentialId,
+                        credentialName = attempt.credentialName,
+                        upstreamModel = attempt.upstreamModel,
+                        upstreamProtocol = attempt.upstreamProtocol,
+                        state = attempt.state,
+                        statusCode = attempt.statusCode,
+                        errorCode = attempt.errorCode,
+                        failoverFromIndex = attempt.failoverFromIndex,
+                        failoverReason = attempt.failoverReason,
+                        elapsedMs = attempt.elapsedMs,
+                        firstTokenMs = attempt.firstTokenMs,
+                        outputTokens = attempt.outputTokens,
+                        tokensPerSecond = attempt.tokensPerSecond,
+                        startedAt = attempt.startedAt,
+                        finishedAt = attempt.finishedAt,
+                    )
+                },
+                skipped = trace.skipped.map { skip ->
+                    RoutingLiveSkipResponse(
+                        channelId = skip.channelId,
+                        channelName = skip.channelName,
+                        credentialId = skip.credentialId,
+                        credentialName = skip.credentialName,
+                        upstreamModel = skip.upstreamModel,
+                        reason = skip.reason,
+                        at = skip.at,
+                    )
+                },
+            )
+        },
+    )
+}

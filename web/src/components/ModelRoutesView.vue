@@ -33,8 +33,9 @@ import ErrorState from './ErrorState.vue'
 import Icon from './Icon.vue'
 import InfoPopover from './InfoPopover.vue'
 import ModelRouteRulesModal from './ModelRouteRulesModal.vue'
-import ModelRouteDecisionModal from './ModelRouteDecisionModal.vue'
 import type { RulesPanelTab } from './ModelRouteRulesPanel.vue'
+
+const emit = defineEmits<{ (event: 'open-live-routing'): void }>()
 
 const pageSize = 100
 const models = ref<ModelRouteSummary[]>([])
@@ -60,7 +61,6 @@ const rulesModalOpen = ref(false)
 const rulesModal = ref<InstanceType<typeof ModelRouteRulesModal> | null>(null)
 const rulesModalTab = ref<RulesPanelTab>('rules')
 const rulesModalFocusRuleId = ref('')
-const decisionModalOpen = ref(false)
 const ruleCounts = ref<{ profiles: number; rules: number } | null>(null)
 const announcement = ref('')
 const selectedQuery = ref('')
@@ -388,7 +388,6 @@ async function loadDetail(modelId: string) {
 async function selectModel(modelId: string) {
   if (saving.value || conflictLoading.value || selectedModelId.value === modelId) return
   if (dirty.value && !window.confirm('当前模型的路由或调度配置尚未保存，切换模型将丢弃修改。确定切换吗？')) return
-  decisionModalOpen.value = false
   clearDrag()
   clearPositionEdit()
   recentlyMovedKey.value = ''
@@ -890,14 +889,6 @@ function closeRulesModal() {
   rulesModalFocusRuleId.value = ''
 }
 
-function openDecisionModal() {
-  decisionModalOpen.value = true
-}
-
-function closeDecisionModal() {
-  decisionModalOpen.value = false
-}
-
 const writePending = computed(() => saving.value || settingsSaving.value || !!rulesModal.value?.isBusy())
 
 function canLeave(): boolean {
@@ -1111,9 +1102,9 @@ onBeforeUnmount(() => {
           >
             复制为手动
           </button>
-          <button type="button" class="button ghost mini route-decision-trigger" @click="openDecisionModal">
-            <Icon name="eye" :size="14" />
-            <span>路由决策</span>
+          <button type="button" class="button ghost mini route-live-trigger" @click="emit('open-live-routing')">
+            <Icon name="activity" :size="14" />
+            <span>实时路由</span>
           </button>
           <span class="badge neutral">版本 {{ detail.revision }}</span>
         </div>
@@ -1384,15 +1375,6 @@ onBeforeUnmount(() => {
       @close="closeRulesModal"
       @changed="refreshEffectiveRoute"
       @counts="ruleCounts = $event"
-    />
-
-    <ModelRouteDecisionModal
-      v-if="decisionModalOpen && detail"
-      :model-id="selectedModelId"
-      :detail="detail"
-      :perspective="perspectiveActive"
-      :dirty="dirty"
-      @close="closeDecisionModal"
     />
 
     <span class="sr-only" aria-live="polite" aria-atomic="true">{{ announcement }}</span>

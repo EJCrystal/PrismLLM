@@ -2,7 +2,7 @@ import { api } from '../api'
 import type { RuntimeOccupancy } from '../types/api'
 
 export type AdminEvent =
-  | { type: 'ready' | 'providers' | 'request-logs' }
+  | { type: 'ready' | 'providers' | 'request-logs' | 'routing' }
   | { type: 'occupancy'; occupancy: RuntimeOccupancy }
 
 interface Subscriber {
@@ -24,8 +24,9 @@ function updateConnection(value: boolean): void {
 
 function closeConnection(): void {
   clearTimeout(watchdog)
-  source?.close()
+  const connection = source
   source = null
+  connection?.close()
   updateConnection(false)
 }
 
@@ -34,6 +35,9 @@ function publish(event: AdminEvent): void {
 }
 
 function startConnection(): void {
+  if (source && typeof EventSource !== 'undefined' && typeof EventSource.CLOSED === 'number' && source.readyState === EventSource.CLOSED) {
+    closeConnection()
+  }
   if (source || blocked || !subscribers.size || document.hidden || typeof EventSource === 'undefined') return
   const connection = new EventSource('/admin/api/events', { withCredentials: true })
   source = connection
@@ -41,11 +45,11 @@ function startConnection(): void {
     clearTimeout(watchdog)
     watchdog = setTimeout(() => {
       closeConnection()
-      startConnection()
+      if (!blocked && subscribers.size > 0 && !document.hidden) startConnection()
     }, 30_000)
   }
   alive()
-  for (const type of ['ready', 'providers', 'request-logs'] as const) {
+  for (const type of ['ready', 'providers', 'request-logs', 'routing'] as const) {
     connection.addEventListener(type, () => {
       if (source !== connection) return
       alive()

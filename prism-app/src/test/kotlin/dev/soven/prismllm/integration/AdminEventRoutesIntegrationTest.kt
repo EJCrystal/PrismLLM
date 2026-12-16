@@ -74,6 +74,18 @@ class AdminEventRoutesIntegrationTest : GatewayIntegrationTestBase() {
                     assertEquals("request-logs", stream.nextEvent())
                     assertTrue(app.requestLogRepository.list(10).any { it.requestId == "admin-event-log" })
 
+                    val routingTrace = app.routingLiveTraces.start(
+                        requestId = "admin-event-routing",
+                        clientKeyId = "event-caller",
+                        clientKeyName = "事件调用方",
+                        modelId = "event-model",
+                        protocol = "chat_completions",
+                        stream = false,
+                    )
+                    assertEquals("routing", stream.nextEvent())
+                    routingTrace.finish(200, null, null, 20, null, false)
+                    assertEquals("routing", stream.nextEvent())
+
                     val slot = app.upstreamOccupancy.begin("event-channel", "event-key", "event-model-a")
                     assertEquals("occupancy", stream.nextEvent { payload ->
                         val channel = payload.getValue("channels").jsonArray.single().jsonObject

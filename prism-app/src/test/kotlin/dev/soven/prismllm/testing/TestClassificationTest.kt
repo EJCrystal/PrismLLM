@@ -142,6 +142,7 @@ class TestClassificationTest {
             "RequestLogAuditIntegrationTest" to setOf("shard-2"),
             "RequestLogQueryIntegrationTest" to setOf("shard-2"),
             "RoutingFailoverIntegrationTest" to setOf("shard-4", "channel"),
+            "RoutingLiveIntegrationTest" to setOf("shard-2"),
             "SystemPromptIntegrationTest" to setOf("shard-1", "channel", "protocol"),
             "ToolSchemaNormalizationIntegrationTest" to setOf("shard-2", "protocol"),
             "UpstreamOverridesIntegrationTest" to setOf("shard-1", "channel", "protocol"),

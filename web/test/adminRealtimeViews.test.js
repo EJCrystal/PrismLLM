@@ -150,6 +150,22 @@ describe('提供商和日志实时刷新', () => {
     assert.equal(reads, 1)
   })
 
+  it('routing 事件只服务实时路由页，不触发渠道配置刷新', async () => {
+    const state = await setup(channels)
+    let reads = 0
+    api.listChannels = async () => { reads++; return [] }
+    for (const method of ['listModelPrices', 'listModelDefaultPrices', 'listOAuthProviders', 'listOAuthAccounts']) api[method] = async () => []
+    api.getChannelHealth = async () => ({ window: '24h', channels: [] })
+    state.loading.value = false
+    state.receiveAdminEvent({ type: 'routing' })
+    await state.flushRealtimeRefresh()
+    assert.equal(reads, 0)
+
+    state.receiveAdminEvent({ type: 'providers' })
+    await state.flushRealtimeRefresh()
+    assert.equal(reads, 1)
+  })
+
   it('推送占用快照使旧 HTTP 响应失效，归零也能立即应用', async () => {
     const state = await setup(channels)
     let resolveOccupancy

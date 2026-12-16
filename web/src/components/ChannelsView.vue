@@ -1524,7 +1524,7 @@ function receiveAdminEvent(event: AdminEvent): void {
     return
   }
   if (event.type === 'request-logs') pendingHealthRefresh = true
-  else pendingProviderRefresh = true
+  else if (event.type === 'ready' || event.type === 'providers') pendingProviderRefresh = true
   void flushRealtimeRefresh()
 }
 watch([loading, healthLoading, autoRefreshPaused], () => { void flushRealtimeRefresh() })

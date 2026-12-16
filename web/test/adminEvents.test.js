@@ -63,11 +63,12 @@ describe('管理面实时事件连接', () => {
     const occupancy = { sampledAt: 123, channels: [], clientKeys: [] }
     sources[0].send('request-logs')
     sources[0].send('providers')
+    sources[0].send('routing')
     sources[0].send('occupancy', JSON.stringify(occupancy))
     sources[0].send('occupancy', '{bad-json')
     sources[0].send('occupancy', 'null')
     sources[0].send('occupancy', '{}')
-    assert.deepEqual(events, [{ type: 'request-logs' }, { type: 'providers' }, { type: 'occupancy', occupancy }])
+    assert.deepEqual(events, [{ type: 'request-logs' }, { type: 'providers' }, { type: 'routing' }, { type: 'occupancy', occupancy }])
   })
 
   it('隐藏页面关闭连接，返回页面重新连接并以 ready 补齐状态', () => {
@@ -125,5 +126,33 @@ describe('管理面实时事件连接', () => {
     subscribe()
     assert.equal(sources.length, 0)
     assert.deepEqual(states, [false])
+  })
+
+  it('快速显隐和断流重建始终只保留一个连接，旧连接事件不会串入', () => {
+    subscribe()
+    const first = sources[0]
+    for (let index = 0; index < 3; index += 1) {
+      document.hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      document.hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    assert.equal(sources.length, 4)
+    assert.equal(sources.filter(item => !item.closed).length, 1)
+    assert.equal(first.closed, true)
+    const active = sources.at(-1)
+
+    active.send('ready')
+    const afterReady = events.length
+    active.send('ready')
+    assert.equal(sources.length, 4, 'ready after reconnect must reuse the existing stream')
+    assert.equal(events.length, afterReady + 1)
+    first.send('providers')
+    assert.equal(events.length, afterReady + 1, 'closed stream events must be ignored')
+
+    mock.timers.tick(30_000)
+    assert.equal(active.closed, true)
+    assert.equal(sources.length, 5)
+    assert.equal(sources.filter(item => !item.closed).length, 1)
   })
 })
