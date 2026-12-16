@@ -15,13 +15,9 @@ internal fun Route.routingLiveRoutes(app: GatewayApplication) {
 
 private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotResponse {
     val snapshot = routingLiveTraces.snapshot()
-    val occupancy = upstreamOccupancy.snapshot().entries.associate { (slot, count) ->
-        LiveCandidateLookup(slot.channelId, slot.keyId, slot.upstreamModel) to count
-    }
     val routes = snapshot.routes.map { route ->
         val candidates = route.candidates.map { candidate ->
-            val lookup = LiveCandidateLookup(candidate.channelId, candidate.credentialId, candidate.upstreamModel)
-            val activeRequests = occupancy[lookup] ?: candidate.activeRequests
+            val activeRequests = candidate.activeRequests
             val cooldown = candidateCooldown.cooldownState(
                 candidate.channelId, candidate.credentialId, candidate.upstreamModel,
             )
@@ -129,9 +125,3 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
         },
     )
 }
-
-private data class LiveCandidateLookup(
-    val channelId: String,
-    val credentialId: String,
-    val upstreamModel: String,
-)

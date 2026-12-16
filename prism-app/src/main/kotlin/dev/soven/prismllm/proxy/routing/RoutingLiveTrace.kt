@@ -222,23 +222,19 @@ internal class RoutingLiveTraceStore(
 
     fun snapshot(): RoutingLiveSnapshot {
         val now = clock()
-        val rawTraces: List<MutableTrace>
-        val rawRoutes: List<RouteBuilder>
         synchronized(lock) {
-            rawTraces = traces.values.sortedWith(
+            val orderedTraces = traces.values.sortedWith(
                 compareBy<MutableTrace> { it.finishedAt != null }
                     .thenByDescending { it.startedAt },
             )
-            rawRoutes = buildRoutesLocked(rawTraces)
+            return RoutingLiveSnapshot(
+                routes = buildRoutesLocked(orderedTraces, now).map { it.toSnapshot(now) },
+                traces = orderedTraces.map { it.toSnapshot(now) },
+            )
         }
-        return RoutingLiveSnapshot(
-            routes = rawRoutes.map { it.toSnapshot(now) },
-            traces = rawTraces.map { it.toSnapshot(now) },
-        )
     }
 
-    private fun buildRoutesLocked(orderedTraces: List<MutableTrace>): List<RouteBuilder> {
-        val now = clock()
+    private fun buildRoutesLocked(orderedTraces: List<MutableTrace>, now: Long): List<RouteBuilder> {
         val builders = LinkedHashMap<String, RouteBuilder>()
         for (trace in orderedTraces) {
             val builder = builders.getOrPut(trace.modelId) { RouteBuilder(trace.modelId) }
@@ -347,15 +343,13 @@ internal class RoutingLiveTraceStore(
 
     private fun trimLocked() {
         if (traces.size <= maxCompleted) return
-        val iterator = traces.entries.iterator()
-        var completed = traces.values.count { it.finishedAt != null }
-        while (iterator.hasNext() && completed > maxCompleted) {
-            val entry = iterator.next()
-            if (entry.value.finishedAt != null) {
-                iterator.remove()
-                completed -= 1
-            }
-        }
+        val completed = traces.values.filter { it.finishedAt != null }
+        if (completed.size <= maxCompleted) return
+        val overflow = completed.size - maxCompleted
+        completed.sortedWith(
+            compareBy<MutableTrace> { it.finishedAt ?: Long.MAX_VALUE }
+                .thenBy { it.startedAt },
+        ).take(overflow).forEach { traces.remove(it.requestId) }
     }
 
     private fun touchLocked(trace: MutableTrace) {

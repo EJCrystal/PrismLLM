@@ -9,6 +9,8 @@ import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.Usage
 import org.junit.jupiter.api.Tag
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -142,6 +144,80 @@ class RoutingLiveTraceStoreTest {
         assertEquals(3, snapshot.traces.size)
         assertNotNull(snapshot.traces.firstOrNull { it.requestId == "active" && it.state == "routing" })
         assertEquals(setOf("done-2", "done-3"), snapshot.traces.filter { it.requestId != "active" }.map { it.requestId }.toSet())
+    }
+
+    @Test
+    fun `evicts the oldest completed trace so a long request survives history trimming`() {
+        var now = 1_000L
+        val store = RoutingLiveTraceStore(maxCompleted = 2, clock = { now })
+        val long = store.start("long", "caller", "Cindy", "model", "chat_completions", true)
+        now = 1_100L
+        val shortOne = store.start("short-1", "caller", "Cindy", "model", "chat_completions", false)
+        now = 1_200L
+        val shortTwo = store.start("short-2", "caller", "Cindy", "model", "chat_completions", false)
+
+        now = 2_000L
+        shortOne.finish(200, null, null, 100, null, false)
+        now = 2_100L
+        shortTwo.finish(200, null, null, 100, null, false)
+        now = 3_000L
+        long.finish(200, null, null, 2_000, null, true)
+
+        val ids = store.snapshot().traces.map { it.requestId }.toSet()
+        assertEquals(setOf("long", "short-2"), ids)
+    }
+
+    @Test
+    fun `concurrent trace updates and snapshots stay consistent`() {
+        val store = RoutingLiveTraceStore(maxCompleted = 600)
+        val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
+        val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 1)
+        val handle = store.start("race", "caller", "Cindy", "race-model", "chat_completions", true)
+        handle.route("manual", 1L)
+        handle.configureCandidates("adaptive", "hard", true, listOf(primary, backup))
+
+        val failures = Collections.synchronizedList(mutableListOf<Throwable>())
+        val start = CountDownLatch(1)
+        val writer = Thread {
+            try {
+                start.await()
+                repeat(300) { index ->
+                    val selected = if (index % 2 == 0) primary else backup
+                    handle.attemptStarted(selected, "chat_completions", null)
+                    handle.skip(primary, "cooldown")
+                    handle.attemptFinished(
+                        attemptRecord(index + 1, selected, statusCode = 200, errorCode = null, elapsedMs = 1, firstTokenMs = null),
+                        null,
+                    )
+                }
+            } catch (failure: Throwable) {
+                failures += failure
+            }
+        }
+        val reader = Thread {
+            try {
+                start.await()
+                repeat(1_500) {
+                    val snapshot = store.snapshot()
+                    snapshot.traces.forEach { trace ->
+                        check(trace.attempts.all { attempt -> attempt.index > 0 && attempt.state in setOf("active", "success", "failed") })
+                    }
+                    snapshot.routes.forEach { route ->
+                        check(route.candidates.all { candidate -> candidate.order >= 0 })
+                    }
+                }
+            } catch (failure: Throwable) {
+                failures += failure
+            }
+        }
+        writer.start()
+        reader.start()
+        start.countDown()
+        writer.join()
+        reader.join()
+        handle.finish(200, null, null, 10, null, true)
+
+        assertTrue(failures.isEmpty(), failures.joinToString("\n") { it.stackTraceToString() })
     }
 
     private fun candidate(

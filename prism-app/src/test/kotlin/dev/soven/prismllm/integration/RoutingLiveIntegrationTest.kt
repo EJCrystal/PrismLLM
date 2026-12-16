@@ -1,5 +1,7 @@
 package dev.soven.prismllm.integration
 
+import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -14,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -135,6 +138,65 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(1, trace.attempts[1].failoverFromIndex)
             val route = snapshot.routes.single { it.modelId == "failover-live" }
             assertEquals(listOf("failed", "success"), route.candidates.map { it.state })
+        }
+    }
+
+    @Test
+    fun `shared upstream slot does not mark an idle public model as active`() = runBlocking {
+        val channel = createChannel("shared-slot", "ok")
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val candidate = RouteCandidate(channel, channel.keys.single(), "m1", 0)
+
+            val active = app.routingLiveTraces.start(
+                "shared-active", "client", "Cindy", "model-a", "chat_completions", true,
+            )
+            active.route("manual", 1L)
+            active.configureCandidates("ordered", "hard", false, listOf(candidate))
+            active.attemptStarted(candidate, "chat_completions", null)
+
+            val history = app.routingLiveTraces.start(
+                "shared-history", "client", "Cindy", "model-b", "chat_completions", false,
+            )
+            history.route("manual", 1L)
+            history.configureCandidates("ordered", "hard", false, listOf(candidate))
+            history.attemptStarted(candidate, "chat_completions", null)
+            history.attemptFinished(
+                UpstreamAttemptRecord(
+                    index = 1,
+                    channelId = channel.id,
+                    channelName = channel.name,
+                    channelKeyId = candidate.credential.id,
+                    channelKeyName = candidate.credential.name,
+                    upstreamModel = "m1",
+                    statusCode = 200,
+                    elapsedMs = 10,
+                ),
+                null,
+            )
+            history.finish(200, null, null, 20, null, false)
+
+            val slot = app.upstreamOccupancy.begin(channel.id, candidate.credential.id, "m1")
+            try {
+                val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, response.status)
+                val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+                val routes = payload.getValue("routes").jsonArray.associate {
+                    val route = it.jsonObject
+                    route.getValue("modelId").jsonPrimitive.content to route
+                }
+                val routeA = routes.getValue("model-a")
+                val routeB = routes.getValue("model-b")
+                assertEquals(1, routeA.getValue("activeRequests").jsonPrimitive.int)
+                assertEquals(1, routeA.getValue("candidates").jsonArray.single().jsonObject.getValue("activeRequests").jsonPrimitive.int)
+                assertEquals(0, routeB.getValue("activeRequests").jsonPrimitive.int)
+                assertEquals(0, routeB.getValue("candidates").jsonArray.single().jsonObject.getValue("activeRequests").jsonPrimitive.int)
+                assertEquals("success", routeB.getValue("candidates").jsonArray.single().jsonObject.getValue("state").jsonPrimitive.content)
+            } finally {
+                app.upstreamOccupancy.end(slot)
+                active.finish(200, null, null, 10, null, false)
+            }
         }
     }
 }
