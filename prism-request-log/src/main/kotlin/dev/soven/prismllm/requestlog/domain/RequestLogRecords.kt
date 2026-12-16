@@ -102,4 +102,8 @@ data class UpstreamAttemptRecord(
     val skipped: Boolean = false,
 
     val skipReason: String? = null,
+    /** 触发本次故障切换的前一条实际上游尝试序号；无换候选时为 null。 */
+    val failoverFromIndex: Int? = null,
+    /** 触发故障切换的网关错误码；只记录内部错误码，不保存上游响应正文。 */
+    val failoverReason: String? = null,
 )

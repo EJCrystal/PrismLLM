@@ -917,6 +917,8 @@ export interface RequestLogAttempt {
   retryable: boolean
   skipped?: boolean
   skipReason?: string | null
+  failoverFromIndex?: number | null
+  failoverReason?: string | null
 }
 
 export interface ChannelModel {
