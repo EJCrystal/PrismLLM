@@ -12,6 +12,30 @@ GitHub Actions 负责构建 Prism 的前端与后端，将完整运行镜像发�
 
 发布文件合入默认分支、对应 CI 和首次镜像构建完成前，镜像可能尚不存在。Actions 的发布结果只能说明镜像可拉取，不表示服务器已经更新。
 
+## 镜像可用后触发部署
+
+`Publish GHCR image` 在成功推送并核对 GHCR 的 SHA 标签、digest、linux/amd64 和 revision 后，向 Cindy 的 `prism_image.available` Webhook 发送通知。发送前还会核对当前 `main` 与已合并 PR；直接 push、仅关闭 PR、旧提交、镜像不可读取或校验不符均不会发送部署通知。
+
+Cindy 的 `github` preset 不保留原始正文，只提取固定元数据。通知通过 `repository.full_name`、`pull_request.number`、`check_suite.head_sha` 和 `check_suite.conclusion` 传递仓库、PR、SHA 与发布引用。接收后对应 `repository`、`number`、`headSha`、`conclusion`；其中引用格式为 `prism-image-v1:<run_id>:<run_attempt>:sha256:<64位digest>`，最大长度 128，低于单字段 200 字符的截断上限。这里只借用 preset 的字段映射，自定义事件不是真实 check suite。镜像仓库、标签和部署标识在接收端从固定配置与已验证引用重建。
+
+接收端先将宿主元数据经标准输入交给 `.github/scripts/verify_image_ready.py`。脚本仅调用已认证 `gh api --method GET`，复核当前 `main`、精确 PR 的合并事实，以及发布工作流对应 attempt 的运行与成功构建步骤；返回 `github_verified` 才进入服务器镜像核验。它不会调用 Docker 或部署命令。通知步骤执行时工作流可能仍在运行，只要来源校验与构建步骤已成功就可通过，避免等待自身完成。已结束的发布必须成功。
+
+通知遇到 HTTP 408/425/429、5xx、超时、断连或连接重置时，按 2、4、8、16 秒间隔重试，最多 5 次，body、签名和 delivery ID 不变；镜像检查的临时不可见和命令超时使用相同退避。鉴权、digest、平台或 revision 不符立即失败。新的 workflow attempt 使用新 delivery ID，同一 SHA/digest 的 `deployment_key` 保持一致。Webhook 返回 2xx 只表示接收成功，不表示部署完成。
+
+当前 Cindy 接收端沿用已有未签名 Webhook，接收地址只通过 Actions secret `CINDY_DEPLOY_WEBHOOK_URL` 注入。仅在接收端也配置相同签名密钥并启用签名后才设置 `CINDY_DEPLOY_WEBHOOK_SECRET`；只配置发送端密钥不会使接收端开启验签。接收地址与密钥均不写入仓库或日志。
+
+自动化提示词保存在 [cindy-image-ready-prompt.md](cindy-image-ready-prompt.md)。通过 GitHub 校验后，它仍独立核对服务器可读取的 SHA 标签、digest、平台与 revision，并继续执行健康去重、`/var/lock/prism-deploy.lock` 排他锁和部署前 `main` 复查，再调用 `/opt/prismllm/deploy-ghcr.sh --wait 60 <完整SHA>`。脚本保留 PostgreSQL 备份、旧镜像和 compose；compose 配置失败自动恢复配置，重建或健康检查失败保留材料供检查兼容性后手动回滚，不自动恢复数据库。
+
+### 触发切换与补发
+
+切换期间保持自动化暂停，不能在发布端代码尚未上线时仅改成监听新事件并继续标记启用。提交或合并这些文件不会恢复 Cindy 任务；恢复由明确授权的发布操作按以下顺序完成：
+
+1. 通过 Cindy 原生调度工具暂停既有任务，确认没有运行中的部署；保留既有接收地址、`github` preset 与 `prism_image.available` 事件订阅。不要另建 PR 触发器。
+2. 将通知脚本、接收校验脚本、双端测试与工作流一起发布到 GitHub `main`，等待对应 CI 成功。只读核对线上 `main` 的发布工作流确实执行 `python3 .github/scripts/notify_image_ready.py`，且传入 token、image、主构建或重试构建的 digest、Webhook URL 和可选签名密钥；本地未提交的工作流不能作为线上已就绪的证据。
+3. 通过原生调度工具写入受版本控制的接收提示词，核对本机固定脚本可用、`gh` 可读私有仓库、接收地址与发送端 secret 指向同一任务。只读检查当前 `main` 的已合并 PR、发布 attempt 与 GHCR 镜像，以及服务器健康；任何项未满足则继续暂停。
+4. 获得恢复生产自动部署的授权后恢复既有任务，随后在当前 `main` 上重跑 `Publish GHCR image`，让工作流重新核验并发送镜像就绪通知。暂停期间的通知不能假设会排队或重放；补发必须覆盖恢复时的当前 `main`。如果分支又前移，等待新 `main` 的 CI 与镜像，再针对它补发。该步骤会触发已授权的自动部署，不能在仅审阅/测试时执行。
+5. 核对补发已进入运行记录。相同 SHA/digest 已健康运行会被静默去重；新的有效目标才部署。传输重试、重复补发和并发事件仍分别受稳定 delivery ID、健康去重与远端排他锁保护。
+
 ## 私有镜像登录
 
 镜像是否私有由 GHCR package 的可见性与访问权限决定，本工作流不会主动公开镜像。私有部署应保持 package 私有，并使用拥有该 package 读取权限的 GitHub 账号登录。
