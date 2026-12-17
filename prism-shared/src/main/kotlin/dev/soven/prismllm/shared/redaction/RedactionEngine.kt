@@ -25,6 +25,8 @@ class RedactionSession(
     private val bodyToValue = LinkedHashMap<String, String>()
     private val bodyToFull = LinkedHashMap<String, String>()
     private val hits = LinkedHashMap<String, MutableHit>()
+    private val restoredPlaceholders = LinkedHashSet<String>()
+    private val unrecoveredPlaceholders = LinkedHashSet<String>()
     private val blockedKinds = LinkedHashSet<String>()
     private val allowExact = settings.allowlist.map { it.lowercase() }.toHashSet()
     private val allowWildcards = settings.allowlist.mapNotNull { parseWildcard(it) }
@@ -57,34 +59,37 @@ class RedactionSession(
     }
 
     fun restoreText(text: String, escaped: Boolean = false): String {
-        if (text.isEmpty()) return text
-        if (bodyToValue.isEmpty() && !text.contains("{{")) return text
+        if (text.isEmpty() || bodyToValue.isEmpty()) return text
         var result = text
-        if (bodyToValue.isNotEmpty()) {
-            val matches = PLACEHOLDER_MATCH_REGEX.findAll(text).toList()
-            if (matches.isNotEmpty()) {
-                val builder = StringBuilder(text.length)
-                var last = 0
-                for (match in matches) {
-                    val rawBody = match.groups[1]?.value ?: match.groups[2]?.value ?: continue
-                    val body = normalizedBody(rawBody) ?: continue
-                    val value = bodyToValue[body] ?: continue
-                    val full = bodyToFull[body] ?: continue
-                    builder.append(text, last, match.range.first)
-                    builder.append(if (escaped) jsonEscape(value) else value)
-                    last = match.range.last + 1
+        val matches = PLACEHOLDER_MATCH_REGEX.findAll(text).toList()
+        if (matches.isNotEmpty()) {
+            val builder = StringBuilder(text.length)
+            var last = 0
+            for (match in matches) {
+                val rawBody = match.groups[1]?.value ?: match.groups[2]?.value ?: continue
+                val body = normalizedBody(rawBody) ?: continue
+                val value = bodyToValue[body] ?: continue
+                val full = bodyToFull[body] ?: continue
+                builder.append(text, last, match.range.first)
+                builder.append(if (escaped) jsonEscape(value) else value)
+                last = match.range.last + 1
+                if (restoredPlaceholders.add(full)) {
                     restoredCount += 1
                     hits[full]?.let { it.restoredCount += 1 }
                 }
-                if (last > 0) {
-                    builder.append(text, last, text.length)
-                    result = builder.toString()
-                }
+            }
+            if (last > 0) {
+                builder.append(text, last, text.length)
+                result = builder.toString()
             }
         }
-        val unrecovered = UNKNOWN_PLACEHOLDER_REGEX.findAll(result).count()
-        if (unrecovered > 0) {
-            unrecoveredCount += unrecovered
+        for (match in PLACEHOLDER_MATCH_REGEX.findAll(result)) {
+            val rawBody = match.groups[1]?.value ?: match.groups[2]?.value ?: continue
+            val body = normalizedBody(rawBody) ?: continue
+            val full = bodyToFull[body] ?: continue
+            if (unrecoveredPlaceholders.add(full)) {
+                unrecoveredCount += 1
+            }
         }
         return result
     }
@@ -810,8 +815,6 @@ class RedactionSession(
         )
         val PLACEHOLDER_FULL_REGEX = Regex("""\{\{\s*[A-Za-z][A-Za-z0-9_]{0,23}_[a-z2-7]{8}\s*\}\}""")
         val PLACEHOLDER_BODY_REGEX = Regex("""(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]{0,23}_[a-z2-7]{8}(?![a-z2-7])""")
-        val UNKNOWN_PLACEHOLDER_REGEX = Regex("""\{\{\s*[A-Za-z][A-Za-z0-9_]{0,23}_[A-Za-z2-7]{8}\s*\}\}""")
-
         fun regexRanges(
             regex: Regex,
             group: Int,
