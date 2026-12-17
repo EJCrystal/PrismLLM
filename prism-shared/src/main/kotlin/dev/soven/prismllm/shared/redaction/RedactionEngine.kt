@@ -464,7 +464,14 @@ class RedactionSession(
             add("PRIVATE_KEY", PRIVATE_KEY_REGEX, group = 0)
             add("API_KEY", API_KEY_REGEX, group = 0, validate = { _, value, _, _ -> notASlug(value) })
             add("PASSWORD", PASSWORD_FIELD_REGEX, group = 1, validate = { _, value, _, _ -> passwordValue(value) }, trim = true)
-            add("PASSWORD", PASSWORD_URL_REGEX, group = 1, validate = { _, value, _, _ -> notAVariable(value) })
+            val passwordUrlRanges = regexRanges(
+                PASSWORD_URL_REGEX,
+                1,
+                validate = { _, value, _, _ -> notAVariable(value) },
+            )
+            result += Detector("PASSWORD", priority++, { text, limit ->
+                if (text.indexOf("://") < 0) emptyList() else passwordUrlRanges(text, limit)
+            })
             add("PASSWORD", CJK_PASSWORD_REGEX, group = 1, validate = { _, value, _, _ -> notAVariable(value) }, trim = true)
             add("SECRET", SECRET_FIELD_REGEX, group = 1, validate = { _, value, _, _ -> secretValue(value) }, trim = true)
             add("SECRET", AUTH_HEADER_REGEX, group = 1, validate = { _, value, _, _ -> notAVariable(value.trim()) }, trim = true)
@@ -679,12 +686,12 @@ class RedactionSession(
         val IPV4_REGEX = Regex("""(?<![\d.])(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}(?![\d.])""")
 
         val PLACEHOLDER_MATCH_REGEX = Regex(
-            """(?i)(?:\{\{\s*([A-Za-z][A-Za-z0-9_]*_[A-Za-z2-7]{8})\s*\}\}""" +
-                """|(?<![A-Za-z0-9_{}])([A-Za-z][A-Za-z0-9_]*_[a-z2-7]{8})(?![A-Za-z0-9_}]))""",
+            """(?i)(?:\{\{\s*([A-Za-z][A-Za-z0-9_]{0,23}_[A-Za-z2-7]{8})\s*\}\}""" +
+                """|(?<![A-Za-z0-9_{}])([A-Za-z][A-Za-z0-9_]{0,23}_[a-z2-7]{8})(?![A-Za-z0-9_}]))""",
         )
-        val PLACEHOLDER_FULL_REGEX = Regex("""\{\{\s*[A-Za-z][A-Za-z0-9_]*_[a-z2-7]{8}\s*\}\}""")
-        val PLACEHOLDER_BODY_REGEX = Regex("""[A-Za-z][A-Za-z0-9_]*_[a-z2-7]{8}""")
-        val UNKNOWN_PLACEHOLDER_REGEX = Regex("""\{\{\s*[A-Za-z][A-Za-z0-9_]*_[A-Za-z2-7]{8}\s*\}\}""")
+        val PLACEHOLDER_FULL_REGEX = Regex("""\{\{\s*[A-Za-z][A-Za-z0-9_]{0,23}_[a-z2-7]{8}\s*\}\}""")
+        val PLACEHOLDER_BODY_REGEX = Regex("""(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]{0,23}_[a-z2-7]{8}(?![a-z2-7])""")
+        val UNKNOWN_PLACEHOLDER_REGEX = Regex("""\{\{\s*[A-Za-z][A-Za-z0-9_]{0,23}_[A-Za-z2-7]{8}\s*\}\}""")
 
         fun regexRanges(
             regex: Regex,

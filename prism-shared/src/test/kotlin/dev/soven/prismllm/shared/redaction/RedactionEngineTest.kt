@@ -565,4 +565,40 @@ class RedactionEngineTest {
         assertFalse(masked.blocked)
     }
 
+    @Test
+    fun `long request text without sensitive values stays fast with secrets enabled`() {
+        val session = RedactionSession(RedactionSettings(enabled = true, secretsEnabled = true), key)
+        val text = "a".repeat(200_000)
+        val started = System.nanoTime()
+        val masked = session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", text) }) }
+        })
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertFalse(masked.blocked)
+        assertTrue(elapsedMs < 2_000, "secret scan took ${elapsedMs}ms")
+
+        val urlSession = RedactionSession(RedactionSettings(enabled = true, secretsEnabled = true), key)
+        val urlMasked = urlSession.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "postgres://user:abc123@db.internal/app") }) }
+        })
+        val urlText = urlMasked.element.toString()
+        assertTrue(urlText.contains("{{PASSWORD_"))
+        assertFalse(urlText.contains("abc123"))
+    }
+
+    @Test
+    fun `long response scan without placeholders stays fast after a hit`() {
+        val session = RedactionSession(RedactionSettings(enabled = true, secretsEnabled = true), key)
+        session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "key=$openAiKey") }) }
+        })
+        val text = "a".repeat(200_000)
+        val started = System.nanoTime()
+        val restored = session.restoreText(text)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(text, restored)
+        assertTrue(elapsedMs < 2_000, "response scan took ${elapsedMs}ms")
+        assertFalse(session.containsPlaceholderCandidate(text))
+    }
+
 }
