@@ -1,5 +1,6 @@
 package dev.soven.prismllm.shared.redaction
 
+import com.google.re2j.Pattern
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -174,10 +175,10 @@ private fun normalizeRules(input: List<RedactionRule>): List<RedactionRule> {
         }
         if (regex.isNotEmpty()) {
             require(regex.length <= 300) { "自定义规则 $kind 的正则表达式不能超过 300 个字符" }
-            val compiled = runCatching { Regex(regex) }.getOrElse {
-                throw IllegalArgumentException("自定义规则 $kind 的正则表达式无法编译：${it.message}")
+            val compiled = runCatching { Pattern.compile(regex) }.getOrElse {
+                throw IllegalArgumentException("自定义规则 $kind 的正则表达式不是受支持的 RE2 语法：${it.message}")
             }
-            require(!compiled.containsMatchIn("")) { "自定义规则 $kind 的正则表达式会匹配空字符串" }
+            require(!compiled.matcher("").find()) { "自定义规则 $kind 的正则表达式会匹配空字符串" }
         }
         result += RedactionRule(kind = kind, prefix = prefix, regex = regex)
     }

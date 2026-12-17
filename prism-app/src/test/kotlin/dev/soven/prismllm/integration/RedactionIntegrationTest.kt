@@ -224,4 +224,30 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(1, app.redactionRepository.stats(1).blockedRequests)
         }
     }
+
+    @Test
+    fun `sanitizes captured body when validation fails after masking`() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            app.updateLogCleanupEnabled(false, requestBodyLoggingEnabled = true)
+            val invalidBody = """{"model":"redact-model","stream":"invalid","messages":[{"role":"user","content":"key=$secret email=$email"}]}"""
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(invalidBody)
+            }
+            assertEquals(HttpStatusCode.BadRequest, response.status)
+
+            val log = awaitRequestLog()
+            assertTrue(log.requestBodyCaptured)
+            val captured = app.requestLogRepository.findRequestBody(log.id!!).orEmpty()
+            assertFalse(captured.contains(secret), captured)
+            assertFalse(captured.contains(email), captured)
+            assertTrue(captured.contains("{{API_KEY_"), captured)
+            awaitRedactionRequests(1)
+        }
+    }
 }

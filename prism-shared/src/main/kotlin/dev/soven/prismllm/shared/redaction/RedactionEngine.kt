@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.google.re2j.Pattern
 import kotlinx.serialization.json.contentOrNull
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -301,7 +302,7 @@ class RedactionSession(
                 (topLevel && childKey in DEF_KEYS && (childKey != "text" || childValue is JsonObject)) ||
                 ((type == "additional_tools" || type == "tool_search_output") && childKey == "tools")
             val argsChild = context.inArgs || isToolArgsKey(type, parentKey, childKey)
-            val directSensitive = if (!defsChild) sensitiveKindFor(childKey) else null
+            val directSensitive = if (!defsChild && settings.secretsEnabled) sensitiveKindFor(childKey) else null
             val forcedKind = when {
                 context.forcedKind != null -> if (childValue is JsonPrimitive) context.forcedKind else null
                 directSensitive != null && (childValue is JsonPrimitive || childValue is JsonArray) -> directSensitive
@@ -482,9 +483,19 @@ class RedactionSession(
                 val regex = Regex("(?<![A-Za-z0-9_-])" + Regex.escape(rule.prefix) + "[A-Za-z0-9_-]{8,}")
                 add(kind, regex, group = 0)
             } else if (rule.regex.isNotBlank()) {
-                val compiled = runCatching { Regex(rule.regex) }.getOrNull() ?: continue
-                val group = if (compiled.toPattern().matcher("").groupCount() >= 1) 1 else 0
-                add(kind, compiled, group = group)
+                val pattern = runCatching { Pattern.compile(rule.regex) }.getOrNull() ?: continue
+                val group = if (pattern.matcher("").groupCount() >= 1) 1 else 0
+                val finder: (String) -> List<Pair<Int, Int>> = { text ->
+                    val matcher = pattern.matcher(text)
+                    val ranges = ArrayList<Pair<Int, Int>>()
+                    while (ranges.size < MAX_CUSTOM_RULE_MATCHES && matcher.find()) {
+                        val start = matcher.start(group)
+                        val end = matcher.end(group)
+                        if (start >= 0 && end > start) ranges += start to end
+                    }
+                    ranges
+                }
+                result += Detector(kind, priority++, finder)
             }
         }
 
@@ -568,6 +579,7 @@ class RedactionSession(
             "effort", "stop_reason", "finish_reason", "status", "object", "event", "obfuscation", "sequence_number",
             "created_at", "created", "service_tier", "logprobs", "approval_request_id",
         )
+        const val MAX_CUSTOM_RULE_MATCHES = 512
         val JSON_TEXT_KEYS = setOf("arguments", "partial_json")
         val SIGNATURE_KEYS = listOf("signature", "encrypted_content", "thoughtSignature", "thought_signature")
         val DEF_KEYS = setOf(

@@ -44,7 +44,16 @@ class SseRestoreWriter(private val session: RedactionSession) {
     }
 
     private fun processEvent(lines: List<String>): List<String> {
-        val parsed = parseEvent(lines) ?: return restorePlainLines(lines)
+        val parsed = parseEvent(lines)
+        if (parsed == null) {
+            val output = ArrayList<String>()
+            pending?.let {
+                output += it.lines
+                pending = null
+            }
+            output += restorePlainLines(lines)
+            return output
+        }
         val output = ArrayList<String>()
         var element = parsed.element
         val previous = pending

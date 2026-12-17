@@ -142,4 +142,18 @@ class SseRestoreWriterTest {
         assertEquals("abc\"def", parsed["p"]!!.jsonPrimitive.content)
         assertFalse(arguments.contains(placeholder), arguments)
     }
+
+    @Test
+    fun `flushes held event before done marker`() {
+        val writer = SseRestoreWriter(newSession())
+        val out = ArrayList<String>()
+        out += feed(writer, "data: " + chatChunk("tail {{abc"), "")
+        out += feed(writer, "data: [DONE]", "")
+        out += writer.finish()
+        val tailIndex = out.indexOfFirst { it.contains("tail {{abc") }
+        val doneIndex = out.indexOf("data: [DONE]")
+        assertTrue(tailIndex >= 0, out.joinToString("\n"))
+        assertTrue(doneIndex > tailIndex, out.joinToString("\n"))
+        assertTrue(out.drop(doneIndex + 1).none { it.contains("tail {{abc") }, out.joinToString("\n"))
+    }
 }

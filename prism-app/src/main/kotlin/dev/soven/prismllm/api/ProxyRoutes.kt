@@ -300,38 +300,24 @@ private suspend fun handleProxyRequest(
     try {
         clientKey = authenticate(call, app, protocol)
         requestLimitLease = app.requestLimitService.acquire(clientKey)
-        val rawRequestJson = call.receiveLimitedJson(app.config.requestBodyLimitBytes, requestBodyCapture)
+        val redactionSettings = app.redactionRepository.load()
+        val rawRequestJson = try {
+            call.receiveLimitedJson(app.config.requestBodyLimitBytes, requestBodyCapture)
+        } catch (cause: Throwable) {
+            if (redactionSettings.isActive()) requestBodyCapture.replaceWith("")
+            throw cause
+        }
         call.attributes.put(UPSTREAM_CONVERSATION, UpstreamConversation.fromRequest(
             { name -> call.request.headers[name] }, rawRequestJson, clientKey.id,
         ))
-        reasoningEffort = ReasoningEffort.fromRequest(rawRequestJson, protocol)
-        val modelElement = rawRequestJson["model"] as? JsonPrimitive
-        alias = nativeModel ?: modelElement
-            ?.takeIf { it.isString }
-            ?.content
-            ?.takeIf { it.isNotBlank() }
-            ?: throw badRequest("invalid_model", "model 必须是非空字符串")
-        val accessScope = clientKey.accessPolicy.toRoutingAccessScope()
-        val streamElement = rawRequestJson["stream"]
-        val stream = nativeStream ?: when (streamElement) {
-            null -> false
-            is JsonPrimitive -> {
-                if (streamElement.isString) throw badRequest("invalid_stream", "stream 必须是布尔值")
-                streamElement.booleanOrNull ?: throw badRequest("invalid_stream", "stream 必须是布尔值")
-            }
-            else -> throw badRequest("invalid_stream", "stream 必须是布尔值")
-        }
-        streamMode = stream
-        if (!ReasoningEffort.hasKnownRequestEffort(rawRequestJson, protocol)) {
-            throw badRequest(
-                "invalid_reasoning_effort",
-                "推理档位必须是 none、minimal、low、medium、high、xhigh 或 max",
-            )
-        }
-        val redactionSettings = app.redactionRepository.load()
         val requestJson = if (redactionSettings.isActive()) {
             val session = RedactionSession(redactionSettings, app.config.masterKey)
-            val masked = session.maskRequest(rawRequestJson)
+            val masked = try {
+                session.maskRequest(rawRequestJson)
+            } catch (cause: Throwable) {
+                requestBodyCapture.replaceWith("")
+                throw cause
+            }
             if (masked.hitCount > 0) {
                 state.redaction = session
                 requestBodyCapture.replaceWith(masked.element.toString())
@@ -347,6 +333,30 @@ private suspend fun handleProxyRequest(
             masked.element
         } else {
             rawRequestJson
+        }
+        reasoningEffort = ReasoningEffort.fromRequest(requestJson, protocol)
+        val modelElement = requestJson["model"] as? JsonPrimitive
+        alias = nativeModel ?: modelElement
+            ?.takeIf { it.isString }
+            ?.content
+            ?.takeIf { it.isNotBlank() }
+            ?: throw badRequest("invalid_model", "model 必须是非空字符串")
+        val accessScope = clientKey.accessPolicy.toRoutingAccessScope()
+        val streamElement = requestJson["stream"]
+        val stream = nativeStream ?: when (streamElement) {
+            null -> false
+            is JsonPrimitive -> {
+                if (streamElement.isString) throw badRequest("invalid_stream", "stream 必须是布尔值")
+                streamElement.booleanOrNull ?: throw badRequest("invalid_stream", "stream 必须是布尔值")
+            }
+            else -> throw badRequest("invalid_stream", "stream 必须是布尔值")
+        }
+        streamMode = stream
+        if (!ReasoningEffort.hasKnownRequestEffort(requestJson, protocol)) {
+            throw badRequest(
+                "invalid_reasoning_effort",
+                "推理档位必须是 none、minimal、low、medium、high、xhigh 或 max",
+            )
         }
         val trace = app.routingLiveTraces.start(
             requestId = requestId,

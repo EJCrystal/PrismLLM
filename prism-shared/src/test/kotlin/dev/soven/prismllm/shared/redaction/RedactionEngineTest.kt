@@ -10,6 +10,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -210,7 +211,10 @@ class RedactionEngineTest {
             customWords = listOf("Project Nightjar"),
             customWordsWhole = true,
             allowlist = listOf("alice@acme-corp.cn"),
-            rules = listOf(RedactionRule(kind = "ACME", prefix = "acme-")),
+            rules = listOf(
+                RedactionRule(kind = "ACME", prefix = "acme-"),
+                RedactionRule(kind = "REGEX", regex = "(rx-[A-Z0-9]{8})"),
+            ),
             actions = mapOf("PHONE" to RedactionAction.WARN, "API_KEY" to RedactionAction.BLOCK),
         )
         val session = RedactionSession(settings, key)
@@ -218,7 +222,7 @@ class RedactionEngineTest {
             putJsonArray("messages") {
                 add(buildJsonObject {
                     put("role", "user")
-                    put("content", "Project Nightjar acme-12345678 alice@acme-corp.cn 13800138000 $openAiKey")
+                    put("content", "Project Nightjar acme-12345678 rx-AB12CD34 alice@acme-corp.cn 13800138000 $openAiKey")
                 })
             }
         }
@@ -228,6 +232,8 @@ class RedactionEngineTest {
         assertTrue(text.contains("{{TERM_"))
         assertFalse(text.contains("acme-12345678"))
         assertTrue(text.contains("{{ACME_"))
+        assertFalse(text.contains("rx-AB12CD34"))
+        assertTrue(text.contains("{{REGEX_"))
         assertTrue(text.contains("alice@acme-corp.cn"))
         assertTrue(text.contains("13800138000"))
         assertTrue(masked.blocked)
@@ -282,5 +288,47 @@ class RedactionEngineTest {
         assertFalse(preview.maskedText.contains("bob@acme-corp.cn"))
         assertFalse(preview.maskedText.contains(openAiKey))
         assertEquals(input, preview.restoredText)
+    }
+
+    @Test
+    fun `field name detection respects secrets switch`() {
+        val request = buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("role", "user"); put("content", "hi") }) }
+            putJsonObject("metadata") {
+                put("db_password", "hunter2")
+                put("api_key", "abc12345")
+            }
+        }
+        val off = RedactionSession(
+            RedactionSettings(enabled = true, secretsEnabled = false, personalEnabled = true, action = RedactionAction.BLOCK),
+            key,
+        )
+        val maskedOff = off.maskRequest(request)
+        assertFalse(maskedOff.blocked)
+        assertTrue(maskedOff.element.toString().contains("hunter2"))
+
+        val on = RedactionSession(RedactionSettings(enabled = true, secretsEnabled = true, action = RedactionAction.BLOCK), key)
+        val maskedOn = on.maskRequest(request)
+        assertTrue(maskedOn.blocked)
+        assertFalse(maskedOn.element.toString().contains("hunter2"))
+    }
+
+    @Test
+    fun `custom regex rules use re2 and reject unsupported syntax`() {
+        assertFailsWith<IllegalArgumentException> {
+            normalizeRedactionSettings(RedactionSettings(rules = listOf(RedactionRule(kind = "X", regex = "(?=a)"))))
+        }
+        val settings = normalizeRedactionSettings(
+            RedactionSettings(enabled = true, secretsEnabled = false, rules = listOf(RedactionRule(kind = "LONG", regex = "(a+)+$"))),
+        )
+        val session = RedactionSession(settings, key)
+        val text = "a".repeat(20_000) + "!"
+        val started = System.nanoTime()
+        val masked = session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", text) }) }
+        })
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(elapsedMs < 2_000, "RE2 matching took ${elapsedMs}ms")
+        assertTrue(masked.element.toString().contains("\"content\":\"$text\""))
     }
 }

@@ -29,6 +29,7 @@ class SharedArchitectureTest {
         "kotlinx.serialization..",
         "io.ktor.http..",
         "org.bouncycastle..",
+        "com.google.re2j..",
         "org.jetbrains.annotations..",
         "dev.soven.prismllm.shared..",
         "dev.soven.prismllm.spi..",
