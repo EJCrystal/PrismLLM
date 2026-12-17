@@ -319,10 +319,15 @@ class RedactionRepository(
         model: String? = null,
         clientKeyId: String? = null,
         query: String? = null,
+        beforeId: Long? = null,
     ): List<RedactionRequestRecord> = suspendTransaction(database) {
         val from = nowMs() - days.coerceIn(1, 90) * DAY_MS
         val conditions = mutableListOf("r.created_at >= ?")
         val args = mutableListOf<Pair<org.jetbrains.exposed.v1.core.IColumnType<*>, Any?>>(LongColumnType() to from)
+        if (beforeId != null) {
+            conditions += "(r.created_at, r.id) < (select created_at, id from redaction_request_logs where id = ?)"
+            args += LongColumnType() to beforeId
+        }
         if (!model.isNullOrBlank()) {
             conditions += "r.model_alias = ?"
             args += TextColumnType() to model.trim()

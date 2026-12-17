@@ -13,6 +13,7 @@ import type {
 import { formatNumber, formatTime } from '../utils/format'
 import { createLatestRequestGuard } from '../utils/latestRequest'
 import { redactionDayBuckets } from '../utils/redactionDays'
+import CursorLoadMore from './CursorLoadMore.vue'
 import Icon from './Icon.vue'
 import RedactionSettingsModal from './RedactionSettingsModal.vue'
 
@@ -24,6 +25,9 @@ const values = ref<RedactionValue[]>([])
 const loading = ref(true)
 const refreshing = ref(false)
 const listLoading = ref(false)
+const loadingMore = ref(false)
+const hasMoreRequests = ref(false)
+const requestPageSize = ref(25)
 const error = ref('')
 const tab = ref<'requests' | 'values'>('requests')
 const modelFilter = ref('')
@@ -188,14 +192,26 @@ async function loadStats(): Promise<void> {
   }
 }
 
-async function loadCurrentList(): Promise<void> {
+async function loadCurrentList(append = false): Promise<void> {
+  if (append && (tab.value !== 'requests' || loading.value || listLoading.value || loadingMore.value || !hasMoreRequests.value)) return
+  if (filterTimer != null) {
+    window.clearTimeout(filterTimer)
+    filterTimer = null
+  }
   if (listAbort != null) {
     listRequests.invalidate()
     listAbort?.abort()
   }
+  if (!append) {
+    requests.value = []
+    hasMoreRequests.value = false
+    expandedRequestId.value = null
+  }
+  const beforeId = append ? requests.value[requests.value.length - 1]?.id : undefined
   const controller = new AbortController()
   listAbort = controller
-  listLoading.value = true
+  listLoading.value = !append
+  loadingMore.value = append
   const activeTab = tab.value
   try {
     const result = await listRequests.run(async () => {
@@ -204,7 +220,8 @@ async function loadCurrentList(): Promise<void> {
           tab: activeTab,
           requests: await api.listRedactionRequests({
             days: days.value,
-            limit: 100,
+            limit: requestPageSize.value + 1,
+            beforeId,
             model: modelFilter.value,
             clientKeyId: clientKeyFilter.value,
             q: searchQuery.value,
@@ -225,7 +242,11 @@ async function loadCurrentList(): Promise<void> {
     })
     if (!result.isLatest) return
     if (result.value.tab === 'requests') {
-      requests.value = result.value.requests ?? []
+      const rows = result.value.requests ?? []
+      hasMoreRequests.value = rows.length > requestPageSize.value
+      const page = rows.slice(0, requestPageSize.value)
+      const existingIds = new Set(append ? requests.value.map((item) => item.id) : [])
+      requests.value = [...(append ? requests.value : []), ...page.filter((item) => !existingIds.has(item.id))]
     } else {
       values.value = result.value.values ?? []
     }
@@ -235,9 +256,18 @@ async function loadCurrentList(): Promise<void> {
   } finally {
     if (listAbort === controller) {
       listAbort = null
-      if (!listRequests.hasActive()) listLoading.value = false
+      if (!listRequests.hasActive()) {
+        listLoading.value = false
+        loadingMore.value = false
+      }
     }
   }
+}
+
+function setRequestPageSize(pageSize: number): void {
+  if (![25, 50, 100].includes(pageSize) || pageSize === requestPageSize.value) return
+  requestPageSize.value = pageSize
+  void loadCurrentList()
 }
 
 async function loadAll(refresh = false): Promise<void> {
@@ -279,6 +309,8 @@ function scheduleFilterReload(): void {
   listAbort?.abort()
   listAbort = null
   listLoading.value = true
+  loadingMore.value = false
+  hasMoreRequests.value = false
   if (filterTimer != null) window.clearTimeout(filterTimer)
   filterTimer = window.setTimeout(() => {
     filterTimer = null
@@ -585,6 +617,15 @@ onBeforeUnmount(() => {
           <span class="value-time">{{ formatTime(row.lastSeenAt, { style: 'short' }) }}</span>
         </div>
       </div>
+      <CursorLoadMore
+        v-if="tab === 'requests' && !loading && !listLoading"
+        :loaded="requests.length"
+        :has-more="hasMoreRequests"
+        :loading-more="loadingMore"
+        :page-size="requestPageSize"
+        @load-more="loadCurrentList(true)"
+        @page-size-change="setRequestPageSize"
+      />
     </div>
 
     <RedactionSettingsModal

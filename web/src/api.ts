@@ -472,8 +472,9 @@ export const api = {
     if (timezone) params.set('timezone', timezone)
     return request<RedactionStats>('/redaction/stats?' + params, options)
   },
-  listRedactionRequests: ({ days = 7, limit = 100, model = '', clientKeyId = '', q = '' }: { days?: number; limit?: number; model?: string; clientKeyId?: string; q?: string } = {}, options: RequestOptions = {}) => {
+  listRedactionRequests: ({ days = 7, limit = 100, beforeId, model = '', clientKeyId = '', q = '' }: { days?: number; limit?: number; beforeId?: number; model?: string; clientKeyId?: string; q?: string } = {}, options: RequestOptions = {}) => {
     const params = new URLSearchParams({ days: String(days), limit: String(limit) })
+    if (beforeId != null) params.set('beforeId', String(beforeId))
     if (model) params.set('model', model)
     if (clientKeyId) params.set('clientKeyId', clientKeyId)
     if (q.trim()) params.set('q', q.trim())
