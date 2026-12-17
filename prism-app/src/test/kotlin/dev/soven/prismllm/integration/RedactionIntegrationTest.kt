@@ -3,6 +3,8 @@ package dev.soven.prismllm.integration
 import com.sun.net.httpserver.HttpServer
 import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.shared.redaction.RedactionAction
+import dev.soven.prismllm.shared.redaction.RedactionHitSummary
+import dev.soven.prismllm.shared.redaction.RedactionSessionSummary
 import dev.soven.prismllm.shared.redaction.RedactionSettings
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
@@ -38,6 +40,47 @@ import kotlin.test.assertTrue
 class RedactionIntegrationTest : GatewayIntegrationTestBase() {
     private val secret = "sk-proj-abc123def456ghi789jkl012"
     private val email = "alice@acme-corp.cn"
+
+    @Test
+    fun adminCanLoadOlderRedactionRequestsUsingCursor() = runBlocking {
+        val summary = RedactionSessionSummary(
+            hitCount = 1,
+            maskedCount = 1,
+            warnedCount = 0,
+            blocked = false,
+            restoredCount = 0,
+            unrecoveredCount = 0,
+            kinds = mapOf("API_KEY" to 1),
+            hits = listOf(RedactionHitSummary("{{API_KEY_x2k3m4n5}}", "API_KEY", "mask", 1, 0)),
+        )
+        val createdAt = System.currentTimeMillis()
+        for (index in 1..3) {
+            app.redactionRepository.record("page-$index", createdAt, null, null, "model", "chat_completions", summary)
+        }
+
+        testApplication {
+            application { app.install(this) }
+            val path = "/admin/api/redaction/requests?days=7&limit=2&model=model&q=page-"
+            assertEquals(HttpStatusCode.Unauthorized, client.get(path).status)
+            val (cookie, _) = client.loginAdmin()
+            val first = client.get(path) { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, first.status, first.bodyAsText())
+            assertEquals("no-store", first.headers[HttpHeaders.CacheControl])
+            val firstPage = Json.parseToJsonElement(first.bodyAsText()).jsonArray
+            assertEquals(listOf("page-3", "page-2"), firstPage.map { it.jsonObject["requestId"]!!.jsonPrimitive.content })
+            val cursor = firstPage.last().jsonObject["id"]!!.jsonPrimitive.content
+
+            val second = client.get("$path&beforeId=$cursor") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, second.status, second.bodyAsText())
+            assertEquals("no-store", second.headers[HttpHeaders.CacheControl])
+            val secondPage = Json.parseToJsonElement(second.bodyAsText()).jsonArray
+            assertEquals(listOf("page-1"), secondPage.map { it.jsonObject["requestId"]!!.jsonPrimitive.content })
+            val lastCursor = secondPage.last().jsonObject["id"]!!.jsonPrimitive.content
+            val end = client.get("$path&beforeId=$lastCursor") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, end.status, end.bodyAsText())
+            assertTrue(Json.parseToJsonElement(end.bodyAsText()).jsonArray.isEmpty())
+        }
+    }
 
     @Test
     fun adminCanCompareRedactionBodiesHeldInMemoryOnly() = runBlocking {

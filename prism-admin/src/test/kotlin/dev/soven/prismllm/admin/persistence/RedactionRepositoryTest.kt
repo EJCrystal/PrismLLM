@@ -53,6 +53,51 @@ class RedactionRepositoryTest {
     }
 
     @Test
+    fun requestsPaginateByCreationTimeAndIdWithFiltersAndConcurrentInserts() = runBlocking<Unit> {
+        val repository = RedactionRepository(factory.database, nowMs = { now })
+        val summary = RedactionSessionSummary(
+            hitCount = 1,
+            maskedCount = 1,
+            warnedCount = 0,
+            blocked = false,
+            restoredCount = 0,
+            unrecoveredCount = 0,
+            kinds = mapOf("API_KEY" to 1),
+            hits = listOf(RedactionHitSummary("{{API_KEY_x2k3m4n5}}", "API_KEY", "mask", 1, 0)),
+        )
+        suspend fun record(requestId: String, createdAt: Long, model: String = "model", clientKeyId: String = "key") {
+            repository.record(requestId, createdAt, clientKeyId, "测试密钥", model, "chat_completions", summary)
+        }
+
+        record("req-oldest", now - 2_000)
+        record("req-tied-first", now)
+        record("req-tied-second", now)
+        record("req-middle", now - 1_000)
+        record("req-other-model", now + 1_000, model = "other")
+        record("req-other-key", now + 1_000, clientKeyId = "other")
+        record("unmatched", now + 1_000)
+        record("req-expired", now - 8 * 86_400_000L)
+
+        val first = repository.listRequests(7, 2, model = "model", clientKeyId = "key", query = "req-")
+        assertEquals(listOf("req-tied-second", "req-tied-first"), first.map { it.requestId })
+
+        record("req-live", now + 2_000)
+        record("req-delayed", now - 500)
+        val second = repository.listRequests(
+            7, 2, model = "model", clientKeyId = "key", query = "req-", beforeId = first.last().id,
+        )
+        assertEquals(listOf("req-delayed", "req-middle"), second.map { it.requestId })
+        val third = repository.listRequests(
+            7, 2, model = "model", clientKeyId = "key", query = "req-", beforeId = second.last().id,
+        )
+        assertEquals(listOf("req-oldest"), third.map { it.requestId })
+        assertEquals(5, (first + second + third).map { it.id }.toSet().size)
+        assertTrue((first + second + third).all { it.hits.size == 1 })
+        assertTrue(repository.listRequests(7, 2, beforeId = third.last().id).isEmpty())
+        assertTrue(repository.listRequests(7, 2, beforeId = Long.MAX_VALUE).isEmpty())
+    }
+
+    @Test
     fun `settings persist and invalid rules are rejected`() = runBlocking<Unit> {
         val repository = RedactionRepository(factory.database, nowMs = { now })
         assertEquals(RedactionSettings(), repository.load())

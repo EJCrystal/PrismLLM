@@ -1709,6 +1709,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             val days = call.queryInt("days", default = 7, min = 1, max = 90)
             val limit = call.queryInt("limit", default = 100, min = 1, max = 200)
+            val beforeId = call.queryLongOrNull("beforeId")
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(
                 app.redactionRepository.listRequests(
@@ -1717,6 +1718,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     model = call.request.queryParameters["model"]?.takeIf { it.isNotBlank() },
                     clientKeyId = call.request.queryParameters["clientKeyId"]?.takeIf { it.isNotBlank() },
                     query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
+                    beforeId = beforeId,
                 ).map { record ->
                     record.toResponse().copy(
                         redactionComparisonAvailable = app.redactionBodyComparisonCache.containsRedaction(record.id),
