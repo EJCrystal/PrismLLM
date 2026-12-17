@@ -361,6 +361,74 @@ class RedactionEngineTest {
     }
 
     @Test
+    fun `tool argument business ids and names are masked and blocked`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = false,
+            personalEnabled = false,
+            customWords = listOf("CUST-12345"),
+            customWordsWhole = true,
+            actions = mapOf("TERM" to RedactionAction.BLOCK),
+        )
+        val args = "{\"customer_id\":\"CUST-12345\",\"name\":\"CUST-12345\"}"
+        val request = buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject {
+                    put("role", "assistant")
+                    putJsonArray("tool_calls") {
+                        add(buildJsonObject {
+                            put("type", "function")
+                            putJsonObject("function") {
+                                put("name", "lookup")
+                                put("arguments", args)
+                            }
+                        })
+                    }
+                })
+            }
+        }
+        val masked = RedactionSession(settings, key).maskRequest(request)
+        assertTrue(masked.blocked)
+        assertFalse(masked.element.toString().contains("CUST-12345"))
+    }
+
+    @Test
+    fun `crossing redaction spans are fully covered and restored`() {
+        val apiKey = "sk-proj-" + "A".repeat(24) + "12345"
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = true,
+            personalEnabled = false,
+            customWords = listOf("prefix sk-proj-"),
+            customWordsWhole = false,
+        )
+        val session = RedactionSession(settings, key)
+        val content = "prefix $apiKey tail"
+        val masked = session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", content) }) }
+        })
+        val maskedContent = masked.element["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
+        assertFalse(maskedContent.contains(apiKey))
+        assertFalse(maskedContent.contains(apiKey.takeLast(10)))
+        assertEquals(content, session.restoreText(maskedContent))
+    }
+
+    @Test
+    fun `long text with url separator stays fast`() {
+        val session = RedactionSession(RedactionSettings(enabled = true, secretsEnabled = true), key)
+        val inputs = listOf("a".repeat(200_000) + " ://", "a".repeat(200_000) + "://")
+        for (text in inputs) {
+            val started = System.nanoTime()
+            val masked = session.maskRequest(buildJsonObject {
+                putJsonArray("messages") { add(buildJsonObject { put("content", text) }) }
+            })
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertFalse(masked.blocked)
+            assertTrue(elapsedMs < 2_000, "url scan took " + elapsedMs + "ms")
+        }
+    }
+
+    @Test
     fun `custom regex rules use re2 and reject unsupported syntax`() {
         assertFailsWith<IllegalArgumentException> {
             normalizeRedactionSettings(RedactionSettings(rules = listOf(RedactionRule(kind = "X", regex = "(?=a)"))))

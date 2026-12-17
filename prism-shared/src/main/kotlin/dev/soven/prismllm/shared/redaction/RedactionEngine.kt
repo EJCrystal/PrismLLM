@@ -280,11 +280,28 @@ class RedactionSession(
             .map { it.first }
             .sortedWith(compareBy<Span> { it.start }.thenByDescending { it.end - it.start }.thenBy { it.priority })
         val selected = ArrayList<Span>()
-        var next = 0
-        for (span in replacementCandidates) {
-            if (span.start < next) continue
-            selected += span
-            next = span.end
+        var index = 0
+        while (index < replacementCandidates.size) {
+            val first = replacementCandidates[index]
+            var start = first.start
+            var end = first.end
+            var chosen = first
+            index++
+            while (index < replacementCandidates.size && replacementCandidates[index].start < end) {
+                val nextSpan = replacementCandidates[index]
+                if (nextSpan.end > end) end = nextSpan.end
+                val nextLength = nextSpan.end - nextSpan.start
+                val chosenLength = chosen.end - chosen.start
+                if (nextLength > chosenLength || (nextLength == chosenLength && nextSpan.priority < chosen.priority)) {
+                    chosen = nextSpan
+                }
+                index++
+            }
+            selected += if (start == chosen.start && end == chosen.end) {
+                chosen
+            } else {
+                chosen.copy(start = start, end = end, value = text.substring(start, end))
+            }
         }
 
         val warnCandidates = eligibleActions
@@ -398,7 +415,7 @@ class RedactionSession(
         if (context.forcedKind != null) {
             return JsonPrimitive(maskWholeValue(value, context.forcedKind))
         }
-        if (key != null && (key in REQUEST_KEPT_KEYS || isIdKey(key))) return primitive
+        if (!context.inArgs && key != null && (key in REQUEST_KEPT_KEYS || isIdKey(key))) return primitive
         return JsonPrimitive(maskText(value))
     }
 
@@ -510,6 +527,52 @@ class RedactionSession(
         return ranges
     }
 
+    private fun passwordUrlRanges(text: String, limit: Int): List<Pair<Int, Int>> {
+        val ranges = ArrayList<Pair<Int, Int>>()
+        var searchFrom = 0
+        while (ranges.size <= limit) {
+            val separator = text.indexOf("://", searchFrom)
+            if (separator < 0) break
+            searchFrom = separator + 3
+            var schemeStart = separator - 1
+            while (schemeStart >= 0 && isUrlSchemeChar(text[schemeStart])) schemeStart--
+            schemeStart++
+            if (!hasAsciiLetter(text, schemeStart, separator)) continue
+            var cursor = separator + 3
+            while (cursor < text.length && isUrlPrefixChar(text[cursor])) cursor++
+            if (cursor >= text.length || text[cursor] != ':') continue
+            val passwordStart = cursor + 1
+            cursor = passwordStart
+            while (cursor < text.length && isUrlPasswordChar(text[cursor])) cursor++
+            if (cursor - passwordStart < 3 || cursor >= text.length || text[cursor] != '@') continue
+            val value = text.substring(passwordStart, cursor)
+            if (!notAVariable(value)) continue
+            ranges += passwordStart to cursor
+            searchFrom = cursor + 1
+        }
+        return ranges
+    }
+
+    private fun isUrlSchemeChar(ch: Char): Boolean =
+        ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '+' || ch == '-' || ch == '.'
+
+    private fun hasAsciiLetter(text: String, start: Int, end: Int): Boolean {
+        for (index in start until end) {
+            val ch = text[index]
+            if (ch in 'A'..'Z' || ch in 'a'..'z') return true
+        }
+        return false
+    }
+
+    private fun isUrlSpacingChar(ch: Char): Boolean =
+        ch == ' ' || ch == '\t' || ch == '\n' || ch == '\u000B' || ch == '\u000C' || ch == '\r'
+
+    private fun isUrlPrefixChar(ch: Char): Boolean =
+        !isUrlSpacingChar(ch) && ch != ':' && ch != '@' && ch != '/' && ch != '?' && ch != '#' && ch != '"' && ch != '\''
+
+    private fun isUrlPasswordChar(ch: Char): Boolean =
+        !isUrlSpacingChar(ch) && ch != '@' && ch != '/' && ch != '?' && ch != '#' && ch != '"' && ch != '\''
+
     private fun buildDetectors(settings: RedactionSettings): List<Detector> {
         val result = ArrayList<Detector>()
         var priority = 1
@@ -521,14 +584,7 @@ class RedactionSession(
             result += Detector("PRIVATE_KEY", priority++, { text, limit -> privateKeyRanges(text, limit) })
             add("API_KEY", API_KEY_REGEX, group = 0, validate = { _, value, _, _ -> notASlug(value) })
             add("PASSWORD", PASSWORD_FIELD_REGEX, group = 1, validate = { _, value, _, _ -> passwordValue(value) }, trim = true)
-            val passwordUrlRanges = regexRanges(
-                PASSWORD_URL_REGEX,
-                1,
-                validate = { _, value, _, _ -> notAVariable(value) },
-            )
-            result += Detector("PASSWORD", priority++, { text, limit ->
-                if (text.indexOf("://") < 0) emptyList() else passwordUrlRanges(text, limit)
-            })
+            result += Detector("PASSWORD", priority++, { text, limit -> passwordUrlRanges(text, limit) })
             add("PASSWORD", CJK_PASSWORD_REGEX, group = 1, validate = { _, value, _, _ -> notAVariable(value) }, trim = true)
             add("SECRET", SECRET_FIELD_REGEX, group = 1, validate = { _, value, _, _ -> secretValue(value) }, trim = true)
             add("SECRET", AUTH_HEADER_REGEX, group = 1, validate = { _, value, _, _ -> notAVariable(value.trim()) }, trim = true)
@@ -713,7 +769,6 @@ class RedactionSession(
                 """(?:(?:[A-Za-z0-9_.-]*[_.-])?(?:pass(?:word|wd)?|passphrase|pwd)(?:[_.-][A-Za-z0-9_.-]*)?|[a-z][A-Za-z0-9]*Pass(?:word|wd)?)""" +
                 """(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?([^\s"'`,;\\]{4,})""",
         )
-        val PASSWORD_URL_REGEX = Regex("""[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"']*:([^\s@/?#"']{3,})@""")
         val CJK_PASSWORD_REGEX = Regex("""(?:密码|密碼|口令|PIN码|PIN碼|安全码|安全碼|パスワード|暗証番号|비밀번호|비번)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*)?["'“「]?([^\s"'”」，。;；]{4,})""")
         val SECRET_FIELD_REGEX = Regex(
             """(?i)(?:^|[^A-Za-z0-9_.-])(?!(?:max|total|prompt|completion|cached|reasoning|input|output)_tokens?\b|token_count\b|tokenizer\b)""" +
