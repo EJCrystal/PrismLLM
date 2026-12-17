@@ -179,7 +179,10 @@ jobs:
           fi
 
       - name: Validate container publication and deployment
-        run: python3 .github/scripts/test_container_deployment.py
+        run: |
+          python3 .github/scripts/test_container_deployment.py
+          python3 .github/scripts/test_notify_image_ready.py
+          python3 .github/scripts/test_verify_image_ready.py
 
   frontend:
     name: Test frontend
