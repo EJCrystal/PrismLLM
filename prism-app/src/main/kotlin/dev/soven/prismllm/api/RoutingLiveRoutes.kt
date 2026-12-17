@@ -16,8 +16,10 @@ internal fun Route.routingLiveRoutes(app: GatewayApplication) {
     }
 }
 
-private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotResponse {
+private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotResponse {
     val snapshot = routingLiveTraces.snapshot()
+    val sampledAt = System.currentTimeMillis()
+    val scores = routingLiveScores(snapshot, sampledAt)
     val routes = snapshot.routes.map { route ->
         val candidates = route.candidates.map { candidate ->
             val activeRequests = candidate.activeRequests
@@ -46,6 +48,7 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
                 cooldownUntil = cooldown?.until,
                 cooldownReason = cooldown?.reason,
                 cooldownScope = cooldown?.scope,
+                score = scores[RoutingLiveScoreKey(route.modelId, candidate.channelId, candidate.credentialId, candidate.upstreamModel)]?.toResponse(),
             )
         }
         RoutingLiveRouteResponse(
@@ -62,7 +65,7 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
     }
     return RoutingLiveSnapshotResponse(
         instanceId = routingLiveInstanceId,
-        sampledAt = System.currentTimeMillis(),
+        sampledAt = sampledAt,
         routes = routes,
         traces = snapshot.traces.map { trace ->
             RoutingLiveTraceResponse(
@@ -102,6 +105,7 @@ private fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotRespons
                         upstreamModel = candidate.upstreamModel,
                         position = candidate.position,
                         order = index,
+                        score = candidate.score?.toResponse(),
                     )
                 },
                 attempts = trace.attempts.map { attempt ->

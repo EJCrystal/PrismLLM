@@ -580,16 +580,15 @@ class GatewayApplication(
         autoRefreshEnabled = config.upstreamHeaderRefreshEnabled,
         manifestUrl = config.upstreamHeaderCatalogUrl,
     )
-    val modelCatalog = UpstreamModelCatalog(
-        RoutingConfigurationSnapshotRepository(
-            databaseFactory.database,
-            channelRepository,
-            modelCredentialRouteRepository,
-            modelRoutingSettingsRepository,
-            modelRouteRuleRepository,
-            modelRouteResolver,
-        ),
+    val routingConfiguration = RoutingConfigurationSnapshotRepository(
+        databaseFactory.database,
+        channelRepository,
+        modelCredentialRouteRepository,
+        modelRoutingSettingsRepository,
+        modelRouteRuleRepository,
+        modelRouteResolver,
     )
+    val modelCatalog = UpstreamModelCatalog(routingConfiguration)
     /** 显式缓存键/会话的进程内亲和；路由 revision 变化会立即失效。 */
     val cacheAffinityRouter = CacheAffinityRouter(config.routingAffinity)
     /** 额度插件仅在管理面查询阶段使用，不参与请求转发。 */
