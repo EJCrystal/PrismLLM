@@ -1454,19 +1454,30 @@ private suspend fun proxySearchStream(
             }
             // 先发 response.created，客户端立即拿到首个事件；搜索与文本产出时再增量发送。
             emitter.created().forEach { emit(it, markStreaming = false) }
+            val restorer = state.redaction?.let(::SearchPartRestorer)
+            val restoredParts = ArrayList<ConversationPart>()
+            suspend fun emitParts(parts: List<ConversationPart>, markStreaming: Boolean) {
+                for (part in parts) {
+                    restoredParts += part
+                    emitter.part(part).forEach { emit(it, markStreaming = markStreaming) }
+                }
+            }
             val result = try {
                 runSearchConversation(
                     app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides,
                     headerProfiles, webSearch,
                 ) { part ->
-                    emitter.part(restoreSearchPart(part, state.redaction)).forEach { emit(it, markStreaming = true) }
+                    emitParts(restorer?.accept(part) ?: listOf(part), markStreaming = true)
                 }
             } catch (e: GatewayError) {
                 state.errorCode = e.code
+                restorer?.finish()?.let { emitParts(it, markStreaming = false) }
                 emitter.failed(e).forEach { emit(it, markStreaming = false) }
                 return@respondBytesWriter
             }
-            emitter.completed(restoreSearchResult(result, state.redaction)).forEach { emit(it, markStreaming = false) }
+            restorer?.finish()?.let { emitParts(it, markStreaming = false) }
+            val finalResult = if (restorer != null) result.copy(parts = restoredParts) else result
+            emitter.completed(finalResult).forEach { emit(it, markStreaming = false) }
         }
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
@@ -1504,14 +1515,54 @@ private suspend fun proxySearchJson(
     }
 }
 
-private fun restoreSearchPart(part: ConversationPart, session: RedactionSession?): ConversationPart {
-    if (session == null) return part
-    return when (part) {
-        is ConversationPart.Text -> part.copy(text = session.restoreText(part.text))
-        is ConversationPart.Refusal -> part.copy(text = session.restoreText(part.text))
-        is ConversationPart.Search -> part.copy(query = session.restoreText(part.query))
-        is ConversationPart.ToolCall -> part.copy(arguments = session.restoreJsonOrText(part.arguments, escapedIfText = true))
+private class SearchPartRestorer(private val session: RedactionSession) {
+    private data class Pending(val refusal: Boolean, val tail: String)
+
+    private var pending: Pending? = null
+
+    fun accept(part: ConversationPart): List<ConversationPart> = when (part) {
+        is ConversationPart.Text -> acceptText(part.text, refusal = false)
+        is ConversationPart.Refusal -> acceptText(part.text, refusal = true)
+        is ConversationPart.Search -> listOf(part.copy(query = session.restoreText(part.query)))
+        is ConversationPart.ToolCall -> listOf(
+            part.copy(arguments = session.restoreJsonOrText(part.arguments, escapedIfText = true)),
+        )
     }
+
+    fun finish(): List<ConversationPart> {
+        val current = pending ?: return emptyList()
+        pending = null
+        val restored = session.restoreText(current.tail)
+        if (restored.isEmpty()) return emptyList()
+        return listOf(textPart(current.refusal, restored))
+    }
+
+    private fun acceptText(text: String, refusal: Boolean): List<ConversationPart> {
+        val output = ArrayList<ConversationPart>(1)
+        val previous = pending
+        if (previous != null && previous.refusal != refusal) {
+            output += textPart(previous.refusal, session.restoreText(previous.tail))
+            pending = null
+        }
+        val combined = (pending?.tail ?: "") + text
+        val tail = session.partialPlaceholderTail(combined)
+        if (tail == null) {
+            pending = null
+            val restored = session.restoreText(combined)
+            if (restored.isNotEmpty()) output += textPart(refusal, restored)
+            return output
+        }
+        pending = Pending(refusal, tail)
+        val prefix = combined.dropLast(tail.length)
+        if (prefix.isNotEmpty()) {
+            val restored = session.restoreText(prefix)
+            if (restored.isNotEmpty()) output += textPart(refusal, restored)
+        }
+        return output
+    }
+
+    private fun textPart(refusal: Boolean, text: String): ConversationPart =
+        if (refusal) ConversationPart.Refusal(text) else ConversationPart.Text(text)
 }
 
 private fun restoreSearchResult(
@@ -1519,7 +1570,11 @@ private fun restoreSearchResult(
     session: RedactionSession?,
 ): SearchConversationResult {
     if (session == null) return result
-    return result.copy(parts = result.parts.map { restoreSearchPart(it, session) })
+    val restorer = SearchPartRestorer(session)
+    val parts = ArrayList<ConversationPart>()
+    for (part in result.parts) parts += restorer.accept(part)
+    parts += restorer.finish()
+    return result.copy(parts = parts)
 }
 
 private suspend fun runSearchConversation(

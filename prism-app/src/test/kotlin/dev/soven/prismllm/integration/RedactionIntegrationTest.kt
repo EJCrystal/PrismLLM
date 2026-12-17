@@ -1,7 +1,12 @@
 package dev.soven.prismllm.integration
 
+import com.sun.net.httpserver.HttpServer
+import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.shared.redaction.RedactionAction
 import dev.soven.prismllm.shared.redaction.RedactionSettings
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import io.ktor.client.request.get
 import io.ktor.client.request.put
 import kotlinx.serialization.json.Json
@@ -191,6 +196,113 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
             val values = client.get("/admin/api/redaction/values?days=7") { adminHeaders() }
             assertEquals(HttpStatusCode.OK, values.status)
             assertTrue(Json.parseToJsonElement(values.bodyAsText()).jsonArray.size >= 2)
+        }
+    }
+
+    @Test
+    fun `search stream restores placeholder split across adjacent text parts`() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        val placeholderPattern = Regex("""\{\{[A-Z0-9_]+_[a-z2-7]{8}\}\}""")
+        val capturedPlaceholder = AtomicReference<String>()
+        val chatCalls = AtomicInteger()
+        fun chatCompletion(content: String, toolName: String?): String = buildJsonObject {
+            put("id", "chatcmpl-redaction-search")
+            put("object", "chat.completion")
+            put("model", "gpt-4o-mini")
+            putJsonArray("choices") {
+                add(buildJsonObject {
+                    put("index", 0)
+                    putJsonObject("message") {
+                        put("role", "assistant")
+                        put("content", content)
+                        if (toolName != null) {
+                            putJsonArray("tool_calls") {
+                                add(buildJsonObject {
+                                    put("id", "call_search")
+                                    put("type", "function")
+                                    putJsonObject("function") {
+                                        put("name", toolName)
+                                        put("arguments", "{\"query\":\"fixture\"}")
+                                    }
+                                })
+                            }
+                        }
+                    }
+                    put("finish_reason", if (toolName != null) "tool_calls" else "stop")
+                })
+            }
+            putJsonObject("usage") {
+                put("prompt_tokens", 10)
+                put("completion_tokens", 5)
+                put("total_tokens", 15)
+            }
+        }.toString()
+
+        val chat = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        chat.createContext("/v1/chat/completions") { exchange ->
+            val requestBody = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
+            placeholderPattern.find(requestBody)?.value?.let(capturedPlaceholder::set)
+            val call = chatCalls.incrementAndGet()
+            val placeholder = capturedPlaceholder.get()
+            val response = when (call) {
+                1 -> chatCompletion("", "web_search")
+                2 -> chatCompletion("Before " + placeholder.take(1), "web_search")
+                else -> chatCompletion(placeholder.drop(1) + " after", null)
+            }
+            val bytes = response.toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        chat.start()
+        val search = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        search.createContext("/search") { exchange ->
+            val bytes = """{"results":[{"title":"Fixture result","url":"https://example.com/result","content":"Local fixture response"}]}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        search.start()
+        try {
+            app.webSearchSettingsRepository.save(
+                WebSearchSettingsRecord(
+                    enabled = true,
+                    provider = "tavily",
+                    apiKey = "fixture-key",
+                    baseUrl = "http://127.0.0.1:" + search.address.port,
+                    maxResults = 3,
+                    timeoutMs = 2_000,
+                    maxRounds = 1,
+                    maxPageChars = 2_000,
+                    updatedAt = 0,
+                ),
+            )
+            val channel = createChannelWithBaseUrl(
+                "redaction-search",
+                "http://127.0.0.1:" + chat.address.port + "/v1",
+                modelMappings = mappingsOf("gpt-4o-mini"),
+            )
+            exposeAsModel("redact-search-model", channel to "gpt-4o-mini")
+            val key = createClientKey()
+            testApplication {
+                application { app.install(this) }
+                val response = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $key")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"redact-search-model","stream":true,"input":"email=$email","tools":[{"type":"web_search"}]}""")
+                }
+                val body = response.bodyAsText()
+                assertEquals(HttpStatusCode.OK, response.status, body)
+                val placeholder = capturedPlaceholder.get()
+                assertTrue(placeholder != null, "upstream request should contain a redaction placeholder")
+                assertTrue(body.contains(email), body)
+                assertFalse(body.contains(placeholder!!), body)
+                assertTrue(body.contains("Before "), body)
+                assertTrue(body.contains(" after"), body)
+            }
+        } finally {
+            chat.stop(0)
+            search.stop(0)
         }
     }
 
