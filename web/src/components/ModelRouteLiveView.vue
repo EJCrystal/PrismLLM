@@ -26,6 +26,7 @@ import { attemptFailoverLabel, skipReasonLabel } from '../utils/requestLogDispla
 import { priorityModeLabel, routeModeLabel, routingStrategyLabel } from '../utils/modelRouting'
 import ErrorState from './ErrorState.vue'
 import Icon from './Icon.vue'
+import RoutingScore from './RoutingScore.vue'
 
 interface SourceNode {
   key: string
@@ -155,7 +156,7 @@ const { connected: realtimeConnected } = useAdminEvents(realtimeEnabled, (event)
     if (!document.hidden) void loadSnapshot(error.value !== '', true)
     return
   }
-  if (event.type === 'routing' || event.type === 'occupancy' || event.type === 'request-logs') {
+  if (event.type === 'routing' || event.type === 'occupancy' || event.type === 'request-logs' || event.type === 'providers') {
     scheduleLoad(event.type === 'occupancy' ? 150 : 80)
   }
 })
@@ -618,13 +619,18 @@ async function loadSnapshot(force = false, supersede = false): Promise<void> {
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
+  let onAbort: (() => void) | undefined
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(controller.signal.reason)
+    controller.signal.addEventListener('abort', onAbort, { once: true })
+  })
   let timedOut = false
   const timeout = setTimeout(() => {
     timedOut = true
     controller.abort()
   }, SNAPSHOT_REQUEST_TIMEOUT_MS)
   try {
-    const result = await api.getRoutingLive({ signal: controller.signal })
+    const result = await Promise.race([api.getRoutingLive({ signal: controller.signal }), cancelled])
     if (disposed || seq !== requestSeq) return
     const current = snapshot.value
     if (current && current.instanceId === result.instanceId && result.sampledAt < current.sampledAt) {
@@ -646,6 +652,7 @@ async function loadSnapshot(force = false, supersede = false): Promise<void> {
     error.value = snapshot.value ? '实时刷新失败，正在显示上次结果。' : message
   } finally {
     clearTimeout(timeout)
+    if (onAbort) controller.signal.removeEventListener('abort', onAbort)
     if (!disposed && seq === requestSeq) {
       loading.value = false
       refreshing.value = false
@@ -1232,6 +1239,7 @@ onBeforeUnmount(() => {
                         <span v-if="candidate.lastUsedAt">{{ formatLiveRelative(candidate.lastUsedAt, now) }}</span>
                         <span v-if="candidate.attempts > 1">尝试 {{ candidate.attempts }} 次</span>
                       </div>
+                      <RoutingScore :score="candidate.score" @layout="scheduleWires" />
                     </div>
                     <span class="live-candidate-side">
                       <span class="live-candidate-state" :class="`is-${candidateStatus(candidate).tone}`">{{ candidateStatus(candidate).label }}</span>
@@ -1367,9 +1375,10 @@ onBeforeUnmount(() => {
               </ol>
               <div v-if="trace.candidates?.length" class="live-skip-list">
                 <span class="muted small">候选顺序：</span>
-                <span v-for="(candidate, candidateIndex) in trace.candidates" :key="`${candidate.channelId}-${candidate.credentialId}-${candidateIndex}`" class="live-skip-chip">
+                <div v-for="(candidate, candidateIndex) in trace.candidates" :key="liveCandidateKey(candidate)" class="live-decision-candidate">
                   #{{ candidateIndex + 1 }} {{ maskCredential(candidate.credentialName) }} / <code>{{ candidate.upstreamModel }}</code>
-                </span>
+                  <RoutingScore :score="candidate.score" decision @layout="scheduleWires" />
+                </div>
               </div>
               <div v-if="trace.skipped.length" class="live-skip-list">
                 <span class="muted small">路由跳过：</span>
@@ -1575,6 +1584,7 @@ onBeforeUnmount(() => {
 .live-attempt-state.is-danger { color: var(--danger); }
 .live-attempt-failover { color: var(--warning); }
 .live-skip-list { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.live-decision-candidate { display: grid; gap: 4px; min-width: 0; width: 100%; padding: 5px 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .live-skip-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 2px 6px; border: 1px solid color-mix(in srgb, var(--warning) 26%, var(--glass-line)); border-radius: 6px; background: var(--warning-soft); color: var(--warning); font-size: 10.5px; overflow-wrap: anywhere; }
 .live-trace-id { margin: 0; overflow-wrap: anywhere; }
 .live-traces-empty { margin: 0; padding: 16px 12px; border: 1px dashed var(--glass-line); border-radius: 10px; text-align: center; }

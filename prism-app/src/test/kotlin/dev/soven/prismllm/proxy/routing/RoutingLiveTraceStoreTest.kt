@@ -19,6 +19,24 @@ import kotlin.test.assertTrue
 @Tag("unit")
 class RoutingLiveTraceStoreTest {
     @Test
+    fun startedSequenceIsStableWhenOlderStreamsProgressAfterNewerRequests() {
+        val store = RoutingLiveTraceStore(clock = { 1_000L })
+        val earlier = store.start("earlier", "caller", "Caller", "model", "chat_completions", true)
+        val later = store.start("later", "caller", "Caller", "model", "responses", false)
+        val initial = store.snapshot().traces.associateBy { it.requestId }
+        later.finish(200, null, null, 10, null, false)
+        earlier.streamProgress(512)
+        val updated = store.snapshot().traces.associateBy { it.requestId }
+        val earlierTrace = updated.getValue("earlier")
+        val laterTrace = updated.getValue("later")
+        assertEquals(earlierTrace.startedAt, laterTrace.startedAt)
+        assertTrue(earlierTrace.seq > laterTrace.seq)
+        assertTrue(earlierTrace.startedSeq < laterTrace.startedSeq)
+        assertEquals(initial.getValue("earlier").startedSeq, earlierTrace.startedSeq)
+        assertEquals(initial.getValue("later").startedSeq, laterTrace.startedSeq)
+    }
+
+    @Test
     fun `captures routing order attempts failover usage and completion`() {
         var now = 1_000L
         var changes = 0

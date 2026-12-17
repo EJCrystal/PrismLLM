@@ -459,7 +459,7 @@ private suspend fun handleProxyRequest(
             promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
             sessionId = conversation.threadId.takeIf { conversation.stable },
         )
-        val scheduled = app.candidateScheduler.order(
+        val scheduled = app.candidateScheduler.schedule(
             model = alias,
             candidates = ordered,
             policy = effectivePolicy,
@@ -471,7 +471,7 @@ private suspend fun handleProxyRequest(
         // 只在显式缓存键/会话下启用亲和；调度器已决定顺序时不再由亲和重选 home。
         val routed = app.cacheAffinityRouter.order(
             affinityKey,
-            scheduled,
+            scheduled.candidates,
             loadScore = { candidate ->
                 (activeByCredential[candidate.channel.id to candidate.credential.id] ?: 0).toLong()
             },
@@ -481,6 +481,7 @@ private suspend fun handleProxyRequest(
             strategy = effectivePolicy.strategy.value,
             priorityMode = effectivePolicy.priorityMode.value,
             schedulerEnabled = routingSettings.schedulerEnabled,
+            scores = scheduled.scores,
             candidates = (routed.candidates + blocked).distinctBy {
                 Triple(it.channel.id, it.credential.id, it.upstreamModel)
             },

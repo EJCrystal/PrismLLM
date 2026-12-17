@@ -144,7 +144,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     originalGetRoutingLive = api.getRoutingLive
     const icon = await loadClientComponent(server, 'Icon')
     const errorState = await loadClientComponent(server, 'ErrorState', { Icon: icon })
-    view = await loadClientComponent(server, 'ModelRouteLiveView', { Icon: icon, ErrorState: errorState })
+    const routingScore = await loadClientComponent(server, 'RoutingScore')
+    view = await loadClientComponent(server, 'ModelRouteLiveView', { Icon: icon, ErrorState: errorState, RoutingScore: routingScore })
   })
 
   beforeEach(() => {
@@ -214,6 +215,200 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     app.mount(host)
     await settle()
   }
+
+  const makeScore = (overrides = {}) => ({
+    total: 0.86, success: 0.32, latency: 0.24, load: 0.20, weight: 0.10, priority: null,
+    samples: 120, liveSamples: 8, successSource: 'live', latencySource: 'historical', groupSize: 1,
+    applied: true, reason: null, sampledAt: Date.now() - 100, stream: true, protocol: 'chat_completions',
+    strategy: 'adaptive', priorityMode: 'hard', ...overrides,
+  })
+
+  it('候选实时参考分更新，但历史决策分、展开状态和未变连线保持稳定', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore()
+    snapshot.traces[0].candidates[0].score = makeScore({ total: 0.71, sampledAt: Date.now() - 1200 })
+    await mount()
+    const score = host.querySelector('.routing-score[data-kind="current"]')
+    assert.match(text(score.querySelector('summary')), /当前参考分\s*86.0 \/ 100/)
+    assert.equal(score.querySelector('.routing-score-detail'), null, 'closed score details should not render hidden metric rows')
+    score.open = true
+    score.dispatchEvent(new Event('toggle'))
+    await settle()
+    assert.match(text(score), /成功率贡献32.0/)
+    assert.match(text(score), /延迟贡献24.0/)
+    assert.match(text(score), /历史样本 120 · 实时样本 8/)
+    assert.match(text(score), /实时 EWMA.*近 24 小时/)
+    assert.match(text(score), /流式 · 首 token 延迟/)
+    assert.ok(score.querySelector('time').dateTime)
+    host.querySelector('.live-trace-button').click()
+    await settle()
+    assert.match(text(host.querySelector('.routing-score[data-kind="decision"] summary')), /决策分\s*71.0/)
+    const wire = host.querySelector('.live-wire.is-active')
+    const flight = host.querySelector('.live-flight:not(.is-return)')
+    const initialCalls = loadCalls
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.64, liveSamples: 16, sampledAt: Date.now() + 10 })
+    snapshot.sampledAt = Date.now() + 10
+    fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
+    await delay(170)
+    await settle()
+    assert.ok(loadCalls > initialCalls)
+    assert.equal(host.querySelector('.routing-score[data-kind="current"]'), score)
+    assert.equal(score.open, true)
+    assert.match(text(score.querySelector('summary')), /64.0/)
+    assert.match(text(score), /实时样本 16/)
+    assert.match(text(host.querySelector('.routing-score[data-kind="decision"] summary')), /决策分\s*71.0/)
+    assert.equal(host.querySelector('.live-wire.is-active'), wire)
+    assert.equal(host.querySelector('.live-flight:not(.is-return)'), flight)
+  })
+
+  it('兼容无评分的快照并说明冷启动、单候选和非流式评分', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore({
+      applied: false, reason: 'cold_start', samples: 2, liveSamples: 0,
+      successSource: 'neutral', latencySource: 'neutral', stream: false,
+    })
+    snapshot.routes[0].candidates[1].score = makeScore({
+      applied: false, reason: 'single_candidate', priority: 0.25, groupSize: 2, priorityMode: 'soft',
+    })
+    await mount()
+    const scores = host.querySelectorAll('.routing-score[data-kind="current"]')
+    for (const score of scores) {
+      score.open = true
+      score.dispatchEvent(new Event('toggle'))
+    }
+    await settle()
+    assert.match(text(scores[0]), /未参与排序/)
+    assert.match(text(scores[0]), /冷启动：样本不足且无在途负载/)
+    assert.match(text(scores[0]), /中性值/)
+    assert.match(text(scores[0]), /非流式 · 总耗时/)
+    assert.match(text(scores[1]), /仅一个可用候选/)
+    assert.match(text(scores[1]), /优先级贡献25.0/)
+    assert.match(text(scores[1]), /2 个别名取均值/)
+    assert.match(text(host.querySelector('.routing-score-unavailable')), /当前参考分 —/)
+    host.querySelector('.live-trace-button').click()
+    await settle()
+    assert.match(text(host.querySelector('.live-trace-detail')), /决策分未记录/)
+  })
+
+  it('频繁展开和候选重排后评分跟随候选身份，不重新挂载动画', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore()
+    snapshot.routes[0].candidates[1].score = makeScore({ total: 0.52 })
+    await mount()
+    const first = host.querySelector('.routing-score[data-kind="current"]')
+    const flight = host.querySelector('.live-flight:not(.is-return)')
+    for (let index = 0; index < 12; index++) {
+      first.open = !first.open
+      first.dispatchEvent(new Event('toggle'))
+    }
+    await settle()
+    assert.equal(host.querySelector('.live-flight:not(.is-return)'), flight)
+    snapshot.routes[0].candidates.reverse()
+    snapshot.sampledAt = Date.now() + 10
+    fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
+    await delay(170)
+    await settle()
+    const candidate = [...host.querySelectorAll('.live-candidate')].find(node => text(node).includes('demo-user@example.com'))
+    assert.equal(candidate.querySelector('.routing-score'), first)
+    assert.match(text(first.querySelector('summary')), /86.0/)
+  })
+
+  it('配置变更事件及时刷新参考分，关闭调度不会改变历史决策分', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore()
+    snapshot.traces[0].candidates[0].score = makeScore({ total: 0.71 })
+    await mount()
+    host.querySelector('.live-trace-button').click()
+    await settle()
+    fakeSources[0].dispatchEvent(new MessageEvent('ready', { data: '{}' }))
+    await delay(170)
+    await settle()
+    const before = loadCalls
+    snapshot.sampledAt += 1000
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.53, stream: false, strategy: 'weighted', priorityMode: 'soft', priority: 0.25 })
+    fakeSources[0].dispatchEvent(new MessageEvent('providers', { data: '{}' }))
+    await delay(170)
+    await settle()
+    assert.ok(loadCalls > before)
+    const score = host.querySelector('.routing-score[data-kind="current"]')
+    score.open = true
+    score.dispatchEvent(new Event('toggle'))
+    await settle()
+    assert.match(text(score), /53.0/)
+    assert.match(text(score), /非流式 · 总耗时/)
+    assert.match(text(score), /优先级贡献25.0/)
+    snapshot.sampledAt += 1000
+    snapshot.routes[0].candidates[0].score = null
+    for (let index = 0; index < 20; index++) {
+      fakeSources[0].dispatchEvent(new MessageEvent('providers', { data: '{}' }))
+    }
+    const burstStart = loadCalls
+    await delay(170)
+    await settle()
+    assert.equal(loadCalls - burstStart, 1)
+    assert.equal(host.querySelector('.routing-score[data-kind="current"]'), null)
+    assert.match(text(host.querySelector('.routing-score-unavailable')), /当前参考分 —/)
+    assert.match(text(host.querySelector('.routing-score[data-kind="decision"] summary')), /决策分\s*71.0/)
+  })
+
+  it('配置变更发生在采样中时合并补刷，不漏掉最新评分', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore()
+    await mount()
+    const stale = clone(snapshot)
+    let resolveStale
+    let calls = 0
+    api.getRoutingLive = () => {
+      calls++
+      return calls === 1 ? new Promise(resolve => { resolveStale = resolve }) : Promise.resolve(clone(snapshot))
+    }
+    const refresh = [...host.querySelectorAll('button')].find(node => text(node) === '刷新')
+    refresh.click()
+    await nextTick()
+    snapshot.sampledAt += 1000
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.42 })
+    for (let index = 0; index < 20; index++) {
+      fakeSources[0].dispatchEvent(new MessageEvent('providers', { data: '{}' }))
+    }
+    await delay(170)
+    assert.equal(calls, 1)
+    resolveStale(stale)
+    await delay(170)
+    await settle()
+    assert.equal(calls, 2)
+    assert.match(text(host.querySelector('.routing-score[data-kind="current"] summary')), /42.0/)
+  })
+
+  it('单凭据组明确说明分数不参与竞争，多个别名不冒充多个候选组', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore({ applied: false, reason: 'single_group', groupSize: 3 })
+    await mount()
+    const score = host.querySelector('.routing-score[data-kind="current"]')
+    score.open = true
+    score.dispatchEvent(new Event('toggle'))
+    await settle()
+    assert.match(text(score), /未参与排序/)
+    assert.match(text(score), /优先级桶只有一个凭据组/)
+    assert.match(text(score), /3 个别名取均值/)
+  })
+
+  it('旧采样不能覆盖最新参考分，决策分和展开状态不随乱序变化', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore()
+    snapshot.traces[0].candidates[0].score = makeScore({ total: 0.71 })
+    await mount()
+    host.querySelector('.live-trace-button').click()
+    const score = host.querySelector('.routing-score[data-kind="current"]')
+    score.open = true
+    score.dispatchEvent(new Event('toggle'))
+    await settle()
+    const stale = clone(snapshot)
+    snapshot.sampledAt += 1000
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.42 })
+    const refresh = [...host.querySelectorAll('button')].find(node => text(node) === '刷新')
+    refresh.click()
+    await settle()
+    api.getRoutingLive = async () => clone(stale)
+    refresh.click()
+    await settle()
+    assert.equal(host.querySelector('.routing-score[data-kind="current"]'), score)
+    assert.equal(score.open, true)
+    assert.match(text(score.querySelector('summary')), /42.0/)
+    assert.match(text(host.querySelector('.routing-score[data-kind="decision"] summary')), /决策分\s*71.0/)
+  })
 
   it('展示实时调用方、模型候选、在途状态、冷却与请求轨迹', async () => {
     await mount()
@@ -1184,6 +1379,44 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     assert.equal(host.querySelector('.live-refresh-error'), null)
     assert.ok(host.querySelector('.live-wire.is-active'))
+  })
+
+  it('底层未响应取消时超时仍可结束刷新，迟到评分不能覆盖恢复结果', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore()
+    await mount()
+    const stale = clone(snapshot)
+    stale.sampledAt += 5000
+    stale.routes[0].candidates[0].score = makeScore({ total: 0.99 })
+    let resolveSlow
+    let pendingSignal
+    api.getRoutingLive = ({ signal }) => new Promise(resolve => {
+      pendingSignal = signal
+      resolveSlow = resolve
+    })
+    const refresh = [...host.querySelectorAll('button')].find(node => text(node) === '刷新')
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      refresh.click()
+      await nextTick()
+      mock.timers.tick(10_000)
+      await new Promise(resolve => setImmediate(resolve))
+      await nextTick()
+      assert.equal(pendingSignal.aborted, true)
+      assert.match(text(host), /实时路由刷新超时，正在显示上次结果/)
+      assert.equal(refresh.disabled, false)
+      assert.match(text(host.querySelector('.routing-score[data-kind="current"] summary')), /86.0/)
+    } finally {
+      mock.timers.reset()
+    }
+    snapshot.sampledAt += 1000
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.42 })
+    api.getRoutingLive = async () => clone(snapshot)
+    refresh.click()
+    await settle()
+    resolveSlow(stale)
+    await settle()
+    assert.equal(host.querySelector('.live-refresh-error'), null)
+    assert.match(text(host.querySelector('.routing-score[data-kind="current"] summary')), /42.0/)
   })
 
   it('服务端重启后同一事件流恢复并清空旧轨迹与连线，不建立重复连接', async () => {

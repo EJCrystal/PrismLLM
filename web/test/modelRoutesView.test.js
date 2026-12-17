@@ -421,12 +421,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     })
     const icon = await loadClientComponent(server, 'Icon')
     const errorState = await loadClientComponent(server, 'ErrorState', { Icon: icon })
-    const infoPopover = {
-      props: ['label'],
-      setup(_, { slots }) {
-        return () => runtime.h('span', { class: 'test-info-popover' }, [slots.trigger?.()])
-      },
-    }
+    const infoPopover = await loadClientComponent(server, 'InfoPopover', { Icon: icon })
     const modalStub = {
       props: ['title', 'eyebrow', 'roomy', 'mobileFullscreen'],
       emits: ['close'],
@@ -460,6 +455,33 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     window.confirm = originalConfirm
   })
   after(async () => { await server?.close(); dom.window.close() })
+
+  it('regression: explains adaptive Top-K zero randomizes all candidate groups in both hints', async () => {
+    await mount(fixture => { fixture.details.get(modelA).policy.strategy = 'adaptive' })
+
+    const topK = host.querySelector('input[aria-label="自适应 Top-K"]')
+    assert.ok(topK, '自适应策略应展示 Top-K 设置')
+    assert.equal(topK.value, '0')
+    const inputHint = topK.closest('label').title
+
+    const trigger = host.querySelector('button[aria-label="调度策略说明"]')
+    assert.ok(trigger, '应展示调度策略说明入口')
+    trigger.click()
+    await settle()
+
+    const explanation = document.querySelector('[role="region"][aria-label="调度策略说明"]')
+    assert.ok(explanation, '点击调度策略说明后应展示真实提示内容')
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+    assert.match(inputHint, /0 表示全部候选组参与/)
+    assert.match(text(explanation), /「Top-K」为 0 时所有候选组均参与按评分加权随机排序/)
+    assert.match(text(explanation), /其余候选按评分顺序作为回退/)
+    assert.doesNotMatch(inputHint + text(explanation), /按评分最高者优先|仅选最高分/)
+
+    explanation.querySelector('[aria-label="关闭提示"]').click()
+    await settle()
+    assert.equal(document.querySelector('[role="region"][aria-label="调度策略说明"]'), null)
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  })
 
   it('regression: opens the real rules modal from top bar without obstructing selected credentials', async () => {
     await mount()

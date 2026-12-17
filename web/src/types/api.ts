@@ -147,6 +147,7 @@ export interface SimulateModelRouteResponse {
 
 /** 实时路由候选；只包含路由元数据，不包含请求/响应正文或凭据密文。 */
 export interface RoutingLiveCandidate {
+  score?: RoutingLiveScore | null
   channelId: string
   channelName: string
   credentialId: string
@@ -247,6 +248,7 @@ export interface RoutingLiveTrace {
 }
 
 export interface RoutingLiveTraceCandidate {
+  score?: RoutingLiveScore | null
   channelId: string
   channelName: string
   credentialId: string
@@ -261,6 +263,27 @@ export interface RoutingLiveSnapshot {
   sampledAt: number
   routes: RoutingLiveRoute[]
   traces: RoutingLiveTrace[]
+}
+
+export interface RoutingLiveScore {
+  total: number
+  success: number
+  latency: number
+  load: number
+  weight: number
+  priority: number | null
+  samples: number
+  liveSamples: number
+  successSource: string
+  latencySource: string
+  groupSize: number
+  applied: boolean
+  reason: string | null
+  sampledAt: number
+  stream: boolean
+  protocol: string
+  strategy: string
+  priorityMode: string
 }
 
 export interface ModelRouteDecisionSelector {

@@ -36,6 +36,8 @@ class ModelRoutingPolicyRepository(
         return ModelRoutingPolicies.selectAll().where { ModelRoutingPolicies.modelId eq modelId }.singleOrNull()?.let(::toPolicy)
     }
 
+    suspend fun list(): List<ModelRoutingPolicy> = suspendTransaction(database) { listInTransaction() }
+
     fun listInTransaction(): List<ModelRoutingPolicy> {
         requireTransaction()
         return ModelRoutingPolicies.selectAll().map(::toPolicy)
