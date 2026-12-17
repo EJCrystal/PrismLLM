@@ -10,6 +10,7 @@ import dev.soven.prismllm.shared.domain.GatewayProtocol
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -99,7 +100,7 @@ class ModelRouteResolverTest {
     }
 
     @Test
-    fun effectiveRouteRevisionChangesWithProfileSelectors() {
+    fun effectiveRouteFingerprintChangesWithProfileSelectors() {
         val a = channel("a")
         val b = channel("b")
         val profile = ModelRouteProfile("p", "p", listOf(ModelRouteSelector.Channel("a")), 1)
@@ -110,7 +111,7 @@ class ModelRouteResolverTest {
         val updated = resolver.resolve("model-a", listOf(a, b), manual, ModelRoutingSettings(), listOf(rule), mapOf("p" to changed))!!
         assertEquals(listOf("a-key"), initial.entries.map { it.credentialId })
         assertEquals(listOf("b-key"), updated.entries.map { it.credentialId })
-        assertEquals(false, initial.revision == updated.revision)
+        assertNotEquals(initial.routeFingerprint, updated.routeFingerprint)
     }
 
     @Test
@@ -214,7 +215,7 @@ class ModelRouteResolverTest {
         assertFalse(decision.autoApplied)
         assertTrue(decision.autoRouteEnabled)
         assertEquals(0L, decision.routeRevision)
-        assertEquals(route.revision, decision.effectiveRevision)
+        assertEquals(route.effectiveRevision, decision.effectiveRevision)
         assertEquals(3, decision.ruleEntryCount)
         assertEquals(3, decision.finalEntryCount)
         assertEquals(0, decision.deduplicatedCount)

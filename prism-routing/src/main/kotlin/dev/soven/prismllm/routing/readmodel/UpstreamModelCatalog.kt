@@ -152,7 +152,7 @@ class UpstreamModelCatalog(
             retryAt = retryAt,
             accessDenied = accessDenied,
             modelAccessDenied = modelAccessDenied,
-            routeFingerprint = route?.revision,
+            routeFingerprint = route?.routeFingerprint,
             routeMode = route?.mode,
         )
     }
@@ -179,7 +179,7 @@ class UpstreamModelCatalog(
     /** 列表身份为外层顺序；该身份支持的上游别名按名称稳定展开且保持相邻。 */
     private fun configuredRouteCredentials(
         model: String,
-        route: ModelCredentialRouteSnapshot,
+        route: ResolvedModelRouteSnapshot,
         snapshot: RoutingConfigurationSnapshot,
     ): List<ConfiguredRouteCredential> {
         val channelsById = snapshot.channels.associateBy { it.id }

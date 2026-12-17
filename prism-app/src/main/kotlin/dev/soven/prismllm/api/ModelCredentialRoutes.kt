@@ -8,6 +8,7 @@ import dev.soven.prismllm.repo.ModelRouteProfileRevisionChangedException
 import dev.soven.prismllm.repo.ModelRouteRuleRevisionChangedException
 import dev.soven.prismllm.repo.ModelRoutingPolicyRevisionChangedException
 import dev.soven.prismllm.routing.readmodel.ModelCredentialRouteSnapshot
+import dev.soven.prismllm.routing.readmodel.ResolvedModelRouteSnapshot
 import dev.soven.prismllm.routing.readmodel.ModelRouteMatchType
 import dev.soven.prismllm.routing.domain.candidate.ModelRouteMode
 import dev.soven.prismllm.routing.readmodel.ModelRouteSource
@@ -96,7 +97,7 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
                 if (effective.mode == ModelRouteMode.DISABLED) return@mapNotNull null
                 ModelRouteAccessOptionResponse(
                     modelId = modelId,
-                    revision = effective.revision,
+                    revision = effective.routeFingerprint,
                     entries = effective.entries.map { identity ->
                         val metadata = current.metadata(modelId, identity)
                         ModelRouteAccessEntryResponse(
@@ -512,7 +513,7 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
 private fun routeStatus(
     modelId: String,
     manual: ModelCredentialRouteSnapshot?,
-    effective: ModelCredentialRouteSnapshot?,
+    effective: ResolvedModelRouteSnapshot?,
     current: ModelCredentialRouteDirectorySnapshot,
 ): String = when {
     manual?.mode == ModelRouteMode.DISABLED -> "disabled"
@@ -531,7 +532,7 @@ private fun modelRouteDetail(
 ) = ModelCredentialRouteDetailResponse(
     modelId = modelId,
     revision = route?.revision ?: 0,
-    effectiveRevision = detailed?.revision ?: 0,
+    effectiveRevision = detailed?.effectiveRevision ?: 0,
     configured = detailed?.configured == true || route?.configured == true,
     mode = (route?.mode ?: detailed?.mode ?: ModelRouteMode.MANUAL).value,
     source = (detailed?.source ?: ModelRouteSource.MANUAL).value,

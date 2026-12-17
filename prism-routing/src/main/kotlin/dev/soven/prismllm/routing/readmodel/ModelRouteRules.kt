@@ -62,7 +62,7 @@ data class ResolvedRouteEntry(
 /** Effective route with provenance for the management plane. */
 data class ResolvedModelRoute(
     val modelId: String,
-    val revision: Long,
+    val effectiveRevision: Long,
     val entries: List<ResolvedRouteEntry>,
     val configured: Boolean,
     val mode: ModelRouteMode,
