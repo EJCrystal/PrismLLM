@@ -345,7 +345,8 @@ class RedactionRepository(
         }
         val sql = """
             select r.id, r.request_id, r.created_at, r.client_key_id, r.client_key_name, r.model_alias, r.protocol,
-                   r.hit_count, r.masked_count, r.warned_count, r.restored_count, r.unrecovered_count, r.blocked, r.kinds_json
+                   r.hit_count, r.masked_count, r.warned_count, r.restored_count, r.unrecovered_count, r.blocked, r.kinds_json,
+                   (select l.id from request_logs l where l.request_id = r.request_id order by l.id desc limit 1) as request_log_id
             from redaction_request_logs r
             where ${conditions.joinToString(" and ")}
             order by r.created_at desc, r.id desc
@@ -355,10 +356,12 @@ class RedactionRepository(
         val rows = exec(sql, args) { result ->
             buildList {
                 while (result.next()) {
+                    val requestLogId = result.getLong("request_log_id").takeUnless { result.wasNull() }
                     add(
                         RawRequestRow(
                             id = result.getLong("id"),
                             requestId = result.getString("request_id"),
+                            requestLogId = requestLogId,
                             createdAt = result.getLong("created_at"),
                             clientKeyId = result.getString("client_key_id"),
                             clientKeyName = result.getString("client_key_name"),
@@ -400,6 +403,7 @@ class RedactionRepository(
             RedactionRequestRecord(
                 id = row.id,
                 requestId = row.requestId,
+                requestLogId = row.requestLogId,
                 createdAt = row.createdAt,
                 clientKeyId = row.clientKeyId,
                 clientKeyName = row.clientKeyName,
@@ -487,6 +491,7 @@ class RedactionRepository(
     private data class RawRequestRow(
         val id: Long,
         val requestId: String,
+        val requestLogId: Long?,
         val createdAt: Long,
         val clientKeyId: String?,
         val clientKeyName: String?,

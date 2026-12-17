@@ -89,6 +89,13 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(after.contains("{{API_KEY_"), after)
             assertTrue(after.contains("{{EMAIL_"), after)
             assertTrue(values["expiresAt"]!!.jsonPrimitive.content.toLong() > System.currentTimeMillis())
+
+            awaitRedactionRequests(1)
+            val redactionRequests = client.get("/admin/api/redaction/requests?days=7") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, redactionRequests.status)
+            val redactionRow = Json.parseToJsonElement(redactionRequests.bodyAsText()).jsonArray.single().jsonObject
+            assertEquals(logId.toString(), redactionRow["requestLogId"]!!.jsonPrimitive.content)
+            assertEquals("true", redactionRow["redactionComparisonAvailable"]!!.jsonPrimitive.content)
         }
     }
 
@@ -124,6 +131,13 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.NotFound, client.get("/admin/api/request-logs/$logId/redaction-comparison") {
                 adminHeaders()
             }.status)
+
+            awaitRedactionRequests(1)
+            val redactionRequests = client.get("/admin/api/redaction/requests?days=7") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, redactionRequests.status)
+            val redactionRow = Json.parseToJsonElement(redactionRequests.bodyAsText()).jsonArray.single().jsonObject
+            assertEquals(logId.toString(), redactionRow["requestLogId"]!!.jsonPrimitive.content)
+            assertEquals("false", redactionRow["redactionComparisonAvailable"]!!.jsonPrimitive.content)
         }
     }
 

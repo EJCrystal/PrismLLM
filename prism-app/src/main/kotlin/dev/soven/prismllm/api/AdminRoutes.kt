@@ -1717,7 +1717,11 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     model = call.request.queryParameters["model"]?.takeIf { it.isNotBlank() },
                     clientKeyId = call.request.queryParameters["clientKeyId"]?.takeIf { it.isNotBlank() },
                     query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
-                ).map { it.toResponse() },
+                ).map { record ->
+                    record.toResponse().copy(
+                        redactionComparisonAvailable = record.requestLogId?.let(app.redactionBodyComparisonCache::contains) == true,
+                    )
+                },
             )
         }
 

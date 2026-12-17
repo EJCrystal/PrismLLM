@@ -1730,6 +1730,7 @@ export interface RedactionRequestHit {
 export interface RedactionRequest {
   id: number
   requestId: string
+  requestLogId: number | null
   createdAt: number
   clientKeyId: string | null
   clientKeyName: string | null
@@ -1743,4 +1744,5 @@ export interface RedactionRequest {
   blocked: boolean
   kinds: Record<string, number>
   hits: RedactionRequestHit[]
+  redactionComparisonAvailable: boolean
 }
