@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
 import type {
@@ -11,6 +11,7 @@ import type {
   RedactionValue,
 } from '../types/api'
 import { formatNumber, formatTime } from '../utils/format'
+import { createLatestRequestGuard } from '../utils/latestRequest'
 import Icon from './Icon.vue'
 import RedactionSettingsModal from './RedactionSettingsModal.vue'
 
@@ -33,6 +34,10 @@ const showSettings = ref(false)
 const toggling = ref(false)
 const previewing = ref(false)
 const previewResult = ref<RedactionPreview | null>(null)
+const statsRequests = createLatestRequestGuard()
+const listRequests = createLatestRequestGuard()
+let listAbort: AbortController | null = null
+let filterTimer: number | null = null
 const previewText = ref(
   [
     '请检查这段日志：',
@@ -173,37 +178,63 @@ async function loadSettings(): Promise<void> {
 }
 
 async function loadStats(): Promise<void> {
-  stats.value = await api.getRedactionStats(days.value, -new Date().getTimezoneOffset())
-}
-
-async function loadRequests(): Promise<void> {
-  requests.value = await api.listRedactionRequests({
-    days: days.value,
-    limit: 100,
-    model: modelFilter.value,
-    clientKeyId: clientKeyFilter.value,
-    q: searchQuery.value,
-  })
-}
-
-async function loadValues(): Promise<void> {
-  values.value = await api.listRedactionValues({
-    days: days.value,
-    limit: 100,
-    kind: kindFilter.value,
-    q: searchQuery.value,
-  })
+  try {
+    const result = await statsRequests.run(() => api.getRedactionStats(days.value, -new Date().getTimezoneOffset()))
+    if (result.isLatest) stats.value = result.value
+  } catch (cause) {
+    if ((cause as { isLatest?: boolean }).isLatest !== false) throw cause
+  }
 }
 
 async function loadCurrentList(): Promise<void> {
+  if (listAbort != null) {
+    listRequests.invalidate()
+    listAbort?.abort()
+  }
+  const controller = new AbortController()
+  listAbort = controller
   listLoading.value = true
+  const activeTab = tab.value
   try {
-    if (tab.value === 'requests') await loadRequests()
-    else await loadValues()
+    const result = await listRequests.run(async () => {
+      if (activeTab === 'requests') {
+        return {
+          tab: activeTab,
+          requests: await api.listRedactionRequests({
+            days: days.value,
+            limit: 100,
+            model: modelFilter.value,
+            clientKeyId: clientKeyFilter.value,
+            q: searchQuery.value,
+          }, { signal: controller.signal }),
+          values: null as RedactionValue[] | null,
+        }
+      }
+      return {
+        tab: activeTab,
+        requests: null as RedactionRequest[] | null,
+        values: await api.listRedactionValues({
+          days: days.value,
+          limit: 100,
+          kind: kindFilter.value,
+          q: searchQuery.value,
+        }, { signal: controller.signal }),
+      }
+    })
+    if (!result.isLatest) return
+    if (result.value.tab === 'requests') {
+      requests.value = result.value.requests ?? []
+    } else {
+      values.value = result.value.values ?? []
+    }
   } catch (cause) {
-    notify(cause instanceof Error ? cause.message : String(cause), 'error')
+    const stale = (cause as { isLatest?: boolean }).isLatest === false || controller.signal.aborted
+    if (!stale) notify(cause instanceof Error ? cause.message : String(cause), 'error')
   } finally {
-    listLoading.value = false
+    if (listAbort === controller) {
+      listAbort = null
+      if (!listRequests.hasActive()) listLoading.value = false
+    }
   }
 }
 
@@ -241,8 +272,11 @@ async function onSettingsSaved(): Promise<void> {
   await runPreview()
 }
 
-let filterTimer: number | null = null
 function scheduleFilterReload(): void {
+  listRequests.invalidate()
+  listAbort?.abort()
+  listAbort = null
+  listLoading.value = true
   if (filterTimer != null) window.clearTimeout(filterTimer)
   filterTimer = window.setTimeout(() => {
     filterTimer = null
@@ -265,6 +299,17 @@ watch([modelFilter, clientKeyFilter, kindFilter, searchQuery], scheduleFilterRel
 onMounted(async () => {
   await loadAll()
   await runPreview()
+})
+
+onBeforeUnmount(() => {
+  statsRequests.invalidate()
+  listRequests.invalidate()
+  listAbort?.abort()
+  listAbort = null
+  if (filterTimer != null) {
+    window.clearTimeout(filterTimer)
+    filterTimer = null
+  }
 })
 </script>
 

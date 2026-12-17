@@ -193,7 +193,7 @@ class SseRestoreWriter(private val session: RedactionSession) {
                 is JsonPrimitive -> {
                     if (!value.isString) return
                     val text = value.content
-                    if (text.startsWith("data:")) return
+                    if (isRedactionMediaDataField(key, text)) return
                     if (!inArgs && key != null && (key in RESPONSE_KEPT_KEYS || isIdKey(key))) return
                     val escaped = key in JSON_TEXT_KEYS || eventName.contains("function_call_arguments") || eventName.contains("input_json_delta")
                     nodes += StringNode(

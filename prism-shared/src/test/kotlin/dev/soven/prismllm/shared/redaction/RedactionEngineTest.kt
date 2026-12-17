@@ -404,4 +404,99 @@ class RedactionEngineTest {
         assertTrue("MANY" in masked.blockedKinds)
     }
 
+    @Test
+    fun `data prefix in message text is still masked and blocked`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true, action = RedactionAction.BLOCK)
+        val session = RedactionSession(settings, key)
+        val sampleKey = "sk-1234567890abcdefghijKLMN"
+        val request = buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject { put("content", "data: $sampleKey") })
+            }
+        }
+        val masked = session.maskRequest(request)
+        assertTrue(masked.blocked)
+        assertFalse(masked.element.toString().contains(sampleKey))
+        val placeholder = session.summary().hits.single().placeholder
+        val response = buildJsonObject {
+            putJsonArray("choices") {
+                add(buildJsonObject {
+                    putJsonObject("delta") { put("content", "data: $placeholder") }
+                })
+            }
+        }
+        assertTrue(session.restoreJsonElement(response).toString().contains(sampleKey))
+    }
+
+    @Test
+    fun `data uri exemption applies only to media data fields`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = true,
+            customWords = listOf("AAAA"),
+            customWordsCaseInsensitive = false,
+        )
+        val session = RedactionSession(settings, key)
+        val sampleKey = "sk-1234567890abcdefghijKLMN"
+        val args = buildJsonObject {
+            put("data", "data:image/png;base64,AAAA")
+            put("token", sampleKey)
+        }.toString()
+        val request = buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject {
+                    put("role", "assistant")
+                    putJsonArray("tool_calls") {
+                        add(buildJsonObject {
+                            put("type", "function")
+                            putJsonObject("function") {
+                                put("name", "upload")
+                                put("arguments", args)
+                            }
+                        })
+                    }
+                })
+            }
+        }
+        val masked = session.maskRequest(request)
+        val maskedArgs = masked.element["messages"]!!.jsonArray[0].jsonObject["tool_calls"]!!.jsonArray[0]
+            .jsonObject["function"]!!.jsonObject["arguments"]!!.jsonPrimitive.content
+        val parsed = Json.parseToJsonElement(maskedArgs).jsonObject
+        assertEquals("data:image/png;base64,AAAA", parsed["data"]!!.jsonPrimitive.content)
+        assertFalse(parsed["token"]!!.jsonPrimitive.content.contains(sampleKey))
+        assertTrue(parsed["token"]!!.jsonPrimitive.content.startsWith("{{SECRET_"))
+    }
+
+    @Test
+    fun `many repeated custom word matches block quickly`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = false, customWords = listOf("aa"))
+        val session = RedactionSession(settings, key)
+        val text = "aa ".repeat(60_000)
+        val started = System.nanoTime()
+        val masked = session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", text) }) }
+        })
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(masked.blocked)
+        assertTrue(elapsedMs < 2_000, "repeated custom-word matching took ${elapsedMs}ms")
+    }
+
+    @Test
+    fun `case insensitive custom words survive length changing unicode`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = false,
+            customWords = listOf("Project Nightjar"),
+            customWordsCaseInsensitive = true,
+        )
+        val masked = RedactionSession(settings, key).maskRequest(buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject { put("content", "İ project nightjar") })
+            }
+        })
+        val text = masked.element.toString()
+        assertFalse(text.contains("project nightjar"))
+        assertTrue(text.contains("{{TERM_"))
+    }
+
 }

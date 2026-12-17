@@ -208,7 +208,7 @@ class RedactionSession(
     }
 
     private fun maskWholeValue(value: String, kind: String): String {
-        if (value.isEmpty() || value.startsWith("data:") || PLACEHOLDER_FULL_REGEX.matches(value)) return value
+        if (value.isEmpty() || PLACEHOLDER_FULL_REGEX.matches(value)) return value
         if (isAllowed(kind, value)) return value
         val minLength = if (kind == "PASSWORD") 4 else 8
         if (value.length < minLength) return value
@@ -228,20 +228,34 @@ class RedactionSession(
         if (detectors.isEmpty()) return text
 
         val candidates = ArrayList<Span>()
+        var overflowKind: String? = null
         for (detector in detectors) {
-            for ((start, end) in detector.find(text)) {
+            val remaining = MAX_TEXT_CANDIDATES - candidates.size
+            val found = detector.find(text, remaining)
+            val accepted = minOf(found.size, remaining)
+            for (index in 0 until accepted) {
+                val (start, end) = found[index]
                 if (end <= start || end > text.length) continue
                 candidates += Span(start, end, detector.kind, detector.priority, text.substring(start, end))
             }
+            if (found.size > remaining) {
+                overflowKind = detector.kind
+                break
+            }
+        }
+        if (overflowKind != null) {
+            blocked = true
+            blockedKinds += overflowKind
         }
         if (candidates.isEmpty()) return text
 
         val existingPlaceholders = PLACEHOLDER_FULL_REGEX.findAll(text).map { it.range.first to (it.range.last + 1) }.toList()
+        val existingIndex = IntervalIndex(existingPlaceholders)
         val allowedRanges = candidates.filter { span ->
-            !overlapsAny(span.start, span.end, existingPlaceholders) && isAllowed(span.kind, span.value)
+            !existingIndex.overlaps(span.start, span.end) && isAllowed(span.kind, span.value)
         }.map { it.start to it.end }
-        val protectedRanges = existingPlaceholders + allowedRanges
-        val eligible = candidates.filter { span -> !overlapsAny(span.start, span.end, protectedRanges) }
+        val protectedIndex = IntervalIndex(existingPlaceholders + allowedRanges)
+        val eligible = candidates.filter { span -> !protectedIndex.overlaps(span.start, span.end) }
         val eligibleActions = eligible.map { it to settings.actionFor(it.kind) }
 
         val blockCandidates = eligibleActions.filter { it.second == RedactionAction.BLOCK }
@@ -250,25 +264,28 @@ class RedactionSession(
             blockCandidates.forEach { blockedKinds += it.first.kind }
         }
 
-        // 替换区间不受 WARN 影响；按覆盖长度优先选择不重叠区间，避免较窄的 BLOCK 被较长区间遮蔽。
         val replacementCandidates = eligibleActions
             .filter { it.second != RedactionAction.WARN }
             .map { it.first }
-            .sortedWith(compareByDescending<Span> { it.end - it.start }.thenBy { it.start }.thenBy { it.priority })
+            .sortedWith(compareBy<Span> { it.start }.thenByDescending { it.end - it.start }.thenBy { it.priority })
         val selected = ArrayList<Span>()
+        var next = 0
         for (span in replacementCandidates) {
-            if (selected.none { span.start < it.end && span.end > it.start }) selected += span
+            if (span.start < next) continue
+            selected += span
+            next = span.end
         }
-        selected.sortBy { it.start }
 
         val warnCandidates = eligibleActions
             .filter { it.second == RedactionAction.WARN }
             .map { it.first }
             .sortedWith(compareBy<Span> { it.start }.thenByDescending { it.end - it.start }.thenBy { it.priority })
         var warnNext = 0
+        var selectedIndex = 0
         for (span in warnCandidates) {
             if (span.start < warnNext) continue
-            if (selected.any { span.start < it.end && span.end > it.start }) continue
+            while (selectedIndex < selected.size && selected[selectedIndex].end <= span.start) selectedIndex++
+            if (selectedIndex < selected.size && selected[selectedIndex].start < span.end) continue
             recordHit(span.kind, tagFor(span.kind, span.value), RedactionAction.WARN)
             warnNext = span.end
         }
@@ -287,9 +304,6 @@ class RedactionSession(
         builder.append(text, last, text.length)
         return builder.toString()
     }
-
-    private fun overlapsAny(start: Int, end: Int, ranges: List<Pair<Int, Int>>): Boolean =
-        ranges.any { start < it.second && end > it.first }
 
     private fun maskElement(
         element: JsonElement,
@@ -338,7 +352,7 @@ class RedactionSession(
     ): JsonElement {
         if (!primitive.isString) return primitive
         val value = primitive.content
-        if (value.startsWith("data:")) return primitive
+        if (isRedactionMediaDataField(key, value)) return primitive
         if (context.inDefs) {
             if (key != "description") return primitive
             return JsonPrimitive(maskText(value))
@@ -403,7 +417,7 @@ class RedactionSession(
     ): JsonElement {
         if (!primitive.isString) return primitive
         val value = primitive.content
-        if (value.startsWith("data:")) return primitive
+        if (isRedactionMediaDataField(key, value)) return primitive
         if (!context.inArgs && key != null && (key in RESPONSE_KEPT_KEYS || isIdKey(key))) return primitive
         if (key in JSON_TEXT_KEYS) {
             val trimmed = value.trimStart()
@@ -493,22 +507,13 @@ class RedactionSession(
             } else if (rule.regex.isNotBlank()) {
                 val pattern = runCatching { Pattern.compile(rule.regex) }.getOrNull() ?: continue
                 val group = if (pattern.matcher("").groupCount() >= 1) 1 else 0
-                val finder: (String) -> List<Pair<Int, Int>> = { text ->
+                val finder: (String, Int) -> List<Pair<Int, Int>> = { text, limit ->
                     val matcher = pattern.matcher(text)
                     val ranges = ArrayList<Pair<Int, Int>>()
-                    var overflow = false
-                    while (matcher.find()) {
-                        if (ranges.size >= MAX_CUSTOM_RULE_MATCHES) {
-                            overflow = true
-                            break
-                        }
+                    while (ranges.size <= limit && matcher.find()) {
                         val start = matcher.start(group)
                         val end = matcher.end(group)
                         if (start >= 0 && end > start) ranges += start to end
-                    }
-                    if (overflow) {
-                        blocked = true
-                        blockedKinds += kind
                     }
                     ranges
                 }
@@ -519,22 +524,32 @@ class RedactionSession(
         for (word in settings.customWords) {
             val trimmed = word.trim()
             if (trimmed.length < 2) continue
-            val finder: (String) -> List<Pair<Int, Int>> = { text ->
+            val literalPattern = if (settings.customWordsCaseInsensitive) {
+                java.util.regex.Pattern.compile(
+                    java.util.regex.Pattern.quote(trimmed),
+                    java.util.regex.Pattern.CASE_INSENSITIVE or java.util.regex.Pattern.UNICODE_CASE,
+                )
+            } else {
+                null
+            }
+            val finder: (String, Int) -> List<Pair<Int, Int>> = { text, limit ->
                 val ranges = ArrayList<Pair<Int, Int>>()
-                val loweredText = if (settings.customWordsCaseInsensitive) text.lowercase() else text
-                val loweredNeedle = if (settings.customWordsCaseInsensitive) trimmed.lowercase() else trimmed
-                val foldable = loweredText.length == text.length && loweredNeedle.length == trimmed.length
-                val haystack = if (foldable) loweredText else text
-                val needle = if (foldable) loweredNeedle else trimmed
-                var from = 0
-                while (true) {
-                    val index = haystack.indexOf(needle, from)
-                    if (index < 0) break
-                    val end = index + trimmed.length
-                    if (!settings.customWordsWhole || wholeWordAt(text, index, end)) {
-                        ranges += index to end
+                if (literalPattern != null) {
+                    val matcher = literalPattern.matcher(text)
+                    while (ranges.size <= limit && matcher.find()) {
+                        val start = matcher.start()
+                        val end = matcher.end()
+                        if (!settings.customWordsWhole || wholeWordAt(text, start, end)) ranges += start to end
                     }
-                    from = index + 1
+                } else {
+                    var from = 0
+                    while (ranges.size <= limit) {
+                        val index = text.indexOf(trimmed, from)
+                        if (index < 0) break
+                        val end = index + trimmed.length
+                        if (!settings.customWordsWhole || wholeWordAt(text, index, end)) ranges += index to end
+                        from = index + 1
+                    }
                 }
                 ranges
             }
@@ -568,7 +583,7 @@ class RedactionSession(
     private class Detector(
         val kind: String,
         val priority: Int,
-        val find: (String) -> List<Pair<Int, Int>>,
+        val find: (String, Int) -> List<Pair<Int, Int>>,
     )
 
     private data class Wildcard(val parts: List<String>)
@@ -596,7 +611,7 @@ class RedactionSession(
             "effort", "stop_reason", "finish_reason", "status", "object", "event", "obfuscation", "sequence_number",
             "created_at", "created", "service_tier", "logprobs", "approval_request_id",
         )
-        const val MAX_CUSTOM_RULE_MATCHES = 512
+        const val MAX_TEXT_CANDIDATES = 512
         val JSON_TEXT_KEYS = setOf("arguments", "partial_json")
         val SIGNATURE_KEYS = listOf("signature", "encrypted_content", "thoughtSignature", "thought_signature")
         val DEF_KEYS = setOf(
@@ -667,8 +682,8 @@ class RedactionSession(
             group: Int,
             validate: Validator? = null,
             trimPunctuation: Boolean = false,
-        ): (String) -> List<Pair<Int, Int>> = { text ->
-            regex.findAll(text).mapNotNull { match ->
+        ): (String, Int) -> List<Pair<Int, Int>> = { text, limit ->
+            regex.findAll(text).asSequence().mapNotNull { match ->
                 val g = match.groups[group] ?: return@mapNotNull null
                 var start = g.range.first
                 var end = g.range.last + 1
@@ -679,7 +694,7 @@ class RedactionSession(
                 val value = text.substring(start, end)
                 if (validate != null && !validate(text, value, start, end)) return@mapNotNull null
                 start to end
-            }.toList()
+            }.take(limit + 1).toList()
         }
 
         fun normalizedBody(raw: String): String? {
@@ -888,3 +903,39 @@ internal fun isRedactionToolArgsKey(type: String?, parentKey: String?, key: Stri
 }
 
 typealias Validator = (text: String, value: String, start: Int, end: Int) -> Boolean
+
+private val REDACTION_MEDIA_DATA_URL = Regex(
+    """^data:(?:image|audio|video|application/(?:pdf|zip|octet-stream|msword|vnd\.[A-Za-z0-9.+-]+))/[A-Za-z0-9.+-]+(?:;[A-Za-z0-9=._-]+)*,""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun isRedactionMediaDataField(key: String?, value: String): Boolean =
+    (key == "data" || key == "file_data" || key == "image_url") && REDACTION_MEDIA_DATA_URL.containsMatchIn(value)
+
+private class IntervalIndex(ranges: List<Pair<Int, Int>>) {
+    private val starts: IntArray
+    private val maxEnds: IntArray
+
+    init {
+        val sorted = ranges.sortedWith(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+        starts = IntArray(sorted.size) { sorted[it].first }
+        maxEnds = IntArray(sorted.size)
+        var maxEnd = Int.MIN_VALUE
+        for (index in sorted.indices) {
+            maxEnd = maxOf(maxEnd, sorted[index].second)
+            maxEnds[index] = maxEnd
+        }
+    }
+
+    fun overlaps(start: Int, end: Int): Boolean {
+        if (starts.isEmpty() || end <= start) return false
+        var low = 0
+        var high = starts.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (starts[mid] < end) low = mid + 1 else high = mid
+        }
+        val index = low - 1
+        return index >= 0 && maxEnds[index] > start
+    }
+}
