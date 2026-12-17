@@ -499,4 +499,70 @@ class RedactionEngineTest {
         assertTrue(text.contains("{{TERM_"))
     }
 
+    @Test
+    fun `short allowlist does not shield longer sensitive match`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = false,
+            customWords = listOf("Project", "Project Nightjar"),
+            customWordsCaseInsensitive = false,
+            allowlist = listOf("Project"),
+            action = RedactionAction.BLOCK,
+        )
+        val masked = RedactionSession(settings, key).maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "Project Nightjar") }) }
+        })
+        assertTrue(masked.blocked)
+        assertFalse(masked.element.toString().contains("Project Nightjar"))
+    }
+
+    @Test
+    fun `pdf file_data data uri remains intact`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = false,
+            customWords = listOf("AAAA"),
+            customWordsCaseInsensitive = false,
+        )
+        val args = buildJsonObject {
+            put("file_data", "data:application/pdf;base64,AAAA")
+        }.toString()
+        val request = buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject {
+                    put("role", "assistant")
+                    putJsonArray("tool_calls") {
+                        add(buildJsonObject {
+                            put("type", "function")
+                            putJsonObject("function") {
+                                put("name", "upload")
+                                put("arguments", args)
+                            }
+                        })
+                    }
+                })
+            }
+        }
+        val masked = RedactionSession(settings, key).maskRequest(request)
+        val maskedArgs = masked.element["messages"]!!.jsonArray[0].jsonObject["tool_calls"]!!.jsonArray[0]
+            .jsonObject["function"]!!.jsonObject["arguments"]!!.jsonPrimitive.content
+        assertEquals(
+            "data:application/pdf;base64,AAAA",
+            Json.parseToJsonElement(maskedArgs).jsonObject["file_data"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `long text without at sign stays fast with personal detection enabled`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = false, personalEnabled = true)
+        val text = "a".repeat(200_000)
+        val started = System.nanoTime()
+        val masked = RedactionSession(settings, key).maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", text) }) }
+        })
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(elapsedMs < 2_000, "email scan took ${elapsedMs}ms")
+        assertFalse(masked.blocked)
+    }
+
 }

@@ -254,8 +254,10 @@ class RedactionSession(
         val allowedRanges = candidates.filter { span ->
             !existingIndex.overlaps(span.start, span.end) && isAllowed(span.kind, span.value)
         }.map { it.start to it.end }
-        val protectedIndex = IntervalIndex(existingPlaceholders + allowedRanges)
-        val eligible = candidates.filter { span -> !protectedIndex.overlaps(span.start, span.end) }
+        val allowedIndex = IntervalIndex(allowedRanges)
+        val eligible = candidates.filter { span ->
+            !existingIndex.overlaps(span.start, span.end) && !allowedIndex.contains(span.start, span.end)
+        }
         val eligibleActions = eligible.map { it to settings.actionFor(it.kind) }
 
         val blockCandidates = eligibleActions.filter { it.second == RedactionAction.BLOCK }
@@ -473,7 +475,14 @@ class RedactionSession(
         }
 
         if (settings.personalEnabled) {
-            add("EMAIL", EMAIL_REGEX, group = 0, validate = { text, value, start, _ -> isRealEmail(text, value, start) })
+            val emailRanges = regexRanges(
+                EMAIL_REGEX,
+                0,
+                validate = { text, value, start, _ -> isRealEmail(text, value, start) },
+            )
+            result += Detector("EMAIL", priority++, { text, limit ->
+                if (text.indexOf('@') < 0) emptyList() else emailRanges(text, limit)
+            })
             add("PHONE", PHONE_REGEX, group = 0)
             add("ID_CARD", ID_CARD_REGEX, group = 0, validate = { _, value, _, _ -> chineseId(value) })
             add("BANK_CARD", BANK_CARD_REGEX, group = 0, validate = { _, value, _, _ -> luhn(value) })
@@ -652,7 +661,7 @@ class RedactionSession(
         val UPPER_ENV_SECRET_REGEX = Regex("""(?m)(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]*_(?:KEY|PASS)[ \t]*[:=][ \t]*["']?([^\s"'`,;]{8,})""")
         val CJK_KEY_REGEX = Regex("""(?:密钥|密鑰|秘钥|秘鑰|私钥|私鑰|金钥|金鑰|令牌|授权码|授權碼|APIキー|アクセスキー|토큰|비밀키)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*)?["'“「]?([A-Za-z0-9_\-/+=~!@#%^&*]{6,})""")
         val ENGLISH_COPULA_KEY_REGEX = Regex("""(?i)(?:api[ \t]*key|apikey|token|secret|key)[ \t]*(?:[为為是][ \t]*[:：]?|：)[ \t]*["'“「]?([A-Za-z0-9_\-/+=~!@#%^&*]{4,})""")
-        val EMAIL_REGEX = Regex("""(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])""")
+        val EMAIL_REGEX = Regex("""(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}(?![A-Za-z0-9-])""")
         val PHONE_REGEX = Regex("""(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)""")
         val ID_CARD_REGEX = Regex("""(?<![A-Za-z0-9])[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![A-Za-z0-9])""")
         val BANK_CARD_REGEX = Regex("""(?<!\d)[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?(?!\d)""")
@@ -790,6 +799,7 @@ class RedactionSession(
             val linker = setOf("plt", "got", "sec", "iplt", "igot")
             if (labels.all { it in linker }) return false
             val tld = labels.last()
+            if (tld.length < 2 || !tld.all { it in 'a'..'z' }) return false
             val fileExt = setOf("jpg", "jpeg", "png", "gif", "webp", "svg", "pdf", "json", "yaml", "yml", "toml", "xml", "txt", "csv", "log", "html", "htm", "css", "js", "ts", "tsx", "jsx", "md", "zip", "mov", "map")
             if (tld in fileExt || tld in setOf("example", "invalid", "test", "localhost")) return false
             if (host in setOf("example.com", "example.org", "example.net", "localhost")) return false
@@ -905,7 +915,7 @@ internal fun isRedactionToolArgsKey(type: String?, parentKey: String?, key: Stri
 typealias Validator = (text: String, value: String, start: Int, end: Int) -> Boolean
 
 private val REDACTION_MEDIA_DATA_URL = Regex(
-    """^data:(?:image|audio|video|application/(?:pdf|zip|octet-stream|msword|vnd\.[A-Za-z0-9.+-]+))/[A-Za-z0-9.+-]+(?:;[A-Za-z0-9=._-]+)*,""",
+    """^data:(?:(?:image|audio|video|font)/[A-Za-z0-9.+-]+|application/(?:pdf|zip|octet-stream|msword|vnd\.[A-Za-z0-9.+-]+|x-[A-Za-z0-9.+-]+))(?:;[A-Za-z0-9=._-]+)*,""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -937,5 +947,17 @@ private class IntervalIndex(ranges: List<Pair<Int, Int>>) {
         }
         val index = low - 1
         return index >= 0 && maxEnds[index] > start
+    }
+
+    fun contains(start: Int, end: Int): Boolean {
+        if (starts.isEmpty() || end <= start) return false
+        var low = 0
+        var high = starts.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (starts[mid] <= start) low = mid + 1 else high = mid
+        }
+        val index = low - 1
+        return index >= 0 && maxEnds[index] >= end
     }
 }

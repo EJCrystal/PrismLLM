@@ -10,6 +10,8 @@ import dev.soven.prismllm.shared.redaction.RedactionHitSummary
 import dev.soven.prismllm.shared.redaction.RedactionSessionSummary
 import dev.soven.prismllm.shared.redaction.RedactionSettings
 import dev.soven.prismllm.shared.redaction.normalizeRedactionSettings
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -135,7 +137,11 @@ class RedactionRepository(
         }
     }
 
-    suspend fun stats(days: Int, timezoneOffsetMinutes: Int = 0): RedactionStatsRecord = suspendTransaction(database) {
+    suspend fun stats(
+        days: Int,
+        timezoneOffsetMinutes: Int = 0,
+        timezone: String? = null,
+    ): RedactionStatsRecord = suspendTransaction(database) {
         val to = nowMs()
         val windowDays = days.coerceIn(1, 90)
         val from = to - windowDays * DAY_MS
@@ -210,32 +216,60 @@ class RedactionRepository(
             }
         }.orEmpty()
 
-        val offset = timezoneOffsetMinutes.coerceIn(-840, 840) * 60_000L
-        val width = DAY_MS
-        val firstBucket = Math.floorDiv(from + offset, width)
-        val daily = exec(
-            """
-            select ((created_at + ?) / ? - ?) as bucket, count(*) as requests, coalesce(sum(masked_count), 0) as masked_count
-            from redaction_request_logs where created_at >= ?
-            group by bucket order by bucket
-            """.trimIndent(),
-            listOf(
-                LongColumnType() to offset,
-                LongColumnType() to width,
-                LongColumnType() to firstBucket,
-                LongColumnType() to from,
-            ),
-        ) { result ->
-            buildList {
-                while (result.next()) add(
-                    RedactionDailyPoint(
-                        bucketStart = (firstBucket + result.getLong("bucket")) * width - offset,
-                        requests = result.getLong("requests"),
-                        maskedCount = result.getLong("masked_count"),
-                    ),
-                )
-            }
-        }.orEmpty()
+        val zone = timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            runCatching { ZoneId.of(name) }.getOrNull()
+        }
+        val daily = if (zone != null) {
+            exec(
+                """
+                select (to_timestamp(created_at / 1000.0) at time zone ?)::date as day,
+                       count(*) as requests, coalesce(sum(masked_count), 0) as masked_count
+                from redaction_request_logs where created_at >= ?
+                group by day order by day
+                """.trimIndent(),
+                listOf(TextColumnType() to zone.id, LongColumnType() to from),
+            ) { result ->
+                buildList {
+                    while (result.next()) {
+                        val day = LocalDate.parse(result.getString("day"))
+                        add(
+                            RedactionDailyPoint(
+                                bucketStart = day.atStartOfDay(zone).toInstant().toEpochMilli(),
+                                requests = result.getLong("requests"),
+                                maskedCount = result.getLong("masked_count"),
+                            ),
+                        )
+                    }
+                }
+            }.orEmpty()
+        } else {
+            val offset = timezoneOffsetMinutes.coerceIn(-840, 840) * 60_000L
+            val width = DAY_MS
+            val firstBucket = Math.floorDiv(from + offset, width)
+            exec(
+                """
+                select ((created_at + ?) / ? - ?) as bucket, count(*) as requests, coalesce(sum(masked_count), 0) as masked_count
+                from redaction_request_logs where created_at >= ?
+                group by bucket order by bucket
+                """.trimIndent(),
+                listOf(
+                    LongColumnType() to offset,
+                    LongColumnType() to width,
+                    LongColumnType() to firstBucket,
+                    LongColumnType() to from,
+                ),
+            ) { result ->
+                buildList {
+                    while (result.next()) add(
+                        RedactionDailyPoint(
+                            bucketStart = (firstBucket + result.getLong("bucket")) * width - offset,
+                            requests = result.getLong("requests"),
+                            maskedCount = result.getLong("masked_count"),
+                        ),
+                    )
+                }
+            }.orEmpty()
+        }
 
         val topValues = exec(
             """

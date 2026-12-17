@@ -1684,8 +1684,9 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             val days = call.queryInt("days", default = 7, min = 1, max = 90)
             val offset = call.queryInt("timezoneOffsetMinutes", default = 0, min = -840, max = 840)
+            val timezone = call.request.queryParameters["timezone"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
             call.response.headers.append("Cache-Control", "no-store")
-            call.respond(app.redactionRepository.stats(days, offset).toResponse())
+            call.respond(app.redactionRepository.stats(days, offset, timezone).toResponse())
         }
 
         get("/redaction/requests") {

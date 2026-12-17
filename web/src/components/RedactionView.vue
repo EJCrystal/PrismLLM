@@ -12,6 +12,7 @@ import type {
 } from '../types/api'
 import { formatNumber, formatTime } from '../utils/format'
 import { createLatestRequestGuard } from '../utils/latestRequest'
+import { redactionDayBuckets } from '../utils/redactionDays'
 import Icon from './Icon.vue'
 import RedactionSettingsModal from './RedactionSettingsModal.vue'
 
@@ -78,19 +79,14 @@ const kindGroups = computed<Record<string, string>>(() => {
 })
 
 const dailySeries = computed(() => {
-  const points: Array<{ label: string; value: number; fullLabel: string }> = []
-  const now = new Date()
-  for (let i = days.value - 1; i >= 0; i--) {
-    const date = new Date(now.getTime() - i * 86_400_000)
-    const localMidnight = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
-    const point = stats.value?.daily.find((item) => item.bucketStart === localMidnight)
-    points.push({
-      label: `${date.getMonth() + 1}/${date.getDate()}`,
-      value: point?.maskedCount ?? 0,
-      fullLabel: `${date.getMonth() + 1}月${date.getDate()}日：${formatNumber(point?.maskedCount ?? 0)} 处`,
-    })
-  }
-  return points
+  return redactionDayBuckets(days.value).map(({ label, localMidnight }) => {
+    const value = stats.value?.daily.find((item) => item.bucketStart === localMidnight)?.maskedCount ?? 0
+    return {
+      label,
+      value,
+      fullLabel: `${label}：${formatNumber(value)} 处`,
+    }
+  })
 })
 
 const dailyMax = computed(() => Math.max(1, ...dailySeries.value.map((point) => point.value)))
@@ -179,7 +175,11 @@ async function loadSettings(): Promise<void> {
 
 async function loadStats(): Promise<void> {
   try {
-    const result = await statsRequests.run(() => api.getRedactionStats(days.value, -new Date().getTimezoneOffset()))
+    const result = await statsRequests.run(() => api.getRedactionStats(
+      days.value,
+      -new Date().getTimezoneOffset(),
+      Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
+    ))
     if (result.isLatest) stats.value = result.value
   } catch (cause) {
     if ((cause as { isLatest?: boolean }).isLatest !== false) throw cause

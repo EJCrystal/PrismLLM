@@ -9,6 +9,9 @@ import dev.soven.prismllm.testsupport.db.TestDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.exposed.v1.jdbc.deleteAll
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
@@ -142,6 +145,34 @@ class RedactionRepositoryTest {
         val persisted = RedactionRepository(factory.database).load()
         assertEquals(persisted, cached)
         assertTrue(results.any { it.customWords == cached.customWords })
+    }
+
+    @Test
+    fun `daily stats follow timezone calendar across DST`() = runBlocking<Unit> {
+        val zone = ZoneId.of("America/New_York")
+        val nov1 = ZonedDateTime.of(2026, 11, 1, 23, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val oct31 = ZonedDateTime.of(2026, 10, 31, 23, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val repository = RedactionRepository(
+            factory.database,
+            nowMs = { ZonedDateTime.of(2026, 11, 1, 23, 30, 0, 0, zone).toInstant().toEpochMilli() },
+        )
+        val summary = RedactionSessionSummary(
+            hitCount = 1,
+            maskedCount = 1,
+            warnedCount = 0,
+            blocked = false,
+            restoredCount = 0,
+            unrecoveredCount = 0,
+            kinds = mapOf("API_KEY" to 1),
+            hits = listOf(RedactionHitSummary("{{API_KEY_x2k3m4n5}}", "API_KEY", "mask", 1, 0)),
+        )
+        repository.record("dst-1", nov1, "key", "key", "model", "chat_completions", summary)
+        repository.record("dst-2", oct31, "key", "key", "model", "chat_completions", summary)
+        val daily = repository.stats(3, 0, "America/New_York").daily
+        val expectedNov1 = LocalDate.of(2026, 11, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val expectedOct31 = LocalDate.of(2026, 10, 31).atStartOfDay(zone).toInstant().toEpochMilli()
+        assertTrue(daily.any { it.bucketStart == expectedNov1 && it.maskedCount == 1L })
+        assertTrue(daily.any { it.bucketStart == expectedOct31 && it.maskedCount == 1L })
     }
 
 }

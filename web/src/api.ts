@@ -462,8 +462,14 @@ export const api = {
     request<RedactionSettings>('/redaction/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   previewRedaction: (payload: RedactionPreviewRequest) =>
     request<RedactionPreview>('/redaction/preview', { method: 'POST', body: JSON.stringify(payload) }),
-  getRedactionStats: (days: number, timezoneOffsetMinutes = 0, options: RequestOptions = {}) =>
-    request<RedactionStats>(`/redaction/stats?days=${encodeURIComponent(String(days))}&timezoneOffsetMinutes=${encodeURIComponent(String(timezoneOffsetMinutes))}`, options),
+  getRedactionStats: (days: number, timezoneOffsetMinutes = 0, timezone?: string, options: RequestOptions = {}) => {
+    const params = new URLSearchParams({
+      days: String(days),
+      timezoneOffsetMinutes: String(timezoneOffsetMinutes),
+    })
+    if (timezone) params.set('timezone', timezone)
+    return request<RedactionStats>('/redaction/stats?' + params, options)
+  },
   listRedactionRequests: ({ days = 7, limit = 100, model = '', clientKeyId = '', q = '' }: { days?: number; limit?: number; model?: string; clientKeyId?: string; q?: string } = {}, options: RequestOptions = {}) => {
     const params = new URLSearchParams({ days: String(days), limit: String(limit) })
     if (model) params.set('model', model)
