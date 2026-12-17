@@ -1037,6 +1037,13 @@ export interface RequestLog {
   requestBodySizeExact: boolean
   requestBodyCaptured: boolean
   requestBodyTruncated: boolean
+  redactionComparisonAvailable: boolean
+}
+
+export interface RedactionBodyComparison {
+  before: string
+  after: string
+  expiresAt: number
 }
 
 export interface RequestLogAttempt {

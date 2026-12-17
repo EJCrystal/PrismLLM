@@ -1557,7 +1557,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             val limit = call.queryInt("limit", default = 100, min = 1, max = 1000)
             val beforeId = call.queryLongOrNull("beforeId")
-            call.respond(app.requestLogRepository.listForDisplay(limit, beforeId, call.requestLogQuery()).map { it.toResponse() })
+            call.respond(
+                app.requestLogRepository.listForDisplay(limit, beforeId, call.requestLogQuery()).map { record ->
+                    record.toResponse().copy(
+                        redactionComparisonAvailable = app.redactionBodyComparisonCache.contains(record.id),
+                    )
+                },
+            )
         }
 
         get("/request-logs/{id}/body") {
@@ -1568,6 +1574,16 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 ?: throw notFound("request_body_not_recorded", "该请求没有已保存的请求正文")
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(RequestLogBodyResponse(body))
+        }
+
+        get("/request-logs/{id}/redaction-comparison") {
+            call.requireAdmin(app)
+            call.response.headers.append("Cache-Control", "no-store")
+            val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 }
+                ?: throw badRequest("invalid_request_log_id", "请求日志 ID 无效")
+            val comparison = app.redactionBodyComparisonCache.get(id)
+                ?: throw notFound("redaction_comparison_unavailable", "脱敏前后比对已过期或不可用")
+            call.respond(RedactionBodyComparisonResponse(comparison.before, comparison.after, comparison.expiresAt))
         }
 
         get("/request-logs/filter-options") {

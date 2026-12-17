@@ -400,6 +400,7 @@ class GatewayApplication(
     private var channelHealthIndexJob: Job? = null
     val retentionSettingsRepository = RetentionSettingsRepository(databaseFactory.database)
     val redactionRepository = RedactionRepository(databaseFactory.database)
+    internal val redactionBodyComparisonCache = RedactionBodyComparisonCache()
     val modelTestSettingsRepository = ModelTestSettingsRepository(databaseFactory.database)
     val upstreamModelSyncSettingsRepository = UpstreamModelSyncSettingsRepository(databaseFactory.database)
     val webSearchSettingsRepository = WebSearchSettingsRepository(databaseFactory.database, credentialCipher)
@@ -457,8 +458,11 @@ class GatewayApplication(
     )
     val requestLogWriter = RequestLogWriter(
         insertRecord = { record ->
-            requestLogRepository.insert(record)
-            adminEvents.requestLogWritten()
+            val logId = requestLogRepository.insertWithId(record)
+            if (logId != null) {
+                redactionBodyComparisonCache.attach(record.redactionComparisonCacheKey, logId)
+                adminEvents.requestLogWritten()
+            }
         },
         scope = scope,
         onWriteFailure = metrics::requestLogWriteFailed,
@@ -608,6 +612,12 @@ class GatewayApplication(
     fun install(app: Application) {
         databaseFactory.migrate()
         durableWriteOutbox.start(scope, databaseFactory::ping, ::replayDurableWrite)
+        launchBackground {
+            while (true) {
+                kotlinx.coroutines.delay(60_000)
+                redactionBodyComparisonCache.removeExpired()
+            }
+        }
         runBlocking { fingerprintTestJobRepository.interruptRunning() }
         channelHealthIndexJob = dev.soven.prismllm.requestlog.infra.startChannelHealthIndexer(
             { cutoff -> requestLogRepository.indexHealthBatch(cutoff) },
@@ -975,7 +985,9 @@ class GatewayApplication(
                 val record = requireNotNull(payload.requestLog).toRecord()
                 var requestLogFailure: Exception? = null
                 try {
-                    if (requestLogRepository.insert(record, requireNotNull(payload.logReceiptId))) {
+                    val logId = requestLogRepository.insertWithId(record, requireNotNull(payload.logReceiptId))
+                    if (logId != null) {
+                        redactionBodyComparisonCache.attach(record.redactionComparisonCacheKey, logId)
                         adminEvents.requestLogWritten()
                     }
                 } catch (cause: CancellationException) {

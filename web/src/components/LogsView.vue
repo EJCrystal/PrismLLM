@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { api } from '../api'
 import { notify } from '../toast'
-import type { RequestLog, RequestLogAttempt, RequestLogFilterOptions, RequestLogPageOptions } from '../types/api'
+import type { RedactionBodyComparison, RequestLog, RequestLogAttempt, RequestLogFilterOptions, RequestLogPageOptions } from '../types/api'
 import RequestLogListItem from './RequestLogListItem.vue'
 import CopyButton from './CopyButton.vue'
 import CursorLoadMore from './CursorLoadMore.vue'
@@ -15,6 +15,7 @@ import { vScrollHint } from '../directives/scrollHint'
 import TablePlaceholder from './TablePlaceholder.vue'
 import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
+import RedactionBodyComparisonPanel from './RedactionBodyComparisonPanel.vue'
 import { useAnchoredPanel } from '../composables/useAnchoredPanel'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { useAdminEvents } from '../composables/useAdminEvents'
@@ -207,12 +208,22 @@ const requestBody = ref<string | null>(null)
 const requestBodyLoading = ref(false)
 const requestBodyError = ref('')
 let requestBodyGeneration = 0
+const redactionComparison = ref<RedactionBodyComparison | null>(null)
+const redactionComparisonLoading = ref(false)
+const redactionComparisonError = ref('')
+let redactionComparisonGeneration = 0
+let redactionComparisonExpiryTimer: ReturnType<typeof setTimeout> | undefined
 
 watch(() => selected.value?.id, () => {
   requestBodyGeneration++
   requestBody.value = null
   requestBodyLoading.value = false
   requestBodyError.value = ''
+  redactionComparisonGeneration++
+  clearTimeout(redactionComparisonExpiryTimer)
+  redactionComparison.value = null
+  redactionComparisonLoading.value = false
+  redactionComparisonError.value = ''
 }, { flush: 'sync' })
 
 async function loadRequestBody(): Promise<void> {
@@ -228,6 +239,35 @@ async function loadRequestBody(): Promise<void> {
     if (generation === requestBodyGeneration) requestBodyError.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
     if (generation === requestBodyGeneration) requestBodyLoading.value = false
+  }
+}
+
+async function loadRedactionComparison(): Promise<void> {
+  if (!selected.value?.redactionComparisonAvailable || redactionComparisonLoading.value) return
+  const id = selected.value.id
+  const generation = ++redactionComparisonGeneration
+  redactionComparisonLoading.value = true
+  redactionComparisonError.value = ''
+  try {
+    const result = await api.getRequestLogRedactionComparison(id)
+    if (generation !== redactionComparisonGeneration || selected.value?.id !== id) return
+    const expiresIn = result.expiresAt - Date.now()
+    if (expiresIn <= 0) {
+      redactionComparisonError.value = '比对内容已过期，请刷新日志列表后重试。'
+      return
+    }
+    redactionComparison.value = result
+    redactionComparisonExpiryTimer = setTimeout(() => {
+      if (generation !== redactionComparisonGeneration) return
+      redactionComparison.value = null
+      redactionComparisonError.value = '比对内容已过期，请刷新日志列表后重试。'
+    }, expiresIn)
+  } catch (cause) {
+    if (generation === redactionComparisonGeneration) {
+      redactionComparisonError.value = cause instanceof Error ? cause.message : String(cause)
+    }
+  } finally {
+    if (generation === redactionComparisonGeneration) redactionComparisonLoading.value = false
   }
 }
 
@@ -557,6 +597,9 @@ onBeforeUnmount(() => {
   clearTimeout(filterTimer)
   optionsGeneration++
   requestBodyGeneration++
+  redactionComparisonGeneration++
+  clearTimeout(redactionComparisonExpiryTimer)
+  redactionComparison.value = null
   mediaQuery?.removeEventListener('change', updateLayout)
 })
 </script>
@@ -1173,13 +1216,21 @@ onBeforeUnmount(() => {
               </div>
               <p v-if="!selected.requestBodyCaptured" class="muted small">未记录正文：当时未开启记录、请求体未读取，或属于历史日志。</p>
               <template v-else>
-                <p class="muted small">敏感内容未脱敏。{{ selected.requestBodyTruncated ? '仅保留部分正文（达到配置的保存上限或请求未读完）。' : '已保留完整正文。' }}</p>
+                <p class="muted small">正文内容可能包含敏感信息。{{ selected.requestBodyTruncated ? '仅保留部分正文（达到配置的保存上限或请求未读完）。' : '已保留完整正文。' }}</p>
                 <pre v-if="requestBody !== null" class="detail-code">{{ requestBody || '（空正文）' }}</pre>
                 <button v-else type="button" class="button subtle" :disabled="requestBodyLoading" @click="loadRequestBody">
                   {{ requestBodyLoading ? '读取中…' : requestBodyError ? '重试读取正文' : '查看请求正文' }}
                 </button>
                 <p v-if="requestBodyError" class="small" role="alert">{{ requestBodyError }}</p>
               </template>
+              <div v-if="selected.redactionComparisonAvailable" class="redaction-comparison-section">
+                <p class="muted small">可查看 Prism 收到的请求与脱敏后的内容。此功能与“记录请求正文”共用开关，关闭时不会采集比对原文。比对内容仅保存在 Prism 内存，最长 30 分钟；此处的脱敏后内容处于协议转换前，关闭详情或切换日志会清除此页副本。</p>
+                <button v-if="!redactionComparison" type="button" class="button subtle" :disabled="redactionComparisonLoading" @click="loadRedactionComparison">
+                  {{ redactionComparisonLoading ? '读取比对内容…' : redactionComparisonError ? '重试查看比对' : '查看脱敏前后比对' }}
+                </button>
+                <p v-if="redactionComparisonError" class="small" role="alert">{{ redactionComparisonError }}</p>
+                <RedactionBodyComparisonPanel v-if="redactionComparison" :comparison="redactionComparison" />
+              </div>
             </section>
 
             <div v-if="selected.upstreamErrorBody" class="detail-block">
