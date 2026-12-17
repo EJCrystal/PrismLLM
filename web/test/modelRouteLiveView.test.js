@@ -52,7 +52,7 @@ function makeSnapshot() {
     instanceId: 'test-instance',
     sampledAt: now,
     routes: [{
-      modelId: 'deepseek-v4.1-flash', mode: 'manual', routeRevision: 7, strategy: 'adaptive', priorityMode: 'hard',
+      modelId: 'deepseek-v4.1-flash', mode: 'manual', routeFingerprint: 'fedcba9876543210', strategy: 'adaptive', priorityMode: 'hard',
       schedulerEnabled: true, activeRequests: 1, lastUsedAt: now - 800,
       candidates: [candidateA, candidateB, candidateC],
     }],
@@ -61,7 +61,7 @@ function makeSnapshot() {
         seq: 4, requestId: 'req-active', startedAt: now - 1200, updatedAt: now - 100, finishedAt: null,
         clientKeyId: 'key-cindy', clientKeyName: 'Cindy', modelId: 'deepseek-v4.1-flash', protocol: 'chat_completions', stream: true,
         state: 'streaming', statusCode: null, errorCode: null, failureStage: null,
-        routeMode: 'manual', routeRevision: 7, strategy: 'adaptive', priorityMode: 'hard', schedulerEnabled: true,
+        routeMode: 'manual', routeFingerprint: 'fedcba9876543210', strategy: 'adaptive', priorityMode: 'hard', schedulerEnabled: true,
         elapsedMs: 1200, firstTokenMs: 180, inputTokens: 120, outputTokens: 448, totalTokens: 568, bytesOut: 56000,
         tokensPerSecond: null,
         candidates: [
@@ -84,7 +84,7 @@ function makeSnapshot() {
         seq: 3, requestId: 'req-recovered', startedAt: now - 5000, updatedAt: now - 3500, finishedAt: now - 3500,
         clientKeyId: 'key-cindy', clientKeyName: 'Cindy', modelId: 'deepseek-v4.1-flash', protocol: 'chat_completions', stream: false,
         state: 'succeeded', statusCode: 200, errorCode: null, failureStage: null,
-        routeMode: 'manual', routeRevision: 7, strategy: 'adaptive', priorityMode: 'hard', schedulerEnabled: true,
+        routeMode: 'manual', routeFingerprint: 'fedcba9876543210', strategy: 'adaptive', priorityMode: 'hard', schedulerEnabled: true,
         elapsedMs: 1500, firstTokenMs: null, inputTokens: 100, outputTokens: 200, totalTokens: 300, bytesOut: 0, tokensPerSecond: 133.3,
         attempts: [
           {
@@ -106,7 +106,7 @@ function makeSnapshot() {
         seq: 2, requestId: 'req-failed', startedAt: now - 8000, updatedAt: now - 7800, finishedAt: now - 7800,
         clientKeyId: 'key-other', clientKeyName: 'workbuddy@example.com', modelId: 'other/model', protocol: 'responses', stream: true,
         state: 'failed', statusCode: 502, errorCode: 'no_candidate', failureStage: 'routing',
-        routeMode: 'manual', routeRevision: 2, strategy: 'ordered', priorityMode: 'hard', schedulerEnabled: false,
+        routeMode: 'manual', routeFingerprint: '0000000000000002', strategy: 'ordered', priorityMode: 'hard', schedulerEnabled: false,
         elapsedMs: 200, firstTokenMs: null, inputTokens: null, outputTokens: null, totalTokens: null, bytesOut: 0, tokensPerSecond: null,
         attempts: [], skipped: [],
       },
@@ -524,6 +524,32 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     completedTrace.click()
     await settle()
     assert.equal(host.querySelectorAll('.live-wire').length, 0)
+  })
+
+  for (const fingerprint of ['fedcba9876543210', '0000000123456789']) {
+    it('路由指纹 ' + fingerprint + ' 显示前八位并在悬停时保留完整值', async () => {
+      snapshot.traces[0].routeFingerprint = fingerprint
+      await mount()
+      host.querySelector('.live-trace-button').click()
+      await settle()
+
+      const metadata = host.querySelector('.live-trace-id')
+      const fingerprintCode = metadata.querySelector('code[title]')
+      assert.match(text(metadata), new RegExp('路由指纹 ' + fingerprint.slice(0, 8)))
+      assert.doesNotMatch(text(metadata), /路由版本/)
+      assert.doesNotMatch(text(metadata), new RegExp(fingerprint))
+      assert.equal(text(fingerprintCode), fingerprint.slice(0, 8))
+      assert.equal(fingerprintCode.getAttribute('title'), fingerprint)
+    })
+  }
+
+  it('没有路由指纹时不显示指纹标签', async () => {
+    snapshot.traces[0].routeFingerprint = null
+    await mount()
+    host.querySelector('.live-trace-button').click()
+    await settle()
+
+    assert.doesNotMatch(text(host.querySelector('.live-trace-id')), /路由指纹|路由版本/)
   })
 
   it('账号打码会同时遮住模型候选与调用方名称', async () => {

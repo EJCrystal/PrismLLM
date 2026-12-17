@@ -201,7 +201,7 @@ function credentialScopeReason(entry: ModelRouteCredential): string {
   return '路由凭据不可用'
 }
 
-/** 视角预览读取已保存路由；若已拉取冲突最新版则优先使用，避免把旧版本标成“全局”。 */
+/** 视角预览读取已保存路由；若已拉取冲突最新配置则优先使用，避免把旧配置标成“全局”。 */
 const viewEntries = computed(() => {
   if (perspectiveActive.value) {
     if (conflict.value && conflictLatest.value) return conflictLatest.value.entries
@@ -706,7 +706,7 @@ async function save() {
         const value = await api.updateModelRoute(payload)
         if (disposed || generation !== detailGeneration || modelId !== selectedModelId.value) return
         routeSaved = true
-        // 保留脏策略草稿关联的原始 revision，避免静默采用路由响应中的新版本。
+        // 保留脏策略草稿关联的原始 revision，避免静默采用路由响应中的新保存版本。
         acceptDetail(value, needPolicySave && pendingPolicy ? { ...pendingPolicy } : undefined)
         void loadModels()
       } catch (cause) {
@@ -1106,7 +1106,7 @@ onBeforeUnmount(() => {
             <Icon name="activity" :size="14" />
             <span>实时路由</span>
           </button>
-          <span class="badge neutral">版本 {{ detail.revision }}</span>
+          <span class="badge neutral">保存版本 {{ detail.revision }}</span>
         </div>
       </div>
 
@@ -1175,20 +1175,20 @@ onBeforeUnmount(() => {
         <div v-if="perspectiveActive" class="callout route-perspective-note" role="status">
           <strong>调用方视角：只读预览</strong>
           <p>当前显示「{{ perspectiveKey?.name }}」的访问范围；被排除的凭据保留全局位置并标注原因。排序、添加、移除和保存已禁用，切回全局视角后编辑。</p>
-          <p v-if="conflict" class="route-scope-reason">服务器已有更新版本 {{ conflictLatest?.revision ?? '未知' }}；当前预览使用{{ conflictLatest ? '已拉取的最新版本' : '本地旧版本' }}，请切回全局视角处理冲突。</p>
+          <p v-if="conflict" class="route-scope-reason">服务器已有更新的路由配置（保存版本 {{ conflictLatest?.revision ?? '未知' }}）；当前预览使用{{ conflictLatest ? '已拉取的最新配置' : '本地旧配置' }}，请切回全局视角处理冲突。</p>
         </div>
         <div v-if="conflict && !perspectiveActive" class="callout warning route-conflict" role="alert">
           <strong>路由配置已被其他管理员更新，本次未保存。</strong>
           <p>你的草稿已保留。请核对服务器最新顺序，再选择载入最新配置或保留草稿后重试。</p>
-          <p v-if="conflictLoading" role="status">正在读取最新版本…</p>
+          <p v-if="conflictLoading" role="status">正在读取最新配置…</p>
           <p v-if="conflictError" class="text-danger">{{ conflictError }}</p>
           <template v-if="conflictLatest">
-            <p><strong>服务器版本 {{ conflictLatest.revision }}</strong></p>
+            <p><strong>服务器保存版本 {{ conflictLatest.revision }}</strong></p>
             <ol v-if="conflictLatest.entries.length" class="route-conflict-order"><li v-for="entry in conflictLatest.entries" :key="entryKey(entry)">{{ credentialLabel(entry) }}</li></ol>
             <p v-else>服务器当前未选择凭据。</p>
-            <div class="route-inline-actions"><button type="button" class="button subtle mini" :disabled="editorBusy" @click="useLatestOrder">载入最新顺序，丢弃草稿</button><button type="button" class="button ghost mini" :disabled="editorBusy" @click="keepDraftOnLatestRevision">已核对，保留草稿并采用版本 {{ conflictLatest.revision }}</button></div>
+            <div class="route-inline-actions"><button type="button" class="button subtle mini" :disabled="editorBusy" @click="useLatestOrder">载入最新顺序，丢弃草稿</button><button type="button" class="button ghost mini" :disabled="editorBusy" @click="keepDraftOnLatestRevision">已核对，保留草稿并采用保存版本 {{ conflictLatest.revision }}</button></div>
           </template>
-          <button v-else-if="!conflictLoading" type="button" class="button ghost mini" @click="loadConflictLatest">重新读取最新版本</button>
+          <button v-else-if="!conflictLoading" type="button" class="button ghost mini" @click="loadConflictLatest">重新读取最新配置</button>
         </div>
         <div v-if="policyConflict && !perspectiveActive" class="callout warning route-policy-conflict" role="alert">
           <strong>调度策略已被其他管理员更新，本次未保存。</strong>
@@ -1196,8 +1196,8 @@ onBeforeUnmount(() => {
           <p v-if="policyConflictLoading" role="status">正在读取最新策略…</p>
           <p v-if="policyConflictError" class="text-danger">{{ policyConflictError }}</p>
           <template v-if="policyConflictLatest">
-            <p><strong>服务器策略版本 {{ policyConflictLatest.revision }}：{{ routingStrategyLabel(policyConflictLatest.strategy) }} · {{ priorityModeLabel(policyConflictLatest.priorityMode) }} · Top-K {{ policyConflictLatest.topK }}</strong></p>
-            <div class="route-inline-actions"><button type="button" class="button subtle mini" :disabled="editorBusy" @click="adoptLatestPolicy">载入最新策略，丢弃策略草稿</button><button type="button" class="button ghost mini" :disabled="editorBusy" @click="keepPolicyDraftOnLatestRevision">已核对，保留策略草稿并采用版本 {{ policyConflictLatest.revision }}</button></div>
+            <p><strong>服务器策略保存版本 {{ policyConflictLatest.revision }}：{{ routingStrategyLabel(policyConflictLatest.strategy) }} · {{ priorityModeLabel(policyConflictLatest.priorityMode) }} · Top-K {{ policyConflictLatest.topK }}</strong></p>
+            <div class="route-inline-actions"><button type="button" class="button subtle mini" :disabled="editorBusy" @click="adoptLatestPolicy">载入最新策略，丢弃策略草稿</button><button type="button" class="button ghost mini" :disabled="editorBusy" @click="keepPolicyDraftOnLatestRevision">已核对，保留策略草稿并采用保存版本 {{ policyConflictLatest.revision }}</button></div>
           </template>
           <button v-else-if="!policyConflictLoading" type="button" class="button ghost mini" @click="loadPolicyConflictLatest">重新读取最新策略</button>
         </div>

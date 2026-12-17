@@ -461,6 +461,45 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `routing live returns lossless hexadecimal route fingerprints`() = runBlocking {
+        val cases = listOf(
+            0L to "0000000000000000",
+            7L to "0000000000000007",
+            Long.MAX_VALUE to "7fffffffffffffff",
+            Long.MIN_VALUE to "8000000000000000",
+            -1L to "ffffffffffffffff",
+        )
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            cases.forEachIndexed { index, (revision, _) ->
+                val handle = app.routingLiveTraces.start(
+                    "fingerprint-request-$index", "client", "Cindy", "fingerprint-model-$index", "responses", false,
+                )
+                handle.route("auto", revision)
+            }
+
+            val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val expectedByModel = cases.mapIndexed { index, (_, fingerprint) ->
+                "fingerprint-model-$index" to fingerprint
+            }.toMap()
+            for (collection in listOf("routes", "traces")) {
+                val records = payload.getValue(collection).jsonArray
+                assertEquals(cases.size, records.size)
+                records.forEach { record ->
+                    val fields = record.jsonObject
+                    val fingerprint = fields.getValue("routeFingerprint").jsonPrimitive
+                    assertTrue(fingerprint.isString)
+                    assertEquals(expectedByModel.getValue(fields.getValue("modelId").jsonPrimitive.content), fingerprint.content)
+                    assertFalse("routeRevision" in fields)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `routing live preserves configured candidate protocols`() = runBlocking {
         val protocols = listOf(GatewayProtocol.RESPONSES, GatewayProtocol.CHAT_COMPLETIONS)
         val channel = createChannel("live-protocols", "ok").copy(protocols = protocols)
@@ -501,8 +540,32 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
             val route = payload.getValue("routes").jsonArray.single().jsonObject
             assertEquals("manual", route.getValue("mode").jsonPrimitive.content)
-            assertEquals(12L, route.getValue("routeRevision").jsonPrimitive.long)
+            assertEquals("000000000000000c", route.getValue("routeFingerprint").jsonPrimitive.content)
             assertTrue(route.getValue("candidates").jsonArray.isEmpty())
+        }
+    }
+
+    @Test
+    fun routingLiveLeavesFingerprintEmptyWhenModelHasNoRoute() = runBlocking {
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Request-Id", "missing-route-fingerprint")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"missing-route-fingerprint-model","messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.NotFound, response.status)
+
+            val liveResponse = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, liveResponse.status)
+            val payload = Json.parseToJsonElement(liveResponse.bodyAsText()).jsonObject
+            val route = payload.getValue("routes").jsonArray.single().jsonObject
+            val trace = payload.getValue("traces").jsonArray.single().jsonObject
+            assertTrue(route["routeFingerprint"] == null || route["routeFingerprint"] == JsonNull)
+            assertTrue(trace["routeFingerprint"] == null || trace["routeFingerprint"] == JsonNull)
         }
     }
 

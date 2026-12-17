@@ -36,6 +36,16 @@ data class ModelCredentialRouteSnapshot(
     val source: ModelRouteSource = ModelRouteSource.MANUAL,
 )
 
+/** Effective routing result; the fingerprint changes when the resolved credential order changes. */
+data class ResolvedModelRouteSnapshot(
+    val modelId: String,
+    val routeFingerprint: Long,
+    val entries: List<CredentialRouteIdentity>,
+    val configured: Boolean,
+    val mode: ModelRouteMode,
+    val source: ModelRouteSource,
+)
+
 /** 应用组合根提供的只读端口；routing 不依赖跨上下文持久化实现。 */
 interface ModelCredentialRouteReader {
     suspend fun find(modelId: String): ModelCredentialRouteSnapshot?

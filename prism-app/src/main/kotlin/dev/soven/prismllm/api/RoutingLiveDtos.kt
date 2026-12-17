@@ -15,7 +15,7 @@ data class RoutingLiveSnapshotResponse(
 data class RoutingLiveRouteResponse(
     val modelId: String,
     val mode: String? = null,
-    val routeRevision: Long? = null,
+    val routeFingerprint: String? = null,
     val strategy: String? = null,
     val priorityMode: String? = null,
     val schedulerEnabled: Boolean? = null,
@@ -68,7 +68,7 @@ data class RoutingLiveTraceResponse(
     val errorCode: String? = null,
     val failureStage: String? = null,
     val routeMode: String? = null,
-    val routeRevision: Long? = null,
+    val routeFingerprint: String? = null,
     val strategy: String? = null,
     val priorityMode: String? = null,
     val schedulerEnabled: Boolean? = null,

@@ -133,7 +133,7 @@ describe('API 契约的运行时形状', () => {
     const originalDocument = globalThis.document
     t.after(() => { globalThis.fetch = originalFetch; globalThis.document = originalDocument })
     globalThis.document = { cookie: '' }
-    globalThis.fetch = async () => new Response(JSON.stringify({ error: { code: 'model_route_revision_conflict', message: '路由版本已更新' } }), { status: 409 })
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { code: 'model_route_revision_conflict', message: '路由配置保存版本已更新' } }), { status: 409 })
     await assert.rejects(api.updateModelRoute({ modelId: 'model', expectedRevision: 1, entries: [] }), error => {
       assert.equal(error instanceof ApiError, true)
       assert.equal(error.status, 409)

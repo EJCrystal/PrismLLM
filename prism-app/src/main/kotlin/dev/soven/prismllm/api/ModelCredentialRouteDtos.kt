@@ -448,7 +448,7 @@ internal fun validateModelRouteModelId(modelId: String): String {
 internal fun SaveModelCredentialRouteRequest.identities(): List<CredentialRouteIdentity> {
     validateModelRouteModelId(modelId)
     if (expectedRevision < 0 || expectedRevision == Long.MAX_VALUE) {
-        throw badRequest("invalid_model_route", "模型路由版本无效")
+        throw badRequest("invalid_model_route", "模型路由保存版本无效")
     }
     if (entries.size > 10_000) throw badRequest("invalid_model_route", "模型凭据条目不能超过 10000 条")
     val identities = entries.map { entry ->

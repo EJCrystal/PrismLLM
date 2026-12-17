@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @Tag("unit")
@@ -377,8 +378,36 @@ class RoutingLiveTraceStoreTest {
 
         val route = store.snapshot().routes.single()
         assertEquals("manual", route.mode)
-        assertEquals(7L, route.routeRevision)
+        assertEquals(7L, route.routeFingerprint)
         assertEquals(emptyList(), route.candidates.map { it.channelId })
+    }
+
+    @Test
+    fun `uses routing metadata from the most recently started request`() {
+        val store = RoutingLiveTraceStore()
+        val older = store.start("older-route", null, null, "shared-model", "chat_completions", false)
+        older.route("manual", 7L)
+        val newer = store.start("newer-route", null, null, "shared-model", "chat_completions", false)
+        newer.route("auto", 9L)
+        newer.finish(200, null, null, 10, null, false)
+
+        val route = store.snapshot().routes.single()
+        assertEquals("auto", route.mode)
+        assertEquals(9L, route.routeFingerprint)
+    }
+
+    @Test
+    fun `clears previous routing metadata when the latest request has no route`() {
+        val store = RoutingLiveTraceStore()
+        val older = store.start("older-route", null, null, "shared-model", "chat_completions", false)
+        older.route("manual", 7L)
+        val newer = store.start("newer-no-route", null, null, "shared-model", "chat_completions", false)
+        newer.route(null, null)
+        newer.finish(403, "model_access_denied", null, 10, null, false)
+
+        val route = store.snapshot().routes.single()
+        assertNull(route.mode)
+        assertNull(route.routeFingerprint)
     }
 
     @Test

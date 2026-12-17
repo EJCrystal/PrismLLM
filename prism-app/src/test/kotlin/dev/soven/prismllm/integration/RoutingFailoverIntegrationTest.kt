@@ -537,7 +537,7 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `cache affinity resets when the saved route revision changes`() = runBlocking {
+    fun `cache affinity resets when the route fingerprint changes`() = runBlocking {
         app.close()
         app = GatewayApplication(config())
         val first = createChannelWithBaseUrl("affinity-first", "${fake.baseUrl}/ok/v1")

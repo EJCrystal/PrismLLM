@@ -53,12 +53,12 @@ PrismLLM 定位为单实例自托管网关，在 PostgreSQL 持久化配置、�
 每个模型路由保存有序身份列表，每项由 `channelId`、`credentialType`（仅 `static`）和 `credentialId` 组成。不同渠道的同名密钥按渠道 ID 区分。列表顺序是基础尝试顺序：管理员可以把协议转换候选排在原生候选之前。请求带显式 `prompt_cache_key` 或稳定会话时，缓存亲和可以把同一缓存键上次成功的凭据提前；否则按当前调度策略尝试。一个身份所支持的多个上游模型别名按稳定顺序展开，并保持相邻，不会与其他凭据交错。渠道协议不匹配时保留列表位置但标记不可用，不生成候选，也不曝光对应模型。
 
 - `GET /admin/api/model-routes?q=&status=&offset=&limit=` 提供搜索和状态筛选，筛选后分页。当前目录中无凭据授权的模型会被过滤，保存过的路由不能替代授权。已获授权但凭据停用的模型仍可见，已移出当前目录的模型不再出现在列表中；仍存在但路由引用已删除渠道的模型会保留，并在详情中标记不可用条目。
-- `GET /admin/api/model-routes/detail?modelId=` 返回有效凭据 `entries`、手动条目 `manualEntries`、可选目录 `availableCredentials`、匹配规则和调度策略。`revision` 用于保存时校验版本，`effectiveRevision` 用于识别有效路由的变化。
-- `PUT /admin/api/model-routes` 按 `modelId` 和 `expectedRevision` 替换模型的路由配置。`mode` 默认为 `manual`，切换模式不会清空已保存的手动列表；只有显式提交空 `entries` 才删除手动基线。版本冲突返回 HTTP 409 `model_route_revision_changed`，应刷新并核对后重试。
+- `GET /admin/api/model-routes/detail?modelId=` 返回有效凭据 `entries`、手动条目 `manualEntries`、可选目录 `availableCredentials`、匹配规则和调度策略。`revision` 用于保存版本校验，`effectiveRevision` 表示有效路由哈希；实时接口使用 `routeFingerprint` 字符串识别有效路由的变化。
+- `PUT /admin/api/model-routes` 按 `modelId` 和 `expectedRevision` 替换模型的路由配置。`mode` 默认为 `manual`，切换模式不会清空已保存的手动列表；只有显式提交空 `entries` 才删除手动基线。保存版本冲突返回 HTTP 409 `model_route_revision_changed`，应刷新并核对后重试。
 
 未单独设置模式的模型先匹配规则，未命中时按全局自动路由开关处理。开关默认关闭。开启后，渠道同步的新增模型和凭据可以进入相应的自动路由，手动列表保持不变。未命中规则且自动路由关闭时，未配置的模型没有候选。显式保存空的手动列表也不会触发自动路由。
 
-V74 曾对当时启用渠道的活跃公共模型一次性生成有序路由。V90 将已有路由保留为 `manual`。这些记录可能同时具有 `configured=true` 和 `revision=0`，不能只用版本号判断配置状态。
+V74 曾对当时启用渠道的活跃公共模型一次性生成有序路由。V90 将已有路由保留为 `manual`。这些记录可能同时具有 `configured=true` 和 `revision=0`，不能只用保存版本号判断配置状态。
 
 调度策略只改变本次尝试顺序，不改写已保存的列表。自适应调度按渠道与凭据分组，用组内别名的平均分参与抽取。`topK` 按凭据组计数，0 表示全部组，未入选的组按分数顺序保留作回退。每组展开时保留别名的原有顺序。显式 `prompt_cache_key`/会话只触发进程内缓存亲和，不改变保存顺序或候选集合。路由 revision 变化会清空对应亲和。
 
@@ -71,7 +71,7 @@ V74 曾对当时启用渠道的活跃公共模型一次性生成有序路由。V
 #### 缓存亲和
 
 - **只对稳定键生效**：请求体显式提供 `prompt_cache_key`、带 `x-session-id`、`x-conversation-id`、`conversation-id`、`session-id`、`x-opencode-session`、`x-session-affinity`、`x-claude-code-session-id`、`x-deepseek-harness-session-id` 等会话头，或网关能按首条用户消息派生出调用方会话时，才生成亲和键；没有稳定标识时按调度策略给出的顺序尝试。
-- **亲和键**：由调用方密钥、对外模型 ID、有效路由版本和缓存键/会话哈希得到。有效路由版本变化后使用新键。
+- **亲和键**：由调用方密钥、对外模型 ID、有效路由指纹和缓存键/会话哈希得到。有效路由指纹变化后使用新键。
 - **首个候选**：已有 home 且仍可用时优先选择它。没有 home 时，`ordered` 选择当前在途最少的候选，负载相同时保留路由顺序。其他策略使用调度器给出的首选。
 - **故障回退**：home 发生真实上游失败后立即失效；接管请求的 fallback 成功后会成为新的 home，并在空闲 TTL 内保持粘性，避免主凭据恢复时整批切回。本地准入拦截（冷却、窗口、额度、并发）本身不记为凭据失败；如果本轮所有候选都被本地拦截、没有任何 fallback 成功，原亲和保持不变。
 - **进程内状态**：亲和键空闲 15 分钟后过期、最多保留 20000 个，持续使用的会话会刷新；进程重启即清空，不跨实例共享，也不写数据库。
@@ -110,6 +110,8 @@ P3 调度策略按模型配置 `ordered`、`weighted`、`adaptive`、`round_robi
 5. **隐私边界**：决策记录只包含模型 ID、渠道/凭据 ID、规则/模板名称与引用、选择器配置和计数；不采集请求正文或提示词、请求头、会话/缓存键、上游密钥或密文、调用方密钥明文和上游错误正文。接口需要管理员身份并使用 `Cache-Control: no-store`。
 
 管理台新增独立的「实时路由」页面（模型路由页顶部「实时路由」按钮也可进入），只展示网关正在处理的真实请求：调用方、对外模型、当次候选顺序、在途尝试、首 token、耗时、token 速度、路由跳过、凭据冷却与故障切换。页面读取 `GET /admin/api/routing/live`，并通过 `/admin/api/events` 的 `routing` 事件刷新；不展示离线模拟顺序或静态配置解释。管理接口要求管理员会话并返回 `Cache-Control: no-store`。实时轨迹仅保存在单实例进程内存中，活跃请求不会被裁剪，已完成请求最多保留最近 60 条；进程重启或多实例切换后从空开始。
+
+实时接口的 `routes[]` 和 `traces[]` 返回 `routeFingerprint`：将内部有效路由哈希的 64 位比特按无符号值编码为固定 16 位小写十六进制字符串，未知时为空，不经 JavaScript 数字转换。页面标为「路由指纹」，只展示前 8 位，悬停可查看完整值。指纹不是递增序号；该展示调整不改变路由选择、缓存亲和或模型路由保存时的 `revision` 乐观锁。
 
 实时评分区分两种时间语义：
 

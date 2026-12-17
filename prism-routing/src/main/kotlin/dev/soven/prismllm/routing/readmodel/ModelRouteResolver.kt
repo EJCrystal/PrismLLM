@@ -21,13 +21,13 @@ class ModelRouteResolver {
         rules: List<ModelRouteRule> = emptyList(),
         profiles: Map<String, ModelRouteProfile> = emptyMap(),
         now: Long = System.currentTimeMillis(),
-    ): ModelCredentialRouteSnapshot? = resolveInternal(
+    ): ResolvedModelRouteSnapshot? = resolveInternal(
         model, channels, manual, settings, rules, profiles, now, includeDecision = false,
     )
         ?.let { detailed ->
-            ModelCredentialRouteSnapshot(
+            ResolvedModelRouteSnapshot(
                 modelId = detailed.modelId,
-                revision = detailed.revision,
+                routeFingerprint = detailed.effectiveRevision,
                 entries = detailed.entries.map { it.identity },
                 configured = detailed.configured,
                 mode = detailed.mode,
@@ -98,7 +98,7 @@ class ModelRouteResolver {
             mode == null && settings.autoRouteEnabled -> ModelRouteSource.AUTO
             else -> ModelRouteSource.MANUAL
         }
-        val effectiveRevision = revision(entries, manual, matchingRules, profiles)
+        val routeFingerprint = routeFingerprint(entries, manual, matchingRules, profiles)
         val decision = if (includeDecision) {
             val manualApplied = effectiveMode == ModelRouteMode.MANUAL || effectiveMode == ModelRouteMode.AUGMENT
             val rulesApplied = effectiveMode == ModelRouteMode.RULES || effectiveMode == ModelRouteMode.AUGMENT
@@ -115,7 +115,7 @@ class ModelRouteResolver {
                     else -> ModelRouteDecisionModeSource.GLOBAL_AUTO
                 },
                 routeRevision = manual?.revision ?: 0,
-                effectiveRevision = effectiveRevision,
+                effectiveRevision = routeFingerprint,
                 autoRouteEnabled = settings.autoRouteEnabled,
                 manualApplied = manualApplied,
                 rulesApplied = rulesApplied,
@@ -131,7 +131,7 @@ class ModelRouteResolver {
         } else null
         return ResolvedModelRoute(
             modelId = model,
-            revision = effectiveRevision,
+            effectiveRevision = routeFingerprint,
             entries = entries,
             configured = configured,
             mode = effectiveMode,
@@ -328,7 +328,7 @@ class ModelRouteResolver {
         return entries.filter { seen.add(it.identity) }
     }
 
-    private fun revision(
+    private fun routeFingerprint(
         entries: List<ResolvedRouteEntry>,
         manual: ModelCredentialRouteSnapshot?,
         rules: List<ModelRouteRule>,

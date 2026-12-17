@@ -311,10 +311,10 @@ function createFetch(fixture) {
       }
       if (fixture.conflictNextWrite) {
         fixture.conflictNextWrite = false
-        return new Response(JSON.stringify({ error: { code: 'model_route_revision_conflict', message: '路由版本冲突' } }), { status: 409 })
+        return new Response(JSON.stringify({ error: { code: 'model_route_revision_conflict', message: '路由配置保存版本冲突' } }), { status: 409 })
       }
       const current = fixture.details.get(payload.modelId)
-      if (payload.expectedRevision !== current.revision) return new Response(JSON.stringify({ error: { code: 'model_route_revision_conflict', message: '路由版本冲突' } }), { status: 409 })
+      if (payload.expectedRevision !== current.revision) return new Response(JSON.stringify({ error: { code: 'model_route_revision_conflict', message: '路由配置保存版本冲突' } }), { status: 409 })
       const metadata = new Map([...current.entries, ...current.manualEntries, ...current.availableCredentials].map(entry => [keyFor(entry), entry]))
       const manualEntries = payload.entries.map(identity => clone(metadata.get(keyFor(identity))))
       const mode = payload.mode || current.mode
@@ -890,10 +890,10 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(fixture.policyWrites[0].payload.expectedRevision, 1, '必须提交草稿原始 revision')
     assert.equal(fixture.policyWrites[0].payload.topK, 0)
     assert.match(text(host.querySelector('.route-policy-conflict')), /调度策略已被其他管理员更新/)
-    assert.match(text(host.querySelector('.route-policy-conflict')), /服务器策略版本 2/)
+    assert.match(text(host.querySelector('.route-policy-conflict')), /服务器策略保存版本 2/)
     assert.equal(fixture.details.get(modelA).policy.topK, 9, '未经确认不得覆盖远端策略')
 
-    button('已核对，保留策略草稿并采用版本 2').click()
+    button('已核对，保留策略草稿并采用保存版本 2').click()
     await settle()
     assert.equal(host.querySelector('.route-policy-conflict'), null)
     button('保存路由').click()
@@ -916,7 +916,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     assert.equal(fixture.writes.length, 1)
     assert.equal(fixture.policyWrites.length, 1)
     assert.equal(fixture.policyWrites[0].payload.expectedRevision, 1)
-    assert.match(text(host.querySelector('.route-policy-conflict')), /服务器策略版本 2/)
+    assert.match(text(host.querySelector('.route-policy-conflict')), /服务器策略保存版本 2/)
     assert.equal(fixture.details.get(modelA).policy.topK, 9)
   })
 
@@ -1106,7 +1106,7 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     fixture.conflictNextWrite = true
     button('保存路由').click()
     await settle()
-    button('已核对，保留草稿并采用版本 6').click()
+    button('已核对，保留草稿并采用保存版本 6').click()
     await settle()
     assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     assert.match(text(entryRow(keyFor(staticB))), /服务器保留的停用密钥/)
@@ -1366,12 +1366,12 @@ describe('ModelRoutesView mounted credential-order editor', () => {
     button('保存路由').click()
     await settle()
     assert.match(text(host.querySelector('.route-conflict')), /本次未保存/)
-    assert.match(text(host.querySelector('.route-conflict')), /服务器版本 6/)
+    assert.match(text(host.querySelector('.route-conflict')), /服务器保存版本 6/)
     assert.match(text(host.querySelector('.route-conflict-order')), /备用密钥/)
     assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
     assert.equal(button('保存路由').disabled, true)
     assert.equal(fixture.writes.length, 1)
-    button('已核对，保留草稿并采用版本 6').click()
+    button('已核对，保留草稿并采用保存版本 6').click()
     await settle()
     assert.equal(host.querySelector('.route-conflict'), null)
     assert.deepEqual(entryIds(), [keyFor(staticB), keyFor(staticA)])
