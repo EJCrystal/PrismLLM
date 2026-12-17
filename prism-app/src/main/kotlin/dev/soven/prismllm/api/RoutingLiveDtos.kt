@@ -47,6 +47,7 @@ data class RoutingLiveCandidateResponse(
     val cooldownUntil: Long? = null,
     val cooldownReason: String? = null,
     val cooldownScope: String? = null,
+    val score: RoutingLiveScoreResponse? = null,
 )
 
 @Serializable
@@ -92,6 +93,7 @@ data class RoutingLiveTraceCandidateResponse(
     val upstreamModel: String,
     val position: Int = 0,
     val order: Int = 0,
+    val score: RoutingLiveScoreResponse? = null,
 )
 
 @Serializable
@@ -125,4 +127,26 @@ data class RoutingLiveSkipResponse(
     val upstreamModel: String,
     val reason: String,
     val at: Long,
+)
+
+@Serializable
+data class RoutingLiveScoreResponse(
+    val total: Double,
+    val success: Double,
+    val latency: Double,
+    val load: Double,
+    val weight: Double,
+    val priority: Double? = null,
+    val samples: Long,
+    val liveSamples: Long,
+    val successSource: String,
+    val latencySource: String,
+    val groupSize: Int,
+    val applied: Boolean,
+    val reason: String? = null,
+    val sampledAt: Long,
+    val stream: Boolean,
+    val protocol: String,
+    val strategy: String,
+    val priorityMode: String,
 )

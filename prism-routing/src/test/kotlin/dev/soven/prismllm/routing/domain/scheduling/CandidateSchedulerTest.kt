@@ -14,6 +14,165 @@ class CandidateSchedulerTest {
     private val scheduler = CandidateScheduler()
     private val emptyStats = RouteCandidateStatsProvider { RouteCandidateStats() }
 
+    @Test
+    fun displayedHardScoresAreTheExactSchedulingContributions() {
+        val first = candidate("a", "a", 0, weight = 2)
+        val second = candidate("b", "b", 1)
+        var reads = 0
+        val stats = RouteCandidateStatsProvider {
+            reads++
+            RouteCandidateStats(samples = 20, successRate = 0.8, p95FirstTokenMs = 6_000.0)
+        }
+        val result = scheduler.schedule("model", listOf(first, second), policy(RoutingStrategy.ADAPTIVE), stats,
+            mapOf(CandidateLoadKey("b", "b") to 2), true, seed = 1)
+        val score = result.scores.getValue(first)
+        assertEquals(2, reads)
+        assertEquals(0.32, score.success, 0.000001)
+        assertEquals(0.24, score.latency, 0.000001)
+        assertEquals(0.20, score.load, 0.000001)
+        assertEquals(0.10, score.weight, 0.000001)
+        assertEquals(0.86, score.total, 0.000001)
+        assertEquals(null, score.priority)
+        assertEquals("historical", score.successSource)
+        assertTrue(score.applied)
+        assertEquals(0.61, result.scores.getValue(second).total, 0.000001)
+    }
+
+    @Test
+    fun softScoresAverageAliasesAndUseTheStreamLatencyContext() {
+        val first = candidate("a", "a", 0, weight = 2)
+        val alias = first.copy(upstreamModel = "other")
+        val second = candidate("b", "b", 1, channelPriority = 3)
+        val stats = RouteCandidateStatsProvider {
+            RouteCandidateStats(samples = 100, successRate = 1.0, liveSamples = 5,
+                liveSuccessRate = if (it.upstreamModel == "other") 0.0 else 1.0,
+                liveFirstTokenMs = 15_000.0, liveTotalMs = 6_000.0)
+        }
+        val policy = policy(RoutingStrategy.ADAPTIVE, RoutingPriorityMode.SOFT)
+        val scores = scheduler.scores(listOf(first, alias, second), policy, stats, emptyMap(), true)
+        val score = scores.getValue(first)
+        assertEquals(score, scores.getValue(alias))
+        assertEquals(2, score.groupSize)
+        assertEquals(0.15, score.success, 0.000001)
+        assertEquals(0.10, score.latency, 0.000001)
+        assertEquals(0.25, score.priority!!, 0.000001)
+        assertEquals("live", score.successSource)
+        assertEquals("live", score.latencySource)
+        val nonStream = scheduler.scores(listOf(first, second), policy, stats, emptyMap(), false).getValue(first)
+        assertEquals(0.18, nonStream.latency, 0.000001)
+        val manual = scheduler.scores(listOf(first, second), policy, stats, emptyMap(), true, respectPriority = false)
+        assertEquals(null, manual.getValue(first).priority)
+        assertEquals(0.4, manual.getValue(first).success, 0.000001)
+    }
+
+    @Test
+    fun referenceScoresMarkColdStartAndNeverAdvanceSchedulerState() {
+        val candidates = listOf(candidate("a", "a", 0), candidate("b", "b", 1))
+        val scores = scheduler.scores(candidates, policy(RoutingStrategy.ADAPTIVE), emptyStats, emptyMap(), true)
+        assertTrue(scores.values.all { !it.applied && it.reason == "cold_start" && it.successSource == "neutral" })
+        assertEquals("single_candidate", scheduler.scores(candidates.take(1), policy(RoutingStrategy.ADAPTIVE),
+            emptyStats, emptyMap(), true).values.single().reason)
+        for (strategy in listOf(RoutingStrategy.ROUND_ROBIN, RoutingStrategy.WEIGHTED)) {
+            val control = CandidateScheduler()
+            val routingPolicy = policy(strategy)
+            repeat(6) {
+                repeat(3) { assertTrue(scheduler.scores(candidates, routingPolicy, emptyStats, emptyMap(), true).isEmpty()) }
+                assertEquals(control.order("model", candidates, routingPolicy, emptyStats, emptyMap(), true),
+                    scheduler.order("model", candidates, routingPolicy, emptyStats, emptyMap(), true))
+            }
+        }
+    }
+
+    @Test
+    fun hardScoreNormalizationStaysInsidePriorityBuckets() {
+        val first = candidate("a", "a", 0)
+        val second = candidate("b", "b", 1, channelPriority = 2, weight = 100)
+        val stats = RouteCandidateStatsProvider { RouteCandidateStats(samples = 20, successRate = 1.0) }
+        val scores = scheduler.scores(listOf(first, second), policy(RoutingStrategy.ADAPTIVE), stats, emptyMap(), true)
+        assertEquals(0.1, scores.getValue(first).weight, 0.000001)
+        assertEquals(0.1, scores.getValue(second).weight, 0.000001)
+    }
+
+    @Test
+    fun scoresOnlyParticipateWithinCompetingCredentialGroups() {
+        val first = candidate("a", "a", 2)
+        val alias = first.copy(upstreamModel = "alias", position = 3)
+        val second = candidate("b", "b", 1, channelPriority = 2)
+        val third = candidate("c", "c", 0, channelPriority = 2)
+        val candidates = listOf(third, alias, second, first)
+        val stats = RouteCandidateStatsProvider {
+            RouteCandidateStats(samples = 20, successRate = if (it == second) 1.0 else 0.0)
+        }
+        val result = scheduler.schedule("model", candidates, policy(RoutingStrategy.ADAPTIVE, topK = 1),
+            stats, emptyMap(), true)
+        assertEquals(listOf(first, alias, second, third), result.candidates)
+        assertTrue(result.scores.getValue(first).total < result.scores.getValue(second).total)
+        for (candidate in listOf(first, alias)) {
+            val score = result.scores.getValue(candidate)
+            assertEquals(false, score.applied)
+            assertEquals("single_group", score.reason)
+            assertEquals(2, score.groupSize)
+        }
+        assertTrue(listOf(second, third).all { result.scores.getValue(it).applied })
+        for (respectPriority in listOf(false, true)) {
+            val scores = scheduler.scores(candidates, policy(RoutingStrategy.ADAPTIVE, RoutingPriorityMode.SOFT),
+                stats, emptyMap(), true, respectPriority = respectPriority)
+            assertTrue(scores.values.all { it.applied && it.reason == null })
+        }
+        val cold = scheduler.schedule("model", candidates, policy(RoutingStrategy.ADAPTIVE), emptyStats, emptyMap(), true)
+        assertEquals(candidates.sortedBy { it.position }, cold.candidates)
+        assertTrue(cold.scores.values.all { !it.applied && it.reason == "cold_start" })
+    }
+
+    @Test
+    fun aliasesAloneDoNotMakeACompetingScoringPool() {
+        val first = candidate("a", "a", 0)
+        val alias = first.copy(upstreamModel = "alias", position = 1)
+        val stats = RouteCandidateStatsProvider { RouteCandidateStats(liveSamples = 5, liveSuccessRate = 1.0) }
+        for (strategy in listOf(RoutingStrategy.ADAPTIVE, RoutingStrategy.WEIGHTED)) {
+            for (priorityMode in RoutingPriorityMode.entries) {
+                for (respectPriority in listOf(false, true)) {
+                    val result = scheduler.schedule("model", listOf(alias, first), policy(strategy, priorityMode),
+                        stats, emptyMap(), true, respectPriority = respectPriority)
+                    assertEquals(listOf(first, alias), result.candidates)
+                    assertTrue(result.scores.values.all { !it.applied && it.reason == "single_group" })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun displayedGroupScoresSelectTheActualTopCandidateAcrossMetricModes() {
+        val first = candidate("a", "a", 0)
+        val alias = first.copy(upstreamModel = "alias", position = 1)
+        val second = candidate("b", "b", 2)
+        val candidates = listOf(first, alias, second)
+        for (stream in listOf(false, true)) {
+            for (priorityMode in RoutingPriorityMode.entries) {
+                for (liveSamples in listOf(4L, 5L)) {
+                    var reads = 0
+                    val stats = RouteCandidateStatsProvider {
+                        reads++
+                        RouteCandidateStats(
+                            samples = 20, successRate = if (it == second) 1.0 else 0.0,
+                            liveSamples = liveSamples, liveSuccessRate = if (it == second) 0.0 else 1.0,
+                            p95FirstTokenMs = 6_000.0, totalP95Ms = 12_000.0,
+                            liveFirstTokenMs = 3_000.0, liveTotalMs = 6_000.0,
+                        )
+                    }
+                    val result = scheduler.schedule("model", candidates,
+                        policy(RoutingStrategy.ADAPTIVE, priorityMode, topK = 1), stats, emptyMap(), stream)
+                    assertEquals(candidates.size, reads)
+                    val expected = if (liveSamples == 5L) first else second
+                    assertEquals(expected, result.candidates.first())
+                    assertEquals(expected, result.scores.maxBy { it.value.total }.key)
+                    assertEquals(result.scores.getValue(first), result.scores.getValue(alias))
+                    assertEquals(if (liveSamples == 5L) "live" else "historical", result.scores.getValue(expected).latencySource)
+                }
+            }
+        }
+    }
+
     private fun candidate(
         channelId: String,
         keyId: String,

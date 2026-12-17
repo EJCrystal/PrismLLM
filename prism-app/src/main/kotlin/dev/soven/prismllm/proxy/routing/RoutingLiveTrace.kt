@@ -2,6 +2,7 @@ package dev.soven.prismllm.proxy.routing
 
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.scheduling.CandidateScore
 import dev.soven.prismllm.shared.domain.Usage
 import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
@@ -49,6 +50,7 @@ internal data class RoutingLiveRouteCandidate(
 
 internal data class RoutingLiveTrace(
     val seq: Long,
+    val startedSeq: Long = seq,
     val traceKey: String,
     val requestId: String,
     val startedAt: Long,
@@ -89,6 +91,16 @@ internal data class RoutingLiveTraceCandidate(
     val protocols: List<String>,
     val position: Int,
     val order: Int,
+    val score: RoutingLiveScore? = null,
+)
+
+internal data class RoutingLiveScore(
+    val value: CandidateScore,
+    val sampledAt: Long,
+    val stream: Boolean,
+    val protocol: String,
+    val strategy: String,
+    val priorityMode: String,
 )
 
 internal data class RoutingLiveTraceAttempt(
@@ -403,6 +415,7 @@ internal class RoutingLiveTraceStore(
         val upstreamModel: String,
         val protocols: List<String>,
         val position: Int,
+        val score: RoutingLiveScore? = null,
     ) {
         val key: String get() = candidateKey(channelId, credentialId, upstreamModel)
     }
@@ -505,6 +518,7 @@ internal class RoutingLiveTraceStore(
     private class MutableTrace(
         val traceKey: String,
         var seq: Long,
+        val startedSeq: Long = seq,
         val requestId: String,
         val startedAt: Long,
         var updatedAt: Long,
@@ -538,6 +552,7 @@ internal class RoutingLiveTraceStore(
             val elapsed = finishedAt?.let { totalMs ?: (it - startedAt) } ?: maxOf(0L, now - startedAt)
             return RoutingLiveTrace(
                 seq = seq,
+                startedSeq = startedSeq,
                 traceKey = traceKey,
                 requestId = requestId,
                 startedAt = startedAt,
@@ -578,6 +593,7 @@ internal class RoutingLiveTraceStore(
                         protocols = candidate.protocols,
                         position = candidate.position,
                         order = index,
+                        score = candidate.score,
                     )
                 },
                 attempts = attempts.map { it.toSnapshot(now) },
@@ -661,7 +677,9 @@ internal class RoutingLiveTraceStore(
         priorityMode: String,
         schedulerEnabled: Boolean,
         candidates: List<RouteCandidate>,
+        scores: Map<RouteCandidate, CandidateScore>,
     ) {
+        val sampledAt = clock()
         update(traceKey) { trace ->
             trace.strategy = strategy
             trace.priorityMode = priorityMode
@@ -675,6 +693,9 @@ internal class RoutingLiveTraceStore(
                     upstreamModel = candidate.upstreamModel,
                     protocols = candidate.channel.protocols.map { it.value },
                     position = candidate.position,
+                    score = scores[candidate]?.let {
+                        RoutingLiveScore(it, sampledAt, trace.stream, trace.protocol, strategy, priorityMode)
+                    },
                 )
             }
             true
@@ -824,7 +845,8 @@ internal class RoutingLiveTraceHandle internal constructor(
         priorityMode: String,
         schedulerEnabled: Boolean,
         candidates: List<RouteCandidate>,
-    ) = store.configureCandidates(traceKey, strategy, priorityMode, schedulerEnabled, candidates)
+        scores: Map<RouteCandidate, CandidateScore> = emptyMap(),
+    ) = store.configureCandidates(traceKey, strategy, priorityMode, schedulerEnabled, candidates, scores)
 
     fun skip(candidate: RouteCandidate, reason: String) = store.skip(traceKey, candidate, reason)
 

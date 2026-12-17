@@ -1133,7 +1133,7 @@ onBeforeUnmount(() => {
               </option>
             </select>
           </label>
-          <label v-if="supportsTopK(policyDraft.strategy)" class="route-compact-select" title="自适应评分前 K 个候选按分加权随机，0 表示仅选最高分">
+          <label v-if="supportsTopK(policyDraft.strategy)" class="route-compact-select" title="自适应会在评分最高的 K 个候选组中按评分加权随机排序，剩余候选按评分顺序回退；0 表示全部候选组参与">
             <span>Top-K</span>
             <input
               :value="policyDraft.topK"
@@ -1148,7 +1148,7 @@ onBeforeUnmount(() => {
           </label>
           <InfoPopover label="调度策略说明">
             <template #trigger><Icon name="info" :size="14" /></template>
-            <p class="route-popover-copy">调度策略仅在当前已授权候选内重排，不扩大候选范围。「软权重」仅支持加权与自适应；「Top-K」为 0 时按评分最高者优先。修改后随底部「保存路由」一并保存。</p>
+            <p class="route-popover-copy">调度策略仅在当前已授权候选内重排，不扩大候选范围。「软权重」仅支持加权与自适应；「Top-K」为 0 时所有候选组均参与按评分加权随机排序；大于 0 时，在评分最高的 K 个候选组中加权随机排序，其余候选按评分顺序作为回退。修改后随底部「保存路由」一并保存。</p>
           </InfoPopover>
         </div>
 
