@@ -1743,4 +1743,5 @@ export interface RedactionRequest {
   blocked: boolean
   kinds: Record<string, number>
   hits: RedactionRequestHit[]
+  redactionComparisonAvailable: boolean
 }

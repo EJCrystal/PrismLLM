@@ -1956,6 +1956,7 @@ data class RedactionRequestResponse(
     val blocked: Boolean,
     val kinds: Map<String, Int>,
     val hits: List<RedactionRequestHitResponse>,
+    val redactionComparisonAvailable: Boolean = false,
 )
 
 fun RedactionSettings.toResponse(): RedactionSettingsResponse = RedactionSettingsResponse(

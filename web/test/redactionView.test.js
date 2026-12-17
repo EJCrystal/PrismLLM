@@ -12,7 +12,7 @@ for (const key of ['window', 'document', 'Document', 'navigator', 'HTMLElement',
 globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window)
 globalThis.requestAnimationFrame = dom.window.requestAnimationFrame.bind(dom.window)
 globalThis.cancelAnimationFrame = dom.window.cancelAnimationFrame.bind(dom.window)
-const { compile, createApp, nextTick, ssrContextKey } = await import('vue')
+const { compile, createApp, h, nextTick, ssrContextKey } = await import('vue')
 const { parse } = await import('@vue/compiler-sfc')
 const { createServer } = await import('vite')
 const vue = (await import('@vitejs/plugin-vue')).default
@@ -28,16 +28,21 @@ const stats = {
   distinctValues: 0, restoredCount: 0, unrecoveredCount: 0, blockedRequests: 0,
   byKind: [], byModel: [], byClientKey: [], daily: [], topValues: [],
 }
-const row = id => ({
+const row = (id, changes = {}) => ({
   id, requestId: 'req-' + id, createdAt: Date.now(), clientKeyId: null, clientKeyName: 'key', modelAlias: 'm',
   protocol: 'chat_completions', hitCount: 1, maskedCount: 1, warnedCount: 0, restoredCount: 0, unrecoveredCount: 0,
-  blocked: false, kinds: { API_KEY: 1 }, hits: [],
+  blocked: false, kinds: { API_KEY: 1 }, hits: [], redactionComparisonAvailable: true, ...changes,
 })
 async function settle() { await nextTick(); await delay(30); await nextTick() }
 
 describe('RedactionView request pagination and ordering', () => {
   let server, view, app, state, releaseFirst, lastListUrl, listUrls, handleRequests
+  let releaseComparison, holdComparison, comparisonPath, comparisonPayload
   const stub = { render: () => null }
+  const comparisonStub = {
+    props: ['comparison'],
+    render() { return h('div', { class: 'comparison-stub' }, this.comparison.before + '|' + this.comparison.after) },
+  }
 
   async function loadComponent(path, children) {
     const loaded = (await server.ssrLoadModule('/src/components/' + path)).default
@@ -67,11 +72,14 @@ describe('RedactionView request pagination and ordering', () => {
       optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom',
     })
     const CursorLoadMore = await loadComponent('CursorLoadMore.vue', { Icon: stub })
-    view = await loadComponent('RedactionView.vue', { Icon: stub, RedactionSettingsModal: stub, CursorLoadMore })
+    view = await loadComponent('RedactionView.vue', {
+      Icon: stub, RedactionSettingsModal: stub, CursorLoadMore, RedactionBodyComparisonPanel: comparisonStub,
+    })
   })
 
   beforeEach(() => {
     releaseFirst = null
+    releaseComparison = null
     lastListUrl = null
     listUrls = []
     handleRequests = target => {
@@ -80,6 +88,9 @@ describe('RedactionView request pagination and ordering', () => {
       if (query === 'second') return response([row(2)])
       return response([row(0)])
     }
+    holdComparison = false
+    comparisonPath = null
+    comparisonPayload = { before: 'key=secret', after: 'key={{API_KEY_x}}', expiresAt: Date.now() + 60_000 }
     globalThis.fetch = async (url) => {
       const target = new URL(String(url), 'http://localhost')
       if (target.pathname === '/admin/api/redaction/settings') return response(settings)
@@ -91,6 +102,11 @@ describe('RedactionView request pagination and ordering', () => {
         return handleRequests(target)
       }
       if (target.pathname === '/admin/api/redaction/values') return response([])
+      if (target.pathname.startsWith('/admin/api/redaction/requests/') && target.pathname.endsWith('/comparison')) {
+        comparisonPath = target.pathname
+        if (holdComparison) return new Promise(resolve => { releaseComparison = () => resolve(response(comparisonPayload)) })
+        return response(comparisonPayload)
+      }
       assert.fail('Unexpected API request: ' + target.pathname)
     }
   })
@@ -150,6 +166,71 @@ describe('RedactionView request pagination and ordering', () => {
     assert.equal(root.querySelector('.cursor-pager button'), null)
     assert.match(root.querySelector('.cursor-pager-status').textContent, /已到末尾/)
     assert.equal(listUrls.length, 3)
+  })
+
+  it('keeps the expanded body comparison while appending older requests', async () => {
+    const records = Array.from({ length: 30 }, (_, index) => row(100 - index))
+    handleRequests = target => response(records
+      .filter(item => !target.searchParams.has('beforeId') || item.id < Number(target.searchParams.get('beforeId')))
+      .slice(0, Number(target.searchParams.get('limit'))))
+    const root = await mount()
+    state.toggleRequest(100)
+    await nextTick()
+    root.querySelector('.redaction-comparison button').click()
+    await settle()
+    assert.deepEqual(state.redactionComparison.value, comparisonPayload)
+
+    root.querySelector('.cursor-pager button').click()
+    await settle()
+
+    assert.equal(state.requests.value.length, 30)
+    assert.equal(state.expandedRequestId.value, 100)
+    assert.deepEqual(state.redactionComparison.value, comparisonPayload)
+    assert.ok(root.querySelector('.comparison-stub'))
+  })
+
+  it('keeps an in-flight body comparison valid while appending older requests', async () => {
+    const records = Array.from({ length: 30 }, (_, index) => row(100 - index))
+    handleRequests = target => response(records
+      .filter(item => !target.searchParams.has('beforeId') || item.id < Number(target.searchParams.get('beforeId')))
+      .slice(0, Number(target.searchParams.get('limit'))))
+    holdComparison = true
+    const root = await mount()
+    state.toggleRequest(100)
+    await nextTick()
+    root.querySelector('.redaction-comparison button').click()
+    await settle()
+    assert.equal(typeof releaseComparison, 'function')
+
+    root.querySelector('.cursor-pager button').click()
+    await settle()
+    releaseComparison()
+    await settle()
+
+    assert.equal(state.requests.value.length, 30)
+    assert.equal(state.expandedRequestId.value, 100)
+    assert.deepEqual(state.redactionComparison.value, comparisonPayload)
+  })
+
+  it('discards an in-flight body comparison after resetting pagination', async () => {
+    holdComparison = true
+    const root = await mount()
+    state.toggleRequest(0)
+    await nextTick()
+    root.querySelector('.redaction-comparison button').click()
+    await settle()
+    assert.equal(typeof releaseComparison, 'function')
+
+    state.setRequestPageSize(50)
+    await settle()
+    releaseComparison()
+    await settle()
+
+    assert.equal(lastListUrl.searchParams.get('limit'), '51')
+    assert.equal(lastListUrl.searchParams.has('beforeId'), false)
+    assert.equal(state.expandedRequestId.value, null)
+    assert.equal(state.redactionComparison.value, null)
+    assert.equal(root.querySelector('.comparison-stub'), null)
   })
 
   it('does not offer another page when the first page is short', async () => {
@@ -290,5 +371,74 @@ describe('RedactionView request pagination and ordering', () => {
     } finally {
       stats.byClientKey = []
     }
+  })
+
+  it('loads the before and after comparison from an expanded redaction request', async () => {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp({
+      ...view,
+      setup(props, context) { state = view.setup(props, context); return state },
+    })
+    app.provide(ssrContextKey, { modules: new Set() })
+    app.mount(root)
+    await settle(); await settle()
+
+    state.requests.value = [row(1)]
+    state.expandedRequestId.value = 1
+    await nextTick()
+    const button = root.querySelector('.redaction-comparison button')
+    assert.ok(button)
+    assert.match(button.textContent, /查看脱敏前后对比/)
+    button.click()
+    await settle()
+    assert.equal(comparisonPath, '/admin/api/redaction/requests/1/comparison')
+    assert.deepEqual(state.redactionComparison.value, comparisonPayload)
+    assert.match(root.querySelector('.comparison-stub').textContent, /key=secret\|key=\{\{API_KEY_x\}\}/)
+  })
+
+  it('explains when the comparison is no longer available', async () => {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp({
+      ...view,
+      setup(props, context) { state = view.setup(props, context); return state },
+    })
+    app.provide(ssrContextKey, { modules: new Set() })
+    app.mount(root)
+    await settle(); await settle()
+
+    state.requests.value = [row(2, { redactionComparisonAvailable: false })]
+    state.expandedRequestId.value = 2
+    await nextTick()
+    assert.equal(root.querySelector('.redaction-comparison'), null)
+    assert.match(root.querySelector('.request-detail').textContent, /脱敏前后对比已过期或不可用/)
+  })
+
+  it('ignores an in-flight comparison after switching requests', async () => {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp({
+      ...view,
+      setup(props, context) { state = view.setup(props, context); return state },
+    })
+    app.provide(ssrContextKey, { modules: new Set() })
+    app.mount(root)
+    await settle(); await settle()
+
+    holdComparison = true
+    state.requests.value = [row(1), row(2)]
+    state.expandedRequestId.value = 1
+    await nextTick()
+    root.querySelector('.redaction-comparison button').click()
+    await settle()
+    assert.equal(typeof releaseComparison, 'function')
+    state.toggleRequest(2)
+    await nextTick()
+    releaseComparison()
+    await settle()
+    assert.equal(state.expandedRequestId.value, 2)
+    assert.equal(state.redactionComparison.value, null)
+    assert.equal(root.querySelector('.comparison-stub'), null)
   })
 })

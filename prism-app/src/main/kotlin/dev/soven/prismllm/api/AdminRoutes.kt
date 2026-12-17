@@ -1719,8 +1719,22 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     clientKeyId = call.request.queryParameters["clientKeyId"]?.takeIf { it.isNotBlank() },
                     query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
                     beforeId = beforeId,
-                ).map { it.toResponse() },
+                ).map { record ->
+                    record.toResponse().copy(
+                        redactionComparisonAvailable = app.redactionBodyComparisonCache.containsRedaction(record.id),
+                    )
+                },
             )
+        }
+
+        get("/redaction/requests/{id}/comparison") {
+            call.requireAdmin(app)
+            call.response.headers.append("Cache-Control", "no-store")
+            val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 }
+                ?: throw badRequest("invalid_redaction_request_id", "脱敏请求 ID 无效")
+            val comparison = app.redactionBodyComparisonCache.getRedaction(id)
+                ?: throw notFound("redaction_comparison_unavailable", "脱敏前后比对已过期或不可用")
+            call.respond(RedactionBodyComparisonResponse(comparison.before, comparison.after, comparison.expiresAt))
         }
 
         get("/redaction/values") {
