@@ -423,6 +423,7 @@ class GatewayApplication(
     val sessions = AdminSessions()
     internal val adminEvents = AdminEvents()
     internal val routingLiveTraces = RoutingLiveTraceStore(onChange = adminEvents::routingChanged)
+    internal val routingLiveScoringConfiguration = RoutingLiveScoringConfigurationCache()
     val cooldownStateRepository = CooldownStateRepository(databaseFactory.database)
     val cooldownStateWriter = CooldownStateWriter(cooldownStateRepository, scope)
     val candidateCooldown = CandidateCooldown(

@@ -1,12 +1,18 @@
 package dev.soven.prismllm.integration
 
+import dev.soven.prismllm.api.routingLiveScores
+import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
+import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
+import dev.soven.prismllm.resilience.CooldownKey
+import dev.soven.prismllm.resilience.CooldownStateSnapshot
 import dev.soven.prismllm.resilience.FailureKind
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingPolicy
 import dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode
 import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -34,6 +40,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @Tag("shard-2")
@@ -66,12 +73,18 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val policy = ModelRoutingPolicy("score-context", RoutingStrategy.ADAPTIVE, RoutingPriorityMode.HARD, 0, 0)
             val scheduled = app.candidateScheduler.schedule("score-context", candidates, policy,
                 app.routeCandidateStats, emptyMap(), false, respectPriority = false)
+            val earlierStream = app.routingLiveTraces.start("score-earlier-stream", "caller", "Caller", "score-context",
+                GatewayProtocol.CHAT_COMPLETIONS.value, true)
+            earlierStream.route("manual", 1)
+            earlierStream.configureCandidates("adaptive", "hard", true, candidates)
             val original = app.routingLiveTraces.start("score-original", "caller", "Caller", "score-context",
                 GatewayProtocol.CHAT_COMPLETIONS.value, false)
             original.route("manual", 1)
             original.configureCandidates("adaptive", "hard", true, scheduled.candidates, scheduled.scores)
             original.finish(200, null, null, 20, null, false)
+            earlierStream.streamProgress(512)
             val before = live()
+            assertEquals("false", current(before).first().jsonObject.getValue("score").jsonObject.getValue("stream").jsonPrimitive.content)
             assertEquals(scheduled.scores.getValue(candidates.first()).total,
                 current(before).first().jsonObject.getValue("score").jsonObject.getValue("total").jsonPrimitive.double, 0.000001)
             val frozen = decisionCandidates(before)
@@ -89,6 +102,7 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             latest.route("manual", 1)
             latest.configureCandidates("adaptive", "soft", true, candidates)
             latest.finish(200, null, null, 20, null, false)
+            earlierStream.streamProgress(512)
             val expected = app.candidateScheduler.scores(candidates, policy.copy(priorityMode = RoutingPriorityMode.SOFT, topK = 1),
                 app.routeCandidateStats, emptyMap(), true, respectPriority = false)
             val after = live()
@@ -109,6 +123,20 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(coolingCandidate["score"].let { it == null || it == JsonNull })
             val available = current(cooling).single { it.jsonObject.getValue("channelId").jsonPrimitive.content == second.id }.jsonObject
             assertEquals("single_candidate", available.getValue("score").jsonObject.getValue("reason").jsonPrimitive.content)
+            app.candidateCooldown.restore(listOf(CooldownStateSnapshot(
+                CooldownKey.KeyCandidate(first.id, first.keys.single().id, "m1").id,
+                1,
+                System.currentTimeMillis() - 1,
+            )))
+            assertTrue(current(live()).all { it.jsonObject["score"].let { score -> score != null && score != JsonNull } })
+            val probe = assertNotNull(app.candidateCooldown.acquire(first.id, first.keys.single().id, "m1"))
+            assertNull(app.candidateCooldown.cooldownState(first.id, first.keys.single().id, "m1"))
+            val probing = current(live()).associate { it.jsonObject.getValue("channelId").jsonPrimitive.content to it.jsonObject }
+            assertTrue(probing.getValue(first.id)["score"].let { it == null || it == JsonNull })
+            assertEquals("single_candidate", probing.getValue(second.id).getValue("score").jsonObject.getValue("reason").jsonPrimitive.content)
+            assertNull(app.candidateCooldown.acquire(first.id, first.keys.single().id, "m1"))
+            app.candidateCooldown.recordSuccess(probe)
+            assertTrue(current(live()).all { it.jsonObject["score"].let { score -> score != null && score != JsonNull } })
             val disabled = client.put("/admin/api/model-routing-settings") {
                 header(HttpHeaders.Cookie, cookie)
                 header("X-CSRF-Token", csrf)
@@ -119,6 +147,78 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val stopped = live()
             assertTrue(current(stopped).all { it.jsonObject["score"].let { score -> score == null || score == JsonNull } })
             assertEquals(frozen, decisionCandidates(stopped))
+        }
+    }
+
+    @Test
+    fun deniedAndPendingRequestsCannotReplaceAuthorizedScoringContext() = runBlocking {
+        val first = createChannel("score-authorized-first", "ok")
+        val second = createChannel("score-authorized-second", "ok")
+        exposeAsModel("score-authorized", first to "m1", second to "m1")
+        val allowedKey = createClientKey()
+        val deniedKeys = listOf(
+            ClientKeyAccessPolicy(allowedModelIds = emptySet()),
+            ClientKeyAccessPolicy(allowedChannelIds = emptySet()),
+        ).map { policy ->
+            val generated = ClientKeyHasher.generate()
+            app.clientKeyRepository.create(
+                name = "score-denied",
+                keyHash = generated.hash,
+                keyPrefix = generated.prefix,
+                enabled = true,
+                expiresAt = null,
+                quotas = ClientKeyQuotaLimits(maxConcurrentRequests = 1),
+                accessPolicy = policy,
+            )
+            generated.raw
+        }
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val accepted = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $allowedKey")
+                header("X-Request-Id", "score-authorized-request")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"score-authorized","stream":false,"messages":[{"role":"user","content":"hello"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, accepted.status, accepted.bodyAsText())
+            for ((index, key) in deniedKeys.withIndex()) {
+                val denied = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $key")
+                    header("X-Request-Id", "score-denied-$index")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"score-authorized","stream":true,"input":"hello"}""")
+                }
+                assertEquals(HttpStatusCode.Forbidden, denied.status, denied.bodyAsText())
+            }
+            val pending = app.routingLiveTraces.start("score-pending", "caller", "Caller", "score-authorized",
+                GatewayProtocol.RESPONSES.value, true)
+            try {
+                val snapshot = app.routingLiveTraces.snapshot()
+                val authorized = snapshot.traces.single { it.requestId == "score-authorized-request" }
+                assertTrue(authorized.candidates.isNotEmpty())
+                for (index in deniedKeys.indices) {
+                    val denied = snapshot.traces.single { it.requestId == "score-denied-$index" }
+                    assertEquals("responses", denied.protocol)
+                    assertTrue(denied.stream)
+                    assertTrue(denied.candidates.isEmpty())
+                    assertTrue(denied.startedSeq > authorized.startedSeq)
+                }
+                val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, response.status)
+                val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+                val scores = payload.getValue("routes").jsonArray.single().jsonObject.getValue("candidates").jsonArray
+                assertEquals(2, scores.size)
+                for (candidate in scores) {
+                    val score = candidate.jsonObject.getValue("score").jsonObject
+                    assertEquals("chat_completions", score.getValue("protocol").jsonPrimitive.content)
+                    assertEquals("false", score.getValue("stream").jsonPrimitive.content)
+                }
+                assertTrue(app.routingLiveScores(snapshot.copy(traces = snapshot.traces.filter { it.candidates.isEmpty() }),
+                    System.currentTimeMillis()).isEmpty())
+            } finally {
+                pending.finish(499, "cancelled", null, 0, null, true)
+            }
         }
     }
 
@@ -179,11 +279,13 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
                 app.upstreamOccupancy.end(slot)
             }
             app.modelRoutingSettingsRepository.update { it.copy(schedulerEnabled = false) }
+            app.adminEvents.providersChanged()
             val disabled = live()
             assertTrue(current(disabled, firstCandidate.credential.id)["score"].let { it == null || it == JsonNull })
             assertEquals(frozen, disabled.getValue("traces").jsonArray.single().jsonObject.getValue("candidates"))
             app.modelRoutingSettingsRepository.update { it.copy(schedulerEnabled = true) }
             exposeAsModel("score-model", second to "m1")
+            app.adminEvents.providersChanged()
             val removed = live()
             assertTrue(current(removed, firstCandidate.credential.id)["score"].let { it == null || it == JsonNull })
             assertTrue(current(removed, candidates[1].credential.id).getValue("score").jsonObject.getValue("reason").jsonPrimitive.content == "single_candidate")

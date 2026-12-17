@@ -50,6 +50,7 @@ internal data class RoutingLiveRouteCandidate(
 
 internal data class RoutingLiveTrace(
     val seq: Long,
+    val startedSeq: Long = seq,
     val traceKey: String,
     val requestId: String,
     val startedAt: Long,
@@ -517,6 +518,7 @@ internal class RoutingLiveTraceStore(
     private class MutableTrace(
         val traceKey: String,
         var seq: Long,
+        val startedSeq: Long = seq,
         val requestId: String,
         val startedAt: Long,
         var updatedAt: Long,
@@ -550,6 +552,7 @@ internal class RoutingLiveTraceStore(
             val elapsed = finishedAt?.let { totalMs ?: (it - startedAt) } ?: maxOf(0L, now - startedAt)
             return RoutingLiveTrace(
                 seq = seq,
+                startedSeq = startedSeq,
                 traceKey = traceKey,
                 requestId = requestId,
                 startedAt = startedAt,
