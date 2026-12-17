@@ -332,7 +332,7 @@ private suspend fun handleProxyRequest(
             if (masked.hitCount > 0) {
                 requestBodyCapture.replaceWith(masked.element.toString())
             }
-            if (masked.element != rawRequestJson) {
+            if (masked.element != rawRequestJson && requestBodyCapture.enabled) {
                 redactionComparisonCacheKey = app.redactionBodyComparisonCache.put(
                     rawRequestJson.toString(),
                     masked.element.toString(),
@@ -1345,7 +1345,7 @@ internal suspend fun authenticateClientKey(
 }
 
 internal class RequestBodyCapture(
-    enabled: Boolean,
+    val enabled: Boolean,
     private val maxBodyBytes: Int = MAX_LOGGED_REQUEST_BODY_BYTES,
 ) {
     private val prefix = if (enabled) java.io.ByteArrayOutputStream() else null

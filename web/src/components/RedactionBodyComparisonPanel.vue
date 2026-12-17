@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { RedactionBodyComparison } from '../types/api'
-import { buildRedactionDiff } from '../utils/redactionDiff'
+import { buildRedactionDiff, MAX_DIFF_PREVIEW_CHARS, MAX_DIFF_PREVIEW_LINES } from '../utils/redactionDiff'
 
 const props = defineProps<{ comparison: RedactionBodyComparison }>()
 const diff = computed(() => buildRedactionDiff(props.comparison.before, props.comparison.after))
@@ -11,9 +11,12 @@ const expiresAtLabel = computed(() => new Date(props.comparison.expiresAt).toLoc
 <template>
   <section class="redaction-diff" aria-label="脱敏前后请求正文比对">
     <div class="redaction-diff-summary muted small">
-      <span>差异行：{{ diff.changedLines }}</span>
+      <span>{{ diff.truncated ? '差异行（预览）' : '差异行' }}：{{ diff.changedLines }}</span>
       <span>过期时间：{{ expiresAtLabel }}</span>
     </div>
+    <p v-if="diff.truncated" class="redaction-diff-truncation muted small" role="status">
+      正文较长，仅比较并显示每侧前 {{ MAX_DIFF_PREVIEW_LINES }} 行、{{ MAX_DIFF_PREVIEW_CHARS.toLocaleString() }} 个字符内的内容；未显示部分不参与差异高亮。
+    </p>
     <div class="redaction-diff-columns">
       <section class="redaction-diff-column" aria-label="脱敏前内容">
         <h3>脱敏前 · Prism 收到</h3>
@@ -58,6 +61,10 @@ const expiresAtLabel = computed(() => new Date(props.comparison.expiresAt).toLoc
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+
+.redaction-diff-truncation {
+  margin: 0;
 }
 
 .redaction-diff-columns {

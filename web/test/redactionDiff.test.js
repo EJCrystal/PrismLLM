@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildRedactionDiff } from '../src/utils/redactionDiff'
+import { buildRedactionDiff, MAX_DIFF_PREVIEW_CHARS, MAX_DIFF_PREVIEW_LINES } from '../src/utils/redactionDiff'
 
 describe('redactionDiff: 脱敏正文比较', () => {
   it('highlights changed content while keeping matching JSON lines aligned', () => {
@@ -23,5 +23,17 @@ describe('redactionDiff: 脱敏正文比较', () => {
     assert.equal(diff.after[2].changed, true)
     assert.equal(diff.before[2].segments[0].text, 'last')
     assert.equal(diff.after[3].segments[0].text, 'last')
+  })
+
+  it('limits large previews by characters and lines', () => {
+    const characterLimited = buildRedactionDiff('x'.repeat(MAX_DIFF_PREVIEW_CHARS + 1), 'y')
+    assert.equal(characterLimited.truncated, true)
+    assert.equal(characterLimited.before[0].segments[0].text.length, MAX_DIFF_PREVIEW_CHARS)
+
+    const lines = Array.from({ length: MAX_DIFF_PREVIEW_LINES + 1 }, (_, index) => 'line-' + index).join('\n')
+    const lineLimited = buildRedactionDiff(lines, lines)
+    assert.equal(lineLimited.truncated, true)
+    assert.equal(lineLimited.before.length, MAX_DIFF_PREVIEW_LINES)
+    assert.equal(lineLimited.after.length, MAX_DIFF_PREVIEW_LINES)
   })
 })

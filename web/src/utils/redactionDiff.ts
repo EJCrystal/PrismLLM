@@ -13,28 +13,51 @@ export interface RedactionDiff {
   before: RedactionDiffLine[]
   after: RedactionDiffLine[]
   changedLines: number
+  truncated: boolean
 }
+
+export const MAX_DIFF_PREVIEW_CHARS = 100_000
+export const MAX_DIFF_PREVIEW_LINES = 500
 
 interface LineAnchor {
   before: number
   after: number
 }
 
-function formattedBody(body: string): string {
+function formattedBody(body: string): { text: string; truncated: boolean } {
+  if (body.length > MAX_DIFF_PREVIEW_CHARS) {
+    return { text: body.slice(0, MAX_DIFF_PREVIEW_CHARS), truncated: true }
+  }
+
   try {
     JSON.parse(body)
   } catch {
-    return body
+    return { text: body, truncated: false }
   }
 
   let output = ''
+  let truncated = false
   let indentation = 0
   let inString = false
   let escaped = false
+  const append = (value: string): boolean => {
+    const remaining = MAX_DIFF_PREVIEW_CHARS - output.length
+    if (remaining <= 0) {
+      truncated = true
+      return false
+    }
+    output += value.slice(0, remaining)
+    if (value.length > remaining) {
+      truncated = true
+      return false
+    }
+    return true
+  }
+
   for (let index = 0; index < body.length; index++) {
     const character = body[index]
     if (inString) {
-      output += character
+      if (!append(character)) break
       if (escaped) escaped = false
       else if (character === '\\') escaped = true
       else if (character === '"') inString = false
@@ -43,31 +66,30 @@ function formattedBody(body: string): string {
     if (/\s/.test(character)) continue
     if (character === '"') {
       inString = true
-      output += character
+      if (!append(character)) break
     } else if (character === '{' || character === '[') {
       const closing = character === '{' ? '}' : ']'
       let nextIndex = index + 1
       while (nextIndex < body.length && /\s/.test(body[nextIndex])) nextIndex++
       if (body[nextIndex] === closing) {
-        output += character + closing
+        if (!append(character + closing)) break
         index = nextIndex
       } else {
-        output += character
         indentation++
-        output += '\n' + '  '.repeat(indentation)
+        if (!append(character + '\n' + '  '.repeat(indentation))) break
       }
     } else if (character === '}' || character === ']') {
       indentation--
-      output += '\n' + '  '.repeat(indentation) + character
+      if (!append('\n' + '  '.repeat(indentation) + character)) break
     } else if (character === ',') {
-      output += ',\n' + '  '.repeat(indentation)
+      if (!append(',\n' + '  '.repeat(indentation))) break
     } else if (character === ':') {
-      output += ': '
+      if (!append(': ')) break
     } else {
-      output += character
+      if (!append(character)) break
     }
   }
-  return output
+  return { text: output, truncated }
 }
 
 function unchangedLine(text: string, number: number): RedactionDiffLine {
@@ -152,8 +174,14 @@ function findUniqueLineAnchors(before: string[], after: string[]): LineAnchor[] 
 }
 
 export function buildRedactionDiff(beforeBody: string, afterBody: string): RedactionDiff {
-  const before = formattedBody(beforeBody).split('\n')
-  const after = formattedBody(afterBody).split('\n')
+  const beforeFormatted = formattedBody(beforeBody)
+  const afterFormatted = formattedBody(afterBody)
+  const before = beforeFormatted.text.split('\n', MAX_DIFF_PREVIEW_LINES + 1)
+  const after = afterFormatted.text.split('\n', MAX_DIFF_PREVIEW_LINES + 1)
+  const truncated = beforeFormatted.truncated || afterFormatted.truncated
+    || before.length > MAX_DIFF_PREVIEW_LINES || after.length > MAX_DIFF_PREVIEW_LINES
+  before.length = Math.min(before.length, MAX_DIFF_PREVIEW_LINES)
+  after.length = Math.min(after.length, MAX_DIFF_PREVIEW_LINES)
   const anchors = findUniqueLineAnchors(before, after)
   const beforeLines: RedactionDiffLine[] = []
   const afterLines: RedactionDiffLine[] = []
@@ -189,5 +217,5 @@ export function buildRedactionDiff(beforeBody: string, afterBody: string): Redac
   }
   appendGap(before.length, after.length)
 
-  return { before: beforeLines, after: afterLines, changedLines }
+  return { before: beforeLines, after: afterLines, changedLines, truncated }
 }

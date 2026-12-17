@@ -1224,7 +1224,7 @@ onBeforeUnmount(() => {
                 <p v-if="requestBodyError" class="small" role="alert">{{ requestBodyError }}</p>
               </template>
               <div v-if="selected.redactionComparisonAvailable" class="redaction-comparison-section">
-                <p class="muted small">可查看 Prism 收到的请求与脱敏后的内容。比对内容仅保存在 Prism 内存，最长 30 分钟；此处的脱敏后内容处于协议转换前，关闭详情或切换日志会清除此页副本。</p>
+                <p class="muted small">可查看 Prism 收到的请求与脱敏后的内容。此功能与“记录请求正文”共用开关，关闭时不会采集比对原文。比对内容仅保存在 Prism 内存，最长 30 分钟；此处的脱敏后内容处于协议转换前，关闭详情或切换日志会清除此页副本。</p>
                 <button v-if="!redactionComparison" type="button" class="button subtle" :disabled="redactionComparisonLoading" @click="loadRedactionComparison">
                   {{ redactionComparisonLoading ? '读取比对内容…' : redactionComparisonError ? '重试查看比对' : '查看脱敏前后比对' }}
                 </button>

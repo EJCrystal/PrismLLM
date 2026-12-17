@@ -92,6 +92,41 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
+    @Test
+    fun comparisonDoesNotCaptureOriginalWhenRequestBodyLoggingIsDisabled() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        app.updateLogCleanupEnabled(false, false)
+        assertFalse(app.retentionSettingsRepository.isRequestBodyLoggingEnabled())
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            fun io.ktor.client.request.HttpRequestBuilder.adminHeaders() {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+            }
+
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(requestBody(false))
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+
+            val logId = requireNotNull(awaitRequestLog().id)
+            assertFalse(app.redactionBodyComparisonCache.contains(logId))
+            val listing = client.get("/admin/api/request-logs") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, listing.status)
+            val row = Json.parseToJsonElement(listing.bodyAsText()).jsonArray
+                .single { it.jsonObject["id"]!!.jsonPrimitive.content.toLong() == logId }
+            assertEquals("false", row.jsonObject["redactionComparisonAvailable"]!!.jsonPrimitive.content)
+            assertEquals(HttpStatusCode.NotFound, client.get("/admin/api/request-logs/$logId/redaction-comparison") {
+                adminHeaders()
+            }.status)
+        }
+    }
+
     private fun requestBody(stream: Boolean): String =
         """{"model":"redact-model","stream":$stream,"messages":[{"role":"user","content":"key=$secret email=$email"}]}"""
 
