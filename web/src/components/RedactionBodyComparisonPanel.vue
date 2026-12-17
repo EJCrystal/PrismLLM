@@ -1,11 +1,21 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { RedactionBodyComparison } from '../types/api'
 import { buildRedactionDiff, MAX_DIFF_PREVIEW_CHARS, MAX_DIFF_PREVIEW_LINES } from '../utils/redactionDiff'
 
 const props = defineProps<{ comparison: RedactionBodyComparison }>()
+const showFullContext = ref(false)
 const diff = computed(() => buildRedactionDiff(props.comparison.before, props.comparison.after))
+const changedBefore = computed(() => diff.value.before.filter(line => line.changed))
+const changedAfter = computed(() => diff.value.after.filter(line => line.changed))
+const visibleBefore = computed(() => showFullContext.value ? diff.value.before : changedBefore.value)
+const visibleAfter = computed(() => showFullContext.value ? diff.value.after : changedAfter.value)
+const hasHiddenContext = computed(() => changedBefore.value.length < diff.value.before.length || changedAfter.value.length < diff.value.after.length)
 const expiresAtLabel = computed(() => new Date(props.comparison.expiresAt).toLocaleTimeString())
+
+watch(() => props.comparison, () => {
+  showFullContext.value = false
+})
 
 function keepArrowKeysInDiff(event: KeyboardEvent) {
   if (event.key === 'ArrowUp' || event.key === 'ArrowDown') event.stopPropagation()
@@ -21,11 +31,26 @@ function keepArrowKeysInDiff(event: KeyboardEvent) {
     <p v-if="diff.truncated" class="redaction-diff-truncation muted small" role="status">
       正文较长，仅比较并显示每侧前 {{ MAX_DIFF_PREVIEW_LINES }} 行、{{ MAX_DIFF_PREVIEW_CHARS.toLocaleString() }} 个字符内的内容；未显示部分不参与差异高亮。
     </p>
-    <div class="redaction-diff-columns">
+    <div class="redaction-diff-toolbar">
+      <span class="muted small">{{ showFullContext ? '完整上下文' : '仅显示脱敏差异位置' }}</span>
+      <button
+        v-if="hasHiddenContext"
+        type="button"
+        class="button subtle mini"
+        :aria-expanded="showFullContext"
+        @click="showFullContext = !showFullContext"
+      >
+        {{ showFullContext ? '收起完整上下文' : '展开完整上下文' }}
+      </button>
+    </div>
+    <p v-if="!showFullContext && visibleBefore.length === 0 && visibleAfter.length === 0" class="muted small" role="status">
+      {{ hasHiddenContext ? '当前预览范围内没有发现脱敏差异，可展开完整上下文查看。' : '脱敏前后内容一致。' }}
+    </p>
+    <div v-if="visibleBefore.length || visibleAfter.length" class="redaction-diff-columns">
       <section class="redaction-diff-column" aria-label="脱敏前内容">
         <h3>脱敏前 · Prism 收到</h3>
         <div class="redaction-diff-code is-before" role="region" tabindex="0" aria-label="脱敏前请求正文" @keydown="keepArrowKeysInDiff">
-          <div v-for="line in diff.before" :key="line.number" class="redaction-diff-line" :class="{ 'is-changed': line.changed }">
+          <div v-for="line in visibleBefore" :key="line.number" class="redaction-diff-line" :class="{ 'is-changed': line.changed }">
             <span class="redaction-diff-line-number" aria-hidden="true">{{ line.number }}</span>
             <span class="redaction-diff-line-content">
               <template v-for="(segment, index) in line.segments" :key="index">
@@ -39,7 +64,7 @@ function keepArrowKeysInDiff(event: KeyboardEvent) {
       <section class="redaction-diff-column" aria-label="脱敏后内容">
         <h3>脱敏后 · 协议转换前</h3>
         <div class="redaction-diff-code is-after" role="region" tabindex="0" aria-label="脱敏后请求正文" @keydown="keepArrowKeysInDiff">
-          <div v-for="line in diff.after" :key="line.number" class="redaction-diff-line" :class="{ 'is-changed': line.changed }">
+          <div v-for="line in visibleAfter" :key="line.number" class="redaction-diff-line" :class="{ 'is-changed': line.changed }">
             <span class="redaction-diff-line-number" aria-hidden="true">{{ line.number }}</span>
             <span class="redaction-diff-line-content">
               <template v-for="(segment, index) in line.segments" :key="index">
@@ -69,6 +94,14 @@ function keepArrowKeysInDiff(event: KeyboardEvent) {
 
 .redaction-diff-truncation {
   margin: 0;
+}
+
+.redaction-diff-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .redaction-diff-columns {
