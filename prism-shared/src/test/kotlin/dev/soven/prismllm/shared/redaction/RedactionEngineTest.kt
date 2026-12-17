@@ -333,6 +333,34 @@ class RedactionEngineTest {
     }
 
     @Test
+    fun `private keys are masked and restored`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true)
+        val session = RedactionSession(settings, key)
+        val privateKey = "-----BEGIN RSA PRIVATE KEY-----\\nMIIEowIBAAKCAQEA\\n-----END RSA PRIVATE KEY-----"
+        val masked = session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "key=$privateKey") }) }
+        })
+        val text = masked.element.toString()
+        assertFalse(text.contains("BEGIN RSA PRIVATE KEY"))
+        assertTrue(text.contains("{{PRIVATE_KEY_"))
+        val content = masked.element["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(session.restoreText(content).contains(privateKey))
+    }
+
+    @Test
+    fun `unclosed private key markers stay fast`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true)
+        val text = "-----BEGIN PRIVATE KEY-----".repeat(10_000)
+        val started = System.nanoTime()
+        val masked = RedactionSession(settings, key).maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", text) }) }
+        })
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertFalse(masked.blocked)
+        assertTrue(elapsedMs < 2_000, "private key scan took " + elapsedMs + "ms")
+    }
+
+    @Test
     fun `custom regex rules use re2 and reject unsupported syntax`() {
         assertFailsWith<IllegalArgumentException> {
             normalizeRedactionSettings(RedactionSettings(rules = listOf(RedactionRule(kind = "X", regex = "(?=a)"))))

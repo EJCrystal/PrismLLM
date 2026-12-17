@@ -478,6 +478,38 @@ class RedactionSession(
         return null
     }
 
+    private fun privateKeyRanges(text: String, limit: Int): List<Pair<Int, Int>> {
+        val ranges = ArrayList<Pair<Int, Int>>()
+        var from = 0
+        while (ranges.size <= limit) {
+            val beginIndex = text.indexOf("-----BEGIN ", from)
+            if (beginIndex < 0) break
+            val beginMatch = PRIVATE_KEY_BEGIN_REGEX.matchAt(text, beginIndex)
+            if (beginMatch == null) {
+                from = beginIndex + "-----BEGIN ".length
+                continue
+            }
+            val beginEnd = beginMatch.range.last + 1
+            if (beginEnd >= text.length) break
+            var search = beginEnd + 1
+            var endIndex = -1
+            while (true) {
+                val candidate = text.indexOf("-----END ", search)
+                if (candidate < 0) break
+                val endMatch = PRIVATE_KEY_END_REGEX.matchAt(text, candidate)
+                if (endMatch != null) {
+                    endIndex = endMatch.range.last + 1
+                    break
+                }
+                search = candidate + "-----END ".length
+            }
+            if (endIndex < 0) break
+            ranges += beginIndex to endIndex
+            from = endIndex
+        }
+        return ranges
+    }
+
     private fun buildDetectors(settings: RedactionSettings): List<Detector> {
         val result = ArrayList<Detector>()
         var priority = 1
@@ -486,7 +518,7 @@ class RedactionSession(
         }
 
         if (settings.secretsEnabled) {
-            add("PRIVATE_KEY", PRIVATE_KEY_REGEX, group = 0)
+            result += Detector("PRIVATE_KEY", priority++, { text, limit -> privateKeyRanges(text, limit) })
             add("API_KEY", API_KEY_REGEX, group = 0, validate = { _, value, _, _ -> notASlug(value) })
             add("PASSWORD", PASSWORD_FIELD_REGEX, group = 1, validate = { _, value, _, _ -> passwordValue(value) }, trim = true)
             val passwordUrlRanges = regexRanges(
@@ -661,7 +693,8 @@ class RedactionSession(
             "stream_options", "client_metadata",
         )
 
-        val PRIVATE_KEY_REGEX = Regex("""-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----""")
+        val PRIVATE_KEY_BEGIN_REGEX = Regex("""-----BEGIN (?:[A-Z0-9 ]{1,64} )?PRIVATE KEY(?: BLOCK)?-----""")
+        val PRIVATE_KEY_END_REGEX = Regex("""-----END (?:[A-Z0-9 ]{1,64} )?PRIVATE KEY(?: BLOCK)?-----""")
         val API_KEY_REGEX = Regex(
             """(?<![A-Za-z0-9_-])(?:""" +
                 """sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}|""" +
