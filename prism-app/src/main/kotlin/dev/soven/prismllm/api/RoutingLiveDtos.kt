@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 data class RoutingLiveSnapshotResponse(
     val instanceId: String,
     val sampledAt: Long,
+    val activityWindowMs: Long,
     val routes: List<RoutingLiveRouteResponse> = emptyList(),
     val traces: List<RoutingLiveTraceResponse> = emptyList(),
 )

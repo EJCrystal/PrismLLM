@@ -261,6 +261,7 @@ export interface RoutingLiveTraceCandidate {
 export interface RoutingLiveSnapshot {
   instanceId: string
   sampledAt: number
+  activityWindowMs: number
   routes: RoutingLiveRoute[]
   traces: RoutingLiveTrace[]
 }

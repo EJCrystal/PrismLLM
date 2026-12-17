@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.proxy.routing.ROUTING_LIVE_ACTIVITY_WINDOW_MS
 import io.ktor.http.HttpHeaders
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -66,6 +67,7 @@ private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapsho
     return RoutingLiveSnapshotResponse(
         instanceId = routingLiveInstanceId,
         sampledAt = sampledAt,
+        activityWindowMs = ROUTING_LIVE_ACTIVITY_WINDOW_MS,
         routes = routes,
         traces = snapshot.traces.map { trace ->
             RoutingLiveTraceResponse(

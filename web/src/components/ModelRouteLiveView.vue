@@ -110,6 +110,7 @@ let inFlight = false
 let pendingLoad = false
 let loadTimer: ReturnType<typeof setTimeout> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
+let snapshotReceivedAt = 0
 let wireFrame: number | undefined
 let resizeObserver: ResizeObserver | undefined
 let abortController: AbortController | null = null
@@ -194,11 +195,20 @@ function collapseTraces(): void {
   traceListLimit.value = TRACE_PAGE_SIZE
 }
 
-const routeCards = computed<RoutingLiveRoute[]>(() => routes.value.map(route => ({
-  ...route,
-  candidates: [...route.candidates].sort((left, right) => left.order - right.order),
-  activeRequests: Math.max(route.activeRequests, route.candidates.reduce((total, candidate) => total + (candidate.activeRequests || 0), 0)),
-})))
+const routeCards = computed<RoutingLiveRoute[]>(() => {
+  const cutoff = now.value - (snapshot.value?.activityWindowMs ?? 60_000)
+  return routes.value.flatMap(route => {
+    const candidates = route.candidates
+      .filter(candidate => candidate.attempts > 0 && (candidate.activeRequests > 0 || (candidate.lastUsedAt != null && candidate.lastUsedAt >= cutoff)))
+      .sort((left, right) => left.order - right.order)
+    if (candidates.length === 0) return []
+    return [{
+      ...route,
+      candidates,
+      activeRequests: Math.max(route.activeRequests, candidates.reduce((total, candidate) => total + (candidate.activeRequests || 0), 0)),
+    }]
+  })
+})
 
 const activeCandidateTones = computed(() => {
   const map = new Map<string, FlowTone>()
@@ -420,9 +430,21 @@ function toggleTrace(traceKey: string): void {
   scheduleWires()
 }
 
+function monotonicNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+function updateClock(): void {
+  now.value = snapshot.value
+    ? snapshot.value.sampledAt + Math.max(0, monotonicNow() - snapshotReceivedAt)
+    : Date.now()
+}
+
 function startClock(): void {
   if (clockTimer || disposed || document.hidden) return
-  clockTimer = setInterval(() => { now.value = Date.now() }, 1000)
+  clockTimer = setInterval(updateClock, 1000)
 }
 
 function stopClock(): void {
@@ -527,7 +549,7 @@ function handleVisibilityChange(): void {
     }
     return
   }
-  now.value = Date.now()
+  updateClock()
   startClock()
   flowEpoch.value += 1
   void loadSnapshot(false, true)
@@ -638,7 +660,11 @@ async function loadSnapshot(force = false, supersede = false): Promise<void> {
       return
     }
     const previous = snapshot.value
+    if (!previous || previous.instanceId !== result.instanceId || result.sampledAt > previous.sampledAt) {
+      snapshotReceivedAt = monotonicNow()
+    }
     snapshot.value = result
+    updateClock()
     markSnapshotTransitions(previous, result)
     error.value = ''
   } catch (cause) {
@@ -927,7 +953,7 @@ function refreshWires(): void {
     const trace = selectedTrace.value
     const source = findElement('data-source-key', liveSourceKey(trace))
     const sourceRect = source ? relativeRect(source, canvas) : null
-    if (source && sourceRect) {
+    if (source && sourceRect && findElement('data-route-key', trace.modelId)) {
       const tone = sourceTone(liveSourceKey(trace))
       const endpoint = traceEndpoint(trace, canvas, canvasHeight)
       if (endpoint.targetRect) {
@@ -1271,8 +1297,8 @@ onBeforeUnmount(() => {
 
               <div v-if="!routeCards.length" class="live-routes-empty muted small">
                 <span class="live-empty-orbit" aria-hidden="true"></span>
-                <strong>{{ loading && !snapshot ? '正在读取实时路由…' : '等待真实请求' }}</strong>
-                <span>调用任一模型后，这里会按网关实际选择展示模型、候选凭据与在途请求。</span>
+                <strong>{{ loading && !snapshot ? '正在读取实时路由…' : '等待近期实际路由' }}</strong>
+                <span>这里只展示时间窗口内真实调用过上游的模型与候选，窗口外自动隐藏。</span>
               </div>
             </div>
           </div>
