@@ -94,7 +94,9 @@ const dailyMax = computed(() => Math.max(1, ...dailySeries.value.map((point) => 
 const activeTabCount = computed(() => (tab.value === 'requests' ? requests.value.length : values.value.length))
 
 const modelOptions = computed(() => stats.value?.byModel || [])
-const clientKeyOptions = computed(() => stats.value?.byClientKey || [])
+const clientKeyOptions = computed(() =>
+  (stats.value?.byClientKey || []).map((item) => ({ ...item, id: item.id || '__unassigned_key__' })),
+)
 const kindOptions = computed(() => stats.value?.byKind || [])
 
 const enabledSummary = computed(() => {
@@ -505,7 +507,7 @@ onBeforeUnmount(() => {
             </select>
             <select v-model="clientKeyFilter" aria-label="按调用方密钥筛选">
               <option value="">所有密钥</option>
-              <option v-for="item in clientKeyOptions" :key="item.id || item.name" :value="item.id || ''">{{ item.name }}</option>
+              <option v-for="item in clientKeyOptions" :key="item.id || item.name" :value="item.id">{{ item.name }}</option>
             </select>
           </template>
           <select v-else v-model="kindFilter" aria-label="按类型筛选">

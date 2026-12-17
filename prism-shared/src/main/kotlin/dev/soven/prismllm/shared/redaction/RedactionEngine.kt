@@ -103,7 +103,9 @@ class RedactionSession(
         val trimmed = text.trimStart()
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             val parsed = runCatching { Json.parseToJsonElement(text) }.getOrNull()
-            if (parsed != null) return restoreJsonElement(parsed).toString()
+            if (parsed != null) {
+                return restoreElement(parsed, key = null, parentKey = null, context = WalkContext(inArgs = true), topLevel = true).toString()
+            }
         }
         return restoreText(text, escaped = escapedIfText)
     }
@@ -124,6 +126,7 @@ class RedactionSession(
                 return candidate
             }
         }
+        if (text.endsWith("{") && !text.endsWith("{{")) return "{"
         if (bodyToValue.isNotEmpty()) {
             val maxBody = bodyToValue.keys.maxOf { it.length }.coerceAtMost(40)
             val from = max(0, text.length - maxBody)
@@ -210,14 +213,13 @@ class RedactionSession(
     private fun maskWholeValue(value: String, kind: String): String {
         if (value.isEmpty() || PLACEHOLDER_FULL_REGEX.matches(value)) return value
         if (isAllowed(kind, value)) return value
-        recordForcedBlocks(value)
         val minLength = if (kind == "PASSWORD") 4 else 8
-        if (value.length < minLength) return value
         val action = settings.actionFor(kind)
-        if (action == RedactionAction.WARN) {
-            recordHit(kind, tagFor(kind, value), action)
-            return value
+        if (value.length < minLength || action == RedactionAction.WARN) {
+            if (value.length >= minLength) recordHit(kind, tagFor(kind, value), action)
+            return maskDetectedText(value)
         }
+        recordForcedBlocks(value)
         val placeholder = placeholderFor(kind, value)
         recordHit(kind, placeholder, action)
         return placeholder
@@ -249,7 +251,11 @@ class RedactionSession(
     private fun maskText(text: String, forcedKind: String? = null): String {
         if (text.isEmpty()) return text
         if (forcedKind != null) return maskWholeValue(text, forcedKind)
-        if (detectors.isEmpty()) return text
+        return maskDetectedText(text)
+    }
+
+    private fun maskDetectedText(text: String): String {
+        if (text.isEmpty() || detectors.isEmpty()) return text
 
         val (candidates, overflowKind) = detectCandidates(text)
         if (overflowKind != null) {

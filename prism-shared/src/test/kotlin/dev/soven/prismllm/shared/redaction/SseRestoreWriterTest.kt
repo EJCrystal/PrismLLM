@@ -239,6 +239,24 @@ class SseRestoreWriterTest {
     }
 
     @Test
+    fun `restores placeholder split at every boundary`() {
+        val placeholder = placeholder()
+        for (cut in 1 until placeholder.length) {
+            val writer = SseRestoreWriter(newSession())
+            val out = ArrayList<String>()
+            out += feed(writer, "data: " + chatChunk("pre " + placeholder.take(cut)), "")
+            out += feed(writer, "data: " + chatChunk(placeholder.drop(cut) + " post"), "")
+            out += feed(writer, "data: [DONE]", "")
+            out += writer.finish()
+            val joined = dataPayloads(out).joinToString("") { payload ->
+                Json.parseToJsonElement(payload).jsonObject["choices"].toString()
+            }
+            assertTrue(joined.contains(secret), "cut=" + cut + " output=" + joined)
+            assertFalse(joined.contains(placeholder), "cut=" + cut + " output=" + joined)
+        }
+    }
+
+    @Test
     fun `keeps dotted keys distinct from nested object paths`() {
         val session = RedactionSession(
             RedactionSettings(

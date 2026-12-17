@@ -134,6 +134,34 @@ class RedactionRepositoryTest {
     }
 
     @Test
+    fun `unlinked client key stats and filter use sentinel`() = runBlocking<Unit> {
+        val repository = RedactionRepository(factory.database, nowMs = { now })
+        val summary = RedactionSessionSummary(
+            hitCount = 1,
+            maskedCount = 1,
+            warnedCount = 0,
+            blocked = false,
+            restoredCount = 0,
+            unrecoveredCount = 0,
+            kinds = mapOf("API_KEY" to 1),
+            hits = listOf(RedactionHitSummary("{{API_KEY_x2k3m4n5}}", "API_KEY", "mask", 1, 0)),
+        )
+        repository.record("linked", now, "key-1", "测试密钥", "model", "chat_completions", summary)
+        repository.record("unlinked", now, null, null, "model", "chat_completions", summary)
+
+        val stats = repository.stats(7, 0)
+        assertTrue(stats.byClientKey.any { it.id == "__unassigned_key__" })
+        assertEquals(
+            listOf("unlinked"),
+            repository.listRequests(7, 10, clientKeyId = "__unassigned_key__").map { it.requestId },
+        )
+        assertEquals(
+            listOf("linked"),
+            repository.listRequests(7, 10, clientKeyId = "key-1").map { it.requestId },
+        )
+    }
+
+    @Test
     fun `concurrent saves keep cache consistent with database`() = runBlocking<Unit> {
         val repository = RedactionRepository(factory.database, nowMs = { now })
         val results = (1..20).map { index ->

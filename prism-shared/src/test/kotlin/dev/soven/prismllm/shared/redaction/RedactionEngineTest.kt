@@ -429,6 +429,78 @@ class RedactionEngineTest {
     }
 
     @Test
+    fun `restore json or text restores business ids in tool arguments`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = false,
+            personalEnabled = false,
+            customWords = listOf("CUST-12345"),
+            customWordsWhole = true,
+        )
+        val session = RedactionSession(settings, key)
+        val args = "{\"customer_id\":\"CUST-12345\",\"name\":\"CUST-12345\"}"
+        val masked = session.maskRequest(buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject {
+                    put("role", "assistant")
+                    putJsonArray("tool_calls") {
+                        add(buildJsonObject {
+                            put("type", "function")
+                            putJsonObject("function") {
+                                put("name", "lookup")
+                                put("arguments", args)
+                            }
+                        })
+                    }
+                })
+            }
+        })
+        val maskedArgs = masked.element["messages"]!!.jsonArray[0].jsonObject["tool_calls"]!!.jsonArray[0]
+            .jsonObject["function"]!!.jsonObject["arguments"]!!.jsonPrimitive.content
+        assertFalse(maskedArgs.contains("CUST-12345"))
+        val restored = Json.parseToJsonElement(session.restoreJsonOrText(maskedArgs)).jsonObject
+        assertEquals("CUST-12345", restored["customer_id"]!!.jsonPrimitive.content)
+        assertEquals("CUST-12345", restored["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `short sensitive field still applies custom word masking`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = true,
+            personalEnabled = false,
+            customWords = listOf("ABCD"),
+            customWordsWhole = true,
+        )
+        val masked = RedactionSession(settings, key).maskRequest(buildJsonObject {
+            putJsonObject("metadata") { put("api_key", "ABCD") }
+        })
+        assertFalse(masked.element.toString().contains("ABCD"))
+        assertTrue(masked.hits.any { it.kind == "TERM" })
+    }
+
+    @Test
+    fun `warn sensitive field still masks nested custom word matches`() {
+        val term = "Project Nightjar"
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = true,
+            personalEnabled = false,
+            customWords = listOf(term),
+            customWordsWhole = true,
+            actions = mapOf("SECRET" to RedactionAction.WARN),
+        )
+        val masked = RedactionSession(settings, key).maskRequest(buildJsonObject {
+            putJsonObject("metadata") { put("api_key", term) }
+        })
+        val text = masked.element.toString()
+        assertFalse(text.contains(term))
+        assertTrue(masked.hits.any { it.kind == "TERM" && it.action == RedactionAction.MASK })
+        assertTrue(masked.hits.any { it.kind == "SECRET" && it.action == RedactionAction.WARN })
+        assertFalse(masked.blocked)
+    }
+
+    @Test
     fun `custom regex rules use re2 and reject unsupported syntax`() {
         assertFailsWith<IllegalArgumentException> {
             normalizeRedactionSettings(RedactionSettings(rules = listOf(RedactionRule(kind = "X", regex = "(?=a)"))))

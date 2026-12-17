@@ -36,7 +36,7 @@ const row = id => ({
 async function settle() { await nextTick(); await delay(30); await nextTick() }
 
 describe('RedactionView list request ordering', () => {
-  let server, view, app, state, releaseFirst
+  let server, view, app, state, releaseFirst, lastListUrl
   const stub = { render: () => null }
 
   before(async () => {
@@ -55,12 +55,14 @@ describe('RedactionView list request ordering', () => {
 
   beforeEach(() => {
     releaseFirst = null
+    lastListUrl = null
     globalThis.fetch = async (url) => {
       const target = new URL(String(url), 'http://localhost')
       if (target.pathname === '/admin/api/redaction/settings') return response(settings)
       if (target.pathname === '/admin/api/redaction/stats') return response(stats)
       if (target.pathname === '/admin/api/redaction/preview') return response({ maskedText: '', restoredText: '', hits: [], blocked: false })
       if (target.pathname === '/admin/api/redaction/requests') {
+        lastListUrl = target
         const q = target.searchParams.get('q')
         if (q === 'first') return new Promise(resolve => { releaseFirst = () => resolve(response([row(1)])) })
         if (q === 'second') return response([row(2)])
@@ -107,5 +109,28 @@ describe('RedactionView list request ordering', () => {
     await settle(); await settle()
     assert.deepEqual(state.requests.value.map(item => item.id), [2])
     assert.equal(state.listLoading.value, false)
+  })
+
+  it('maps an unlinked client key group to an explicit filter value', async () => {
+    stats.byClientKey = [{ id: null, name: '未知密钥', requests: 1, maskedCount: 1 }]
+    try {
+      const root = document.createElement('div')
+      document.body.appendChild(root)
+      app = createApp({
+        ...view,
+        setup(props, context) { state = view.setup(props, context); return state },
+      })
+      app.provide(ssrContextKey, { modules: new Set() })
+      app.mount(root)
+      await settle(); await settle()
+      assert.equal(state.clientKeyOptions.value[0].id, '__unassigned_key__')
+      const select = root.querySelector('select[aria-label="按调用方密钥筛选"]')
+      assert.ok(Array.from(select.options).some(option => option.value === '__unassigned_key__'))
+      state.clientKeyFilter.value = '__unassigned_key__'
+      await delay(300); await nextTick()
+      assert.equal(lastListUrl.searchParams.get('clientKeyId'), '__unassigned_key__')
+    } finally {
+      stats.byClientKey = []
+    }
   })
 })

@@ -197,10 +197,11 @@ class RedactionRepository(
 
         val byClientKey = exec(
             """
-            select client_key_id as id, coalesce(client_key_name, client_key_id, '未知密钥') as name,
+            select coalesce(client_key_id, '$UNASSIGNED_CLIENT_KEY') as id,
+                   coalesce(max(client_key_name), client_key_id, '未知密钥') as name,
                    count(*) as requests, coalesce(sum(masked_count), 0) as masked_count
             from redaction_request_logs where created_at >= ?
-            group by client_key_id, client_key_name order by masked_count desc, requests desc limit 10
+            group by client_key_id order by masked_count desc, requests desc limit 10
             """.trimIndent(),
             listOf(LongColumnType() to from),
         ) { result ->
@@ -327,8 +328,13 @@ class RedactionRepository(
             args += TextColumnType() to model.trim()
         }
         if (!clientKeyId.isNullOrBlank()) {
-            conditions += "r.client_key_id = ?"
-            args += TextColumnType() to clientKeyId.trim()
+            val trimmed = clientKeyId.trim()
+            if (trimmed == UNASSIGNED_CLIENT_KEY) {
+                conditions += "r.client_key_id is null"
+            } else {
+                conditions += "r.client_key_id = ?"
+                args += TextColumnType() to trimmed
+            }
         }
         if (!query.isNullOrBlank()) {
             val like = "%" + query.trim().replace("%", "\\%").replace("_", "\\_") + "%"
@@ -498,5 +504,6 @@ class RedactionRepository(
     private companion object {
         const val SINGLETON_ID = 1
         const val DAY_MS = 86_400_000L
+        const val UNASSIGNED_CLIENT_KEY = "__unassigned_key__"
     }
 }
