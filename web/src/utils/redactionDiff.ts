@@ -24,9 +24,9 @@ interface LineAnchor {
   after: number
 }
 
-function formattedBody(body: string): { text: string; truncated: boolean } {
-  if (body.length > MAX_DIFF_PREVIEW_CHARS) {
-    return { text: body.slice(0, MAX_DIFF_PREVIEW_CHARS), truncated: true }
+function formattedBody(body: string, formatJson: boolean): { text: string; truncated: boolean } {
+  if (!formatJson) {
+    return { text: body.slice(0, MAX_DIFF_PREVIEW_CHARS), truncated: body.length > MAX_DIFF_PREVIEW_CHARS }
   }
 
   try {
@@ -174,8 +174,9 @@ function findUniqueLineAnchors(before: string[], after: string[]): LineAnchor[] 
 }
 
 export function buildRedactionDiff(beforeBody: string, afterBody: string): RedactionDiff {
-  const beforeFormatted = formattedBody(beforeBody)
-  const afterFormatted = formattedBody(afterBody)
+  const formatJson = beforeBody.length <= MAX_DIFF_PREVIEW_CHARS && afterBody.length <= MAX_DIFF_PREVIEW_CHARS
+  const beforeFormatted = formattedBody(beforeBody, formatJson)
+  const afterFormatted = formattedBody(afterBody, formatJson)
   const before = beforeFormatted.text.split('\n', MAX_DIFF_PREVIEW_LINES + 1)
   const after = afterFormatted.text.split('\n', MAX_DIFF_PREVIEW_LINES + 1)
   const truncated = beforeFormatted.truncated || afterFormatted.truncated

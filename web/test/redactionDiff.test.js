@@ -36,4 +36,21 @@ describe('redactionDiff: 脱敏正文比较', () => {
     assert.equal(lineLimited.before.length, MAX_DIFF_PREVIEW_LINES)
     assert.equal(lineLimited.after.length, MAX_DIFF_PREVIEW_LINES)
   })
+
+  it('uses raw previews for both sides when either JSON body exceeds the character limit', () => {
+    const belowLimit = JSON.stringify({ text: 'x'.repeat(MAX_DIFF_PREVIEW_CHARS - 12) })
+    const aboveLimit = JSON.stringify({ text: 'x'.repeat(MAX_DIFF_PREVIEW_CHARS - 10) })
+
+    for (const [before, after] of [[aboveLimit, belowLimit], [belowLimit, aboveLimit]]) {
+      const diff = buildRedactionDiff(before, after)
+
+      assert.equal(diff.truncated, true)
+      assert.equal(diff.before.length, 1)
+      assert.equal(diff.after.length, 1)
+      assert.ok(diff.before[0].segments[0].text.startsWith('{"text":"'))
+      assert.ok(diff.after[0].segments[0].text.startsWith('{"text":"'))
+      assert.equal(diff.before[0].segments[0].text.includes('\n'), false)
+      assert.equal(diff.after[0].segments[0].text.includes('\n'), false)
+    }
+  })
 })
