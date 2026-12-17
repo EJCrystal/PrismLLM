@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
 
 private const val MAX_LIVE_MODEL_ID_LENGTH = 512
+internal const val ROUTING_LIVE_ACTIVITY_WINDOW_MS = 60_000L
 
 /** Internal live snapshot consumed by the admin API; never persisted and never contains secrets or bodies. */
 internal data class RoutingLiveSnapshot(
@@ -263,75 +264,54 @@ internal class RoutingLiveTraceStore(
             ).map { it.toSnapshot(now) }
         }
         return RoutingLiveSnapshot(
-            routes = buildRoutes(orderedTraces).map { it.toSnapshot(now) },
+            routes = buildRoutes(orderedTraces, now).map { it.toSnapshot(now) },
             traces = orderedTraces,
         )
     }
 
-    private fun buildRoutes(orderedTraces: List<RoutingLiveTrace>): List<RouteBuilder> {
+    private fun buildRoutes(orderedTraces: List<RoutingLiveTrace>, now: Long): List<RouteBuilder> {
         val builders = LinkedHashMap<String, RouteBuilder>()
         val tracesByModel = LinkedHashMap<String, MutableList<RoutingLiveTrace>>()
         for (trace in orderedTraces) {
-            tracesByModel.getOrPut(trace.modelId) { mutableListOf() }.add(trace)
+            val attempts = trace.attempts.filter { attempt ->
+                (trace.finishedAt == null && attempt.state == "active") ||
+                    (attempt.finishedAt ?: attempt.startedAt) >= now - ROUTING_LIVE_ACTIVITY_WINDOW_MS
+            }
+            if (attempts.isEmpty()) continue
+            tracesByModel.getOrPut(trace.modelId) { mutableListOf() }.add(trace.copy(attempts = attempts))
         }
         for ((modelId, modelTraces) in tracesByModel) {
             val builder = RouteBuilder(modelId)
             for (trace in modelTraces) {
                 builder.mergeMetadata(trace)
-                if (trace.candidates.isNotEmpty() && builder.candidates.isEmpty()) {
-                    trace.candidates.forEachIndexed { index, candidate ->
-                        val definition = LiveCandidateDefinition(
-                            channelId = candidate.channelId,
-                            channelName = candidate.channelName,
-                            credentialId = candidate.credentialId,
-                            credentialName = candidate.credentialName,
-                            upstreamModel = candidate.upstreamModel,
-                            protocols = candidate.protocols,
-                            position = candidate.position,
-                        )
-                        builder.candidates[definition.key] = RouteCandidateBuilder(
-                            definition = definition,
-                            order = index,
-                        )
-                    }
-                }
-                builder.lastUsedAt = maxOf(builder.lastUsedAt ?: 0L, trace.startedAt).takeIf { it > 0 }
-                if (trace.finishedAt == null) builder.activeRequests += 1
-            }
-            builders[modelId] = builder
-            for (trace in modelTraces) {
-                if (builder.candidates.isEmpty() && trace.attempts.isNotEmpty()) {
-                    trace.attempts.forEachIndexed { index, attempt ->
-                        val definition = LiveCandidateDefinition(
-                            channelId = attempt.channelId,
-                            channelName = attempt.channelName,
-                            credentialId = attempt.credentialId,
-                            credentialName = attempt.credentialName,
-                            upstreamModel = attempt.upstreamModel,
-                            protocols = emptyList(),
-                            position = index,
-                        )
-                        builder.candidates[definition.key] = RouteCandidateBuilder(definition, index)
-                    }
+                val lastAttemptAt = trace.attempts.maxOf { it.finishedAt ?: it.startedAt }
+                builder.lastUsedAt = maxOf(builder.lastUsedAt ?: Long.MIN_VALUE, lastAttemptAt)
+                if (trace.finishedAt == null && trace.attempts.any { it.state == "active" }) builder.activeRequests += 1
+                val configuredCandidates = trace.candidates.associateBy { candidate ->
+                    candidateKey(candidate.channelId, candidate.credentialId, candidate.upstreamModel)
                 }
                 for (attempt in trace.attempts) {
                     val key = candidateKey(attempt.channelId, attempt.credentialId, attempt.upstreamModel)
+                    val configured = configuredCandidates[key]
+                    val definition = LiveCandidateDefinition(
+                        channelId = configured?.channelId ?: attempt.channelId,
+                        channelName = configured?.channelName ?: attempt.channelName,
+                        credentialId = configured?.credentialId ?: attempt.credentialId,
+                        credentialName = configured?.credentialName ?: attempt.credentialName,
+                        upstreamModel = configured?.upstreamModel ?: attempt.upstreamModel,
+                        protocols = configured?.protocols ?: emptyList(),
+                        position = configured?.position ?: builder.candidates.size,
+                    )
                     val candidate = builder.candidates.getOrPut(key) {
-                        RouteCandidateBuilder(
-                            definition = LiveCandidateDefinition(
-                                channelId = attempt.channelId,
-                                channelName = attempt.channelName,
-                                credentialId = attempt.credentialId,
-                                credentialName = attempt.credentialName,
-                                upstreamModel = attempt.upstreamModel,
-                                protocols = emptyList(),
-                                position = builder.candidates.size,
-                            ),
-                            order = builder.candidates.size,
-                        )
+                        RouteCandidateBuilder(definition, configured?.position ?: builder.candidates.size)
                     }
                     candidate.attempts += 1
                     val eventAt = attempt.finishedAt ?: attempt.startedAt
+                    val latest = candidate.latestAttempt
+                    val latestAt = latest?.let { it.finishedAt ?: it.startedAt } ?: Long.MIN_VALUE
+                    if (eventAt > latestAt || (eventAt == latestAt && attempt.eventSeq >= (latest?.eventSeq ?: Long.MIN_VALUE))) {
+                        candidate.latestAttempt = attempt
+                    }
                     if (trace.finishedAt == null && attempt.state == "active") {
                         candidate.activeRequests += 1
                         val active = candidate.activeAttempt
@@ -342,27 +322,13 @@ internal class RoutingLiveTraceStore(
                     if (eventAt > candidate.latestEventAt || (eventAt == candidate.latestEventAt && attempt.eventSeq >= candidate.latestEventSeq)) {
                         candidate.latestEventAt = eventAt
                         candidate.latestEventSeq = attempt.eventSeq
-                        candidate.latestAttempt = attempt
                         candidate.latestSkipAt = null
                         candidate.latestSkipReason = null
                     }
                 }
                 for (skip in trace.skipped) {
                     val key = candidateKey(skip.channelId, skip.credentialId, skip.upstreamModel)
-                    val candidate = builder.candidates.getOrPut(key) {
-                        RouteCandidateBuilder(
-                            definition = LiveCandidateDefinition(
-                                channelId = skip.channelId,
-                                channelName = skip.channelName,
-                                credentialId = skip.credentialId,
-                                credentialName = skip.credentialName,
-                                upstreamModel = skip.upstreamModel,
-                                protocols = emptyList(),
-                                position = builder.candidates.size,
-                            ),
-                            order = builder.candidates.size,
-                        )
-                    }
+                    val candidate = builder.candidates[key] ?: continue
                     if (skip.at > candidate.latestEventAt || (skip.at == candidate.latestEventAt && skip.eventSeq >= candidate.latestEventSeq)) {
                         candidate.latestEventAt = skip.at
                         candidate.latestEventSeq = skip.eventSeq
@@ -371,6 +337,7 @@ internal class RoutingLiveTraceStore(
                     }
                 }
             }
+            builders[modelId] = builder
         }
         return builders.values.sortedWith(
             compareByDescending<RouteBuilder> { it.activeRequests }
@@ -478,7 +445,7 @@ internal class RoutingLiveTraceStore(
                 lastErrorCode = latest?.errorCode,
                 lastElapsedMs = latest?.elapsedMs ?: latest?.let { maxOf(0L, now - it.startedAt) },
                 lastFirstTokenMs = latest?.firstTokenMs,
-                lastUsedAt = maxOf(latest?.finishedAt ?: latest?.startedAt ?: 0L, latestSkipAt ?: 0L).takeIf { it > 0 },
+                lastUsedAt = latest?.finishedAt ?: latest?.startedAt,
                 tokensPerSecond = liveSpeed,
                 skipReason = if (state == "skipped") latestSkipReason else null,
             )
@@ -519,7 +486,7 @@ internal class RoutingLiveTraceStore(
             schedulerEnabled = schedulerEnabled,
             activeRequests = activeRequests,
             lastUsedAt = lastUsedAt,
-            candidates = candidates.values.map { it.toSnapshot(now) },
+            candidates = candidates.values.filter { it.attempts > 0 }.map { it.toSnapshot(now) },
         )
     }
 

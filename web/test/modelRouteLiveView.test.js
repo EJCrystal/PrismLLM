@@ -51,6 +51,7 @@ function makeSnapshot() {
   return {
     instanceId: 'test-instance',
     sampledAt: now,
+    activityWindowMs: 60_000,
     routes: [{
       modelId: 'deepseek-v4.1-flash', mode: 'manual', routeFingerprint: 'fedcba9876543210', strategy: 'adaptive', priorityMode: 'hard',
       schedulerEnabled: true, activeRequests: 1, lastUsedAt: now - 800,
@@ -261,6 +262,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
   })
 
   it('兼容无评分的快照并说明冷启动、单候选和非流式评分', async () => {
+    snapshot.routes[0].candidates[2].attempts = 1
     snapshot.routes[0].candidates[0].score = makeScore({
       applied: false, reason: 'cold_start', samples: 2, liveSamples: 0,
       successSource: 'neutral', latencySource: 'neutral', stream: false,
@@ -418,10 +420,10 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(content, /WorkBuddy AI/)
     assert.match(content, /demo-user@example\.com/)
     assert.match(content, /回答中/)
-    assert.match(content, /冷却中/)
+    assert.doesNotMatch(content, /冷却中/)
     assert.match(content, /重试成功/)
     assert.match(content, /仅统计保留轨迹/)
-    assert.equal(host.querySelectorAll('.live-candidate').length, 3)
+    assert.equal(host.querySelectorAll('.live-candidate').length, 2)
     assert.equal(host.querySelectorAll('.live-trace').length, 3)
     assert.equal(host.querySelector('.route-decision-trigger'), null)
     assert.ok(host.querySelector('.live-source-node.tone-brand, .live-source-node.tone-reasoning, .live-source-node.tone-success, .live-source-node.tone-warning'))
@@ -602,6 +604,63 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.doesNotMatch(text(host.querySelector('.live-trace-id')), /路由指纹|路由版本/)
   })
 
+  it('只显示窗口内实际调用的候选，过期后移除模型与连线', async () => {
+    snapshot = makeSnapshot()
+    const sampledAt = Date.now()
+    snapshot.activityWindowMs = 10_000
+
+    const intervals = []
+    const originalSetInterval = globalThis.setInterval
+    const originalNow = Date.now
+    globalThis.setInterval = (callback, ms) => {
+      intervals.push({ callback, ms })
+      return 100_000 + intervals.length
+    }
+    try {
+      await mount()
+      assert.equal(host.querySelectorAll('.live-route-card').length, 1)
+      assert.equal(host.querySelectorAll('.live-candidate').length, 2)
+      assert.equal(host.querySelector('[data-candidate-key*="key-prism-c"]'), null)
+
+      const clock = intervals.find(interval => interval.ms === 1000)
+      assert.ok(clock, 'the page clock should drive local activity expiry')
+      const completedAt = sampledAt + 15_000
+      Date.now = () => completedAt
+      clock.callback()
+      await settle()
+      assert.equal(host.querySelectorAll('.live-route-card').length, 1, 'an in-flight request remains visible past the activity window')
+
+      const completed = clone(snapshot)
+      completed.sampledAt = completedAt
+      completed.routes[0].activeRequests = 0
+      completed.routes[0].lastUsedAt = completedAt
+      completed.routes[0].candidates[0].activeRequests = 0
+      completed.routes[0].candidates[0].state = 'success'
+      completed.routes[0].candidates[0].lastUsedAt = completedAt
+      completed.traces[0].updatedAt = completedAt
+      completed.traces[0].finishedAt = completedAt
+      completed.traces[0].state = 'succeeded'
+      completed.traces[0].attempts[0].state = 'success'
+      completed.traces[0].attempts[0].finishedAt = completedAt
+      snapshot = completed
+      fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
+      await delay(170)
+      await settle()
+      assert.equal(host.querySelectorAll('.live-route-card').length, 1, 'a just-completed request remains visible')
+
+      Date.now = () => completedAt + 10_001
+      clock.callback()
+      await settle()
+      assert.equal(host.querySelectorAll('.live-route-card').length, 0)
+      assert.equal(host.querySelectorAll('.live-candidate').length, 0)
+      assert.equal(host.querySelectorAll('.live-wire').length, 0)
+      assert.ok(host.querySelector('.live-routes-empty'))
+    } finally {
+      Date.now = originalNow
+      globalThis.setInterval = originalSetInterval
+    }
+  })
+
   it('账号打码会同时遮住模型候选与调用方名称', async () => {
     await mount()
     assert.match(text(host), /demo-user@example\.com/)
@@ -694,8 +753,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       position: index,
       state: 'idle',
       activeRequests: 0,
-      attempts: 0,
-      lastUsedAt: null,
+      attempts: 1,
+      lastUsedAt: now - 1000,
       lastStatusCode: null,
       lastErrorCode: null,
       tokensPerSecond: null,
@@ -715,8 +774,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
             position: candidateIndex,
             state: 'idle',
             activeRequests: 0,
-            attempts: 0,
-            lastUsedAt: null,
+            attempts: 1,
+            lastUsedAt: now - 1000,
           })),
     }))
     snapshot.traces = [snapshot.traces[0]]
@@ -1216,7 +1275,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelectorAll('.live-wire').length, 0)
     assert.equal(host.querySelectorAll('.live-flight').length, 0)
     assert.equal(host.querySelectorAll('.live-held-dot').length, 0)
-    assert.equal(host.querySelectorAll('.live-candidate').length, 3)
+    assert.equal(host.querySelectorAll('.live-candidate').length, 2)
     assert.ok(host.querySelector('.live-hub'))
 
     narrowMatches = false
@@ -1252,8 +1311,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       position: index,
       state: 'idle',
       activeRequests: 0,
-      attempts: 0,
-      lastUsedAt: null,
+      attempts: 1,
+      lastUsedAt: now - 1000,
       lastStatusCode: null,
       lastErrorCode: null,
       tokensPerSecond: null,
@@ -1315,8 +1374,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
         position: index,
         state: 'idle',
         activeRequests: 0,
-        attempts: 0,
-        lastUsedAt: null,
+        attempts: 1,
+        lastUsedAt: Date.now() - 1000,
       })),
     }
     snapshot.routes = [clone(baseRoute), heavyRoute]
@@ -1756,8 +1815,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       ...clone(candidate),
       state: 'idle',
       activeRequests: 0,
-      attempts: 0,
-      lastUsedAt: null,
+      attempts: 1,
+      lastUsedAt: Date.now() - 1000,
       lastStatusCode: null,
       lastErrorCode: null,
       tokensPerSecond: null,
@@ -1855,8 +1914,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       position: index,
       state: 'idle',
       activeRequests: 0,
-      attempts: 0,
-      lastUsedAt: null,
+      attempts: 1,
+      lastUsedAt: Date.now() - 1000,
       lastStatusCode: null,
       lastErrorCode: null,
       tokensPerSecond: null,
@@ -1867,8 +1926,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       position: 4,
       state: 'idle',
       activeRequests: 0,
-      attempts: 0,
-      lastUsedAt: null,
+      attempts: 1,
+      lastUsedAt: Date.now() - 1000,
       lastStatusCode: null,
       lastErrorCode: null,
       tokensPerSecond: null,
