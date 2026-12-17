@@ -105,6 +105,46 @@ class SseRestoreWriterTest {
     }
 
     @Test
+    fun `duplicate Responses text events count a placeholder once`() {
+        val session = newSession()
+        val placeholder = session.summary().hits.single().placeholder
+        val writer = SseRestoreWriter(session)
+        val events = listOf(
+            buildJsonObject {
+                put("type", "response.output_text.delta")
+                put("delta", placeholder)
+            },
+            buildJsonObject {
+                put("type", "response.output_text.done")
+                put("text", placeholder)
+            },
+            buildJsonObject {
+                put("type", "response.completed")
+                putJsonObject("response") {
+                    putJsonArray("output") {
+                        add(buildJsonObject {
+                            put("type", "message")
+                            putJsonArray("content") {
+                                add(buildJsonObject {
+                                    put("type", "output_text")
+                                    put("text", placeholder)
+                                })
+                            }
+                        })
+                    }
+                }
+            },
+        )
+        val output = events.flatMap { feed(writer, "data: $it", "") } + writer.finish()
+
+        assertEquals(3, dataPayloads(output).size)
+        assertTrue(dataPayloads(output).all { it.contains(secret) })
+        assertTrue(dataPayloads(output).none { it.contains(placeholder) })
+        assertEquals(1, session.summary().restoredCount)
+        assertEquals(1, session.summary().hits.single().restoredCount)
+    }
+
+    @Test
     fun `different stream paths are not merged`() {
         val placeholder = placeholder()
         val cut = placeholder.length / 2

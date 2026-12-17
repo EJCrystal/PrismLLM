@@ -70,6 +70,36 @@ class RedactionEngineTest {
     }
 
     @Test
+    fun `does not count client placeholders as unrecovered`() {
+        val session = RedactionSession(RedactionSettings(enabled = true, secretsEnabled = true), key)
+        session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", openAiKey) }) }
+        })
+        val localPlaceholder = session.summary().hits.single().placeholder
+        val clientPlaceholder = "{{SECRET_abcde234}}"
+
+        val restored = session.restoreText("$clientPlaceholder $localPlaceholder")
+
+        assertEquals("$clientPlaceholder $openAiKey", restored)
+        assertEquals(1, session.summary().restoredCount)
+        assertEquals(0, session.summary().unrecoveredCount)
+    }
+
+    @Test
+    fun `counts a restored placeholder only once per session`() {
+        val session = RedactionSession(RedactionSettings(enabled = true, secretsEnabled = true), key)
+        session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", openAiKey) }) }
+        })
+        val placeholder = session.summary().hits.single().placeholder
+
+        assertEquals("$openAiKey $openAiKey", session.restoreText("$placeholder $placeholder"))
+        assertEquals(openAiKey, session.restoreText(placeholder))
+        assertEquals(1, session.summary().restoredCount)
+        assertEquals(1, session.summary().hits.single().restoredCount)
+    }
+
+    @Test
     fun `same value gets same placeholder across requests`() {
         val settings = RedactionSettings(enabled = true, secretsEnabled = true)
         fun maskOnce(): String {
