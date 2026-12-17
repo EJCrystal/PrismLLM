@@ -45,4 +45,23 @@ class RedactionBodyComparisonCacheTest {
         assertEquals("second", cache.get(2)?.before)
         assertNull(cache.put("x".repeat(600), "y"))
     }
+
+    @Test
+    fun attachesComparisonsToRedactionRecordIdsIndependentlyOfLogIds() {
+        var now = 1_000L
+        val cache = RedactionBodyComparisonCache(ttlMs = 1_000, nowMs = { now })
+        val key = cache.put("before", "after")
+
+        assertFalse(cache.containsRedaction(7))
+        cache.attachRedaction(key, 7)
+        cache.attach(key, 42)
+        assertTrue(cache.containsRedaction(7))
+        assertTrue(cache.contains(42))
+        assertEquals(RedactionBodyComparison("before", "after", 2_000), cache.getRedaction(7))
+
+        now = 2_000
+        assertNull(cache.getRedaction(7))
+        assertFalse(cache.containsRedaction(7))
+        assertFalse(cache.contains(42))
+    }
 }

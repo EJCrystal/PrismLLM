@@ -96,14 +96,14 @@ class RedactionRepository(
         modelAlias: String,
         protocol: String,
         summary: RedactionSessionSummary,
-    ) {
-        if (summary.hitCount <= 0) return
+    ): Long? {
+        if (summary.hitCount <= 0) return null
         val kindsJson = buildJsonObject {
             summary.kinds.forEach { (kind, count) -> put(kind, count) }
         }.toString()
-        try {
+        return try {
             suspendTransaction(database) {
-                RedactionRequestLogsTable.insert {
+                val id = RedactionRequestLogsTable.insert {
                     it[RedactionRequestLogsTable.requestId] = requestId.take(64)
                     it[RedactionRequestLogsTable.createdAt] = createdAt
                     it[RedactionRequestLogsTable.clientKeyId] = clientKeyId?.take(64)
@@ -117,7 +117,7 @@ class RedactionRepository(
                     it[unrecoveredCount] = summary.unrecoveredCount
                     it[blocked] = summary.blocked
                     it[RedactionRequestLogsTable.kindsJson] = kindsJson
-                }
+                } get RedactionRequestLogsTable.id
                 for (hit in summary.hits) {
                     RedactionHitsTable.insert {
                         it[RedactionHitsTable.requestId] = requestId.take(64)
@@ -129,11 +129,13 @@ class RedactionRepository(
                         it[restoredCount] = hit.restoredCount
                     }
                 }
+                id
             }
         } catch (cause: kotlinx.coroutines.CancellationException) {
             throw cause
         } catch (cause: Exception) {
             logger.warn("redaction stats write failed, requestId={}", requestId, cause)
+            null
         }
     }
 
@@ -345,8 +347,7 @@ class RedactionRepository(
         }
         val sql = """
             select r.id, r.request_id, r.created_at, r.client_key_id, r.client_key_name, r.model_alias, r.protocol,
-                   r.hit_count, r.masked_count, r.warned_count, r.restored_count, r.unrecovered_count, r.blocked, r.kinds_json,
-                   (select l.id from request_logs l where l.request_id = r.request_id order by l.id desc limit 1) as request_log_id
+                   r.hit_count, r.masked_count, r.warned_count, r.restored_count, r.unrecovered_count, r.blocked, r.kinds_json
             from redaction_request_logs r
             where ${conditions.joinToString(" and ")}
             order by r.created_at desc, r.id desc
@@ -356,12 +357,10 @@ class RedactionRepository(
         val rows = exec(sql, args) { result ->
             buildList {
                 while (result.next()) {
-                    val requestLogId = result.getLong("request_log_id").takeUnless { result.wasNull() }
                     add(
                         RawRequestRow(
                             id = result.getLong("id"),
                             requestId = result.getString("request_id"),
-                            requestLogId = requestLogId,
                             createdAt = result.getLong("created_at"),
                             clientKeyId = result.getString("client_key_id"),
                             clientKeyName = result.getString("client_key_name"),
@@ -403,7 +402,6 @@ class RedactionRepository(
             RedactionRequestRecord(
                 id = row.id,
                 requestId = row.requestId,
-                requestLogId = row.requestLogId,
                 createdAt = row.createdAt,
                 clientKeyId = row.clientKeyId,
                 clientKeyName = row.clientKeyName,
@@ -491,7 +489,6 @@ class RedactionRepository(
     private data class RawRequestRow(
         val id: Long,
         val requestId: String,
-        val requestLogId: Long?,
         val createdAt: Long,
         val clientKeyId: String?,
         val clientKeyName: String?,

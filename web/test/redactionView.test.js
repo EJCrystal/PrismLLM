@@ -31,7 +31,7 @@ const stats = {
 const row = (id, changes = {}) => ({
   id, requestId: 'req-' + id, createdAt: Date.now(), clientKeyId: null, clientKeyName: 'key', modelAlias: 'm',
   protocol: 'chat_completions', hitCount: 1, maskedCount: 1, warnedCount: 0, restoredCount: 0, unrecoveredCount: 0,
-  blocked: false, kinds: { API_KEY: 1 }, hits: [], requestLogId: id + 1000, redactionComparisonAvailable: true, ...changes,
+  blocked: false, kinds: { API_KEY: 1 }, hits: [], redactionComparisonAvailable: true, ...changes,
 })
 async function settle() { await nextTick(); await delay(30); await nextTick() }
 
@@ -77,7 +77,7 @@ describe('RedactionView list request ordering', () => {
         return response([row(0)])
       }
       if (target.pathname === '/admin/api/redaction/values') return response([])
-      if (target.pathname.startsWith('/admin/api/request-logs/') && target.pathname.endsWith('/redaction-comparison')) {
+      if (target.pathname.startsWith('/admin/api/redaction/requests/') && target.pathname.endsWith('/comparison')) {
         comparisonPath = target.pathname
         if (holdComparison) return new Promise(resolve => { releaseComparison = () => resolve(response(comparisonPayload)) })
         return response(comparisonPayload)
@@ -166,7 +166,7 @@ describe('RedactionView list request ordering', () => {
     assert.match(button.textContent, /查看脱敏前后对比/)
     button.click()
     await settle()
-    assert.equal(comparisonPath, '/admin/api/request-logs/1001/redaction-comparison')
+    assert.equal(comparisonPath, '/admin/api/redaction/requests/1/comparison')
     assert.deepEqual(state.redactionComparison.value, comparisonPayload)
     assert.match(root.querySelector('.comparison-stub').textContent, /key=secret\|key=\{\{API_KEY_x\}\}/)
   })

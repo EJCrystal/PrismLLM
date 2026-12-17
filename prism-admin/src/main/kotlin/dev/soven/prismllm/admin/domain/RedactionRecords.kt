@@ -6,7 +6,6 @@ import dev.soven.prismllm.shared.redaction.RedactionHitSummary
 data class RedactionRequestRecord(
     val id: Long,
     val requestId: String,
-    val requestLogId: Long? = null,
     val createdAt: Long,
     val clientKeyId: String?,
     val clientKeyName: String?,

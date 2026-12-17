@@ -1139,6 +1139,10 @@ private suspend fun handleProxyRequest(
                             protocol = protocol.value,
                             summary = summary,
                         )
+                    }.onSuccess { redactionId ->
+                        if (redactionId != null) {
+                            app.redactionBodyComparisonCache.attachRedaction(redactionComparisonCacheKey, redactionId)
+                        }
                     }.onFailure { cause ->
                         proxyLogger.warn("redaction stats write failed, requestId={}", requestId, cause)
                     }

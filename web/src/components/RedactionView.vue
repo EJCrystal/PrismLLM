@@ -154,12 +154,12 @@ function clearRedactionComparison(): void {
 }
 
 async function loadRedactionComparison(row: RedactionRequest): Promise<void> {
-  if (row.requestLogId == null || !row.redactionComparisonAvailable || redactionComparisonLoading.value) return
+  if (!row.redactionComparisonAvailable || redactionComparisonLoading.value) return
   const generation = ++redactionComparisonGeneration
   redactionComparisonLoading.value = true
   redactionComparisonError.value = ''
   try {
-    const result = await api.getRequestLogRedactionComparison(row.requestLogId)
+    const result = await api.getRedactionRequestComparison(row.id)
     if (generation !== redactionComparisonGeneration || expandedRequestId.value !== row.id) return
     const expiresIn = result.expiresAt - Date.now()
     if (expiresIn <= 0) {
@@ -623,7 +623,7 @@ onBeforeUnmount(() => {
                 <span class="hit-counts">请求 {{ hit.requestCount }} · 恢复 {{ hit.restoredCount }}</span>
               </div>
             </div>
-            <div v-if="row.redactionComparisonAvailable && row.requestLogId != null" class="redaction-comparison">
+            <div v-if="row.redactionComparisonAvailable" class="redaction-comparison">
               <p class="muted small">可查看 Prism 收到的请求与脱敏后的内容；对比仅保存在内存，最长 30 分钟。</p>
               <button v-if="!redactionComparison" type="button" class="button subtle" :disabled="redactionComparisonLoading" @click="loadRedactionComparison(row)">
                 {{ redactionComparisonLoading ? '读取对比内容…' : redactionComparisonError ? '重试查看对比' : '查看脱敏前后对比' }}

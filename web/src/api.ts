@@ -479,6 +479,7 @@ export const api = {
     if (q.trim()) params.set('q', q.trim())
     return requestList<RedactionRequest>('/redaction/requests?' + params, options)
   },
+  getRedactionRequestComparison: (id: number) => request<RedactionBodyComparison>('/redaction/requests/' + id + '/comparison'),
   listRedactionValues: ({ days = 7, limit = 100, kind = '', q = '' }: { days?: number; limit?: number; kind?: string; q?: string } = {}, options: RequestOptions = {}) => {
     const params = new URLSearchParams({ days: String(days), limit: String(limit) })
     if (kind) params.set('kind', kind)

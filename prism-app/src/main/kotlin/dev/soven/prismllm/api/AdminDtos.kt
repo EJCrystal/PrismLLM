@@ -1943,7 +1943,6 @@ data class RedactionRequestHitResponse(
 data class RedactionRequestResponse(
     val id: Long,
     val requestId: String,
-    val requestLogId: Long? = null,
     val createdAt: Long,
     val clientKeyId: String? = null,
     val clientKeyName: String? = null,
@@ -2021,7 +2020,6 @@ fun RedactionValueRecord.toResponse(): RedactionValueResponse =
 fun RedactionRequestRecord.toResponse(): RedactionRequestResponse = RedactionRequestResponse(
     id = id,
     requestId = requestId,
-    requestLogId = requestLogId,
     createdAt = createdAt,
     clientKeyId = clientKeyId,
     clientKeyName = clientKeyName,

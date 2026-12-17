@@ -1730,7 +1730,6 @@ export interface RedactionRequestHit {
 export interface RedactionRequest {
   id: number
   requestId: string
-  requestLogId: number | null
   createdAt: number
   clientKeyId: string | null
   clientKeyName: string | null
