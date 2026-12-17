@@ -90,7 +90,7 @@ class RedactionEngineTest {
         val settings = RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true)
         val session = RedactionSession(settings, key)
         val args = buildJsonObject {
-            put("password", "hunter2")
+            put("db_pass", "hunter2")
             put("email", "alice@acme-corp.cn")
         }.toString()
         val request = buildJsonObject {
@@ -141,7 +141,7 @@ class RedactionEngineTest {
         assertFalse(maskedArgs.contains("hunter2"))
         assertFalse(maskedArgs.contains("alice@acme-corp.cn"))
         val maskedArgsObject = Json.parseToJsonElement(maskedArgs).jsonObject
-        val maskedPassword = maskedArgsObject["password"]!!.jsonPrimitive.content
+        val maskedPassword = maskedArgsObject["db_pass"]!!.jsonPrimitive.content
         val maskedEmail = maskedArgsObject["email"]!!.jsonPrimitive.content
         assertTrue(maskedPassword.startsWith("{{PASSWORD_"))
         assertTrue(maskedEmail.startsWith("{{EMAIL_"))
@@ -167,7 +167,7 @@ class RedactionEngineTest {
         val restoredArgs = restored.jsonObject["choices"]!!.jsonArray[0].jsonObject["message"]!!
             .jsonObject["tool_calls"]!!.jsonArray[0].jsonObject["function"]!!.jsonObject["arguments"]!!.jsonPrimitive.content
         val restoredArgsObject = Json.parseToJsonElement(restoredArgs).jsonObject
-        assertEquals("hunter2", restoredArgsObject["password"]!!.jsonPrimitive.content)
+        assertEquals("hunter2", restoredArgsObject["db_pass"]!!.jsonPrimitive.content)
         assertEquals("alice@acme-corp.cn", restoredArgsObject["email"]!!.jsonPrimitive.content)
     }
 
@@ -177,7 +177,7 @@ class RedactionEngineTest {
         val session = RedactionSession(settings, key)
         val secret = "abc\"def"
         val request = buildJsonObject {
-            putJsonObject("metadata") { put("password", secret) }
+            putJsonObject("metadata") { put("db_pass", secret) }
         }
         val masked = session.maskRequest(request)
         val placeholder = masked.hits.single().placeholder
@@ -331,4 +331,77 @@ class RedactionEngineTest {
         assertTrue(elapsedMs < 2_000, "RE2 matching took ${elapsedMs}ms")
         assertTrue(masked.element.toString().contains("\"content\":\"$text\""))
     }
+
+    @Test
+    fun `overlapping warn does not suppress block`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = false,
+            personalEnabled = false,
+            customWords = listOf("Project Nightjar"),
+            customWordsCaseInsensitive = true,
+            rules = listOf(RedactionRule(kind = "BLOCKED", regex = "Nightjar")),
+            actions = mapOf("TERM" to RedactionAction.WARN, "BLOCKED" to RedactionAction.BLOCK),
+        )
+        val request = buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "Project Nightjar") }) }
+        }
+        val masked = RedactionSession(settings, key).maskRequest(request)
+        assertTrue(masked.blocked)
+        assertTrue("BLOCKED" in masked.blockedKinds)
+        assertFalse(masked.element.toString().contains("Nightjar"))
+
+        val warnOnly = RedactionSession(settings.copy(rules = emptyList()), key).maskRequest(request)
+        assertFalse(warnOnly.blocked)
+        assertTrue(warnOnly.element.toString().contains("Project Nightjar"))
+    }
+
+    @Test
+    fun `tool arguments keep parameter names and mask values`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = false,
+            personalEnabled = false,
+            customWords = listOf("customer_code"),
+            customWordsCaseInsensitive = false,
+        )
+        val session = RedactionSession(settings, key)
+        val args = "{\"customer_code\":\"customer_code\"}"
+        val request = buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject {
+                    put("role", "assistant")
+                    putJsonArray("tool_calls") {
+                        add(buildJsonObject {
+                            put("type", "function")
+                            putJsonObject("function") {
+                                put("name", "lookup")
+                                put("arguments", args)
+                            }
+                        })
+                    }
+                })
+            }
+        }
+        val masked = session.maskRequest(request)
+        val maskedArgs = masked.element["messages"]!!.jsonArray[0].jsonObject["tool_calls"]!!.jsonArray[0]
+            .jsonObject["function"]!!.jsonObject["arguments"]!!.jsonPrimitive.content
+        val parsed = Json.parseToJsonElement(maskedArgs).jsonObject
+        assertTrue("customer_code" in parsed)
+        assertTrue(parsed["customer_code"]!!.jsonPrimitive.content.startsWith("{{TERM_"))
+    }
+
+    @Test
+    fun `custom rule match cap blocks instead of sending partial mask`() {
+        val settings = normalizeRedactionSettings(
+            RedactionSettings(enabled = true, secretsEnabled = false, rules = listOf(RedactionRule(kind = "MANY", regex = "x"))),
+        )
+        val content = "x".repeat(600)
+        val masked = RedactionSession(settings, key).maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", content) }) }
+        })
+        assertTrue(masked.blocked)
+        assertTrue("MANY" in masked.blockedKinds)
+    }
+
 }

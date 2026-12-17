@@ -6,6 +6,9 @@ import dev.soven.prismllm.shared.redaction.RedactionSessionSummary
 import dev.soven.prismllm.shared.redaction.RedactionSettings
 import dev.soven.prismllm.testsupport.db.SharedPostgres
 import dev.soven.prismllm.testsupport.db.TestDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.exposed.v1.jdbc.deleteAll
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
@@ -126,4 +129,19 @@ class RedactionRepositoryTest {
         assertEquals(0, repository.listRequests(7, 10).size)
         assertEquals(0, repository.listValues(7, 10).size)
     }
+
+    @Test
+    fun `concurrent saves keep cache consistent with database`() = runBlocking<Unit> {
+        val repository = RedactionRepository(factory.database, nowMs = { now })
+        val results = (1..20).map { index ->
+            async(Dispatchers.IO) {
+                repository.save(RedactionSettings(enabled = true, customWords = listOf("project-$index")))
+            }
+        }.awaitAll()
+        val cached = repository.load()
+        val persisted = RedactionRepository(factory.database).load()
+        assertEquals(persisted, cached)
+        assertTrue(results.any { it.customWords == cached.customWords })
+    }
+
 }

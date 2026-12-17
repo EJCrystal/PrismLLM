@@ -130,7 +130,7 @@ class RedactionSession(
             for (start in from until text.length) {
                 val suffix = text.substring(start)
                 if (suffix.length < 7 || !suffix.contains('_') || suffix.any { it == '{' || it == '}' }) continue
-                if (bodyToValue.keys.any { it.startsWith(suffix, ignoreCase = true) }) return suffix
+                if (bodyToValue.keys.any { it.length > suffix.length && it.startsWith(suffix, ignoreCase = true) }) return suffix
             }
         }
         return null
@@ -237,22 +237,40 @@ class RedactionSession(
         if (candidates.isEmpty()) return text
 
         val existingPlaceholders = PLACEHOLDER_FULL_REGEX.findAll(text).map { it.range.first to (it.range.last + 1) }.toList()
-        candidates.sortWith(compareBy<Span> { it.start }.thenByDescending { it.end - it.start }.thenBy { it.priority })
+        val allowedRanges = candidates.filter { span ->
+            !overlapsAny(span.start, span.end, existingPlaceholders) && isAllowed(span.kind, span.value)
+        }.map { it.start to it.end }
+        val protectedRanges = existingPlaceholders + allowedRanges
+        val eligible = candidates.filter { span -> !overlapsAny(span.start, span.end, protectedRanges) }
+        val eligibleActions = eligible.map { it to settings.actionFor(it.kind) }
 
+        val blockCandidates = eligibleActions.filter { it.second == RedactionAction.BLOCK }
+        if (blockCandidates.isNotEmpty()) {
+            blocked = true
+            blockCandidates.forEach { blockedKinds += it.first.kind }
+        }
+
+        // 替换区间不受 WARN 影响；按覆盖长度优先选择不重叠区间，避免较窄的 BLOCK 被较长区间遮蔽。
+        val replacementCandidates = eligibleActions
+            .filter { it.second != RedactionAction.WARN }
+            .map { it.first }
+            .sortedWith(compareByDescending<Span> { it.end - it.start }.thenBy { it.start }.thenBy { it.priority })
         val selected = ArrayList<Span>()
-        var next = 0
-        for (span in candidates) {
-            if (span.start < next) continue
-            if (existingPlaceholders.any { span.start < it.second && span.end > it.first }) {
-                next = span.end
-                continue
-            }
-            if (isAllowed(span.kind, span.value)) {
-                next = span.end
-                continue
-            }
-            selected += span
-            next = span.end
+        for (span in replacementCandidates) {
+            if (selected.none { span.start < it.end && span.end > it.start }) selected += span
+        }
+        selected.sortBy { it.start }
+
+        val warnCandidates = eligibleActions
+            .filter { it.second == RedactionAction.WARN }
+            .map { it.first }
+            .sortedWith(compareBy<Span> { it.start }.thenByDescending { it.end - it.start }.thenBy { it.priority })
+        var warnNext = 0
+        for (span in warnCandidates) {
+            if (span.start < warnNext) continue
+            if (selected.any { span.start < it.end && span.end > it.start }) continue
+            recordHit(span.kind, tagFor(span.kind, span.value), RedactionAction.WARN)
+            warnNext = span.end
         }
         if (selected.isEmpty()) return text
 
@@ -261,19 +279,17 @@ class RedactionSession(
         for (span in selected) {
             builder.append(text, last, span.start)
             val action = settings.actionFor(span.kind)
-            if (action == RedactionAction.WARN) {
-                recordHit(span.kind, tagFor(span.kind, span.value), action)
-                builder.append(span.value)
-            } else {
-                val placeholder = placeholderFor(span.kind, span.value)
-                recordHit(span.kind, placeholder, action)
-                builder.append(placeholder)
-            }
+            val placeholder = placeholderFor(span.kind, span.value)
+            recordHit(span.kind, placeholder, action)
+            builder.append(placeholder)
             last = span.end
         }
         builder.append(text, last, text.length)
         return builder.toString()
     }
+
+    private fun overlapsAny(start: Int, end: Int, ranges: List<Pair<Int, Int>>): Boolean =
+        ranges.any { start < it.second && end > it.first }
 
     private fun maskElement(
         element: JsonElement,
@@ -301,7 +317,7 @@ class RedactionSession(
             val defsChild = context.inDefs ||
                 (topLevel && childKey in DEF_KEYS && (childKey != "text" || childValue is JsonObject)) ||
                 ((type == "additional_tools" || type == "tool_search_output") && childKey == "tools")
-            val argsChild = context.inArgs || isToolArgsKey(type, parentKey, childKey)
+            val argsChild = context.inArgs || isRedactionToolArgsKey(type, key, childKey)
             val directSensitive = if (!defsChild && settings.secretsEnabled) sensitiveKindFor(childKey) else null
             val forcedKind = when {
                 context.forcedKind != null -> if (childValue is JsonPrimitive) context.forcedKind else null
@@ -368,7 +384,7 @@ class RedactionSession(
         if (isSealed(obj, type)) return obj
         val result = LinkedHashMap<String, JsonElement>(obj.size)
         for ((childKey, childValue) in obj) {
-            val argsChild = context.inArgs || isToolArgsKey(type, parentKey, childKey)
+            val argsChild = context.inArgs || isRedactionToolArgsKey(type, key, childKey)
             result[childKey] = restoreElement(
                 childValue,
                 childKey,
@@ -401,14 +417,6 @@ class RedactionSession(
             return JsonPrimitive(restoreText(value, escaped = true))
         }
         return JsonPrimitive(restoreText(value, escaped = false))
-    }
-
-    private fun isToolArgsKey(type: String?, parentKey: String?, key: String): Boolean {
-        if (type != null && type.endsWith("tool_use") && key == "input") return true
-        if (type != null && type.endsWith("_call") && key in setOf("arguments", "input", "action", "operation")) return true
-        if (parentKey in setOf("function", "functionCall", "function_call") && key in setOf("arguments", "args")) return true
-        if (parentKey in setOf("functionResponse", "function_response") && key == "response") return true
-        return false
     }
 
     private fun isSealed(obj: JsonObject, type: String?): Boolean {
@@ -488,10 +496,19 @@ class RedactionSession(
                 val finder: (String) -> List<Pair<Int, Int>> = { text ->
                     val matcher = pattern.matcher(text)
                     val ranges = ArrayList<Pair<Int, Int>>()
-                    while (ranges.size < MAX_CUSTOM_RULE_MATCHES && matcher.find()) {
+                    var overflow = false
+                    while (matcher.find()) {
+                        if (ranges.size >= MAX_CUSTOM_RULE_MATCHES) {
+                            overflow = true
+                            break
+                        }
                         val start = matcher.start(group)
                         val end = matcher.end(group)
                         if (start >= 0 && end > start) ranges += start to end
+                    }
+                    if (overflow) {
+                        blocked = true
+                        blockedKinds += kind
                     }
                     ranges
                 }
@@ -860,6 +877,14 @@ class RedactionSession(
             return index <= limit
         }
     }
+}
+
+internal fun isRedactionToolArgsKey(type: String?, parentKey: String?, key: String): Boolean {
+    if (type != null && type.endsWith("tool_use") && key == "input") return true
+    if (type != null && type.endsWith("_call") && key in setOf("arguments", "input", "action", "operation")) return true
+    if (parentKey in setOf("function", "functionCall", "function_call") && key in setOf("arguments", "args")) return true
+    if (parentKey in setOf("functionResponse", "function_response") && key == "response") return true
+    return false
 }
 
 typealias Validator = (text: String, value: String, start: Int, end: Int) -> Boolean

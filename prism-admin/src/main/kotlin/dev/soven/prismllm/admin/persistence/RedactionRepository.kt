@@ -11,6 +11,8 @@ import dev.soven.prismllm.shared.redaction.RedactionSessionSummary
 import dev.soven.prismllm.shared.redaction.RedactionSettings
 import dev.soven.prismllm.shared.redaction.normalizeRedactionSettings
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -44,11 +46,13 @@ class RedactionRepository(
     private val logger = LoggerFactory.getLogger(RedactionRepository::class.java)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    private val settingsMutex = Mutex()
+
     @Volatile
     private var cachedSettings: RedactionSettings? = null
 
-    suspend fun load(): RedactionSettings {
-        cachedSettings?.let { return it }
+    suspend fun load(): RedactionSettings = settingsMutex.withLock {
+        cachedSettings?.let { return@withLock it }
         val loaded = suspendTransaction(database) {
             RedactionSettingsTable.selectAll()
                 .where { RedactionSettingsTable.id eq SINGLETON_ID }
@@ -61,23 +65,25 @@ class RedactionRepository(
                 ?: RedactionSettings()
         }.let { normalizeSafely(it) }
         cachedSettings = loaded
-        return loaded
+        loaded
     }
 
-    suspend fun save(input: RedactionSettings): RedactionSettings = withContext(NonCancellable) {
-        val normalized = normalizeRedactionSettings(input)
-        val updatedAt = nowMs()
-        val saved = normalized.copy(updatedAt = updatedAt)
-        val encoded = json.encodeToString(saved)
-        suspendTransaction(database) {
-            RedactionSettingsTable.upsert(RedactionSettingsTable.id) {
-                it[id] = SINGLETON_ID
-                it[settings] = encoded
-                it[RedactionSettingsTable.updatedAt] = updatedAt
+    suspend fun save(input: RedactionSettings): RedactionSettings = settingsMutex.withLock {
+        withContext(NonCancellable) {
+            val normalized = normalizeRedactionSettings(input)
+            val updatedAt = nowMs()
+            val saved = normalized.copy(updatedAt = updatedAt)
+            val encoded = json.encodeToString(saved)
+            suspendTransaction(database) {
+                RedactionSettingsTable.upsert(RedactionSettingsTable.id) {
+                    it[id] = SINGLETON_ID
+                    it[settings] = encoded
+                    it[RedactionSettingsTable.updatedAt] = updatedAt
+                }
             }
+            cachedSettings = saved
+            saved
         }
-        cachedSettings = saved
-        return@withContext saved
     }
 
     suspend fun record(

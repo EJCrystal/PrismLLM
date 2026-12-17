@@ -23,11 +23,13 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+@Tag("shard-2")
 class RedactionIntegrationTest : GatewayIntegrationTestBase() {
     private val secret = "sk-proj-abc123def456ghi789jkl012"
     private val email = "alice@acme-corp.cn"
@@ -215,11 +217,10 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
 
             val log = awaitRequestLog()
             assertEquals(0, log.upstreamAttempts)
-            assertTrue(log.requestBodyCaptured, "masked request body should still be captured")
             val captured = app.requestLogRepository.findRequestBody(log.id!!).orEmpty()
             assertFalse(captured.contains(secret), captured)
             assertFalse(captured.contains(email), captured)
-            assertTrue(captured.contains("{{API_KEY_"), captured)
+            assertTrue(captured.isEmpty(), "blocked request must not persist a partial body: $captured")
             awaitRedactionRequests(1)
             assertEquals(1, app.redactionRepository.stats(1).blockedRequests)
         }

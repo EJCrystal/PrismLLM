@@ -10,9 +10,9 @@ import kotlinx.serialization.json.contentOrNull
 /**
  * SSE 响应的占位符回填器。
  *
- * 每个事件先按 JSON 字符串字段回填占位符；如果某个文本字段以半个占位符结尾，
- * 就把整个事件暂存一帧，等下一个事件确认是否接续同一文本流。接续时把尾巴
- * 从上一帧移到下一帧，保证流式拼接后的文本与原文一致。
+ * 每个事件先按 SSE 规则拼接所有 data 行，再按 JSON 字符串字段回填占位符；
+ * 如果某个文本字段以半个占位符结尾，就把整个事件暂存一帧，等下一个事件
+ * 确认是否接续同一文本流。接续时只转移真正从上一事件移除的尾段。
  */
 class SseRestoreWriter(private val session: RedactionSession) {
     private val currentLines = ArrayList<String>()
@@ -61,24 +61,26 @@ class SseRestoreWriter(private val session: RedactionSession) {
             val currentNodes = collectNodes(parsed.element, parsed.eventName, parsed.contextKey)
             val matched = previous.tails.filterKeys { key -> currentNodes.any { it.streamKey == key } }
             if (matched.isNotEmpty()) {
-                val cutValues = HashMap<String, String>()
+                val cutValues = HashMap<List<NodeSegment>, String>()
+                val cutStreamKeys = HashSet<StreamKey>()
                 for ((streamKey, tail) in matched) {
-                    val nodeId = previous.tails[streamKey]?.nodeId ?: continue
-                    val current = previous.element.stringAt(nodeId) ?: continue
+                    val current = previous.element.stringAt(tail.path) ?: continue
                     if (current.endsWith(tail.tail)) {
-                        cutValues[nodeId] = current.dropLast(tail.tail.length)
+                        cutValues[tail.path] = current.dropLast(tail.tail.length)
+                        cutStreamKeys += streamKey
                     }
                 }
-                val cutElement = transformStrings(previous.element) { nodeId, _, value -> cutValues[nodeId] ?: value }
+                val cutElement = transformStrings(previous.element) { path, _, value -> cutValues[path] ?: value }
                 output += rebuildLines(previous.lines, previous.dataLineIndex, previous.dataPrefix, cutElement)
 
-                val carryByNode = HashMap<String, String>()
+                val carryByPath = HashMap<List<NodeSegment>, String>()
                 for ((streamKey, tail) in matched) {
+                    if (streamKey !in cutStreamKeys) continue
                     val node = currentNodes.firstOrNull { it.streamKey == streamKey } ?: continue
-                    carryByNode[node.nodeId] = tail.tail
+                    carryByPath[node.path] = tail.tail
                 }
-                element = transformStrings(element) { nodeId, _, value ->
-                    carryByNode[nodeId]?.let { it + value } ?: value
+                element = transformStrings(element) { path, _, value ->
+                    carryByPath[path]?.let { it + value } ?: value
                 }
                 pending = null
             } else {
@@ -88,21 +90,22 @@ class SseRestoreWriter(private val session: RedactionSession) {
         }
 
         val nodes = collectNodes(element, parsed.eventName, parsed.contextKey)
-        val restored = HashMap<String, String>(nodes.size)
-        val tails = LinkedHashMap<String, Tail>()
+        val restored = HashMap<List<NodeSegment>, String>(nodes.size)
+        val tails = LinkedHashMap<StreamKey, Tail>()
         for (node in nodes) {
             val tail = session.partialPlaceholderTail(node.value)
-            restored[node.nodeId] = session.restoreText(node.value, escaped = node.escaped)
+            restored[node.path] = session.restoreText(node.value, escaped = node.escaped)
             if (tail != null) {
-                tails[node.streamKey] = Tail(node.nodeId, tail)
+                tails[node.streamKey] = Tail(node.path, tail)
             }
         }
-        val restoredElement = transformStrings(element) { nodeId, _, value -> restored[nodeId] ?: value }
-        val restoredLines = rebuildLines(parsed.lines, parsed.dataLineIndex, parsed.dataPrefix, restoredElement)
+        val restoredElement = transformStrings(element) { path, _, value -> restored[path] ?: value }
+        val dataLineIndex = parsed.dataLineIndices.first()
+        val restoredLines = rebuildLines(parsed.lines, dataLineIndex, parsed.dataPrefix, restoredElement)
         if (tails.isNotEmpty()) {
             pending = PendingEvent(
                 lines = restoredLines,
-                dataLineIndex = parsed.dataLineIndex,
+                dataLineIndex = dataLineIndex,
                 dataPrefix = parsed.dataPrefix,
                 element = restoredElement,
                 tails = tails,
@@ -115,23 +118,32 @@ class SseRestoreWriter(private val session: RedactionSession) {
         return output
     }
 
-    private fun restorePlainLines(lines: List<String>): List<String> = lines.map { line ->
-        if (!line.startsWith("data:")) return@map line
-        val payload = line.removePrefix("data:")
-        val prefix = if (payload.startsWith(" ")) "data: " else "data:"
-        val raw = if (payload.startsWith(" ")) payload.substring(1) else payload
-        if (raw.trim() == "[DONE]") line else prefix + session.restoreText(raw)
+    private fun restorePlainLines(lines: List<String>): List<String> {
+        val dataLineIndices = lines.indices.filter { lines[it].startsWith("data:") }
+        if (dataLineIndices.isEmpty()) return lines
+        val joined = dataLineIndices.joinToString("\n") { dataPayload(lines[it]) }
+        if (joined.trim() == "[DONE]") return lines
+        val restored = session.restoreText(joined)
+        val prefix = dataPrefix(lines[dataLineIndices.first()])
+        val replacement = restored.split('\n').map { prefix + it }
+        val result = ArrayList<String>(lines.size)
+        val firstDataIndex = dataLineIndices.first()
+        for ((index, line) in lines.withIndex()) {
+            if (index == firstDataIndex) {
+                result += replacement
+            } else if (!line.startsWith("data:")) {
+                result += line
+            }
+        }
+        return result
     }
 
     private fun parseEvent(lines: List<String>): ParsedEvent? {
-        val dataLineIndex = lines.indexOfFirst { it.startsWith("data:") }
-        if (dataLineIndex < 0) return null
-        val line = lines[dataLineIndex]
-        val payload = line.removePrefix("data:")
-        val prefix = if (payload.startsWith(" ")) "data: " else "data:"
-        val raw = if (payload.startsWith(" ")) payload.substring(1) else payload
-        if (raw.trim() == "[DONE]") return null
-        val element = runCatching { Json.parseToJsonElement(raw) }.getOrNull() ?: return null
+        val dataLineIndices = lines.indices.filter { lines[it].startsWith("data:") }
+        if (dataLineIndices.isEmpty()) return null
+        val joined = dataLineIndices.joinToString("\n") { dataPayload(lines[it]) }
+        if (joined.trim() == "[DONE]") return null
+        val element = runCatching { Json.parseToJsonElement(joined) }.getOrNull() ?: return null
         val root = element as? JsonObject
         val eventName = lines.firstOrNull { it.startsWith("event:") }
             ?.removePrefix("event:")
@@ -141,15 +153,29 @@ class SseRestoreWriter(private val session: RedactionSession) {
         val contextKey = if (root == null) "" else CONTEXT_KEYS.mapNotNull { key ->
             (root[key] as? JsonPrimitive)?.contentOrNull?.let { "$key=$it" }
         }.joinToString("&")
-        return ParsedEvent(lines, dataLineIndex, prefix, element, eventName, contextKey)
+        return ParsedEvent(
+            lines = lines,
+            dataLineIndices = dataLineIndices,
+            dataPrefix = dataPrefix(lines[dataLineIndices.first()]),
+            element = element,
+            eventName = eventName,
+            contextKey = contextKey,
+        )
     }
 
     private fun collectNodes(element: JsonElement, eventName: String, contextKey: String): List<StringNode> {
         val nodes = ArrayList<StringNode>()
-        fun visit(value: JsonElement, nodeId: String, key: String?, context: String) {
+        fun visit(
+            value: JsonElement,
+            path: List<NodeSegment>,
+            key: String?,
+            context: String,
+            inArgs: Boolean,
+        ) {
             when (value) {
                 is JsonObject -> {
                     if (isSealed(value)) return
+                    val type = (value["type"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.lowercase()
                     val local = localContext(value)
                     val nextContext = when {
                         local.isEmpty() -> context
@@ -157,27 +183,30 @@ class SseRestoreWriter(private val session: RedactionSession) {
                         else -> context + "&" + local
                     }
                     for ((childKey, child) in value) {
-                        visit(child, appendKey(nodeId, childKey), childKey, nextContext)
+                        val childInArgs = inArgs || isRedactionToolArgsKey(type, key, childKey)
+                        visit(child, path + NodeSegment.Key(childKey), childKey, nextContext, childInArgs)
                     }
                 }
-                is JsonArray -> value.forEachIndexed { index, child -> visit(child, "$nodeId[$index]", key, context) }
+                is JsonArray -> value.forEachIndexed { index, child ->
+                    visit(child, path + NodeSegment.Index(index), key, context, inArgs)
+                }
                 is JsonPrimitive -> {
                     if (!value.isString) return
                     val text = value.content
                     if (text.startsWith("data:")) return
-                    if (key != null && (key in RESPONSE_KEPT_KEYS || isIdKey(key))) return
+                    if (!inArgs && key != null && (key in RESPONSE_KEPT_KEYS || isIdKey(key))) return
                     val escaped = key in JSON_TEXT_KEYS || eventName.contains("function_call_arguments") || eventName.contains("input_json_delta")
                     nodes += StringNode(
-                        nodeId = nodeId,
+                        path = path,
                         key = key,
                         value = text,
                         escaped = escaped,
-                        streamKey = eventName + "|" + context + "|" + nodeId,
+                        streamKey = StreamKey(eventName, context, path),
                     )
                 }
             }
         }
-        visit(element, "$", null, contextKey)
+        visit(element, emptyList(), null, contextKey, inArgs = false)
         return nodes
     }
 
@@ -185,27 +214,50 @@ class SseRestoreWriter(private val session: RedactionSession) {
         (obj[key] as? JsonPrimitive)?.contentOrNull?.let { "$key=$it" }
     }.joinToString("&")
 
-    private fun transformStrings(element: JsonElement, transform: (String, String?, String) -> String): JsonElement {
-        fun visit(value: JsonElement, nodeId: String, key: String?): JsonElement = when (value) {
+    private fun transformStrings(
+        element: JsonElement,
+        transform: (List<NodeSegment>, String?, String) -> String,
+    ): JsonElement {
+        fun visit(value: JsonElement, path: List<NodeSegment>, key: String?): JsonElement = when (value) {
             is JsonObject -> {
                 if (isSealed(value)) return value
                 JsonObject(value.mapValues { (childKey, child) ->
-                    visit(child, appendKey(nodeId, childKey), childKey)
+                    visit(child, path + NodeSegment.Key(childKey), childKey)
                 })
             }
-            is JsonArray -> JsonArray(value.mapIndexed { index, child -> visit(child, "$nodeId[$index]", key) })
+            is JsonArray -> JsonArray(value.mapIndexed { index, child ->
+                visit(child, path + NodeSegment.Index(index), key)
+            })
             is JsonPrimitive -> {
-                if (!value.isString) value else JsonPrimitive(transform(nodeId, key, value.content))
+                if (!value.isString) value else JsonPrimitive(transform(path, key, value.content))
             }
         }
-        return visit(element, "$", null)
+        return visit(element, emptyList(), null)
     }
 
-    private fun rebuildLines(lines: List<String>, dataLineIndex: Int, prefix: String, element: JsonElement): List<String> {
-        val result = lines.toMutableList()
-        result[dataLineIndex] = prefix + element.toString()
+    private fun rebuildLines(
+        lines: List<String>,
+        dataLineIndex: Int,
+        prefix: String,
+        element: JsonElement,
+    ): List<String> {
+        val result = ArrayList<String>(lines.size)
+        for ((index, line) in lines.withIndex()) {
+            when {
+                index == dataLineIndex -> result += prefix + element.toString()
+                line.startsWith("data:") -> Unit
+                else -> result += line
+            }
+        }
         return result
     }
+
+    private fun dataPayload(line: String): String {
+        val raw = line.removePrefix("data:")
+        return if (raw.startsWith(" ")) raw.substring(1) else raw
+    }
+
+    private fun dataPrefix(line: String): String = if (line.removePrefix("data:").startsWith(" ")) "data: " else "data:"
 
     private fun isSealed(obj: JsonObject): Boolean {
         val type = (obj["type"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.lowercase()
@@ -217,9 +269,9 @@ class SseRestoreWriter(private val session: RedactionSession) {
             obj.containsKey("thoughtSignature") || obj.containsKey("thought_signature")
     }
 
-    private fun JsonElement.stringAt(nodeId: String): String? {
+    private fun JsonElement.stringAt(path: List<NodeSegment>): String? {
         var current: JsonElement = this
-        for (segment in parseNodeId(nodeId)) {
+        for (segment in path) {
             current = when (segment) {
                 is NodeSegment.Key -> (current as? JsonObject)?.get(segment.name) ?: return null
                 is NodeSegment.Index -> (current as? JsonArray)?.getOrNull(segment.index) ?: return null
@@ -227,31 +279,6 @@ class SseRestoreWriter(private val session: RedactionSession) {
         }
         return (current as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
-
-    private fun parseNodeId(nodeId: String): List<NodeSegment> {
-        val result = ArrayList<NodeSegment>()
-        var index = 1 // skip leading $
-        while (index < nodeId.length) {
-            when (nodeId[index]) {
-                '.' -> {
-                    index += 1
-                    val start = index
-                    while (index < nodeId.length && nodeId[index] != '.' && nodeId[index] != '[') index += 1
-                    result += NodeSegment.Key(nodeId.substring(start, index))
-                }
-                '[' -> {
-                    val end = nodeId.indexOf(']', index)
-                    if (end < 0) return emptyList()
-                    result += NodeSegment.Index(nodeId.substring(index + 1, end).toIntOrNull() ?: return emptyList())
-                    index = end + 1
-                }
-                else -> index += 1
-            }
-        }
-        return result
-    }
-
-    private fun appendKey(nodeId: String, key: String): String = if (nodeId == "$") "$.$key" else "$nodeId.$key"
 
     private fun isIdKey(key: String): Boolean =
         key == "id" || key == "ids" || key.endsWith("_id") || key.endsWith("_ids") || key.endsWith("Id") || key.endsWith("Ids")
@@ -261,19 +288,25 @@ class SseRestoreWriter(private val session: RedactionSession) {
         data class Index(val index: Int) : NodeSegment
     }
 
+    private data class StreamKey(
+        val eventName: String,
+        val context: String,
+        val path: List<NodeSegment>,
+    )
+
     private data class StringNode(
-        val nodeId: String,
+        val path: List<NodeSegment>,
         val key: String?,
         val value: String,
         val escaped: Boolean,
-        val streamKey: String,
+        val streamKey: StreamKey,
     )
 
-    private data class Tail(val nodeId: String, val tail: String)
+    private data class Tail(val path: List<NodeSegment>, val tail: String)
 
     private data class ParsedEvent(
         val lines: List<String>,
-        val dataLineIndex: Int,
+        val dataLineIndices: List<Int>,
         val dataPrefix: String,
         val element: JsonElement,
         val eventName: String,
@@ -285,7 +318,7 @@ class SseRestoreWriter(private val session: RedactionSession) {
         val dataLineIndex: Int,
         val dataPrefix: String,
         val element: JsonElement,
-        val tails: Map<String, Tail>,
+        val tails: Map<StreamKey, Tail>,
         val eventName: String,
         val contextKey: String,
     )

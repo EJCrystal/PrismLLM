@@ -318,17 +318,18 @@ private suspend fun handleProxyRequest(
                 requestBodyCapture.replaceWith("")
                 throw cause
             }
-            if (masked.hitCount > 0) {
-                state.redaction = session
-                requestBodyCapture.replaceWith(masked.element.toString())
-            }
+            if (masked.hitCount > 0) state.redaction = session
             if (masked.blocked) {
+                requestBodyCapture.replaceWith("")
                 throw GatewayError(
                     HttpStatusCode.BadRequest,
                     "redaction_blocked",
                     "请求包含被脱敏策略拦截的敏感信息：${masked.blockedKinds.joinToString("、")}",
                     "invalid_request_error",
                 )
+            }
+            if (masked.hitCount > 0) {
+                requestBodyCapture.replaceWith(masked.element.toString())
             }
             masked.element
         } else {

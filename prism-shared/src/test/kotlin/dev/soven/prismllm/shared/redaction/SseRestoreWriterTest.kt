@@ -156,4 +156,115 @@ class SseRestoreWriterTest {
         assertTrue(doneIndex > tailIndex, out.joinToString("\n"))
         assertTrue(out.drop(doneIndex + 1).none { it.contains("tail {{abc") }, out.joinToString("\n"))
     }
+
+    @Test
+    fun `complete bare placeholder is not duplicated into next event`() {
+        val placeholder = placeholder()
+        val bare = placeholder.removePrefix("{{").removeSuffix("}}")
+        val writer = SseRestoreWriter(newSession())
+        val out = ArrayList<String>()
+        out += feed(writer, "data: " + chatChunk("value $bare"), "")
+        out += feed(writer, "data: " + chatChunk("!"), "")
+        out += writer.finish()
+        val contents = dataPayloads(out).map { payload ->
+            Json.parseToJsonElement(payload).jsonObject["choices"]!!.jsonArray[0].jsonObject["delta"]!!
+                .jsonObject["content"]!!.jsonPrimitive.content
+        }
+        assertEquals(listOf("value $secret", "!"), contents)
+    }
+
+    @Test
+    fun `joins multiple data lines before restoring json`() {
+        val secretWithQuotes = "value\"with\"quotes"
+        val session = RedactionSession(
+            RedactionSettings(enabled = true, secretsEnabled = false, customWords = listOf(secretWithQuotes)),
+            key,
+        )
+        session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", secretWithQuotes) }) }
+        })
+        val placeholder = session.summary().hits.single().placeholder
+        val json = buildJsonObject {
+            putJsonArray("choices") {
+                add(buildJsonObject {
+                    putJsonObject("delta") { put("content", "v $placeholder") }
+                })
+            }
+        }.toString()
+        val split = json.indexOf(':') + 1
+        val writer = SseRestoreWriter(session)
+        val out = feed(
+            writer,
+            "event: message",
+            "data: " + json.substring(0, split),
+            "data: " + json.substring(split),
+            "",
+        ) + writer.finish()
+        assertTrue(out.contains("event: message"))
+        val payload = out.first { it.startsWith("data:") }.removePrefix("data: ").trim()
+        val content = Json.parseToJsonElement(payload).jsonObject["choices"]!!.jsonArray[0].jsonObject["delta"]!!
+            .jsonObject["content"]!!.jsonPrimitive.content
+        assertEquals("v $secretWithQuotes", content)
+    }
+
+    @Test
+    fun `restores business ids inside tool arguments but keeps protocol ids`() {
+        val session = RedactionSession(
+            RedactionSettings(enabled = true, secretsEnabled = false, customWords = listOf("CUST-12345")),
+            key,
+        )
+        session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "CUST-12345") }) }
+        })
+        val placeholder = session.summary().hits.single().placeholder
+        val event = buildJsonObject {
+            put("type", "content_block_start")
+            put("index", 1)
+            put("id", placeholder)
+            putJsonObject("content_block") {
+                put("type", "tool_use")
+                put("id", "toolu_1")
+                put("name", "get_customer")
+                putJsonObject("input") { put("customer_id", placeholder) }
+            }
+        }
+        val writer = SseRestoreWriter(session)
+        val out = feed(writer, "data: " + event, "") + writer.finish()
+        val restored = Json.parseToJsonElement(dataPayloads(out).single()).jsonObject
+        assertEquals(placeholder, restored["id"]!!.jsonPrimitive.content)
+        assertEquals(
+            "CUST-12345",
+            restored["content_block"]!!.jsonObject["input"]!!.jsonObject["customer_id"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `keeps dotted keys distinct from nested object paths`() {
+        val session = RedactionSession(
+            RedactionSettings(
+                enabled = true,
+                secretsEnabled = false,
+                customWords = listOf("ALPHA", "BETA"),
+                customWordsWhole = true,
+            ),
+            key,
+        )
+        session.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "ALPHA BETA") }) }
+        })
+        val hits = session.summary().hits
+        // 命中按请求中首次出现顺序写入：ALPHA 先于 BETA。
+        val placeholders = hits.map { it.placeholder }
+        assertEquals(2, placeholders.size)
+        val event = buildJsonObject {
+            put("a.b", placeholders[0])
+            putJsonObject("a") { put("b", placeholders[1]) }
+        }
+        val writer = SseRestoreWriter(session)
+        val out = feed(writer, "data: " + event, "") + writer.finish()
+        val restored = Json.parseToJsonElement(dataPayloads(out).single()).jsonObject
+        assertEquals("ALPHA", restored["a.b"]!!.jsonPrimitive.content)
+        assertEquals("BETA", restored["a"]!!.jsonObject["b"]!!.jsonPrimitive.content)
+    }
+
 }
