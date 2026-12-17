@@ -96,14 +96,14 @@ class RedactionRepository(
         modelAlias: String,
         protocol: String,
         summary: RedactionSessionSummary,
-    ) {
-        if (summary.hitCount <= 0) return
+    ): Long? {
+        if (summary.hitCount <= 0) return null
         val kindsJson = buildJsonObject {
             summary.kinds.forEach { (kind, count) -> put(kind, count) }
         }.toString()
-        try {
+        return try {
             suspendTransaction(database) {
-                RedactionRequestLogsTable.insert {
+                val id = RedactionRequestLogsTable.insert {
                     it[RedactionRequestLogsTable.requestId] = requestId.take(64)
                     it[RedactionRequestLogsTable.createdAt] = createdAt
                     it[RedactionRequestLogsTable.clientKeyId] = clientKeyId?.take(64)
@@ -117,7 +117,7 @@ class RedactionRepository(
                     it[unrecoveredCount] = summary.unrecoveredCount
                     it[blocked] = summary.blocked
                     it[RedactionRequestLogsTable.kindsJson] = kindsJson
-                }
+                } get RedactionRequestLogsTable.id
                 for (hit in summary.hits) {
                     RedactionHitsTable.insert {
                         it[RedactionHitsTable.requestId] = requestId.take(64)
@@ -129,11 +129,13 @@ class RedactionRepository(
                         it[restoredCount] = hit.restoredCount
                     }
                 }
+                id
             }
         } catch (cause: kotlinx.coroutines.CancellationException) {
             throw cause
         } catch (cause: Exception) {
             logger.warn("redaction stats write failed, requestId={}", requestId, cause)
+            null
         }
     }
 

@@ -4,6 +4,7 @@ import { api } from '../api'
 import { notify } from '../toast'
 import type {
   RedactionAction,
+  RedactionBodyComparison,
   RedactionPreview,
   RedactionRequest,
   RedactionSettings,
@@ -14,6 +15,7 @@ import { formatNumber, formatTime } from '../utils/format'
 import { createLatestRequestGuard } from '../utils/latestRequest'
 import { redactionDayBuckets } from '../utils/redactionDays'
 import Icon from './Icon.vue'
+import RedactionBodyComparisonPanel from './RedactionBodyComparisonPanel.vue'
 import RedactionSettingsModal from './RedactionSettingsModal.vue'
 
 const days = ref(7)
@@ -35,10 +37,15 @@ const showSettings = ref(false)
 const toggling = ref(false)
 const previewing = ref(false)
 const previewResult = ref<RedactionPreview | null>(null)
+const redactionComparison = ref<RedactionBodyComparison | null>(null)
+const redactionComparisonLoading = ref(false)
+const redactionComparisonError = ref('')
 const statsRequests = createLatestRequestGuard()
 const listRequests = createLatestRequestGuard()
 let listAbort: AbortController | null = null
 let filterTimer: number | null = null
+let redactionComparisonGeneration = 0
+let redactionComparisonExpiryTimer: ReturnType<typeof setTimeout> | undefined
 const previewText = ref(
   [
     '请检查这段日志：',
@@ -131,7 +138,47 @@ function requestKindEntries(row: RedactionRequest): Array<[string, number]> {
 }
 
 function toggleRequest(id: number): void {
+  clearRedactionComparison()
   expandedRequestId.value = expandedRequestId.value === id ? null : id
+}
+
+function clearRedactionComparison(): void {
+  redactionComparisonGeneration++
+  if (redactionComparisonExpiryTimer != null) {
+    clearTimeout(redactionComparisonExpiryTimer)
+    redactionComparisonExpiryTimer = undefined
+  }
+  redactionComparison.value = null
+  redactionComparisonLoading.value = false
+  redactionComparisonError.value = ''
+}
+
+async function loadRedactionComparison(row: RedactionRequest): Promise<void> {
+  if (!row.redactionComparisonAvailable || redactionComparisonLoading.value) return
+  const generation = ++redactionComparisonGeneration
+  redactionComparisonLoading.value = true
+  redactionComparisonError.value = ''
+  try {
+    const result = await api.getRedactionRequestComparison(row.id)
+    if (generation !== redactionComparisonGeneration || expandedRequestId.value !== row.id) return
+    const expiresIn = result.expiresAt - Date.now()
+    if (expiresIn <= 0) {
+      redactionComparisonError.value = '对比内容已过期，请刷新脱敏记录后重试。'
+      return
+    }
+    redactionComparison.value = result
+    redactionComparisonExpiryTimer = setTimeout(() => {
+      if (generation !== redactionComparisonGeneration) return
+      redactionComparison.value = null
+      redactionComparisonError.value = '对比内容已过期，请刷新脱敏记录后重试。'
+    }, expiresIn)
+  } catch (cause) {
+    if (generation === redactionComparisonGeneration && expandedRequestId.value === row.id) {
+      redactionComparisonError.value = cause instanceof Error ? cause.message : String(cause)
+    }
+  } finally {
+    if (generation === redactionComparisonGeneration) redactionComparisonLoading.value = false
+  }
 }
 
 function barHeight(value: number): string {
@@ -189,6 +236,7 @@ async function loadStats(): Promise<void> {
 }
 
 async function loadCurrentList(): Promise<void> {
+  clearRedactionComparison()
   if (listAbort != null) {
     listRequests.invalidate()
     listAbort?.abort()
@@ -288,11 +336,13 @@ function scheduleFilterReload(): void {
 
 watch(days, async () => {
   expandedRequestId.value = null
+  clearRedactionComparison()
   await Promise.all([loadStats(), loadCurrentList()])
 })
 
 watch(tab, async () => {
   expandedRequestId.value = null
+  clearRedactionComparison()
   await loadCurrentList()
 })
 
@@ -306,6 +356,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   statsRequests.invalidate()
   listRequests.invalidate()
+  clearRedactionComparison()
   listAbort?.abort()
   listAbort = null
   if (filterTimer != null) {
@@ -572,6 +623,15 @@ onBeforeUnmount(() => {
                 <span class="hit-counts">请求 {{ hit.requestCount }} · 恢复 {{ hit.restoredCount }}</span>
               </div>
             </div>
+            <div v-if="row.redactionComparisonAvailable" class="redaction-comparison">
+              <p class="muted small">可查看 Prism 收到的请求与脱敏后的内容；对比仅保存在内存，最长 30 分钟。</p>
+              <button v-if="!redactionComparison" type="button" class="button subtle" :disabled="redactionComparisonLoading" @click="loadRedactionComparison(row)">
+                {{ redactionComparisonLoading ? '读取对比内容…' : redactionComparisonError ? '重试查看对比' : '查看脱敏前后对比' }}
+              </button>
+              <p v-if="redactionComparisonError" class="small" role="alert">{{ redactionComparisonError }}</p>
+              <RedactionBodyComparisonPanel v-if="redactionComparison" :comparison="redactionComparison" />
+            </div>
+            <p v-else class="muted small">该请求的脱敏前后对比已过期或不可用（仅保留最近 32 条、30 分钟）。</p>
           </div>
         </div>
       </div>
@@ -1158,6 +1218,12 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 0 12px 12px;
   border-top: 1px dashed var(--glass-line);
+}
+
+.redaction-comparison {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .detail-meta {

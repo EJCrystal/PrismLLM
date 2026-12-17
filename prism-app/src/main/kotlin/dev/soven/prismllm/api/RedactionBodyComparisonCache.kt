@@ -25,6 +25,8 @@ internal class RedactionBodyComparisonCache(
     private val entries = LinkedHashMap<String, Entry>()
     private val logIdsByKey = HashMap<String, Long>()
     private val keysByLogId = HashMap<Long, String>()
+    private val redactionIdsByKey = HashMap<String, Long>()
+    private val keysByRedactionId = HashMap<Long, String>()
     private var retainedBytes = 0L
 
     init {
@@ -64,6 +66,20 @@ internal class RedactionBodyComparisonCache(
     }
 
     @Synchronized
+    fun attachRedaction(key: String?, redactionId: Long) {
+        if (key == null) return
+        purgeExpired(nowMs())
+        if (key !in entries) return
+        val previousId = redactionIdsByKey.put(key, redactionId)
+        if (previousId != null) keysByRedactionId.remove(previousId, key)
+        val displacedKey = keysByRedactionId.put(redactionId, key)
+        if (displacedKey != null && displacedKey != key) {
+            redactionIdsByKey.remove(displacedKey)
+            removeEntry(displacedKey)
+        }
+    }
+
+    @Synchronized
     fun contains(logId: Long): Boolean {
         purgeExpired(nowMs())
         val key = keysByLogId[logId] ?: return false
@@ -74,6 +90,20 @@ internal class RedactionBodyComparisonCache(
     fun get(logId: Long): RedactionBodyComparison? {
         purgeExpired(nowMs())
         val entry = entries[keysByLogId[logId]] ?: return null
+        return RedactionBodyComparison(entry.before, entry.after, entry.expiresAt)
+    }
+
+    @Synchronized
+    fun containsRedaction(redactionId: Long): Boolean {
+        purgeExpired(nowMs())
+        val key = keysByRedactionId[redactionId] ?: return false
+        return key in entries
+    }
+
+    @Synchronized
+    fun getRedaction(redactionId: Long): RedactionBodyComparison? {
+        purgeExpired(nowMs())
+        val entry = entries[keysByRedactionId[redactionId]] ?: return null
         return RedactionBodyComparison(entry.before, entry.after, entry.expiresAt)
     }
 
@@ -89,6 +119,7 @@ internal class RedactionBodyComparisonCache(
             iterator.remove()
             retainedBytes -= entry.retainedBytes
             logIdsByKey.remove(key)?.let { keysByLogId.remove(it, key) }
+            redactionIdsByKey.remove(key)?.let { keysByRedactionId.remove(it, key) }
             removed++
         }
         return removed
@@ -98,6 +129,7 @@ internal class RedactionBodyComparisonCache(
         val entry = entries.remove(key) ?: return
         retainedBytes -= entry.retainedBytes
         logIdsByKey.remove(key)?.let { keysByLogId.remove(it, key) }
+        redactionIdsByKey.remove(key)?.let { keysByRedactionId.remove(it, key) }
     }
 
     private fun estimatedBytes(before: String, after: String): Long =
