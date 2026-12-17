@@ -163,15 +163,23 @@ private suspend fun GatewayApplication.availableLiveCandidates(
     if (configuration == null) return attempted
     fun key(channelId: String, credentialId: String, upstreamModel: String) =
         RoutingLiveScoreKey(modelId, channelId, credentialId, upstreamModel)
-    val candidates = attempted.associateBy { key(it.channelId, it.credentialId, it.upstreamModel) }.toMutableMap()
+    val configuredRoute = configuration.catalog.findConfiguredRouteCandidates(modelId)
+    val routed = configuredRoute.orEmpty()
+        .map { key(it.channel.id, it.credential.id, it.upstreamModel) }.toSet()
+    val candidates = attempted.associateBy { key(it.channelId, it.credentialId, it.upstreamModel) }
+        .mapValues { (identity, candidate) ->
+            if (configuredRoute != null && identity !in routed && candidate.activeRequests == 0) {
+                candidate.copy(state = "unrouted")
+            } else {
+                candidate
+            }
+        }.toMutableMap()
     val traces = snapshot.traces.filter { it.modelId == modelId }
     val definitions = traces.filter { it.candidates.isNotEmpty() }.maxByOrNull { it.startedSeq }?.candidates.orEmpty()
         .associateBy { key(it.channelId, it.credentialId, it.upstreamModel) }
     val skipped = traces.flatMap { it.skipped }.filter { it.at >= sampledAt - ROUTING_LIVE_ACTIVITY_WINDOW_MS }
         .groupBy { key(it.channelId, it.credentialId, it.upstreamModel) }
         .mapValues { (_, events) -> events.maxWith(compareBy({ it.at }, { it.eventSeq })) }
-    val routed = configuration.catalog.findCandidates(modelId, null)
-        .map { key(it.channel.id, it.credential.id, it.upstreamModel) }.toSet()
     var nextOrder = maxOf(attempted.maxOfOrNull { it.order } ?: -1, definitions.values.maxOfOrNull { it.order } ?: -1) + 1
     for (channel in configuration.channels.sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))) {
         if (!channel.enabled || channel.protocols.isEmpty()) continue

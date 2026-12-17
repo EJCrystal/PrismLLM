@@ -86,6 +86,19 @@ class UpstreamModelCatalog(
         )
     }
 
+    suspend fun findConfiguredRouteCandidates(model: String): List<RouteCandidate>? {
+        val snapshot = configuration.read(model)
+        val route = snapshot.routes.firstOrNull { it.modelId == model && it.configured } ?: return null
+        return configuredRouteCredentials(model, route, snapshot).map { entry ->
+            RouteCandidate(
+                channel = entry.channel.copy(protocols = entry.protocols),
+                credential = entry.credential,
+                upstreamModel = entry.mapping.upstreamModel,
+                position = entry.position,
+            )
+        }
+    }
+
     /**
      * 解析模型在当前协议下的授权与可用性；候选严格按已保存的路由列表展开。
      *
