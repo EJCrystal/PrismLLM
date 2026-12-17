@@ -9,6 +9,7 @@ import type {
   UpdateRedactionSettingsRequest,
   RequestLogPageOptions,
   RequestLogFilterOptions,
+  RedactionBodyComparison,
   AdminAuditLog,
   AuditLogPageOptions,
   ApiErrorBody,
@@ -444,6 +445,7 @@ export const api = {
     return request<RequestLogFilterOptions>('/request-logs/filter-options?' + params)
   },
   getRequestLogBody: (id: number) => request<{ body: string }>('/request-logs/' + id + '/body'),
+  getRequestLogRedactionComparison: (id: number) => request<RedactionBodyComparison>('/request-logs/' + id + '/redaction-comparison'),
   getUsageReport: ({ from, to, clientKeyId = null, channelId = null, model = null, protocol = null, timezoneOffsetMinutes = 0 }: UsageReportQuery, options: RequestOptions = {}) => {
     const params = new URLSearchParams({ from: String(from), to: String(to) })
     if (clientKeyId) params.set('clientKeyId', clientKeyId)

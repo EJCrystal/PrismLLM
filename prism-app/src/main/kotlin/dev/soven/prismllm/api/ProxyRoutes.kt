@@ -267,6 +267,7 @@ private suspend fun handleProxyRequest(
     val startedAt = System.nanoTime()
     val deadlineNanos = startedAt + app.config.totalTimeoutMs * 1_000_000
     val state = ProxyState()
+    var redactionComparisonCacheKey: String? = null
     var clientKey: ClientKeyRecord? = null
     var requestLimitLease: RequestLimitLease? = null
     var alias = "unknown"
@@ -330,6 +331,12 @@ private suspend fun handleProxyRequest(
             }
             if (masked.hitCount > 0) {
                 requestBodyCapture.replaceWith(masked.element.toString())
+            }
+            if (masked.element != rawRequestJson) {
+                redactionComparisonCacheKey = app.redactionBodyComparisonCache.put(
+                    rawRequestJson.toString(),
+                    masked.element.toString(),
+                )
             }
             masked.element
         } else {
@@ -1111,6 +1118,7 @@ private suspend fun handleProxyRequest(
                 requestBodySizeBytes = requestBodyCapture.sizeBytes,
                 requestBodySizeExact = requestBodyCapture.sizeExact,
                 requestBodyTruncated = requestBodyCapture.truncated,
+                redactionComparisonCacheKey = redactionComparisonCacheKey,
             ),
             lease = requestLimitLease,
             elapsedMs = { (System.nanoTime() - startedAt) / 1_000_000 },

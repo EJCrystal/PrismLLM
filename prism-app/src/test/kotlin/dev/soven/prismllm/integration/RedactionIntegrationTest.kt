@@ -39,6 +39,59 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
     private val secret = "sk-proj-abc123def456ghi789jkl012"
     private val email = "alice@acme-corp.cn"
 
+    @Test
+    fun adminCanCompareRedactionBodiesHeldInMemoryOnly() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        app.updateLogCleanupEnabled(false, true)
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            fun io.ktor.client.request.HttpRequestBuilder.adminHeaders() {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+            }
+
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(requestBody(false))
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+
+            val log = awaitRequestLog()
+            val logId = requireNotNull(log.id)
+            val storedBody = requireNotNull(app.requestLogRepository.findRequestBody(logId))
+            assertFalse(storedBody.contains(secret), storedBody)
+            assertFalse(storedBody.contains(email), storedBody)
+            assertTrue(storedBody.contains("{{API_KEY_"), storedBody)
+            assertTrue(storedBody.contains("{{EMAIL_"), storedBody)
+
+            val path = "/admin/api/request-logs/$logId/redaction-comparison"
+            assertEquals(HttpStatusCode.Unauthorized, client.get(path).status)
+            val listing = client.get("/admin/api/request-logs") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, listing.status)
+            val row = Json.parseToJsonElement(listing.bodyAsText()).jsonArray
+                .single { it.jsonObject["id"]!!.jsonPrimitive.content.toLong() == logId }
+            assertEquals("true", row.jsonObject["redactionComparisonAvailable"]!!.jsonPrimitive.content)
+
+            val comparison = client.get(path) { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, comparison.status, comparison.bodyAsText())
+            assertEquals("no-store", comparison.headers[HttpHeaders.CacheControl])
+            val values = Json.parseToJsonElement(comparison.bodyAsText()).jsonObject
+            val before = values["before"]!!.jsonPrimitive.content
+            val after = values["after"]!!.jsonPrimitive.content
+            assertTrue(before.contains(secret), before)
+            assertTrue(before.contains(email), before)
+            assertFalse(after.contains(secret), after)
+            assertFalse(after.contains(email), after)
+            assertTrue(after.contains("{{API_KEY_"), after)
+            assertTrue(after.contains("{{EMAIL_"), after)
+            assertTrue(values["expiresAt"]!!.jsonPrimitive.content.toLong() > System.currentTimeMillis())
+        }
+    }
+
     private fun requestBody(stream: Boolean): String =
         """{"model":"redact-model","stream":$stream,"messages":[{"role":"user","content":"key=$secret email=$email"}]}"""
 

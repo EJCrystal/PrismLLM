@@ -88,7 +88,10 @@ class RequestLogRepository(
         const val UNASSIGNED_PROTOCOL = "__unknown_protocol__"
     }
 
-    suspend fun insert(record: RequestLogRecord, eventId: String? = null) = suspendTransaction(database) {
+    suspend fun insert(record: RequestLogRecord, eventId: String? = null): Boolean =
+        insertWithId(record, eventId) != null
+
+    suspend fun insertWithId(record: RequestLogRecord, eventId: String? = null): Long? = suspendTransaction(database) {
         if (eventId != null) {
             maxAttempts = 1
             queryTimeout = 3
@@ -99,7 +102,7 @@ class RequestLogRepository(
                 listOf(TextColumnType() to eventId, LongColumnType() to System.currentTimeMillis()),
                 org.jetbrains.exposed.v1.core.statements.StatementType.SELECT,
             ) { it.next() } ?: false
-            if (!inserted) return@suspendTransaction false
+            if (!inserted) return@suspendTransaction null
         }
         val logId = RequestLogs.insert {
             it[requestId] = record.requestId
@@ -158,7 +161,7 @@ class RequestLogRepository(
             }
         }
         indexAttempts(logId, record)
-        true
+        logId
     }
 
     suspend fun findRequestBody(logId: Long): String? = suspendTransaction(database) {

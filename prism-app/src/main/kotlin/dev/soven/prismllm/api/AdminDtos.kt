@@ -1078,10 +1078,18 @@ data class RequestLogResponse(
     val requestBodySizeExact: Boolean = true,
     val requestBodyCaptured: Boolean = false,
     val requestBodyTruncated: Boolean = false,
+    val redactionComparisonAvailable: Boolean = false,
 )
 
 @Serializable
 data class RequestLogBodyResponse(val body: String)
+
+@Serializable
+data class RedactionBodyComparisonResponse(
+    val before: String,
+    val after: String,
+    val expiresAt: Long,
+)
 
 /** 单次上游尝试或路由跳过的日志明细。 */
 @Serializable
