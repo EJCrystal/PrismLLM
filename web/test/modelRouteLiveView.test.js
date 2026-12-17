@@ -451,7 +451,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.ok(detail)
     assert.match(text(detail), /req-active/)
     assert.match(text(detail), /候选顺序/)
-    assert.match(text(detail), /#1 demo-user@example\.com \/ deepseek-v4\.1-flash/)
+    assert.match(text(detail), /#1 WorkBuddy AI \/ demo-user@example\.com \/ deepseek-v4\.1-flash/)
     assert.match(text(detail), /路由跳过/)
     assert.match(text(detail), /冷却中/)
 
@@ -459,6 +459,56 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     assert.equal(host.querySelector('.live-trace-detail'), null)
   })
+
+  for (const masked of [false, true]) {
+    it('同名密钥在候选、跳过和尝试路径中仍能区分所属渠道' + (masked ? '（账号打码）' : ''), async () => {
+      const trace = snapshot.traces[0]
+      const sourceCandidate = trace.candidates[0]
+      const sourceAttempt = trace.attempts[0]
+      const sourceSkip = trace.skipped[0]
+      const channelNames = ['渠道甲', '渠道乙']
+      trace.candidates = channelNames.map((channelName, index) => ({
+        ...sourceCandidate,
+        channelId: 'same-name-channel-' + index, channelName, credentialId: 'same-name-key-' + index,
+        position: index, order: index,
+      }))
+      trace.attempts = trace.candidates.map((candidate, index) => ({
+        ...sourceAttempt, ...candidate, index: index + 1,
+        state: index === 0 ? 'failed' : 'active',
+        finishedAt: index === 0 ? trace.startedAt + 200 : null,
+      }))
+      trace.skipped = trace.candidates.map(candidate => ({ ...sourceSkip, ...candidate }))
+      snapshot.routes[0].candidates = trace.candidates.map(candidate => ({
+        ...snapshot.routes[0].candidates[0], ...candidate,
+      }))
+      await mount()
+      if (masked) {
+        host.querySelector('.live-mask-button').click()
+        await settle()
+      }
+
+      const credentialName = masked ? 'de•••@example.com' : 'demo-user@example.com'
+      const labels = channelNames.map(channelName => channelName + ' / ' + credentialName)
+      const traceButton = host.querySelector('.live-trace-button')
+      const pathNodes = [...traceButton.querySelectorAll('.live-trace-node')].filter(node => node.querySelector('code'))
+      assert.equal(pathNodes.length, 2)
+      pathNodes.forEach((node, index) => assert.ok(text(node).includes(labels[index])))
+
+      traceButton.click()
+      await settle()
+      const detail = host.querySelector('.live-trace-detail')
+      const candidates = [...detail.querySelectorAll('.live-decision-candidate')]
+      candidates.forEach((node, index) => {
+        assert.ok(text(node).includes(labels[index]))
+        assert.equal(text(node.querySelector('code')), sourceCandidate.upstreamModel)
+      })
+      assert.deepEqual([...detail.querySelectorAll('.live-attempt-row strong')].map(text), labels)
+      const skipped = [...detail.querySelectorAll('.live-skip-chip')]
+      assert.equal(skipped.length, 2)
+      skipped.forEach((node, index) => assert.ok(text(node).includes(labels[index])))
+      if (masked) assert.doesNotMatch(text(detail), /demo-user@example\.com/)
+    })
+  }
 
   it('在途模型和空闲模型都不叠加旧的占位虚线', async () => {
     const idleRoute = clone(snapshot.routes[0])

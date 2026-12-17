@@ -1333,7 +1333,7 @@ onBeforeUnmount(() => {
                       <span class="live-trace-arrow">→</span>
                       <span class="live-trace-node" :class="`is-${liveAttemptTone(attempt)}`">
                         <span>#{{ attempt.index }}</span>
-                        <span>{{ maskCredential(attempt.credentialName) }}</span>
+                        <span>{{ attempt.channelName }} / {{ maskCredential(attempt.credentialName) }}</span>
                         <code>{{ attempt.upstreamModel }}</code>
                       </span>
                     </template>
@@ -1376,14 +1376,14 @@ onBeforeUnmount(() => {
               <div v-if="trace.candidates?.length" class="live-skip-list">
                 <span class="muted small">候选顺序：</span>
                 <div v-for="(candidate, candidateIndex) in trace.candidates" :key="liveCandidateKey(candidate)" class="live-decision-candidate">
-                  #{{ candidateIndex + 1 }} {{ maskCredential(candidate.credentialName) }} / <code>{{ candidate.upstreamModel }}</code>
+                  #{{ candidateIndex + 1 }} {{ candidate.channelName }} / {{ maskCredential(candidate.credentialName) }} / <code>{{ candidate.upstreamModel }}</code>
                   <RoutingScore :score="candidate.score" decision @layout="scheduleWires" />
                 </div>
               </div>
               <div v-if="trace.skipped.length" class="live-skip-list">
                 <span class="muted small">路由跳过：</span>
                 <span v-for="(skip, skipIndex) in trace.skipped" :key="`${skip.channelId}-${skip.credentialId}-${skipIndex}`" class="live-skip-chip">
-                  {{ skipReasonLabel(skip.reason) }} · {{ maskCredential(skip.credentialName) }} / <code>{{ skip.upstreamModel }}</code>
+                  {{ skipReasonLabel(skip.reason) }} · {{ skip.channelName }} / {{ maskCredential(skip.credentialName) }} / <code>{{ skip.upstreamModel }}</code>
                 </span>
               </div>
               <p class="muted small live-trace-id">
