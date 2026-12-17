@@ -43,7 +43,7 @@ type FlowTone = 'brand' | 'reasoning' | 'success' | 'warning'
 interface WirePath {
   key: string
   d: string
-  kind: 'idle' | 'active' | 'selected' | 'failed'
+  kind: 'active' | 'selected' | 'failed'
   tone?: FlowTone
   selected?: boolean
   animated?: boolean
@@ -811,13 +811,6 @@ function refreshWires(): void {
   const flows: FlowPath[] = []
   const held: HeldDot[] = []
 
-  for (const route of visibleRouteCards.value) {
-    const routeElement = findElement('data-route-key', route.modelId)
-    const routeRect = routeElement ? relativeRect(routeElement, canvas) : null
-    if (!routeRect || !rectVisible(routeRect, canvasHeight)) continue
-    wires.push({ key: `idle:${route.modelId}`, d: segmentPath(curveSegment(hubRect, routeRect)), kind: 'idle' })
-  }
-
   const groups = new Map<string, ActiveGroup>()
   const sourceOnly = new Map<string, { sourceRect: Box; tone: FlowTone; selected: boolean }>()
   for (const trace of activeTraces.value) {
@@ -1435,7 +1428,6 @@ onBeforeUnmount(() => {
 .live-sky { z-index: 4; transition: opacity .12s ease; }
 .live-stage-canvas.is-resizing .live-sky, .live-stage-canvas.is-resizing .live-held-dot { opacity: 0; }
 .live-wire { fill: none; stroke-linecap: round; transition: opacity .3s, stroke .3s, stroke-width .3s; }
-.live-wire.is-idle { stroke: var(--glass-line); stroke-width: 1.5; stroke-dasharray: 2 6; opacity: .85; }
 .live-wire.is-active { stroke: var(--flow-color, var(--brand)); stroke-width: 1.8; stroke-dasharray: 3 6; animation: live-wire-flow .75s linear infinite; }
 .live-wire.is-active.is-static { animation: none; stroke-dasharray: none; opacity: .82; }
 .live-wire.is-selected { stroke: var(--flow-color, var(--brand)); stroke-width: 2; stroke-dasharray: 2 6; opacity: .95; }

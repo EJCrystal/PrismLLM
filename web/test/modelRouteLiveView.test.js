@@ -265,6 +265,72 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelector('.live-trace-detail'), null)
   })
 
+  it('在途模型和空闲模型都不叠加旧的占位虚线', async () => {
+    const idleRoute = clone(snapshot.routes[0])
+    idleRoute.modelId = 'idle/model'
+    idleRoute.activeRequests = 0
+    idleRoute.candidates = [clone(idleRoute.candidates[1])]
+    snapshot.routes.push(idleRoute)
+    await mount()
+
+    assert.equal(host.querySelectorAll('.live-route-card').length, 2)
+    assert.equal(host.querySelectorAll('.live-wire.is-active').length, 1)
+    assert.equal(host.querySelectorAll('.live-wire').length, 1)
+    assert.equal(host.querySelectorAll('.live-wire.is-idle').length, 0)
+    assert.ok(host.querySelector('.live-flight'))
+    assert.ok(host.querySelector('.live-held-dot'))
+  })
+
+  it('没有保留请求时展示模型卡片但不绘制占位连线', async () => {
+    snapshot.traces = []
+    snapshot.routes[0].activeRequests = 0
+    snapshot.routes[0].candidates.forEach(candidate => { candidate.activeRequests = 0 })
+    await mount()
+
+    assert.equal(host.querySelectorAll('.live-route-card').length, 1)
+    assert.equal(host.querySelectorAll('.live-wire').length, 0)
+    assert.equal(host.querySelectorAll('.live-flight').length, 0)
+    assert.equal(host.querySelectorAll('.live-held-dot').length, 0)
+  })
+
+  it('请求完成后清空连线，查看历史轨迹时只绘制真实路径', async () => {
+    snapshot.traces = [snapshot.traces[0]]
+    await mount()
+    assert.equal(host.querySelectorAll('.live-wire').length, 1)
+
+    const finishedAt = Date.now()
+    const trace = snapshot.traces[0]
+    trace.state = 'succeeded'
+    trace.statusCode = 200
+    trace.finishedAt = finishedAt
+    trace.updatedAt = finishedAt
+    trace.attempts[0].state = 'success'
+    trace.attempts[0].statusCode = 200
+    trace.attempts[0].finishedAt = finishedAt
+    snapshot.sampledAt = finishedAt
+    snapshot.routes[0].activeRequests = 0
+    snapshot.routes[0].candidates[0].activeRequests = 0
+    snapshot.routes[0].candidates[0].state = 'success'
+    fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
+    await delay(160)
+    await settle()
+
+    assert.equal(host.querySelectorAll('.live-wire').length, 0)
+    assert.equal(host.querySelectorAll('.live-flight').length, 0)
+    assert.equal(host.querySelectorAll('.live-held-dot').length, 0)
+
+    const completedTrace = host.querySelector('.live-trace-button')
+    completedTrace.click()
+    await settle()
+    assert.equal(host.querySelectorAll('.live-wire.is-selected').length, 1)
+    assert.equal(host.querySelectorAll('.live-wire').length, 1)
+    assert.equal(host.querySelectorAll('.live-wire.is-idle').length, 0)
+
+    completedTrace.click()
+    await settle()
+    assert.equal(host.querySelectorAll('.live-wire').length, 0)
+  })
+
   it('账号打码会同时遮住模型候选与调用方名称', async () => {
     await mount()
     assert.match(text(host), /demo-user@example\.com/)
