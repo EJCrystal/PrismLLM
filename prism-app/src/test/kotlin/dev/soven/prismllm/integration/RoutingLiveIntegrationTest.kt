@@ -17,6 +17,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -278,6 +279,30 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("manual", route.getValue("mode").jsonPrimitive.content)
             assertEquals("000000000000000c", route.getValue("routeFingerprint").jsonPrimitive.content)
             assertTrue(route.getValue("candidates").jsonArray.isEmpty())
+        }
+    }
+
+    @Test
+    fun routingLiveLeavesFingerprintEmptyWhenModelHasNoRoute() = runBlocking {
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Request-Id", "missing-route-fingerprint")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"missing-route-fingerprint-model","messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.NotFound, response.status)
+
+            val liveResponse = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, liveResponse.status)
+            val payload = Json.parseToJsonElement(liveResponse.bodyAsText()).jsonObject
+            val route = payload.getValue("routes").jsonArray.single().jsonObject
+            val trace = payload.getValue("traces").jsonArray.single().jsonObject
+            assertTrue(route["routeFingerprint"] == null || route["routeFingerprint"] == JsonNull)
+            assertTrue(trace["routeFingerprint"] == null || trace["routeFingerprint"] == JsonNull)
         }
     }
 

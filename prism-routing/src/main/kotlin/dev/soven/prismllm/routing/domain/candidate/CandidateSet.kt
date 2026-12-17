@@ -22,6 +22,6 @@ data class CandidateSet(
     val retryAt: Long?,
     val accessDenied: Boolean = false,
     val modelAccessDenied: Boolean = false,
-    val routeFingerprint: Long = 0,
+    val routeFingerprint: Long? = null,
     val routeMode: ModelRouteMode? = null,
 )

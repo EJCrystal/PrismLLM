@@ -454,7 +454,7 @@ private suspend fun handleProxyRequest(
         val affinityKey = app.cacheAffinityRouter.affinityKey(
             clientKeyId = clientKey.id,
             model = alias,
-            routeFingerprint = availability.routeFingerprint,
+            routeFingerprint = availability.routeFingerprint ?: 0,
             policyRevision = effectivePolicy.revision,
             promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
             sessionId = conversation.threadId.takeIf { conversation.stable },
