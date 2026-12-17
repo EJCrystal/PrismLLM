@@ -140,6 +140,7 @@ class TestClassificationTest {
             "RequestBodyLoggingIntegrationTest" to setOf("shard-2"),
             "RequestFinalizationIntegrationTest" to setOf("shard-4"),
             "RequestLogAuditIntegrationTest" to setOf("shard-2"),
+            "RedactionIntegrationTest" to setOf("shard-2"),
             "RequestLogQueryIntegrationTest" to setOf("shard-2"),
             "RoutingFailoverIntegrationTest" to setOf("shard-4", "channel"),
             "RoutingLiveIntegrationTest" to setOf("shard-2"),

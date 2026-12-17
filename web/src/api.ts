@@ -1,5 +1,12 @@
 import { ApiError } from './types/api'
 import type {
+  RedactionPreview,
+  RedactionPreviewRequest,
+  RedactionRequest,
+  RedactionSettings,
+  RedactionStats,
+  RedactionValue,
+  UpdateRedactionSettingsRequest,
   RequestLogPageOptions,
   RequestLogFilterOptions,
   AdminAuditLog,
@@ -450,4 +457,30 @@ export const api = {
   updateRetentionPolicy: (payload: { cleanupEnabled: boolean; requestBodyLoggingEnabled: boolean; requestBodyLogLimitKiB?: number }) =>
     request<RetentionPolicy>('/request-log-retention', { method: 'PUT', body: JSON.stringify(payload) }),
   cleanupRequestLogs: () => request<CleanupResult>('/request-log-retention/cleanup', { method: 'POST' }),
+  getRedactionSettings: () => request<RedactionSettings>('/redaction/settings'),
+  updateRedactionSettings: (payload: UpdateRedactionSettingsRequest) =>
+    request<RedactionSettings>('/redaction/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  previewRedaction: (payload: RedactionPreviewRequest) =>
+    request<RedactionPreview>('/redaction/preview', { method: 'POST', body: JSON.stringify(payload) }),
+  getRedactionStats: (days: number, timezoneOffsetMinutes = 0, timezone?: string, options: RequestOptions = {}) => {
+    const params = new URLSearchParams({
+      days: String(days),
+      timezoneOffsetMinutes: String(timezoneOffsetMinutes),
+    })
+    if (timezone) params.set('timezone', timezone)
+    return request<RedactionStats>('/redaction/stats?' + params, options)
+  },
+  listRedactionRequests: ({ days = 7, limit = 100, model = '', clientKeyId = '', q = '' }: { days?: number; limit?: number; model?: string; clientKeyId?: string; q?: string } = {}, options: RequestOptions = {}) => {
+    const params = new URLSearchParams({ days: String(days), limit: String(limit) })
+    if (model) params.set('model', model)
+    if (clientKeyId) params.set('clientKeyId', clientKeyId)
+    if (q.trim()) params.set('q', q.trim())
+    return requestList<RedactionRequest>('/redaction/requests?' + params, options)
+  },
+  listRedactionValues: ({ days = 7, limit = 100, kind = '', q = '' }: { days?: number; limit?: number; kind?: string; q?: string } = {}, options: RequestOptions = {}) => {
+    const params = new URLSearchParams({ days: String(days), limit: String(limit) })
+    if (kind) params.set('kind', kind)
+    if (q.trim()) params.set('q', q.trim())
+    return requestList<RedactionValue>('/redaction/values?' + params, options)
+  },
 }

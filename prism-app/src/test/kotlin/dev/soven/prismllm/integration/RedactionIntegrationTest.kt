@@ -1,0 +1,366 @@
+package dev.soven.prismllm.integration
+
+import com.sun.net.httpserver.HttpServer
+import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
+import dev.soven.prismllm.shared.redaction.RedactionAction
+import dev.soven.prismllm.shared.redaction.RedactionSettings
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import io.ktor.client.request.get
+import io.ktor.client.request.put
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@Tag("shard-2")
+class RedactionIntegrationTest : GatewayIntegrationTestBase() {
+    private val secret = "sk-proj-abc123def456ghi789jkl012"
+    private val email = "alice@acme-corp.cn"
+
+    private fun requestBody(stream: Boolean): String =
+        """{"model":"redact-model","stream":$stream,"messages":[{"role":"user","content":"key=$secret email=$email"}]}"""
+
+    private suspend fun awaitRedactionRequests(expected: Long) {
+        val deadline = System.currentTimeMillis() + 3_000
+        while (System.currentTimeMillis() < deadline) {
+            if (app.redactionRepository.stats(1).requests >= expected) return
+            delay(40)
+        }
+        error("redaction stats not written within 3s")
+    }
+
+    private suspend fun prepareModel(): String {
+        val channel = createChannel("redaction-echo", "redaction-echo")
+        exposeAsModel("redact-model", channel to "gpt-4o-mini")
+        return createClientKey()
+    }
+
+    @Test
+    fun `redacts upstream request and restores non-stream response`() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(requestBody(false))
+            }
+            val body = response.bodyAsText()
+            assertEquals(HttpStatusCode.OK, response.status, body)
+            assertTrue(body.contains(secret), body)
+            assertTrue(body.contains(email), body)
+            assertFalse(body.contains("{{API_KEY_"), body)
+
+            val upstreamBody = fake.requests.last().body
+            assertFalse(upstreamBody.contains(secret), upstreamBody)
+            assertFalse(upstreamBody.contains(email), upstreamBody)
+            assertTrue(upstreamBody.contains("{{API_KEY_"), upstreamBody)
+            assertTrue(upstreamBody.contains("{{EMAIL_"), upstreamBody)
+
+            awaitRedactionRequests(1)
+            val stats = app.redactionRepository.stats(1)
+            assertTrue(stats.maskedCount >= 2)
+            assertTrue(stats.restoredCount >= 2)
+            val requests = app.redactionRepository.listRequests(1, 10)
+            assertEquals(1, requests.size)
+            assertEquals("test-key", requests.single().clientKeyName)
+            assertEquals("redact-model", requests.single().modelAlias)
+            assertTrue(requests.single().hits.all { it.placeholder.startsWith("{{") })
+        }
+    }
+
+    @Test
+    fun `restores placeholder split across streamed chunks`() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(requestBody(true))
+            }
+            val body = response.bodyAsText()
+            assertEquals(HttpStatusCode.OK, response.status, body)
+            assertTrue(body.contains("data: [DONE]"), body)
+            assertTrue(body.contains(secret), body)
+            assertTrue(body.contains(email), body)
+            assertFalse(body.contains("{{API_KEY_"), body)
+            assertFalse(body.contains("{{EMAIL_"), body)
+
+            val upstreamBody = fake.requests.last().body
+            assertFalse(upstreamBody.contains(secret), upstreamBody)
+            assertTrue(upstreamBody.contains("{{API_KEY_"), upstreamBody)
+            awaitRedactionRequests(1)
+            val stats = app.redactionRepository.stats(1)
+            assertTrue(stats.restoredCount >= 2)
+        }
+    }
+
+    @Test
+    fun `admin api saves settings previews and lists redaction metadata`() = runBlocking {
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            fun io.ktor.client.request.HttpRequestBuilder.adminHeaders() {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+            }
+
+            val initial = client.get("/admin/api/redaction/settings") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, initial.status)
+            val initialJson = Json.parseToJsonElement(initial.bodyAsText()).jsonObject
+            assertEquals(false, initialJson["enabled"]!!.jsonPrimitive.content.toBoolean())
+            assertTrue(initialJson["kinds"]!!.jsonArray.any { it.jsonObject["id"]!!.jsonPrimitive.content == "API_KEY" })
+
+            val saved = client.put("/admin/api/redaction/settings") {
+                adminHeaders()
+                contentType(ContentType.Application.Json)
+                setBody(
+                    buildJsonObject {
+                        put("enabled", true)
+                        put("secretsEnabled", true)
+                        put("personalEnabled", true)
+                        put("action", "mask")
+                        put("customWordsCaseInsensitive", true)
+                        put("customWordsWhole", false)
+                        putJsonArray("customWords") { add(kotlinx.serialization.json.JsonPrimitive("Project Nightjar")) }
+                        putJsonArray("allowlist") {}
+                        putJsonArray("rules") {}
+                        putJsonObject("categories") {}
+                        putJsonObject("actions") {}
+                    }.toString(),
+                )
+            }
+            assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
+
+            val preview = client.post("/admin/api/redaction/preview") {
+                adminHeaders()
+                contentType(ContentType.Application.Json)
+                setBody(buildJsonObject { put("text", "key=$secret email=$email Project Nightjar") }.toString())
+            }
+            assertEquals(HttpStatusCode.OK, preview.status, preview.bodyAsText())
+            val previewJson = Json.parseToJsonElement(preview.bodyAsText()).jsonObject
+            val masked = previewJson["maskedText"]!!.jsonPrimitive.content
+            val restored = previewJson["restoredText"]!!.jsonPrimitive.content
+            assertTrue(masked.contains("{{API_KEY_"), masked)
+            assertTrue(masked.contains("{{EMAIL_"), masked)
+            assertFalse(masked.contains(secret), masked)
+            assertTrue(restored.contains(secret), restored)
+            assertTrue(previewJson["hits"]!!.jsonArray.size >= 3)
+
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(requestBody(false))
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            awaitRedactionRequests(1)
+
+            val stats = client.get("/admin/api/redaction/stats?days=7") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, stats.status)
+            val statsJson = Json.parseToJsonElement(stats.bodyAsText()).jsonObject
+            assertTrue(statsJson["maskedCount"]!!.jsonPrimitive.content.toLong() >= 2)
+
+            val requests = client.get("/admin/api/redaction/requests?days=7") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, requests.status)
+            assertEquals(1, Json.parseToJsonElement(requests.bodyAsText()).jsonArray.size)
+
+            val values = client.get("/admin/api/redaction/values?days=7") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, values.status)
+            assertTrue(Json.parseToJsonElement(values.bodyAsText()).jsonArray.size >= 2)
+        }
+    }
+
+    @Test
+    fun `search stream restores placeholder split across adjacent text parts`() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        val placeholderPattern = Regex("""\{\{[A-Z0-9_]+_[a-z2-7]{8}\}\}""")
+        val capturedPlaceholder = AtomicReference<String>()
+        val chatCalls = AtomicInteger()
+        fun chatCompletion(content: String, toolName: String?): String = buildJsonObject {
+            put("id", "chatcmpl-redaction-search")
+            put("object", "chat.completion")
+            put("model", "gpt-4o-mini")
+            putJsonArray("choices") {
+                add(buildJsonObject {
+                    put("index", 0)
+                    putJsonObject("message") {
+                        put("role", "assistant")
+                        put("content", content)
+                        if (toolName != null) {
+                            putJsonArray("tool_calls") {
+                                add(buildJsonObject {
+                                    put("id", "call_search")
+                                    put("type", "function")
+                                    putJsonObject("function") {
+                                        put("name", toolName)
+                                        put("arguments", "{\"query\":\"fixture\"}")
+                                    }
+                                })
+                            }
+                        }
+                    }
+                    put("finish_reason", if (toolName != null) "tool_calls" else "stop")
+                })
+            }
+            putJsonObject("usage") {
+                put("prompt_tokens", 10)
+                put("completion_tokens", 5)
+                put("total_tokens", 15)
+            }
+        }.toString()
+
+        val chat = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        chat.createContext("/v1/chat/completions") { exchange ->
+            val requestBody = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
+            placeholderPattern.find(requestBody)?.value?.let(capturedPlaceholder::set)
+            val call = chatCalls.incrementAndGet()
+            val placeholder = capturedPlaceholder.get()
+            val response = when (call) {
+                1 -> chatCompletion("", "web_search")
+                2 -> chatCompletion("Before " + placeholder.take(1), "web_search")
+                else -> chatCompletion(placeholder.drop(1) + " after", null)
+            }
+            val bytes = response.toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        chat.start()
+        val search = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        search.createContext("/search") { exchange ->
+            val bytes = """{"results":[{"title":"Fixture result","url":"https://example.com/result","content":"Local fixture response"}]}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        search.start()
+        try {
+            app.webSearchSettingsRepository.save(
+                WebSearchSettingsRecord(
+                    enabled = true,
+                    provider = "tavily",
+                    apiKey = "fixture-key",
+                    baseUrl = "http://127.0.0.1:" + search.address.port,
+                    maxResults = 3,
+                    timeoutMs = 2_000,
+                    maxRounds = 1,
+                    maxPageChars = 2_000,
+                    updatedAt = 0,
+                ),
+            )
+            val channel = createChannelWithBaseUrl(
+                "redaction-search",
+                "http://127.0.0.1:" + chat.address.port + "/v1",
+                modelMappings = mappingsOf("gpt-4o-mini"),
+            )
+            exposeAsModel("redact-search-model", channel to "gpt-4o-mini")
+            val key = createClientKey()
+            testApplication {
+                application { app.install(this) }
+                val response = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $key")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"redact-search-model","stream":true,"input":"email=$email","tools":[{"type":"web_search"}]}""")
+                }
+                val body = response.bodyAsText()
+                assertEquals(HttpStatusCode.OK, response.status, body)
+                val placeholder = capturedPlaceholder.get()
+                assertTrue(placeholder != null, "upstream request should contain a redaction placeholder")
+                assertTrue(body.contains(email), body)
+                assertFalse(body.contains(placeholder!!), body)
+                assertTrue(body.contains("Before "), body)
+                assertTrue(body.contains(" after"), body)
+            }
+        } finally {
+            chat.stop(0)
+            search.stop(0)
+        }
+    }
+
+    @Test
+    fun `block action prevents upstream call and sanitizes captured request body`() = runBlocking {
+        app.redactionRepository.save(
+            RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true, action = RedactionAction.BLOCK),
+        )
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            app.updateLogCleanupEnabled(false, requestBodyLoggingEnabled = true)
+
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(requestBody(false))
+            }
+            val body = response.bodyAsText()
+            assertEquals(HttpStatusCode.BadRequest, response.status, body)
+            assertTrue(body.contains("redaction_blocked"), body)
+            assertTrue(fake.requests.isEmpty(), "blocked request must not reach upstream")
+
+            val log = awaitRequestLog()
+            assertEquals(0, log.upstreamAttempts)
+            val captured = app.requestLogRepository.findRequestBody(log.id!!).orEmpty()
+            assertFalse(captured.contains(secret), captured)
+            assertFalse(captured.contains(email), captured)
+            assertTrue(captured.isEmpty(), "blocked request must not persist a partial body: $captured")
+            awaitRedactionRequests(1)
+            assertEquals(1, app.redactionRepository.stats(1).blockedRequests)
+        }
+    }
+
+    @Test
+    fun `sanitizes captured body when validation fails after masking`() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            app.updateLogCleanupEnabled(false, requestBodyLoggingEnabled = true)
+            val invalidBody = """{"model":"redact-model","stream":"invalid","messages":[{"role":"user","content":"key=$secret email=$email"}]}"""
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(invalidBody)
+            }
+            assertEquals(HttpStatusCode.BadRequest, response.status)
+
+            val log = awaitRequestLog()
+            assertTrue(log.requestBodyCaptured)
+            val captured = app.requestLogRepository.findRequestBody(log.id!!).orEmpty()
+            assertFalse(captured.contains(secret), captured)
+            assertFalse(captured.contains(email), captured)
+            assertTrue(captured.contains("{{API_KEY_"), captured)
+            awaitRedactionRequests(1)
+        }
+    }
+}

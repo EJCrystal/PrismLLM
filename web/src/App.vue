@@ -10,6 +10,7 @@ import ModelRoutesView from './components/ModelRoutesView.vue'
 import ModelRouteLiveView from './components/ModelRouteLiveView.vue'
 import ClientKeysView from './components/ClientKeysView.vue'
 import LogsView from './components/LogsView.vue'
+import RedactionView from './components/RedactionView.vue'
 import UsageReportsView from './components/UsageReportsView.vue'
 import AdminAuditLogsView from './components/AdminAuditLogsView.vue'
 import SystemSettingsView from './components/SystemSettingsView.vue'
@@ -23,6 +24,7 @@ const navItems = [
   { id: 'live-routing', label: '实时路由', icon: 'activity' },
   { id: 'client-keys', label: '调用方密钥', icon: 'keys' },
   { id: 'logs', label: '请求日志', icon: 'logs' },
+  { id: 'redaction', label: '脱敏', icon: 'shield-check' },
   { id: 'usage-reports', label: '用量报表', icon: 'chart' },
   { id: 'audit-logs', label: '操作审计', icon: 'shield' },
   { id: 'system-config', label: '系统配置', icon: 'settings' },
@@ -48,6 +50,10 @@ const meta = {
   logs: {
     title: '请求日志',
     desc: '查看请求元数据、路由、用量与失败详情。日志不保存 Prompt 与成功响应正文；失败正文会截断脱敏保存。',
+  },
+  redaction: {
+    title: '脱敏',
+    desc: '请求离开网关前把密钥、密码与个人信息换成占位符，响应回来再换回原值；原值只保存在本次请求的内存中。',
   },
   'usage-reports': {
     title: '用量报表',
@@ -253,6 +259,7 @@ onBeforeUnmount(() => {
         <ModelRouteLiveView v-else-if="view === 'live-routing'" />
         <ClientKeysView v-else-if="view === 'client-keys'" />
         <LogsView v-else-if="view === 'logs'" />
+        <RedactionView v-else-if="view === 'redaction'" />
         <UsageReportsView v-else-if="view === 'usage-reports'" />
         <AdminAuditLogsView v-else-if="view === 'audit-logs'" />
         <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />

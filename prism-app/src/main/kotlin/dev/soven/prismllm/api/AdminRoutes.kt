@@ -19,6 +19,8 @@ import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.ChannelProxyHosts
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.shared.redaction.RedactionSession
+import dev.soven.prismllm.shared.redaction.normalizeRedactionSettings
 import dev.soven.prismllm.shared.domain.SUPPORTED_UPSTREAM_AUTH_TYPES
 import dev.soven.prismllm.shared.domain.effectiveAuthType
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
@@ -1627,6 +1629,95 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             val deleted = app.logRetentionService.cleanExpired()
             call.respond(deleted.toResponse())
+        }
+
+        get("/redaction/settings") {
+            call.requireAdmin(app)
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(app.redactionRepository.load().toResponse())
+        }
+
+        put("/redaction/settings") {
+            call.requireAdmin(app)
+            val request = call.receive<UpdateRedactionSettingsRequest>()
+            val saved = try {
+                app.redactionRepository.save(request.toDomain())
+            } catch (cause: IllegalArgumentException) {
+                throw badRequest("invalid_redaction_settings", cause.message ?: "脱敏设置无效")
+            }
+            call.respond(saved.toResponse())
+        }
+
+        post("/redaction/preview") {
+            call.requireAdmin(app)
+            call.markAdminAuditHandled()
+            val request = call.receive<RedactionPreviewRequest>()
+            if (request.text.length > 200_000) {
+                throw badRequest("redaction_preview_too_large", "预览文本不能超过 200000 个字符")
+            }
+            val settings = try {
+                request.settings?.toDomain()?.let(::normalizeRedactionSettings) ?: app.redactionRepository.load()
+            } catch (cause: IllegalArgumentException) {
+                throw badRequest("invalid_redaction_settings", cause.message ?: "脱敏设置无效")
+            }
+            val session = RedactionSession(settings, app.config.masterKey)
+            val preview = session.preview(request.text)
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(
+                RedactionPreviewResponse(
+                    maskedText = preview.maskedText,
+                    restoredText = preview.restoredText,
+                    hits = preview.hits.map {
+                        RedactionPreviewHitResponse(
+                            kind = it.kind,
+                            placeholder = it.placeholder,
+                            action = it.action.name.lowercase(),
+                            count = it.count,
+                        )
+                    },
+                    blocked = preview.blocked,
+                ),
+            )
+        }
+
+        get("/redaction/stats") {
+            call.requireAdmin(app)
+            val days = call.queryInt("days", default = 7, min = 1, max = 90)
+            val offset = call.queryInt("timezoneOffsetMinutes", default = 0, min = -840, max = 840)
+            val timezone = call.request.queryParameters["timezone"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(app.redactionRepository.stats(days, offset, timezone).toResponse())
+        }
+
+        get("/redaction/requests") {
+            call.requireAdmin(app)
+            val days = call.queryInt("days", default = 7, min = 1, max = 90)
+            val limit = call.queryInt("limit", default = 100, min = 1, max = 200)
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(
+                app.redactionRepository.listRequests(
+                    days = days,
+                    limit = limit,
+                    model = call.request.queryParameters["model"]?.takeIf { it.isNotBlank() },
+                    clientKeyId = call.request.queryParameters["clientKeyId"]?.takeIf { it.isNotBlank() },
+                    query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
+                ).map { it.toResponse() },
+            )
+        }
+
+        get("/redaction/values") {
+            call.requireAdmin(app)
+            val days = call.queryInt("days", default = 7, min = 1, max = 90)
+            val limit = call.queryInt("limit", default = 100, min = 1, max = 200)
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(
+                app.redactionRepository.listValues(
+                    days = days,
+                    limit = limit,
+                    kind = call.request.queryParameters["kind"]?.takeIf { it.isNotBlank() },
+                    query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
+                ).map { it.toResponse() },
+            )
         }
     }
 }

@@ -83,11 +83,11 @@ async function cleanup(): Promise<void> {
             {{ option.label }}
           </option>
         </select>
-        <small>仅影响新请求；上限越高，可能占用越多数据库空间。正文不会自动脱敏。</small>
+        <small>仅影响新请求；上限越高，可能占用越多数据库空间。开启脱敏后，保存的是替换占位符后的正文。</small>
       </label>
 
       <div class="callout warning">
-        正文可能包含提示词、个人信息和业务秘密，数据库中以 Base64 保存（不是加密），不会自动脱敏。此开关不采集 Authorization、Cookie 等请求头或成功响应正文。
+        正文可能包含提示词、个人信息和业务秘密，数据库中以 Base64 保存（不是加密）。开启脱敏后，请求正文日志会保存替换后的版本；关闭脱敏时仍保存原始正文。此开关不采集 Authorization、Cookie 等请求头或成功响应正文。
         关闭后仅停止新记录，不补录历史；已保存正文随请求日志一起清理。
       </div>
 
