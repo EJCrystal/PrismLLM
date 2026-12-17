@@ -24,40 +24,32 @@ interface LineAnchor {
   after: number
 }
 
-function formattedBody(body: string, formatJson: boolean): { text: string; truncated: boolean } {
-  if (!formatJson) {
-    return { text: body.slice(0, MAX_DIFF_PREVIEW_CHARS), truncated: body.length > MAX_DIFF_PREVIEW_CHARS }
-  }
-
+function formattedBody(body: string): string | null {
   try {
     JSON.parse(body)
   } catch {
-    return { text: body, truncated: false }
+    return null
   }
 
   let output = ''
-  let truncated = false
+  let lineCount = 1
   let indentation = 0
   let inString = false
   let escaped = false
   const append = (value: string): boolean => {
-    const remaining = MAX_DIFF_PREVIEW_CHARS - output.length
-    if (remaining <= 0) {
-      truncated = true
+    const nextLineCount = lineCount + (value.includes('\n') ? 1 : 0)
+    if (output.length + value.length > MAX_DIFF_PREVIEW_CHARS || nextLineCount > MAX_DIFF_PREVIEW_LINES) {
       return false
     }
-    output += value.slice(0, remaining)
-    if (value.length > remaining) {
-      truncated = true
-      return false
-    }
+    output += value
+    lineCount = nextLineCount
     return true
   }
 
   for (let index = 0; index < body.length; index++) {
     const character = body[index]
     if (inString) {
-      if (!append(character)) break
+      if (!append(character)) return null
       if (escaped) escaped = false
       else if (character === '\\') escaped = true
       else if (character === '"') inString = false
@@ -66,30 +58,30 @@ function formattedBody(body: string, formatJson: boolean): { text: string; trunc
     if (/\s/.test(character)) continue
     if (character === '"') {
       inString = true
-      if (!append(character)) break
+      if (!append(character)) return null
     } else if (character === '{' || character === '[') {
       const closing = character === '{' ? '}' : ']'
       let nextIndex = index + 1
       while (nextIndex < body.length && /\s/.test(body[nextIndex])) nextIndex++
       if (body[nextIndex] === closing) {
-        if (!append(character + closing)) break
+        if (!append(character + closing)) return null
         index = nextIndex
       } else {
         indentation++
-        if (!append(character + '\n' + '  '.repeat(indentation))) break
+        if (!append(character + '\n' + '  '.repeat(indentation))) return null
       }
     } else if (character === '}' || character === ']') {
       indentation--
-      if (!append('\n' + '  '.repeat(indentation) + character)) break
+      if (!append('\n' + '  '.repeat(indentation) + character)) return null
     } else if (character === ',') {
-      if (!append(',\n' + '  '.repeat(indentation))) break
+      if (!append(',\n' + '  '.repeat(indentation))) return null
     } else if (character === ':') {
-      if (!append(': ')) break
+      if (!append(': ')) return null
     } else {
-      if (!append(character)) break
+      if (!append(character)) return null
     }
   }
-  return { text: output, truncated }
+  return output
 }
 
 function unchangedLine(text: string, number: number): RedactionDiffLine {
@@ -174,12 +166,15 @@ function findUniqueLineAnchors(before: string[], after: string[]): LineAnchor[] 
 }
 
 export function buildRedactionDiff(beforeBody: string, afterBody: string): RedactionDiff {
-  const formatJson = beforeBody.length <= MAX_DIFF_PREVIEW_CHARS && afterBody.length <= MAX_DIFF_PREVIEW_CHARS
-  const beforeFormatted = formattedBody(beforeBody, formatJson)
-  const afterFormatted = formattedBody(afterBody, formatJson)
-  const before = beforeFormatted.text.split('\n', MAX_DIFF_PREVIEW_LINES + 1)
-  const after = afterFormatted.text.split('\n', MAX_DIFF_PREVIEW_LINES + 1)
-  const truncated = beforeFormatted.truncated || afterFormatted.truncated
+  const withinCharacterLimit = beforeBody.length <= MAX_DIFF_PREVIEW_CHARS && afterBody.length <= MAX_DIFF_PREVIEW_CHARS
+  const beforeFormatted = withinCharacterLimit ? formattedBody(beforeBody) : null
+  const afterFormatted = withinCharacterLimit ? formattedBody(afterBody) : null
+  const [beforePreview, afterPreview] = beforeFormatted !== null && afterFormatted !== null
+    ? [beforeFormatted, afterFormatted]
+    : [beforeBody, afterBody]
+  const before = beforePreview.slice(0, MAX_DIFF_PREVIEW_CHARS).split('\n', MAX_DIFF_PREVIEW_LINES + 1)
+  const after = afterPreview.slice(0, MAX_DIFF_PREVIEW_CHARS).split('\n', MAX_DIFF_PREVIEW_LINES + 1)
+  const truncated = beforePreview.length > MAX_DIFF_PREVIEW_CHARS || afterPreview.length > MAX_DIFF_PREVIEW_CHARS
     || before.length > MAX_DIFF_PREVIEW_LINES || after.length > MAX_DIFF_PREVIEW_LINES
   before.length = Math.min(before.length, MAX_DIFF_PREVIEW_LINES)
   after.length = Math.min(after.length, MAX_DIFF_PREVIEW_LINES)

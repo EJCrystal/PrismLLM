@@ -53,4 +53,78 @@ describe('redactionDiff: 脱敏正文比较', () => {
       assert.equal(diff.after[0].segments[0].text.includes('\n'), false)
     }
   })
+
+  it('formats previews that reach exactly the character limit without truncation', () => {
+    const body = JSON.stringify({ text: 'x'.repeat(MAX_DIFF_PREVIEW_CHARS - 16) })
+    const diff = buildRedactionDiff(body, body)
+    const preview = diff.before.map(line => line.segments.map(segment => segment.text).join('')).join('\n')
+
+    assert.equal(diff.truncated, false)
+    assert.equal(diff.changedLines, 0)
+    assert.equal(diff.before.length, 3)
+    assert.equal(preview.length, MAX_DIFF_PREVIEW_CHARS)
+    assert.equal(preview, JSON.stringify(JSON.parse(body), null, 2))
+    assert.deepEqual(diff.before, diff.after)
+  })
+
+  it('uses raw previews for both sides when JSON formatting exceeds the character limit', () => {
+    const belowLimit = JSON.stringify({ text: 'x'.repeat(MAX_DIFF_PREVIEW_CHARS - 16) })
+    const aboveLimit = JSON.stringify({ text: 'x'.repeat(MAX_DIFF_PREVIEW_CHARS - 12) })
+
+    for (const [before, after] of [[belowLimit, aboveLimit], [aboveLimit, belowLimit]]) {
+      const diff = buildRedactionDiff(before, after)
+
+      assert.equal(diff.truncated, false)
+      assert.equal(diff.changedLines, 1)
+      assert.equal(diff.before.length, 1)
+      assert.equal(diff.after.length, 1)
+      assert.equal(diff.before[0].segments.map(segment => segment.text).join(''), before)
+      assert.equal(diff.after[0].segments.map(segment => segment.text).join(''), after)
+    }
+  })
+
+  it('formats previews that reach exactly the line limit without truncation', () => {
+    const body = JSON.stringify(Array.from({ length: MAX_DIFF_PREVIEW_LINES - 2 }, (_, index) => 'value-' + index))
+    const diff = buildRedactionDiff(body, body)
+    const preview = diff.before.map(line => line.segments.map(segment => segment.text).join('')).join('\n')
+
+    assert.equal(diff.truncated, false)
+    assert.equal(diff.changedLines, 0)
+    assert.equal(diff.before.length, MAX_DIFF_PREVIEW_LINES)
+    assert.equal(preview, JSON.stringify(JSON.parse(body), null, 2))
+    assert.deepEqual(diff.before, diff.after)
+  })
+
+  it('uses raw previews for both sides when JSON formatting exceeds the line limit', () => {
+    const values = Array.from({ length: MAX_DIFF_PREVIEW_LINES - 2 }, (_, index) => 'value-' + index)
+    const belowLimit = JSON.stringify(values)
+    const aboveLimit = JSON.stringify([...values, 'extra'])
+
+    for (const [before, after] of [[belowLimit, aboveLimit], [aboveLimit, belowLimit]]) {
+      const diff = buildRedactionDiff(before, after)
+
+      assert.equal(diff.truncated, false)
+      assert.equal(diff.changedLines, 1)
+      assert.equal(diff.before.length, 1)
+      assert.equal(diff.after.length, 1)
+      assert.equal(diff.before[0].segments.map(segment => segment.text).join(''), before)
+      assert.equal(diff.after[0].segments.map(segment => segment.text).join(''), after)
+    }
+  })
+
+  it('uses raw previews for both sides when only one body is valid JSON', () => {
+    const valid = '{"text":"secret-value"}'
+    const invalid = '{"text":"[MASKED]"'
+
+    for (const [before, after] of [[valid, invalid], [invalid, valid]]) {
+      const diff = buildRedactionDiff(before, after)
+
+      assert.equal(diff.truncated, false)
+      assert.equal(diff.changedLines, 1)
+      assert.equal(diff.before.length, 1)
+      assert.equal(diff.after.length, 1)
+      assert.equal(diff.before[0].segments.map(segment => segment.text).join(''), before)
+      assert.equal(diff.after[0].segments.map(segment => segment.text).join(''), after)
+    }
+  })
 })
