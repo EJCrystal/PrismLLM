@@ -612,6 +612,9 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     const intervals = []
     const originalSetInterval = globalThis.setInterval
     const originalNow = Date.now
+    const originalPerformanceNow = performance.now
+    let elapsed = 0
+    performance.now = () => elapsed
     globalThis.setInterval = (callback, ms) => {
       intervals.push({ callback, ms })
       return 100_000 + intervals.length
@@ -626,6 +629,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       assert.ok(clock, 'the page clock should drive local activity expiry')
       const completedAt = sampledAt + 15_000
       Date.now = () => completedAt
+      elapsed += 15_000
       clock.callback()
       await settle()
       assert.equal(host.querySelectorAll('.live-route-card').length, 1, 'an in-flight request remains visible past the activity window')
@@ -649,6 +653,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       assert.equal(host.querySelectorAll('.live-route-card').length, 1, 'a just-completed request remains visible')
 
       Date.now = () => completedAt + 10_001
+      elapsed += 10_001
       clock.callback()
       await settle()
       assert.equal(host.querySelectorAll('.live-route-card').length, 0)
@@ -657,6 +662,97 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       assert.ok(host.querySelector('.live-routes-empty'))
     } finally {
       Date.now = originalNow
+      performance.now = originalPerformanceNow
+      globalThis.setInterval = originalSetInterval
+    }
+  })
+
+  for (const clockOffset of [-120_000, 120_000]) {
+    it('服务端活动窗口不受浏览器时差 ' + clockOffset + ' 和本地校时影响', async () => {
+      snapshot = makeSnapshot()
+      const sampledAt = snapshot.sampledAt
+      snapshot.activityWindowMs = 10_000
+      snapshot.routes[0].activeRequests = 0
+      snapshot.routes[0].candidates = [{
+        ...snapshot.routes[0].candidates[0], activeRequests: 0, state: 'success', lastUsedAt: sampledAt,
+      }]
+      snapshot.traces[0].state = 'succeeded'
+      snapshot.traces[0].finishedAt = sampledAt
+      snapshot.traces[0].attempts[0].state = 'success'
+      snapshot.traces[0].attempts[0].finishedAt = sampledAt
+      snapshot.traces = [snapshot.traces[0]]
+      const intervals = []
+      const originalSetInterval = globalThis.setInterval
+      const originalNow = Date.now
+      const originalPerformanceNow = performance.now
+      let elapsed = 0
+      let localNow = sampledAt + clockOffset
+      Date.now = () => localNow
+      performance.now = () => elapsed
+      globalThis.setInterval = (callback, ms) => {
+        if (ms !== 1000) return originalSetInterval(callback, ms)
+        intervals.push({ callback, ms })
+        return 200_000 + intervals.length
+      }
+      try {
+        await mount()
+        assert.equal(host.querySelectorAll('.live-route-card').length, 1)
+        host.querySelector('.live-trace-button').click()
+        await settle()
+        assert.equal(host.querySelectorAll('.live-wire.is-selected').length, 1)
+        const clock = intervals.find(interval => interval.ms === 1000)
+        assert.ok(clock)
+        elapsed = 9_999
+        localNow -= clockOffset * 2
+        clock.callback()
+        await settle()
+        assert.equal(host.querySelectorAll('.live-route-card').length, 1)
+        elapsed = 10_001
+        clock.callback()
+        await settle()
+        assert.equal(host.querySelectorAll('.live-route-card').length, 0)
+        assert.equal(host.querySelectorAll('.live-wire').length, 0)
+        assert.equal(host.querySelectorAll('.live-flight').length, 0)
+      } finally {
+        Date.now = originalNow
+        performance.now = originalPerformanceNow
+        globalThis.setInterval = originalSetInterval
+      }
+    })
+  }
+
+  it('重复采样快照不会延长已经开始的活动倒计时', async () => {
+    snapshot = makeSnapshot()
+    snapshot.activityWindowMs = 10_000
+    snapshot.routes[0].activeRequests = 0
+    snapshot.routes[0].candidates = [{
+      ...snapshot.routes[0].candidates[0], activeRequests: 0, state: 'success', lastUsedAt: snapshot.sampledAt,
+    }]
+    snapshot.traces = []
+    const originalPerformanceNow = performance.now
+    const originalSetInterval = globalThis.setInterval
+    const intervals = []
+    let elapsed = 0
+    performance.now = () => elapsed
+    globalThis.setInterval = (callback, ms) => {
+      if (ms !== 1000) return originalSetInterval(callback, ms)
+      intervals.push({ callback, ms })
+      return 300_000 + intervals.length
+    }
+    try {
+      await mount()
+      assert.equal(host.querySelectorAll('.live-route-card').length, 1)
+      elapsed = 6_000
+      host.querySelector('.live-routing-actions .button').click()
+      await settle()
+      const clock = intervals.find(interval => interval.ms === 1000)
+      assert.ok(clock)
+      elapsed = 10_001
+      clock.callback()
+      await settle()
+      assert.equal(host.querySelectorAll('.live-route-card').length, 0)
+    } finally {
+      performance.now = originalPerformanceNow
       globalThis.setInterval = originalSetInterval
     }
   })

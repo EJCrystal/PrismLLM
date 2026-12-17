@@ -110,6 +110,7 @@ let inFlight = false
 let pendingLoad = false
 let loadTimer: ReturnType<typeof setTimeout> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
+let snapshotReceivedAt = 0
 let wireFrame: number | undefined
 let resizeObserver: ResizeObserver | undefined
 let abortController: AbortController | null = null
@@ -429,9 +430,21 @@ function toggleTrace(traceKey: string): void {
   scheduleWires()
 }
 
+function monotonicNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+function updateClock(): void {
+  now.value = snapshot.value
+    ? snapshot.value.sampledAt + Math.max(0, monotonicNow() - snapshotReceivedAt)
+    : Date.now()
+}
+
 function startClock(): void {
   if (clockTimer || disposed || document.hidden) return
-  clockTimer = setInterval(() => { now.value = Date.now() }, 1000)
+  clockTimer = setInterval(updateClock, 1000)
 }
 
 function stopClock(): void {
@@ -536,7 +549,7 @@ function handleVisibilityChange(): void {
     }
     return
   }
-  now.value = Date.now()
+  updateClock()
   startClock()
   flowEpoch.value += 1
   void loadSnapshot(false, true)
@@ -647,7 +660,11 @@ async function loadSnapshot(force = false, supersede = false): Promise<void> {
       return
     }
     const previous = snapshot.value
+    if (!previous || previous.instanceId !== result.instanceId || result.sampledAt > previous.sampledAt) {
+      snapshotReceivedAt = monotonicNow()
+    }
     snapshot.value = result
+    updateClock()
     markSnapshotTransitions(previous, result)
     error.value = ''
   } catch (cause) {
@@ -936,7 +953,7 @@ function refreshWires(): void {
     const trace = selectedTrace.value
     const source = findElement('data-source-key', liveSourceKey(trace))
     const sourceRect = source ? relativeRect(source, canvas) : null
-    if (source && sourceRect) {
+    if (source && sourceRect && findElement('data-route-key', trace.modelId)) {
       const tone = sourceTone(liveSourceKey(trace))
       const endpoint = traceEndpoint(trace, canvas, canvasHeight)
       if (endpoint.targetRect) {

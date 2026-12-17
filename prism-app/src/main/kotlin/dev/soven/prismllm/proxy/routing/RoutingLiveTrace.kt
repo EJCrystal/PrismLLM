@@ -303,7 +303,7 @@ internal class RoutingLiveTraceStore(
                         position = configured?.position ?: builder.candidates.size,
                     )
                     val candidate = builder.candidates.getOrPut(key) {
-                        RouteCandidateBuilder(definition, configured?.position ?: builder.candidates.size)
+                        RouteCandidateBuilder(definition, configured?.order ?: builder.candidates.size)
                     }
                     candidate.attempts += 1
                     val eventAt = attempt.finishedAt ?: attempt.startedAt
@@ -326,18 +326,22 @@ internal class RoutingLiveTraceStore(
                         candidate.latestSkipReason = null
                     }
                 }
-                for (skip in trace.skipped) {
-                    val key = candidateKey(skip.channelId, skip.credentialId, skip.upstreamModel)
-                    val candidate = builder.candidates[key] ?: continue
-                    if (skip.at > candidate.latestEventAt || (skip.at == candidate.latestEventAt && skip.eventSeq >= candidate.latestEventSeq)) {
-                        candidate.latestEventAt = skip.at
-                        candidate.latestEventSeq = skip.eventSeq
-                        candidate.latestSkipAt = skip.at
-                        candidate.latestSkipReason = skip.reason
-                    }
-                }
             }
             builders[modelId] = builder
+        }
+        for (trace in orderedTraces) {
+            val builder = builders[trace.modelId] ?: continue
+            for (skip in trace.skipped) {
+                if (skip.at < now - ROUTING_LIVE_ACTIVITY_WINDOW_MS) continue
+                val key = candidateKey(skip.channelId, skip.credentialId, skip.upstreamModel)
+                val candidate = builder.candidates[key] ?: continue
+                if (skip.at > candidate.latestEventAt || (skip.at == candidate.latestEventAt && skip.eventSeq >= candidate.latestEventSeq)) {
+                    candidate.latestEventAt = skip.at
+                    candidate.latestEventSeq = skip.eventSeq
+                    candidate.latestSkipAt = skip.at
+                    candidate.latestSkipReason = skip.reason
+                }
+            }
         }
         return builders.values.sortedWith(
             compareByDescending<RouteBuilder> { it.activeRequests }
