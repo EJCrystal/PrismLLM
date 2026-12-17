@@ -95,10 +95,11 @@ class RoutingLiveScoringConfigurationCacheTest {
         var revision = 1L
         var loads = 0
         val cache = RoutingLiveScoringConfigurationCache(clock = { 0L })
+        val disabled = configuration().copy(settings = ModelRoutingSettings(schedulerEnabled = false))
         repeat(32) {
-            assertNull(cache.read({ revision }) {
+            assertSame(disabled, cache.read({ revision }) {
                 loads += 1
-                null
+                disabled
             })
         }
         assertEquals(1, loads)

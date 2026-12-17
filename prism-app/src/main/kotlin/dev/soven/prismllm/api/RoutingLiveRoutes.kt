@@ -1,6 +1,8 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.proxy.routing.ROUTING_LIVE_ACTIVITY_WINDOW_MS
+import dev.soven.prismllm.proxy.routing.RoutingLiveScore
+import dev.soven.prismllm.proxy.routing.RoutingLiveSnapshot
 import io.ktor.http.HttpHeaders
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -20,9 +22,10 @@ internal fun Route.routingLiveRoutes(app: GatewayApplication) {
 private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapshotResponse {
     val snapshot = routingLiveTraces.snapshot()
     val sampledAt = System.currentTimeMillis()
-    val scores = routingLiveScores(snapshot, sampledAt)
+    val configuration = if (snapshot.routes.isEmpty()) null else routingLiveConfiguration()
+    val scores = routingLiveScores(snapshot, sampledAt, configuration)
     val routes = snapshot.routes.map { route ->
-        val candidates = route.candidates.map { candidate ->
+        val attempted = route.candidates.map { candidate ->
             val activeRequests = candidate.activeRequests
             val cooldown = candidateCooldown.cooldownState(
                 candidate.channelId, candidate.credentialId, candidate.upstreamModel,
@@ -52,6 +55,7 @@ private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapsho
                 score = scores[RoutingLiveScoreKey(route.modelId, candidate.channelId, candidate.credentialId, candidate.upstreamModel)]?.toResponse(),
             )
         }
+        val candidates = availableLiveCandidates(route.modelId, attempted, snapshot, configuration, scores, sampledAt)
         RoutingLiveRouteResponse(
             modelId = route.modelId,
             mode = route.mode,
@@ -146,6 +150,64 @@ private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapsho
             )
         },
     )
+}
+
+private suspend fun GatewayApplication.availableLiveCandidates(
+    modelId: String,
+    attempted: List<RoutingLiveCandidateResponse>,
+    snapshot: RoutingLiveSnapshot,
+    configuration: RoutingLiveScoringConfiguration?,
+    scores: Map<RoutingLiveScoreKey, RoutingLiveScore>,
+    sampledAt: Long,
+): List<RoutingLiveCandidateResponse> {
+    if (configuration == null) return attempted
+    fun key(channelId: String, credentialId: String, upstreamModel: String) =
+        RoutingLiveScoreKey(modelId, channelId, credentialId, upstreamModel)
+    val candidates = attempted.associateBy { key(it.channelId, it.credentialId, it.upstreamModel) }.toMutableMap()
+    val traces = snapshot.traces.filter { it.modelId == modelId }
+    val definitions = traces.filter { it.candidates.isNotEmpty() }.maxByOrNull { it.startedSeq }?.candidates.orEmpty()
+        .associateBy { key(it.channelId, it.credentialId, it.upstreamModel) }
+    val skipped = traces.flatMap { it.skipped }.filter { it.at >= sampledAt - ROUTING_LIVE_ACTIVITY_WINDOW_MS }
+        .groupBy { key(it.channelId, it.credentialId, it.upstreamModel) }
+        .mapValues { (_, events) -> events.maxWith(compareBy({ it.at }, { it.eventSeq })) }
+    val routed = configuration.catalog.findCandidates(modelId, null)
+        .map { key(it.channel.id, it.credential.id, it.upstreamModel) }.toSet()
+    var nextOrder = maxOf(attempted.maxOfOrNull { it.order } ?: -1, definitions.values.maxOfOrNull { it.order } ?: -1) + 1
+    for (channel in configuration.channels.sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))) {
+        if (!channel.enabled || channel.protocols.isEmpty()) continue
+        val mappings = channel.modelMappings.filter { it.catalogActive && it.publicModelId == modelId }.sortedBy { it.upstreamModel }
+        for (mapping in mappings) {
+            for (credential in channel.keysFor(mapping.upstreamModel, sampledAt)) {
+                val identity = key(channel.id, credential.id, mapping.upstreamModel)
+                if (identity in candidates) continue
+                val definition = definitions[identity]
+                val order = definition?.order ?: nextOrder++
+                val skip = skipped[identity]
+                val cooldown = candidateCooldown.cooldownState(channel.id, credential.id, mapping.upstreamModel)
+                candidates[identity] = RoutingLiveCandidateResponse(
+                    channelId = channel.id,
+                    channelName = channel.name,
+                    credentialId = credential.id,
+                    credentialName = credential.name,
+                    upstreamModel = mapping.upstreamModel,
+                    protocols = channel.protocols.map { it.value },
+                    position = definition?.position ?: order,
+                    order = order,
+                    state = when {
+                        identity !in routed -> "unrouted"
+                        skip != null -> "skipped"
+                        else -> "idle"
+                    },
+                    skipReason = skip?.reason,
+                    cooldownUntil = cooldown?.until,
+                    cooldownReason = cooldown?.reason,
+                    cooldownScope = cooldown?.scope,
+                    score = scores[identity]?.toResponse(),
+                )
+            }
+        }
+    }
+    return candidates.values.sortedBy { it.order }
 }
 
 private fun Long.toRouteFingerprint(): String = toULong().toString(16).padStart(16, '0')
