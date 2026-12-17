@@ -67,6 +67,7 @@ internal data class RoutingLiveTrace(
     val failureStage: String?,
     val routeMode: String?,
     val routeFingerprint: Long?,
+    val routeMetadataCaptured: Boolean = false,
     val strategy: String?,
     val priorityMode: String?,
     val schedulerEnabled: Boolean?,
@@ -493,10 +494,17 @@ internal class RoutingLiveTraceStore(
         var activeRequests: Int = 0
         var lastUsedAt: Long? = null
         val candidates = LinkedHashMap<String, RouteCandidateBuilder>()
+        var routingMetadataStartedSeq: Long? = null
 
         fun mergeMetadata(trace: RoutingLiveTrace) {
-            mode = mode ?: trace.routeMode
-            routeFingerprint = routeFingerprint ?: trace.routeFingerprint
+            val latestMetadataStartedSeq = routingMetadataStartedSeq
+            if (trace.routeMetadataCaptured &&
+                (latestMetadataStartedSeq == null || trace.startedSeq > latestMetadataStartedSeq)
+            ) {
+                mode = trace.routeMode
+                routeFingerprint = trace.routeFingerprint
+                routingMetadataStartedSeq = trace.startedSeq
+            }
             strategy = strategy ?: trace.strategy
             priorityMode = priorityMode ?: trace.priorityMode
             schedulerEnabled = schedulerEnabled ?: trace.schedulerEnabled
@@ -534,6 +542,7 @@ internal class RoutingLiveTraceStore(
         var failureStage: String? = null,
         var routeMode: String? = null,
         var routeFingerprint: Long? = null,
+        var routeMetadataCaptured: Boolean = false,
         var strategy: String? = null,
         var priorityMode: String? = null,
         var schedulerEnabled: Boolean? = null,
@@ -569,6 +578,7 @@ internal class RoutingLiveTraceStore(
                 failureStage = failureStage,
                 routeMode = routeMode,
                 routeFingerprint = routeFingerprint,
+                routeMetadataCaptured = routeMetadataCaptured,
                 strategy = strategy,
                 priorityMode = priorityMode,
                 schedulerEnabled = schedulerEnabled,
@@ -704,9 +714,12 @@ internal class RoutingLiveTraceStore(
 
     internal fun route(traceKey: String, mode: String?, fingerprint: Long?) {
         update(traceKey) { trace ->
-            if (trace.routeMode == mode && trace.routeFingerprint == fingerprint) return@update false
+            if (trace.routeMetadataCaptured && trace.routeMode == mode && trace.routeFingerprint == fingerprint) {
+                return@update false
+            }
             trace.routeMode = mode
             trace.routeFingerprint = fingerprint
+            trace.routeMetadataCaptured = true
             true
         }
     }
