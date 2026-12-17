@@ -6,6 +6,10 @@ import { buildRedactionDiff, MAX_DIFF_PREVIEW_CHARS, MAX_DIFF_PREVIEW_LINES } fr
 const props = defineProps<{ comparison: RedactionBodyComparison }>()
 const diff = computed(() => buildRedactionDiff(props.comparison.before, props.comparison.after))
 const expiresAtLabel = computed(() => new Date(props.comparison.expiresAt).toLocaleTimeString())
+
+function keepArrowKeysInDiff(event: KeyboardEvent) {
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') event.stopPropagation()
+}
 </script>
 
 <template>
@@ -20,7 +24,7 @@ const expiresAtLabel = computed(() => new Date(props.comparison.expiresAt).toLoc
     <div class="redaction-diff-columns">
       <section class="redaction-diff-column" aria-label="脱敏前内容">
         <h3>脱敏前 · Prism 收到</h3>
-        <div class="redaction-diff-code is-before" role="region" tabindex="0" aria-label="脱敏前请求正文">
+        <div class="redaction-diff-code is-before" role="region" tabindex="0" aria-label="脱敏前请求正文" @keydown="keepArrowKeysInDiff">
           <div v-for="line in diff.before" :key="line.number" class="redaction-diff-line" :class="{ 'is-changed': line.changed }">
             <span class="redaction-diff-line-number" aria-hidden="true">{{ line.number }}</span>
             <span class="redaction-diff-line-content">
@@ -34,7 +38,7 @@ const expiresAtLabel = computed(() => new Date(props.comparison.expiresAt).toLoc
       </section>
       <section class="redaction-diff-column" aria-label="脱敏后内容">
         <h3>脱敏后 · 协议转换前</h3>
-        <div class="redaction-diff-code is-after" role="region" tabindex="0" aria-label="脱敏后请求正文">
+        <div class="redaction-diff-code is-after" role="region" tabindex="0" aria-label="脱敏后请求正文" @keydown="keepArrowKeysInDiff">
           <div v-for="line in diff.after" :key="line.number" class="redaction-diff-line" :class="{ 'is-changed': line.changed }">
             <span class="redaction-diff-line-number" aria-hidden="true">{{ line.number }}</span>
             <span class="redaction-diff-line-content">
