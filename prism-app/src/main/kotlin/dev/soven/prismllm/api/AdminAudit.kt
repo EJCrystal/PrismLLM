@@ -177,6 +177,7 @@ internal fun auditAction(method: String, path: String): String = when {
     method == "PUT" && MODEL_DEFAULT_PRICE_ITEM_PATTERN.matches(path) -> "model_default_price.update"
     method == "DELETE" && MODEL_DEFAULT_PRICE_ITEM_PATTERN.matches(path) -> "model_default_price.delete"
     method == "PUT" && path == "/admin/api/request-log-retention" -> "request_log.retention.update"
+    method == "PUT" && path == "/admin/api/redaction/settings" -> "redaction.settings.update"
     method == "POST" && path == "/admin/api/request-log-retention/cleanup" -> "request_log.cleanup"
     method == "PUT" && path == "/admin/api/model-test-settings" -> "model_test_settings.update"
     method == "PUT" && path == "/admin/api/upstream-request-settings" -> "upstream_request_settings.update"

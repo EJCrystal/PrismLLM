@@ -10,6 +10,9 @@ import dev.soven.prismllm.shared.error.notFound
 import dev.soven.prismllm.shared.error.serviceUnavailable
 import dev.soven.prismllm.shared.error.toEnvelope
 import dev.soven.prismllm.shared.error.unauthorized
+import dev.soven.prismllm.shared.redaction.RedactionSession
+import dev.soven.prismllm.shared.redaction.SseRestoreWriter
+import dev.soven.prismllm.proxy.search.ConversationPart
 
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
 import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
@@ -51,6 +54,7 @@ import dev.soven.prismllm.protocol.asChatUpstream
 import dev.soven.prismllm.protocol.responsesToChatRequest
 import dev.soven.prismllm.proxy.search.ChatCaller
 import dev.soven.prismllm.proxy.search.SearchConversation
+import dev.soven.prismllm.proxy.search.SearchConversationResult
 import dev.soven.prismllm.proxy.search.WebSearchService
 import dev.soven.prismllm.proxy.search.addUsage
 import dev.soven.prismllm.proxy.search.hasBuiltInWebSearch
@@ -122,6 +126,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -294,19 +300,19 @@ private suspend fun handleProxyRequest(
     try {
         clientKey = authenticate(call, app, protocol)
         requestLimitLease = app.requestLimitService.acquire(clientKey)
-        val requestJson = call.receiveLimitedJson(app.config.requestBodyLimitBytes, requestBodyCapture)
+        val rawRequestJson = call.receiveLimitedJson(app.config.requestBodyLimitBytes, requestBodyCapture)
         call.attributes.put(UPSTREAM_CONVERSATION, UpstreamConversation.fromRequest(
-            { name -> call.request.headers[name] }, requestJson, clientKey.id,
+            { name -> call.request.headers[name] }, rawRequestJson, clientKey.id,
         ))
-        reasoningEffort = ReasoningEffort.fromRequest(requestJson, protocol)
-        val modelElement = requestJson["model"] as? JsonPrimitive
+        reasoningEffort = ReasoningEffort.fromRequest(rawRequestJson, protocol)
+        val modelElement = rawRequestJson["model"] as? JsonPrimitive
         alias = nativeModel ?: modelElement
             ?.takeIf { it.isString }
             ?.content
             ?.takeIf { it.isNotBlank() }
             ?: throw badRequest("invalid_model", "model 必须是非空字符串")
         val accessScope = clientKey.accessPolicy.toRoutingAccessScope()
-        val streamElement = requestJson["stream"]
+        val streamElement = rawRequestJson["stream"]
         val stream = nativeStream ?: when (streamElement) {
             null -> false
             is JsonPrimitive -> {
@@ -316,11 +322,31 @@ private suspend fun handleProxyRequest(
             else -> throw badRequest("invalid_stream", "stream 必须是布尔值")
         }
         streamMode = stream
-        if (!ReasoningEffort.hasKnownRequestEffort(requestJson, protocol)) {
+        if (!ReasoningEffort.hasKnownRequestEffort(rawRequestJson, protocol)) {
             throw badRequest(
                 "invalid_reasoning_effort",
                 "推理档位必须是 none、minimal、low、medium、high、xhigh 或 max",
             )
+        }
+        val redactionSettings = app.redactionRepository.load()
+        val requestJson = if (redactionSettings.isActive()) {
+            val session = RedactionSession(redactionSettings, app.config.masterKey)
+            val masked = session.maskRequest(rawRequestJson)
+            if (masked.hitCount > 0) {
+                state.redaction = session
+                requestBodyCapture.replaceWith(masked.element.toString())
+            }
+            if (masked.blocked) {
+                throw GatewayError(
+                    HttpStatusCode.BadRequest,
+                    "redaction_blocked",
+                    "请求包含被脱敏策略拦截的敏感信息：${masked.blockedKinds.joinToString("、")}",
+                    "invalid_request_error",
+                )
+            }
+            masked.element
+        } else {
+            rawRequestJson
         }
         val trace = app.routingLiveTraces.start(
             requestId = requestId,
@@ -1079,6 +1105,26 @@ private suspend fun handleProxyRequest(
             priceSnapshot = pricingSnapshot,
             priceSnapshotCaptured = pricingSnapshotCaptured,
         )
+        state.redaction?.let { session ->
+            val summary = session.summary()
+            if (summary.hitCount > 0) {
+                withContext(NonCancellable) {
+                    runCatching {
+                        app.redactionRepository.record(
+                            requestId = requestId,
+                            createdAt = System.currentTimeMillis(),
+                            clientKeyId = clientKey?.id,
+                            clientKeyName = clientKey?.name,
+                            modelAlias = alias,
+                            protocol = protocol.value,
+                            summary = summary,
+                        )
+                    }.onFailure { cause ->
+                        proxyLogger.warn("redaction stats write failed, requestId={}", requestId, cause)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1235,6 +1281,7 @@ private class ProxyState {
     var errorCode: String? = null
     var upstreamErrorBody: String? = null
     var liveTrace: RoutingLiveTraceHandle? = null
+    var redaction: RedactionSession? = null
 }
 
 internal suspend fun authenticate(
@@ -1304,6 +1351,17 @@ internal class RequestBodyCapture(
     }
 
     fun complete() {
+        sizeExact = true
+    }
+
+    /** 脱敏开启后用替换后的请求体覆盖采样，避免管理台请求体日志保留原值。 */
+    fun replaceWith(body: String) {
+        val sink = prefix ?: return
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        sink.reset()
+        val take = minOf(bytes.size, maxBodyBytes)
+        sink.write(bytes, 0, take)
+        sizeBytes = bytes.size.toLong()
         sizeExact = true
     }
 }
@@ -1389,13 +1447,15 @@ private suspend fun proxySearchStream(
                 runSearchConversation(
                     app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides,
                     headerProfiles, webSearch,
-                ) { part -> emitter.part(part).forEach { emit(it, markStreaming = true) } }
+                ) { part ->
+                    emitter.part(restoreSearchPart(part, state.redaction)).forEach { emit(it, markStreaming = true) }
+                }
             } catch (e: GatewayError) {
                 state.errorCode = e.code
                 emitter.failed(e).forEach { emit(it, markStreaming = false) }
                 return@respondBytesWriter
             }
-            emitter.completed(result).forEach { emit(it, markStreaming = false) }
+            emitter.completed(restoreSearchResult(result, state.redaction)).forEach { emit(it, markStreaming = false) }
         }
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
@@ -1424,13 +1484,31 @@ private suspend fun proxySearchJson(
     state.statusCode = HttpStatusCode.OK.value
     try {
         call.respondText(
-            renderSearchResponse(result, alias, responseId, createdAt).toString(),
+            renderSearchResponse(restoreSearchResult(result, state.redaction), alias, responseId, createdAt).toString(),
             ContentType.Application.Json,
             HttpStatusCode.OK,
         )
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     }
+}
+
+private fun restoreSearchPart(part: ConversationPart, session: RedactionSession?): ConversationPart {
+    if (session == null) return part
+    return when (part) {
+        is ConversationPart.Text -> part.copy(text = session.restoreText(part.text))
+        is ConversationPart.Refusal -> part.copy(text = session.restoreText(part.text))
+        is ConversationPart.Search -> part.copy(query = session.restoreText(part.query))
+        is ConversationPart.ToolCall -> part.copy(arguments = session.restoreJsonOrText(part.arguments, escapedIfText = true))
+    }
+}
+
+private fun restoreSearchResult(
+    result: SearchConversationResult,
+    session: RedactionSession?,
+): SearchConversationResult {
+    if (session == null) return result
+    return result.copy(parts = result.parts.map { restoreSearchPart(it, session) })
 }
 
 private suspend fun runSearchConversation(
@@ -1863,22 +1941,30 @@ private suspend fun proxyStream(
                     state.statusCode = HttpStatusCode.OK.value
 
                     val completion = CompletableDeferred<Unit>()
+                    val restoreWriter = state.redaction?.let(::SseRestoreWriter)
                     try {
                         call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
                             try {
                                 val writeLock = Mutex()
                                 var lastWriteNanos = System.nanoTime()
-                                suspend fun emitLine(line: String) {
+                                suspend fun writeRawLine(line: String) {
                                     writeLock.withLock {
                                         val written = writeSseLine(line)
                                         state.liveTrace?.streamProgress(written.toLong())
                                         lastWriteNanos = System.nanoTime()
                                     }
                                 }
+                                suspend fun emitLine(line: String) {
+                                    if (restoreWriter == null) {
+                                        writeRawLine(line)
+                                    } else {
+                                        restoreWriter.accept(line).forEach { writeRawLine(it) }
+                                    }
+                                }
                                 coroutineScope {
                                     // 流提交后立刻写出一条 SSE 注释强制 flush 响应头，避免转换器过滤思考块期间
                                     // 长时间零字节输出触发 Netty 写超时或中间代理首包超时。
-                                    emitLine(": connected")
+                                    writeRawLine(": connected")
                                     val keepaliveIntervalMs = sseKeepaliveIntervalMs
                                     val keepaliveJob = launch {
                                         while (isActive) {
@@ -1954,6 +2040,7 @@ private suspend fun proxyStream(
                                             }
                                         }
                                         converter?.finish()?.forEach { emitLine(it) }
+                                        restoreWriter?.finish()?.forEach { writeRawLine(it) }
                                         if (converter?.failed == true && state.errorCode == null) {
                                             lastDataLine?.let { markTerminalStreamFailure(it, upstreamProtocol, state) }
                                             if (state.errorCode == null) state.errorCode = "protocol_conversion_failed"
@@ -2098,7 +2185,10 @@ private suspend fun proxyJson(
                 }
                 state.committed = true
                 state.statusCode = response.status.value
-                call.respondText(clientBody, ContentType.Application.Json, response.status)
+                val restoredBody = state.redaction?.let { session ->
+                    if (session.containsPlaceholderCandidate(clientBody)) session.restoreJsonText(clientBody) else clientBody
+                } ?: clientBody
+                call.respondText(restoredBody, ContentType.Application.Json, response.status)
             }
         }
     } catch (e: ChannelWriteException) {

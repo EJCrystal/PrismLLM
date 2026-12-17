@@ -109,7 +109,7 @@ describe('request body logging controls and details', () => {
     limit.value = '2048'
     limit.dispatchEvent(new Event('change', { bubbles: true }))
     await settle()
-    assert.match(document.body.textContent, /不会自动脱敏/)
+    assert.match(document.body.textContent, /开启脱敏后，保存的是替换占位符后的正文/)
     assert.match(document.body.textContent, /2048 KiB/)
     assert.match(document.body.textContent, /随请求日志一起清理/)
     switches[0].click()

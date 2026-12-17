@@ -39,6 +39,7 @@ import dev.soven.prismllm.proxy.ModelPriceReferenceService
 import dev.soven.prismllm.proxy.UpstreamHeaderCatalogService
 import dev.soven.prismllm.proxy.fingerprint.FingerprintDetector
 import dev.soven.prismllm.admin.persistence.AdminUserRepository
+import dev.soven.prismllm.admin.persistence.RedactionRepository
 import dev.soven.prismllm.admin.persistence.AdminAuditRepository
 import dev.soven.prismllm.repo.ChannelHealthDirectoryRepository
 import dev.soven.prismllm.repo.PricingChannelNames
@@ -398,6 +399,7 @@ class GatewayApplication(
     )
     private var channelHealthIndexJob: Job? = null
     val retentionSettingsRepository = RetentionSettingsRepository(databaseFactory.database)
+    val redactionRepository = RedactionRepository(databaseFactory.database)
     val modelTestSettingsRepository = ModelTestSettingsRepository(databaseFactory.database)
     val upstreamModelSyncSettingsRepository = UpstreamModelSyncSettingsRepository(databaseFactory.database)
     val webSearchSettingsRepository = WebSearchSettingsRepository(databaseFactory.database, credentialCipher)
@@ -523,7 +525,11 @@ class GatewayApplication(
             }
         },
     )
-    val logRetentionService = LogRetentionService(requestLogRepository::deleteOlderThan, config.retention)
+    val logRetentionService = LogRetentionService(
+        requestLogRepository::deleteOlderThan,
+        config.retention,
+        cleanupAuxiliary = { cutoff -> redactionRepository.deleteOlderThan(cutoff) },
+    )
     private val logRetentionJob = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     private val logRetentionMutex = Mutex()
     private val keyAutoRecoveryJob = AtomicReference<Job?>(null)
@@ -608,6 +614,7 @@ class GatewayApplication(
             scope,
         )
         runBlocking { upstreamRequestSettingsRepository.load() }
+        runBlocking { redactionRepository.load() }
         runBlocking { channelProxyHostAllowlist.refresh() }
         runBlocking { upstreamHeaderCatalogService.initialize() }
         runBlocking { seedAdmin() }

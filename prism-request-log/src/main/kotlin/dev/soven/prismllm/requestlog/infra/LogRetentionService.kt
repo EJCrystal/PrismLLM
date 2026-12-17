@@ -19,6 +19,7 @@ class LogRetentionService(
     private val deleteBatch: suspend (Long, Int) -> CleanupResult,
     val policy: RetentionPolicy,
     private val now: () -> Long = System::currentTimeMillis,
+    private val cleanupAuxiliary: suspend (Long) -> Unit = {},
 ) {
     private val logger = LoggerFactory.getLogger(LogRetentionService::class.java)
     private val running = AtomicBoolean(false)
@@ -42,6 +43,13 @@ class LogRetentionService(
                 val result = deleteBatch(cutoff, policy.batchSize)
                 total += result.deleted
                 if (result.deleted < policy.batchSize) break
+            }
+            try {
+                cleanupAuxiliary(cutoff)
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Throwable) {
+                logger.warn("auxiliary retention cleanup failed, cutoff={}", cutoff, cause)
             }
             logger.info("request log cleanup completed, deleted={}, cutoff={}", total, cutoff)
             CleanupResult(total, cutoff)

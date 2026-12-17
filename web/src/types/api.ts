@@ -1573,3 +1573,143 @@ export interface UsageReportQuery {
   protocol?: string | null
   timezoneOffsetMinutes?: number
 }
+
+export interface RedactionRule {
+  kind: string
+  prefix: string
+  regex: string
+}
+
+export interface RedactionKindInfo {
+  id: string
+  label: string
+  group: string
+}
+
+export interface RedactionCategoryInfo {
+  id: string
+  label: string
+  defaultOn: boolean
+}
+
+export type RedactionAction = 'mask' | 'warn' | 'block'
+
+export interface RedactionSettings {
+  enabled: boolean
+  secretsEnabled: boolean
+  personalEnabled: boolean
+  categories: Record<string, boolean>
+  action: RedactionAction
+  actions: Record<string, string>
+  customWords: string[]
+  customWordsCaseInsensitive: boolean
+  customWordsWhole: boolean
+  allowlist: string[]
+  rules: RedactionRule[]
+  updatedAt: number
+  kinds: RedactionKindInfo[]
+  categoryOptions: RedactionCategoryInfo[]
+}
+
+export interface UpdateRedactionSettingsRequest {
+  enabled: boolean
+  secretsEnabled: boolean
+  personalEnabled: boolean
+  categories: Record<string, boolean>
+  action: RedactionAction
+  actions: Record<string, string>
+  customWords: string[]
+  customWordsCaseInsensitive: boolean
+  customWordsWhole: boolean
+  allowlist: string[]
+  rules: RedactionRule[]
+}
+
+export interface RedactionPreviewRequest {
+  text: string
+  settings?: UpdateRedactionSettingsRequest
+}
+
+export interface RedactionPreviewHit {
+  kind: string
+  placeholder: string
+  action: string
+  count: number
+}
+
+export interface RedactionPreview {
+  maskedText: string
+  restoredText: string
+  hits: RedactionPreviewHit[]
+  blocked: boolean
+}
+
+export interface RedactionKindCount {
+  kind: string
+  count: number
+}
+
+export interface RedactionGroupCount {
+  id: string | null
+  name: string
+  requests: number
+  maskedCount: number
+}
+
+export interface RedactionDailyPoint {
+  bucketStart: number
+  requests: number
+  maskedCount: number
+}
+
+export interface RedactionValue {
+  placeholder: string
+  kind: string
+  count: number
+  restoredCount: number
+  lastSeenAt: number
+}
+
+export interface RedactionStats {
+  from: number
+  to: number
+  days: number
+  requests: number
+  maskedCount: number
+  warnedCount: number
+  distinctValues: number
+  restoredCount: number
+  unrecoveredCount: number
+  blockedRequests: number
+  byKind: RedactionKindCount[]
+  byModel: RedactionGroupCount[]
+  byClientKey: RedactionGroupCount[]
+  daily: RedactionDailyPoint[]
+  topValues: RedactionValue[]
+}
+
+export interface RedactionRequestHit {
+  placeholder: string
+  kind: string
+  action: string
+  requestCount: number
+  restoredCount: number
+}
+
+export interface RedactionRequest {
+  id: number
+  requestId: string
+  createdAt: number
+  clientKeyId: string | null
+  clientKeyName: string | null
+  modelAlias: string
+  protocol: string
+  hitCount: number
+  maskedCount: number
+  warnedCount: number
+  restoredCount: number
+  unrecoveredCount: number
+  blocked: boolean
+  kinds: Record<string, number>
+  hits: RedactionRequestHit[]
+}

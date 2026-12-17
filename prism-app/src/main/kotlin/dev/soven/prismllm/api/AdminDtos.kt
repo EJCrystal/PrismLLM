@@ -13,6 +13,14 @@ import dev.soven.prismllm.admin.domain.UpstreamModelSyncSettingsRecord
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.admin.domain.RedactionRequestRecord
+import dev.soven.prismllm.admin.domain.RedactionStatsRecord
+import dev.soven.prismllm.admin.domain.RedactionValueRecord
+import dev.soven.prismllm.shared.redaction.REDACTION_CATEGORIES
+import dev.soven.prismllm.shared.redaction.REDACTION_KINDS
+import dev.soven.prismllm.shared.redaction.RedactionAction
+import dev.soven.prismllm.shared.redaction.RedactionRule
+import dev.soven.prismllm.shared.redaction.RedactionSettings
 import dev.soven.prismllm.pricing.domain.ModelPriceRecord
 import dev.soven.prismllm.pricing.domain.ModelPriceTier
 import dev.soven.prismllm.pricing.domain.PricingMode
@@ -1791,3 +1799,237 @@ fun FingerprintTestRunRecord.toResponse(includeDetail: Boolean): FingerprintRunR
 )
 
 internal val FINGERPRINT_JSON = Json { ignoreUnknownKeys = true }
+
+@Serializable
+data class RedactionRuleResponse(
+    val kind: String,
+    val prefix: String = "",
+    val regex: String = "",
+)
+
+@Serializable
+data class RedactionKindResponse(
+    val id: String,
+    val label: String,
+    val group: String,
+)
+
+@Serializable
+data class RedactionCategoryResponse(
+    val id: String,
+    val label: String,
+    val defaultOn: Boolean,
+)
+
+@Serializable
+data class RedactionSettingsResponse(
+    val enabled: Boolean,
+    val secretsEnabled: Boolean,
+    val personalEnabled: Boolean,
+    val categories: Map<String, Boolean>,
+    val action: String,
+    val actions: Map<String, String>,
+    val customWords: List<String>,
+    val customWordsCaseInsensitive: Boolean,
+    val customWordsWhole: Boolean,
+    val allowlist: List<String>,
+    val rules: List<RedactionRuleResponse>,
+    val updatedAt: Long,
+    val kinds: List<RedactionKindResponse>,
+    val categoryOptions: List<RedactionCategoryResponse>,
+)
+
+@Serializable
+data class UpdateRedactionSettingsRequest(
+    val enabled: Boolean = false,
+    val secretsEnabled: Boolean = true,
+    val personalEnabled: Boolean = false,
+    val categories: Map<String, Boolean> = emptyMap(),
+    val action: String = "mask",
+    val actions: Map<String, String> = emptyMap(),
+    val customWords: List<String> = emptyList(),
+    val customWordsCaseInsensitive: Boolean = true,
+    val customWordsWhole: Boolean = false,
+    val allowlist: List<String> = emptyList(),
+    val rules: List<RedactionRuleResponse> = emptyList(),
+)
+
+@Serializable
+data class RedactionPreviewRequest(
+    val text: String,
+    val settings: UpdateRedactionSettingsRequest? = null,
+)
+
+@Serializable
+data class RedactionPreviewHitResponse(
+    val kind: String,
+    val placeholder: String,
+    val action: String,
+    val count: Int,
+)
+
+@Serializable
+data class RedactionPreviewResponse(
+    val maskedText: String,
+    val restoredText: String,
+    val hits: List<RedactionPreviewHitResponse>,
+    val blocked: Boolean,
+)
+
+@Serializable
+data class RedactionKindCountResponse(val kind: String, val count: Long)
+
+@Serializable
+data class RedactionGroupCountResponse(
+    val id: String? = null,
+    val name: String,
+    val requests: Long,
+    val maskedCount: Long,
+)
+
+@Serializable
+data class RedactionDailyPointResponse(
+    val bucketStart: Long,
+    val requests: Long,
+    val maskedCount: Long,
+)
+
+@Serializable
+data class RedactionValueResponse(
+    val placeholder: String,
+    val kind: String,
+    val count: Long,
+    val restoredCount: Long,
+    val lastSeenAt: Long,
+)
+
+@Serializable
+data class RedactionStatsResponse(
+    val from: Long,
+    val to: Long,
+    val days: Int,
+    val requests: Long,
+    val maskedCount: Long,
+    val warnedCount: Long,
+    val distinctValues: Long,
+    val restoredCount: Long,
+    val unrecoveredCount: Long,
+    val blockedRequests: Long,
+    val byKind: List<RedactionKindCountResponse>,
+    val byModel: List<RedactionGroupCountResponse>,
+    val byClientKey: List<RedactionGroupCountResponse>,
+    val daily: List<RedactionDailyPointResponse>,
+    val topValues: List<RedactionValueResponse>,
+)
+
+@Serializable
+data class RedactionRequestHitResponse(
+    val placeholder: String,
+    val kind: String,
+    val action: String,
+    val requestCount: Int,
+    val restoredCount: Int,
+)
+
+@Serializable
+data class RedactionRequestResponse(
+    val id: Long,
+    val requestId: String,
+    val createdAt: Long,
+    val clientKeyId: String? = null,
+    val clientKeyName: String? = null,
+    val modelAlias: String,
+    val protocol: String,
+    val hitCount: Int,
+    val maskedCount: Int,
+    val warnedCount: Int,
+    val restoredCount: Int,
+    val unrecoveredCount: Int,
+    val blocked: Boolean,
+    val kinds: Map<String, Int>,
+    val hits: List<RedactionRequestHitResponse>,
+)
+
+fun RedactionSettings.toResponse(): RedactionSettingsResponse = RedactionSettingsResponse(
+    enabled = enabled,
+    secretsEnabled = secretsEnabled,
+    personalEnabled = personalEnabled,
+    categories = categories,
+    action = action.name.lowercase(),
+    actions = actions.mapValues { it.value.name.lowercase() },
+    customWords = customWords,
+    customWordsCaseInsensitive = customWordsCaseInsensitive,
+    customWordsWhole = customWordsWhole,
+    allowlist = allowlist,
+    rules = rules.map { RedactionRuleResponse(it.kind, it.prefix, it.regex) },
+    updatedAt = updatedAt,
+    kinds = REDACTION_KINDS.map { RedactionKindResponse(it.id, it.label, it.group) },
+    categoryOptions = REDACTION_CATEGORIES.map { RedactionCategoryResponse(it.id, it.label, it.defaultOn) },
+)
+
+fun UpdateRedactionSettingsRequest.toDomain(): RedactionSettings {
+    val parsedAction = RedactionAction.parse(action) ?: throw IllegalArgumentException("默认处理方式必须是 mask、warn 或 block")
+    val parsedActions = actions.entries.associate { (kind, value) ->
+        kind to (RedactionAction.parse(value) ?: throw IllegalArgumentException("类型 $kind 的处理方式无效"))
+    }
+    return RedactionSettings(
+        enabled = enabled,
+        secretsEnabled = secretsEnabled,
+        personalEnabled = personalEnabled,
+        categories = categories,
+        action = parsedAction,
+        actions = parsedActions,
+        customWords = customWords,
+        customWordsCaseInsensitive = customWordsCaseInsensitive,
+        customWordsWhole = customWordsWhole,
+        allowlist = allowlist,
+        rules = rules.map { RedactionRule(it.kind, it.prefix, it.regex) },
+    )
+}
+
+fun RedactionStatsRecord.toResponse(): RedactionStatsResponse = RedactionStatsResponse(
+    from = from,
+    to = to,
+    days = days,
+    requests = requests,
+    maskedCount = maskedCount,
+    warnedCount = warnedCount,
+    distinctValues = distinctValues,
+    restoredCount = restoredCount,
+    unrecoveredCount = unrecoveredCount,
+    blockedRequests = blockedRequests,
+    byKind = byKind.map { RedactionKindCountResponse(it.kind, it.count) },
+    byModel = byModel.map { RedactionGroupCountResponse(it.id, it.name, it.requests, it.maskedCount) },
+    byClientKey = byClientKey.map { RedactionGroupCountResponse(it.id, it.name, it.requests, it.maskedCount) },
+    daily = daily.map { RedactionDailyPointResponse(it.bucketStart, it.requests, it.maskedCount) },
+    topValues = topValues.map { RedactionValueResponse(it.placeholder, it.kind, it.count, it.restoredCount, it.lastSeenAt) },
+)
+
+fun RedactionValueRecord.toResponse(): RedactionValueResponse =
+    RedactionValueResponse(placeholder, kind, count, restoredCount, lastSeenAt)
+
+fun RedactionRequestRecord.toResponse(): RedactionRequestResponse = RedactionRequestResponse(
+    id = id,
+    requestId = requestId,
+    createdAt = createdAt,
+    clientKeyId = clientKeyId,
+    clientKeyName = clientKeyName,
+    modelAlias = modelAlias,
+    protocol = protocol,
+    hitCount = hitCount,
+    maskedCount = maskedCount,
+    warnedCount = warnedCount,
+    restoredCount = restoredCount,
+    unrecoveredCount = unrecoveredCount,
+    blocked = blocked,
+    kinds = kinds,
+    hits = hits.map {
+        RedactionRequestHitResponse(
+            placeholder = it.placeholder,
+            kind = it.kind,
+            action = it.action,
+            requestCount = it.requestCount,
+            restoredCount = it.restoredCount,
+        )
+    },
+)
