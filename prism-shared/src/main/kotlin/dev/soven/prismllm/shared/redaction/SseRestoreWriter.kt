@@ -218,18 +218,20 @@ class SseRestoreWriter(private val session: RedactionSession) {
         element: JsonElement,
         transform: (List<NodeSegment>, String?, String) -> String,
     ): JsonElement {
-        fun visit(value: JsonElement, path: List<NodeSegment>, key: String?): JsonElement = when (value) {
-            is JsonObject -> {
-                if (isSealed(value)) return value
-                JsonObject(value.mapValues { (childKey, child) ->
-                    visit(child, path + NodeSegment.Key(childKey), childKey)
+        fun visit(value: JsonElement, path: List<NodeSegment>, key: String?): JsonElement {
+            return when (value) {
+                is JsonObject -> {
+                    if (isSealed(value)) return value
+                    JsonObject(value.mapValues { (childKey, child) ->
+                        visit(child, path + NodeSegment.Key(childKey), childKey)
+                    })
+                }
+                is JsonArray -> JsonArray(value.mapIndexed { index, child ->
+                    visit(child, path + NodeSegment.Index(index), key)
                 })
-            }
-            is JsonArray -> JsonArray(value.mapIndexed { index, child ->
-                visit(child, path + NodeSegment.Index(index), key)
-            })
-            is JsonPrimitive -> {
-                if (!value.isString) value else JsonPrimitive(transform(path, key, value.content))
+                is JsonPrimitive -> {
+                    if (!value.isString) value else JsonPrimitive(transform(path, key, value.content))
+                }
             }
         }
         return visit(element, emptyList(), null)

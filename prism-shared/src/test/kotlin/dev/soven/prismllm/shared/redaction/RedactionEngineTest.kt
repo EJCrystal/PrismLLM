@@ -314,6 +314,25 @@ class RedactionEngineTest {
     }
 
     @Test
+    fun `custom block rules apply inside sensitive field values`() {
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = true,
+            customWords = listOf("Project Nightjar"),
+            customWordsWhole = true,
+            actions = mapOf("TERM" to RedactionAction.BLOCK),
+        )
+        val request = buildJsonObject {
+            putJsonObject("metadata") { put("password", "Project Nightjar") }
+        }
+        val masked = RedactionSession(settings, key).maskRequest(request)
+        assertTrue(masked.blocked)
+        assertTrue("TERM" in masked.blockedKinds)
+        assertTrue(masked.hits.any { it.kind == "TERM" })
+        assertFalse(masked.element.toString().contains("Project Nightjar"))
+    }
+
+    @Test
     fun `custom regex rules use re2 and reject unsupported syntax`() {
         assertFailsWith<IllegalArgumentException> {
             normalizeRedactionSettings(RedactionSettings(rules = listOf(RedactionRule(kind = "X", regex = "(?=a)"))))

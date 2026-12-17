@@ -210,6 +210,7 @@ class RedactionSession(
     private fun maskWholeValue(value: String, kind: String): String {
         if (value.isEmpty() || PLACEHOLDER_FULL_REGEX.matches(value)) return value
         if (isAllowed(kind, value)) return value
+        recordForcedBlocks(value)
         val minLength = if (kind == "PASSWORD") 4 else 8
         if (value.length < minLength) return value
         val action = settings.actionFor(kind)
@@ -222,27 +223,35 @@ class RedactionSession(
         return placeholder
     }
 
+    private fun recordForcedBlocks(value: String) {
+        if (detectors.isEmpty()) return
+        val (candidates, overflowKind) = detectCandidates(value)
+        if (overflowKind != null) {
+            blocked = true
+            blockedKinds += overflowKind
+        }
+        if (candidates.isEmpty()) return
+        val existingPlaceholders = PLACEHOLDER_FULL_REGEX.findAll(value).map { it.range.first to (it.range.last + 1) }.toList()
+        val existingIndex = IntervalIndex(existingPlaceholders)
+        val allowedRanges = candidates.filter { span ->
+            !existingIndex.overlaps(span.start, span.end) && isAllowed(span.kind, span.value)
+        }.map { it.start to it.end }
+        val allowedIndex = IntervalIndex(allowedRanges)
+        candidates.filter { span ->
+            !existingIndex.overlaps(span.start, span.end) &&
+                !allowedIndex.contains(span.start, span.end) &&
+                settings.actionFor(span.kind) == RedactionAction.BLOCK
+        }.forEach { span ->
+            recordHit(span.kind, tagFor(span.kind, span.value), RedactionAction.BLOCK)
+        }
+    }
+
     private fun maskText(text: String, forcedKind: String? = null): String {
         if (text.isEmpty()) return text
         if (forcedKind != null) return maskWholeValue(text, forcedKind)
         if (detectors.isEmpty()) return text
 
-        val candidates = ArrayList<Span>()
-        var overflowKind: String? = null
-        for (detector in detectors) {
-            val remaining = MAX_TEXT_CANDIDATES - candidates.size
-            val found = detector.find(text, remaining)
-            val accepted = minOf(found.size, remaining)
-            for (index in 0 until accepted) {
-                val (start, end) = found[index]
-                if (end <= start || end > text.length) continue
-                candidates += Span(start, end, detector.kind, detector.priority, text.substring(start, end))
-            }
-            if (found.size > remaining) {
-                overflowKind = detector.kind
-                break
-            }
-        }
+        val (candidates, overflowKind) = detectCandidates(text)
         if (overflowKind != null) {
             blocked = true
             blockedKinds += overflowKind
@@ -305,6 +314,22 @@ class RedactionSession(
         }
         builder.append(text, last, text.length)
         return builder.toString()
+    }
+
+    private fun detectCandidates(text: String): Pair<List<Span>, String?> {
+        val candidates = ArrayList<Span>()
+        for (detector in detectors) {
+            val remaining = MAX_TEXT_CANDIDATES - candidates.size
+            val found = detector.find(text, remaining)
+            val accepted = minOf(found.size, remaining)
+            for (index in 0 until accepted) {
+                val (start, end) = found[index]
+                if (end <= start || end > text.length) continue
+                candidates += Span(start, end, detector.kind, detector.priority, text.substring(start, end))
+            }
+            if (found.size > remaining) return candidates to detector.kind
+        }
+        return candidates to null
     }
 
     private fun maskElement(
