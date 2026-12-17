@@ -86,6 +86,7 @@ export function liveCandidateStatus(candidate: Pick<RoutingLiveCandidate, 'state
     return { label: '最近失败', tone: 'danger', detail }
   }
   if (candidate.state === 'success') return { label: '可用', tone: 'success', detail: '' }
+  if (candidate.state === 'unrouted') return { label: '未纳入路由', tone: 'muted', detail: '支持此模型，未参与当前路由' }
   return { label: '空闲', tone: 'muted', detail: '' }
 }
 

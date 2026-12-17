@@ -420,10 +420,10 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(content, /WorkBuddy AI/)
     assert.match(content, /demo-user@example\.com/)
     assert.match(content, /回答中/)
-    assert.doesNotMatch(content, /冷却中/)
+    assert.match(content, /冷却中/)
     assert.match(content, /重试成功/)
     assert.match(content, /仅统计保留轨迹/)
-    assert.equal(host.querySelectorAll('.live-candidate').length, 2)
+    assert.equal(host.querySelectorAll('.live-candidate').length, 3)
     assert.equal(host.querySelectorAll('.live-trace').length, 3)
     assert.equal(host.querySelector('.route-decision-trigger'), null)
     assert.ok(host.querySelector('.live-source-node.tone-brand, .live-source-node.tone-reasoning, .live-source-node.tone-success, .live-source-node.tone-warning'))
@@ -604,7 +604,53 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.doesNotMatch(text(host.querySelector('.live-trace-id')), /路由指纹|路由版本/)
   })
 
-  it('只显示窗口内实际调用的候选，过期后移除模型与连线', async () => {
+  it('有请求的6.1模型展示全部可用渠道，无请求的6.2模型保持隐藏', async () => {
+    const route = snapshot.routes[0]
+    route.modelId = 'gpt-6.1-sol'
+    const unused = (candidate, overrides) => ({
+      ...candidate, activeRequests: 0, attempts: 0, lastUsedAt: null, state: 'idle',
+      lastStatusCode: null, lastElapsedMs: null, lastFirstTokenMs: null, tokensPerSecond: null,
+      skipReason: null, cooldownUntil: null, cooldownReason: null, cooldownScope: null, ...overrides,
+    })
+    route.candidates[1] = unused(route.candidates[1], { channelId: 'unused-alternate', channelName: '备用6.1渠道' })
+    route.candidates[2] = unused(route.candidates[2], { channelId: 'unrouted-alternate', channelName: '未路由6.1渠道', state: 'unrouted' })
+    snapshot.traces = [snapshot.traces[0]]
+    snapshot.traces[0].modelId = route.modelId
+    const hiddenRoute = {
+      ...clone(route), modelId: 'gpt-6.2-sol', activeRequests: 0, lastUsedAt: null,
+      candidates: [unused(route.candidates[1], { channelName: '仅支持6.2渠道', upstreamModel: 'gpt-6.2-sol' })],
+    }
+    snapshot.routes.push(hiddenRoute)
+    await mount()
+
+    assert.equal(host.querySelectorAll('.live-route-card').length, 1)
+    assert.equal(host.querySelectorAll('.live-candidate').length, 3)
+    assert.match(text(host), /gpt-6[.]1-sol/)
+    assert.doesNotMatch(text(host.querySelector('.live-routes')), /6[.]2/)
+    for (const key of ['key-workbuddy-b', 'key-prism-c']) {
+      const candidate = host.querySelector('[data-candidate-key*="' + key + '"]')
+      assert.match(text(candidate), /近期未调用/)
+      assert.equal(candidate.classList.contains('is-active'), false)
+      assert.equal(candidate.classList.contains('is-hit'), false)
+    }
+    assert.match(text(host.querySelector('[data-candidate-key*="key-prism-c"]')), /未纳入路由/)
+    assert.equal(host.querySelectorAll('.live-wire').length, 1, 'unused channels do not create request wires')
+    const flight = host.querySelector('.live-flight:not(.is-return)')
+    assert.ok(flight)
+
+    route.candidates.push(unused(route.candidates[1], { channelId: 'new-alternate', channelName: '新增6.1渠道', order: 3 }))
+    snapshot.sampledAt += 1000
+    fakeSources[0].dispatchEvent(new MessageEvent('providers', { data: '{}' }))
+    await delay(170)
+    await settle()
+    assert.equal(host.querySelectorAll('.live-candidate').length, 4)
+    assert.match(text(host), /新增6[.]1渠道/)
+    assert.doesNotMatch(text(host.querySelector('.live-routes')), /6[.]2/)
+    assert.equal(host.querySelectorAll('.live-wire').length, 1)
+    assert.equal(host.querySelector('.live-flight:not(.is-return)'), flight, 'catalog changes preserve the active request animation')
+  })
+
+  it('近期有实际请求的模型保留全部候选，模型过期后一并移除渠道与连线', async () => {
     snapshot = makeSnapshot()
     const sampledAt = Date.now()
     snapshot.activityWindowMs = 10_000
@@ -622,8 +668,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     try {
       await mount()
       assert.equal(host.querySelectorAll('.live-route-card').length, 1)
-      assert.equal(host.querySelectorAll('.live-candidate').length, 2)
-      assert.equal(host.querySelector('[data-candidate-key*="key-prism-c"]'), null)
+      assert.equal(host.querySelectorAll('.live-candidate').length, 3)
+      assert.match(text(host.querySelector('[data-candidate-key*="key-prism-c"]')), /近期未调用/)
 
       const clock = intervals.find(interval => interval.ms === 1000)
       assert.ok(clock, 'the page clock should drive local activity expiry')
@@ -1371,7 +1417,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelectorAll('.live-wire').length, 0)
     assert.equal(host.querySelectorAll('.live-flight').length, 0)
     assert.equal(host.querySelectorAll('.live-held-dot').length, 0)
-    assert.equal(host.querySelectorAll('.live-candidate').length, 2)
+    assert.equal(host.querySelectorAll('.live-candidate').length, 3)
     assert.ok(host.querySelector('.live-hub'))
 
     narrowMatches = false

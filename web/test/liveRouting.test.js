@@ -64,6 +64,9 @@ describe('实时路由展示工具', () => {
     assert.equal(failed.label, '最近失败')
     assert.match(failed.detail, /HTTP 502.*upstream_error/)
     assert.equal(liveCandidateStatus({ state: 'idle', activeRequests: 0, cooldownUntil: null, cooldownReason: null, skipReason: null, lastStatusCode: null, lastErrorCode: null }, now).label, '空闲')
+    assert.deepEqual(liveCandidateStatus({ state: 'unrouted', activeRequests: 0, cooldownUntil: null, cooldownReason: null, skipReason: null, lastStatusCode: null, lastErrorCode: null }, now), {
+      label: '未纳入路由', tone: 'muted', detail: '支持此模型，未参与当前路由',
+    })
   })
 
   it('计算流式速度并对账号名称打码', () => {

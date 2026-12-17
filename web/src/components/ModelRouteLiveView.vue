@@ -198,10 +198,10 @@ function collapseTraces(): void {
 const routeCards = computed<RoutingLiveRoute[]>(() => {
   const cutoff = now.value - (snapshot.value?.activityWindowMs ?? 60_000)
   return routes.value.flatMap(route => {
-    const candidates = route.candidates
-      .filter(candidate => candidate.attempts > 0 && (candidate.activeRequests > 0 || (candidate.lastUsedAt != null && candidate.lastUsedAt >= cutoff)))
-      .sort((left, right) => left.order - right.order)
-    if (candidates.length === 0) return []
+    const hasRecentRequest = route.candidates.some(candidate => candidate.attempts > 0 &&
+      (candidate.activeRequests > 0 || (candidate.lastUsedAt != null && candidate.lastUsedAt >= cutoff)))
+    if (!hasRecentRequest) return []
+    const candidates = [...route.candidates].sort((left, right) => left.order - right.order)
     return [{
       ...route,
       candidates,
@@ -1128,7 +1128,7 @@ onBeforeUnmount(() => {
           <span class="live-status-dot" :class="{ 'is-connected': realtimeConnected, 'is-waiting': !snapshot && !loading }" aria-hidden="true"></span>
           <span class="live-routing-kicker">实时 · 网关正在做的决定</span>
         </div>
-        <p class="live-routing-note muted small">按实际请求展示调用方、模型路由、候选凭据与故障切换；只含路由元数据，不含正文或密钥。</p>
+        <p class="live-routing-note muted small">展示近期有实际请求的模型及其全部可用渠道；连线仅代表真实调用，不含正文或密钥。</p>
       </div>
       <div class="live-routing-actions">
         <span class="live-connection-label muted small" role="status">
@@ -1259,6 +1259,7 @@ onBeforeUnmount(() => {
                         <code>{{ candidate.upstreamModel }}</code>
                       </div>
                       <div class="live-candidate-meta">
+                        <span v-if="candidate.attempts === 0">近期未调用</span>
                         <span v-if="candidateStatus(candidate).detail">{{ candidateStatus(candidate).detail }}</span>
                         <span v-if="candidate.lastElapsedMs != null" class="tabular">{{ formatLiveDuration(candidate.lastElapsedMs) }}</span>
                         <span v-if="candidate.tokensPerSecond">{{ formatLiveSpeed(candidate.tokensPerSecond) }}</span>
