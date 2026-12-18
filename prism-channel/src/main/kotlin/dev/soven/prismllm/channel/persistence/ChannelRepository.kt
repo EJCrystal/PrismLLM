@@ -116,7 +116,7 @@ class ChannelRepository(
         requireTransaction()
         val rows = channelRows().orderBy(Channels.name).toList()
         val ids = rows.map { it[Channels.id] }
-        val modelsByChannel = loadChannelModelMappingsInTransaction(ids)
+        val modelsByChannel = loadChannelModelMappingsInTransaction(ids, includeProtocols = includeEgressConfiguration)
         val keysByChannel = loadChannelKeysInTransaction(ids, includeEgressConfiguration)
         val proxies = if (includeEgressConfiguration) loadEgressByChannel(ids.associateWith { keysByChannel[it].orEmpty() }) else emptyMap()
         return rows.map { row ->
@@ -616,7 +616,7 @@ class ChannelRepository(
     }
 
     private fun modelsForInTransaction(channelId: String): List<ChannelModelRecord> =
-        loadChannelModelMappingsInTransaction(listOf(channelId))[channelId].orEmpty()
+        loadChannelModelMappingsInTransaction(listOf(channelId), includeProtocols = includeEgressConfiguration)[channelId].orEmpty()
 
     private fun keysForInTransaction(channelId: String): List<ChannelKeyRecord> =
         loadChannelKeysInTransaction(listOf(channelId), includeEgressConfiguration)[channelId].orEmpty()
@@ -658,9 +658,11 @@ class ChannelRepository(
 /** Batch-loads channel model mappings inside the caller's transaction. */
 internal fun loadChannelModelMappingsInTransaction(
     channelIds: Collection<String>,
+    includeProtocols: Boolean = true,
 ): Map<String, List<ChannelModelRecord>> {
     if (channelIds.isEmpty()) return emptyMap()
-    return ChannelModels.selectAll()
+    val columns = if (includeProtocols) ChannelModels.columns else ChannelModels.columns - ChannelModels.protocols
+    return ChannelModels.select(columns)
         .where { ChannelModels.channelId inList channelIds }
         .groupBy { it[ChannelModels.channelId] }
         .mapValues { (_, rows) ->
@@ -670,7 +672,7 @@ internal fun loadChannelModelMappingsInTransaction(
                     canonicalModelId = it[ChannelModels.canonicalModelId],
                     mappingSource = it[ChannelModels.mappingSource],
                     catalogActive = it[ChannelModels.catalogActive],
-                    protocols = GatewayProtocol.parseOrNull(it[ChannelModels.protocols]),
+                    protocols = GatewayProtocol.parseOrNull(it.getOrNull(ChannelModels.protocols)),
                 )
             }.sortedBy { it.upstreamModel }
         }

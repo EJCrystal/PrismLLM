@@ -127,6 +127,39 @@ describe('渠道编辑：模型映射弹窗单个与批量协议覆盖', () => {
     ])
   })
 
+  it('打开并保存渠道时保留自定义模型协议优先级', async () => {
+    await setup()
+    const channel = savedChannel({
+      modelMappings: [
+        { upstreamModel: 'gemini-2.5-pro', canonicalModelId: null, mappingSource: null, protocols: null },
+        { upstreamModel: 'gemini-4-neon', canonicalModelId: null, mappingSource: null, protocols: ['gemini', 'responses'] },
+        { upstreamModel: 'gpt-5', canonicalModelId: null, mappingSource: null, protocols: null },
+      ],
+    })
+    state.openEdit(channel)
+    await nextTick()
+
+    assert.deepEqual(state.modelProtocols['gemini-4-neon'], ['gemini', 'responses'])
+    assert.equal(state.modelProtocolPriorityLabel('gemini-4-neon'), 'Gemini → Responses')
+    assert.equal(state.isFormDirty.value, false)
+
+    state.form.name = 'AnyRouter Renamed'
+    let submitted = null
+    api.updateChannel = async (_id, payload) => {
+      submitted = payload
+      return savedChannel({ ...channel, name: payload.name, modelMappings: payload.modelMappings })
+    }
+    mockSaveApis(channel)
+    state.overrideEditor.value = { getValue: () => ({ inheritGlobal: true, protocols: {} }), getSnapshot: () => '{}' }
+
+    await state.save()
+    assert.ok(submitted)
+    assert.deepEqual(
+      submitted.modelMappings.find((mapping) => mapping.upstreamModel === 'gemini-4-neon').protocols,
+      ['gemini', 'responses'],
+    )
+  })
+
   it('支持按搜索筛选全选当前模型并批量设置协议与批量恢复继承', async () => {
     await setup()
     state.openEdit(savedChannel({

@@ -68,11 +68,19 @@ class ChannelRecordTest {
                     "stale-override",
                     protocols = listOf(GatewayProtocol.MESSAGES, GatewayProtocol.GEMINI),
                 ),
+                ChannelModelRecord(
+                    "ordered-override",
+                    protocols = listOf(GatewayProtocol.GEMINI, GatewayProtocol.CHAT_COMPLETIONS),
+                ),
             ),
         )
         assertEquals(listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI), multi.protocolsFor("gpt-5"))
         assertEquals(listOf(GatewayProtocol.GEMINI), multi.protocolsFor("gemini-4-neon"))
         assertEquals(listOf(GatewayProtocol.GEMINI), multi.protocolsFor("stale-override"))
+        assertEquals(
+            listOf(GatewayProtocol.GEMINI, GatewayProtocol.CHAT_COMPLETIONS),
+            multi.protocolsFor("ordered-override"),
+        )
         assertEquals(listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI), multi.protocolsFor("unknown"))
         assertFailsWith<IllegalArgumentException> {
             ChannelModelRecord("invalid-empty", protocols = emptyList())

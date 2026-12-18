@@ -1373,6 +1373,12 @@ function isModelProtocolSelected(modelId: string, protocol: string): boolean {
   return Boolean(modelProtocols[modelId]?.includes(protocol))
 }
 
+function modelProtocolPriorityLabel(modelId: string): string {
+  return (modelProtocols[modelId] || [])
+    .map((protocol) => protocolOptions.find((option) => option.value === protocol)?.shortLabel || protocol)
+    .join(' → ')
+}
+
 function toggleModelProtocol(modelId: string, protocol: string): void {
   const next = toggleModelProtocolOverride(modelProtocols[modelId], protocol, form.protocols)
   if (next) modelProtocols[modelId] = next
@@ -2555,11 +2561,15 @@ onMounted(() => {
                         @click="toggleModelProtocol(modelId, option.value)"
                       >{{ option.shortLabel }}</button>
                     </div>
+                    <span
+                      v-if="modelProtocols[modelId]?.length"
+                      class="model-protocol-priority"
+                    >优先级：{{ modelProtocolPriorityLabel(modelId) }}</span>
                   </div>
                 </div>
                 <p v-if="!visibleMappingModels.length" class="channel-form-empty-inline">没有匹配的模型。</p>
               </div>
-              <p class="channel-form-note">默认继承渠道协议；点击具体协议即可限制该模型仅使用选中的出站协议（多选时遵循渠道协议顺序）。</p>
+              <p class="channel-form-note">默认继承渠道协议；点击具体协议即可限制该模型仅使用选中的出站协议（多选时按点击顺序作为跨协议转换优先级）。</p>
             </template>
           </section>
 
@@ -2762,6 +2772,7 @@ onMounted(() => {
 .channel-canonical-protocols { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-left: 30px; }
 .channel-canonical-protocols-label { color: var(--form-muted); font-size: 10.5px; font-weight: 600; flex: 0 0 auto; }
 .model-protocol-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.model-protocol-priority { color: var(--form-muted); font-size: 11px; font-weight: 550; }
 .model-protocol-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; padding: 2px 8px; border: 1px solid var(--glass-line); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; font-weight: 550; line-height: 1.2; cursor: pointer; transition: border-color .14s ease, background-color .14s ease, color .14s ease; }
 .model-protocol-pill:hover { border-color: var(--glass-highlight); color: var(--ink); }
 .model-protocol-pill:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }

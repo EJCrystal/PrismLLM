@@ -474,13 +474,14 @@ describe('channelForm: 渠道保存请求体', () => {
     assert.equal(normalizeModelProtocolList([], channelProtocols), null)
     assert.deepEqual(
       normalizeModelProtocolList(['gemini', 'messages', 'chat_completions', 'gemini'], channelProtocols),
-      ['chat_completions', 'gemini'],
+      ['gemini', 'chat_completions'],
     )
+    assert.equal(normalizeModelProtocolList(['messages'], channelProtocols), null)
 
     assert.deepEqual(toggleModelProtocolOverride(undefined, 'gemini', channelProtocols), ['gemini'])
     assert.deepEqual(
       toggleModelProtocolOverride(['gemini'], 'chat_completions', channelProtocols),
-      ['chat_completions', 'gemini'],
+      ['gemini', 'chat_completions'],
     )
     assert.deepEqual(toggleModelProtocolOverride(['chat_completions', 'gemini'], 'chat_completions', channelProtocols), ['gemini'])
     assert.equal(toggleModelProtocolOverride(['gemini'], 'gemini', channelProtocols), null)
@@ -494,13 +495,20 @@ describe('channelForm: 渠道保存请求体', () => {
     assert.equal('gemini-4-neon' in overrides, false)
     assert.deepEqual(overrides['hybrid-model'], ['chat_completions'])
 
+    const orderedOverrides = { 'ordered-model': ['gemini', 'chat_completions'] }
+    assert.deepEqual(
+      pruneModelProtocolsToChannel(orderedOverrides, channelProtocols),
+      { prunedCount: 0, resetCount: 0 },
+    )
+    assert.deepEqual(orderedOverrides['ordered-model'], ['gemini', 'chat_completions'])
+
     assert.deepEqual(
       modelProtocolSnapshot(
-        { 'gpt-5': ['chat_completions'], 'orphan-model': ['gemini'] },
+        { 'gpt-5': ['gemini', 'chat_completions'], 'orphan-model': ['gemini'] },
         ['gpt-5'],
         channelProtocols,
       ),
-      [['gpt-5', ['chat_completions']]],
+      [['gpt-5', ['gemini', 'chat_completions']]],
     )
   })
 

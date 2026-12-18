@@ -100,20 +100,23 @@ export function canonicalModelSnapshot(canonicalModels: Record<string, string>):
     .sort(([left], [right]) => left.localeCompare(right))
 }
 
-/** 归一化模型级协议覆盖：仅保留渠道已启用的协议，去重并遵循渠道协议顺序；空数组视为继承（null）。 */
+/** 归一化模型级协议覆盖：仅保留渠道已启用的协议，去重并保留覆盖数组自身顺序（即跨协议转换优先级）；空数组视为继承（null）。 */
 export function normalizeModelProtocolList(
   protocols: readonly string[] | null | undefined,
   channelProtocols: readonly string[],
 ): ProtocolId[] | null {
   if (!Array.isArray(protocols) || !protocols.length) return null
-  const selected = new Set(protocols.map((item) => String(item ?? '').trim()).filter(Boolean))
-  const ordered = channelProtocols
-    .map((item) => String(item ?? '').trim())
-    .filter((protocol, index, list) => protocol && list.indexOf(protocol) === index && selected.has(protocol))
-  return ordered.length ? (ordered as ProtocolId[]) : null
+  const allowed = new Set(channelProtocols.map((item) => String(item ?? '').trim()).filter(Boolean))
+  const result: ProtocolId[] = []
+  for (const raw of protocols) {
+    const protocol = String(raw ?? '').trim()
+    if (!protocol || !allowed.has(protocol) || result.includes(protocol as ProtocolId)) continue
+    result.push(protocol as ProtocolId)
+  }
+  return result.length ? result : null
 }
 
-/** 切换单模型的协议覆盖：继承态点击任意协议即设为仅该协议；覆盖态支持多选，取消最后一项后恢复继承。 */
+/** 切换单模型的协议覆盖：继承态点击任意协议即设为仅该协议；覆盖态支持多选，新增协议追加在末尾，取消最后一项后恢复继承。 */
 export function toggleModelProtocolOverride(
   current: readonly string[] | null | undefined,
   protocol: string,
@@ -130,7 +133,7 @@ export function toggleModelProtocolOverride(
   return normalizeModelProtocolList(next, channelProtocols)
 }
 
-/** 渠道级协议收缩时，同步裁剪各模型的协议覆盖；返回裁剪与恢复继承计数。 */
+/** 渠道级协议收缩时，同步裁剪各模型的协议覆盖并保留剩余顺序；返回裁剪与恢复继承计数。 */
 export function pruneModelProtocolsToChannel(
   modelProtocols: Record<string, string[]>,
   channelProtocols: readonly string[],
