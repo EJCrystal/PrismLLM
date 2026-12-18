@@ -357,6 +357,21 @@ class RedactionEngineTest {
     }
 
     @Test
+    fun `chinese password labels skip mixed values containing chinese`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = false)
+        val cases = listOf(
+            "密码：abcd中文efgh",
+            "密码：abcd中文",
+        )
+
+        for (input in cases) {
+            val preview = RedactionSession(settings, key).preview(input)
+            assertEquals(input, preview.maskedText)
+            assertTrue(preview.hits.isEmpty())
+        }
+    }
+
+    @Test
     fun `field name detection respects secrets switch`() {
         val request = buildJsonObject {
             putJsonArray("messages") { add(buildJsonObject { put("role", "user"); put("content", "hi") }) }
