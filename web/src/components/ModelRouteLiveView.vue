@@ -196,11 +196,9 @@ function collapseTraces(): void {
 }
 
 const routeCards = computed<RoutingLiveRoute[]>(() => {
-  const cutoff = now.value - (snapshot.value?.activityWindowMs ?? 60_000)
   return routes.value.flatMap(route => {
-    const hasRecentRequest = route.candidates.some(candidate => candidate.attempts > 0 &&
-      (candidate.activeRequests > 0 || (candidate.lastUsedAt != null && candidate.lastUsedAt >= cutoff)))
-    if (!hasRecentRequest) return []
+    const hasActiveRequest = route.activeRequests > 0 || route.candidates.some(candidate => candidate.activeRequests > 0)
+    if (!hasActiveRequest) return []
     const candidates = [...route.candidates].sort((left, right) => left.order - right.order)
     return [{
       ...route,
@@ -305,11 +303,11 @@ const visibleRouteCards = computed<RoutingLiveRoute[]>(() => {
   const list = routeCards.value
   if (expandedRoutes.value || list.length <= DEFAULT_VISIBLE_ROUTES) return list
   const selectedModel = selectedTrace.value?.modelId
-  const priority = list.filter(route => route.activeRequests > 0 || route.modelId === selectedModel)
-  const prioritySet = new Set(priority)
-  const rest = list.filter(route => !prioritySet.has(route))
-  const slots = Math.max(0, DEFAULT_VISIBLE_ROUTES - priority.length)
-  const chosen = new Set([...priority, ...rest.slice(0, slots)])
+  const base = list.slice(0, DEFAULT_VISIBLE_ROUTES)
+  if (!selectedModel || base.some(route => route.modelId === selectedModel)) return base
+  const selected = list.find(route => route.modelId === selectedModel)
+  if (!selected) return base
+  const chosen = new Set([...base.slice(0, DEFAULT_VISIBLE_ROUTES - 1), selected])
   return list.filter(route => chosen.has(route))
 })
 
@@ -1132,7 +1130,7 @@ onBeforeUnmount(() => {
           <span class="live-status-dot" :class="{ 'is-connected': realtimeConnected, 'is-waiting': !snapshot && !loading }" aria-hidden="true"></span>
           <span class="live-routing-kicker">实时 · 网关正在做的决定</span>
         </div>
-        <p class="live-routing-note muted small">展示近期有实际请求的模型及其全部可用渠道；连线仅代表真实调用，不含正文或密钥。</p>
+        <p class="live-routing-note muted small">展示当前有在途请求的模型及其全部可用渠道；连线仅代表真实调用，不含正文或密钥。</p>
       </div>
       <div class="live-routing-actions">
         <span class="live-connection-label muted small" role="status">
@@ -1303,7 +1301,7 @@ onBeforeUnmount(() => {
               <div v-if="!routeCards.length" class="live-routes-empty muted small">
                 <span class="live-empty-orbit" aria-hidden="true"></span>
                 <strong>{{ loading && !snapshot ? '正在读取实时路由…' : '等待近期实际路由' }}</strong>
-                <span>这里只展示时间窗口内真实调用过上游的模型与候选，窗口外自动隐藏。</span>
+                <span>这里只展示当前有在途请求的模型与候选，请求完成后自动隐藏。</span>
               </div>
             </div>
           </div>

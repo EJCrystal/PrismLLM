@@ -512,7 +512,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     })
   }
 
-  it('在途模型和空闲模型都不叠加旧的占位虚线', async () => {
+  it('只展示在途模型且不叠加旧的占位虚线', async () => {
     const idleRoute = clone(snapshot.routes[0])
     idleRoute.modelId = 'idle/model'
     idleRoute.activeRequests = 0
@@ -520,7 +520,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     snapshot.routes.push(idleRoute)
     await mount()
 
-    assert.equal(host.querySelectorAll('.live-route-card').length, 2)
+    assert.equal(host.querySelectorAll('.live-route-card').length, 1)
+    assert.equal(host.querySelector('[data-route-key="idle/model"]'), null)
     assert.equal(host.querySelectorAll('.live-wire.is-active').length, 1)
     assert.equal(host.querySelectorAll('.live-wire').length, 1)
     assert.equal(host.querySelectorAll('.live-wire.is-idle').length, 0)
@@ -528,19 +529,20 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.ok(host.querySelector('.live-held-dot'))
   })
 
-  it('没有保留请求时展示模型卡片但不绘制占位连线', async () => {
+  it('没有在途请求时不展示模型卡片且不绘制占位连线', async () => {
     snapshot.traces = []
     snapshot.routes[0].activeRequests = 0
     snapshot.routes[0].candidates.forEach(candidate => { candidate.activeRequests = 0 })
     await mount()
 
-    assert.equal(host.querySelectorAll('.live-route-card').length, 1)
+    assert.equal(host.querySelectorAll('.live-route-card').length, 0)
     assert.equal(host.querySelectorAll('.live-wire').length, 0)
     assert.equal(host.querySelectorAll('.live-flight').length, 0)
     assert.equal(host.querySelectorAll('.live-held-dot').length, 0)
+    assert.ok(host.querySelector('.live-routes-empty'))
   })
 
-  it('请求完成后清空连线，查看历史轨迹时只绘制真实路径', async () => {
+  it('请求完成后隐藏模型并清空连线，仍可查看历史轨迹', async () => {
     snapshot.traces = [snapshot.traces[0]]
     await mount()
     assert.equal(host.querySelectorAll('.live-wire').length, 1)
@@ -565,12 +567,14 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelectorAll('.live-wire').length, 0)
     assert.equal(host.querySelectorAll('.live-flight').length, 0)
     assert.equal(host.querySelectorAll('.live-held-dot').length, 0)
+    assert.equal(host.querySelectorAll('.live-route-card').length, 0)
 
     const completedTrace = host.querySelector('.live-trace-button')
     completedTrace.click()
     await settle()
-    assert.equal(host.querySelectorAll('.live-wire.is-selected').length, 1)
-    assert.equal(host.querySelectorAll('.live-wire').length, 1)
+    assert.ok(host.querySelector('.live-trace.is-selected'))
+    assert.equal(host.querySelectorAll('.live-wire.is-selected').length, 0)
+    assert.equal(host.querySelectorAll('.live-wire').length, 0)
     assert.equal(host.querySelectorAll('.live-wire.is-idle').length, 0)
 
     completedTrace.click()
@@ -650,7 +654,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelector('.live-flight:not(.is-return)'), flight, 'catalog changes preserve the active request animation')
   })
 
-  it('近期有实际请求的模型保留全部候选，模型过期后一并移除渠道与连线', async () => {
+  it('有在途请求的模型保留全部候选，完成后立即移除渠道与连线', async () => {
     snapshot = makeSnapshot()
     const sampledAt = Date.now()
     snapshot.activityWindowMs = 10_000
@@ -696,7 +700,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
       await delay(170)
       await settle()
-      assert.equal(host.querySelectorAll('.live-route-card').length, 1, 'a just-completed request remains visible')
+      assert.equal(host.querySelectorAll('.live-route-card').length, 0, 'a completed request hides immediately')
 
       Date.now = () => completedAt + 10_001
       elapsed += 10_001
@@ -708,96 +712,6 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       assert.ok(host.querySelector('.live-routes-empty'))
     } finally {
       Date.now = originalNow
-      performance.now = originalPerformanceNow
-      globalThis.setInterval = originalSetInterval
-    }
-  })
-
-  for (const clockOffset of [-120_000, 120_000]) {
-    it('服务端活动窗口不受浏览器时差 ' + clockOffset + ' 和本地校时影响', async () => {
-      snapshot = makeSnapshot()
-      const sampledAt = snapshot.sampledAt
-      snapshot.activityWindowMs = 10_000
-      snapshot.routes[0].activeRequests = 0
-      snapshot.routes[0].candidates = [{
-        ...snapshot.routes[0].candidates[0], activeRequests: 0, state: 'success', lastUsedAt: sampledAt,
-      }]
-      snapshot.traces[0].state = 'succeeded'
-      snapshot.traces[0].finishedAt = sampledAt
-      snapshot.traces[0].attempts[0].state = 'success'
-      snapshot.traces[0].attempts[0].finishedAt = sampledAt
-      snapshot.traces = [snapshot.traces[0]]
-      const intervals = []
-      const originalSetInterval = globalThis.setInterval
-      const originalNow = Date.now
-      const originalPerformanceNow = performance.now
-      let elapsed = 0
-      let localNow = sampledAt + clockOffset
-      Date.now = () => localNow
-      performance.now = () => elapsed
-      globalThis.setInterval = (callback, ms) => {
-        if (ms !== 1000) return originalSetInterval(callback, ms)
-        intervals.push({ callback, ms })
-        return 200_000 + intervals.length
-      }
-      try {
-        await mount()
-        assert.equal(host.querySelectorAll('.live-route-card').length, 1)
-        host.querySelector('.live-trace-button').click()
-        await settle()
-        assert.equal(host.querySelectorAll('.live-wire.is-selected').length, 1)
-        const clock = intervals.find(interval => interval.ms === 1000)
-        assert.ok(clock)
-        elapsed = 9_999
-        localNow -= clockOffset * 2
-        clock.callback()
-        await settle()
-        assert.equal(host.querySelectorAll('.live-route-card').length, 1)
-        elapsed = 10_001
-        clock.callback()
-        await settle()
-        assert.equal(host.querySelectorAll('.live-route-card').length, 0)
-        assert.equal(host.querySelectorAll('.live-wire').length, 0)
-        assert.equal(host.querySelectorAll('.live-flight').length, 0)
-      } finally {
-        Date.now = originalNow
-        performance.now = originalPerformanceNow
-        globalThis.setInterval = originalSetInterval
-      }
-    })
-  }
-
-  it('重复采样快照不会延长已经开始的活动倒计时', async () => {
-    snapshot = makeSnapshot()
-    snapshot.activityWindowMs = 10_000
-    snapshot.routes[0].activeRequests = 0
-    snapshot.routes[0].candidates = [{
-      ...snapshot.routes[0].candidates[0], activeRequests: 0, state: 'success', lastUsedAt: snapshot.sampledAt,
-    }]
-    snapshot.traces = []
-    const originalPerformanceNow = performance.now
-    const originalSetInterval = globalThis.setInterval
-    const intervals = []
-    let elapsed = 0
-    performance.now = () => elapsed
-    globalThis.setInterval = (callback, ms) => {
-      if (ms !== 1000) return originalSetInterval(callback, ms)
-      intervals.push({ callback, ms })
-      return 300_000 + intervals.length
-    }
-    try {
-      await mount()
-      assert.equal(host.querySelectorAll('.live-route-card').length, 1)
-      elapsed = 6_000
-      host.querySelector('.live-routing-actions .button').click()
-      await settle()
-      const clock = intervals.find(interval => interval.ms === 1000)
-      assert.ok(clock)
-      elapsed = 10_001
-      clock.callback()
-      await settle()
-      assert.equal(host.querySelectorAll('.live-route-card').length, 0)
-    } finally {
       performance.now = originalPerformanceNow
       globalThis.setInterval = originalSetInterval
     }
@@ -904,7 +818,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     snapshot.routes = Array.from({ length: 6 }, (_, index) => ({
       ...clone(baseRoute),
       modelId: index === 0 ? baseRoute.modelId : `heavy/model-${index}`,
-      activeRequests: index === 0 ? 1 : 0,
+      activeRequests: 1,
       lastUsedAt: now - 1000 - index,
       candidates: index === 0
         ? [...idleCandidates, activeCandidate]
@@ -983,7 +897,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
         attempts: 1,
       }],
     })
-    snapshot.routes = [makeRoute('zeta-model', 0), makeRoute('alpha-model', 0), makeRoute('beta-model', 0)]
+    snapshot.routes = [makeRoute('zeta-model', 1), makeRoute('alpha-model', 1), makeRoute('beta-model', 1)]
     snapshot.traces = []
     await mount()
     const cardOrder = () => [...host.querySelectorAll('.live-route-card')].map(card => card.dataset.routeKey)
@@ -992,7 +906,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     const active = clone(snapshot)
     active.sampledAt = now + 1000
     active.routes = active.routes.map(route => route.modelId === 'zeta-model'
-      ? { ...route, activeRequests: 1, candidates: route.candidates.map(candidate => ({ ...candidate, activeRequests: 1, state: 'active' })) }
+      ? { ...route, activeRequests: 2, candidates: route.candidates.map(candidate => ({ ...candidate, activeRequests: 2, state: 'active' })) }
       : route)
     snapshot = active
     fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
@@ -1001,7 +915,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     const activeZeta = host.querySelector('[data-route-key="zeta-model"]')
     assert.ok(activeZeta)
     assert.ok(activeZeta.classList.contains('is-active'))
-    assert.match(text(activeZeta), /1 在途/)
+    assert.match(text(activeZeta), /2 在途/)
     assert.deepEqual(cardOrder(), ['alpha-model', 'beta-model', 'zeta-model'])
   })
 
@@ -1364,6 +1278,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
 
     const fresh = clone(stale)
     fresh.sampledAt = 6000
+    fresh.routes[0].activeRequests = 1
+    fresh.routes[0].candidates[0].activeRequests = 1
     fresh.routes[0].candidates[1].credentialName = '新候选名'
     snapshot = fresh
     fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
@@ -1547,7 +1463,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     const heavyRoute = {
       ...clone(baseRoute),
       modelId: 'heavy/model-prune',
-      activeRequests: 0,
+      activeRequests: 1,
       candidates: Array.from({ length: 6 }, (_, index) => ({
         ...clone(baseRoute.candidates[1]),
         credentialId: `key-prune-${index}`,
@@ -2003,7 +1919,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       lastErrorCode: null,
       tokensPerSecond: null,
     }))
-    const routeA = { ...clone(base), modelId: 'shared/model-a', activeRequests: 0, candidates: idleCandidates }
+    const routeA = { ...clone(base), modelId: 'shared/model-a', activeRequests: 1, candidates: idleCandidates }
     const routeB = {
       ...clone(base),
       modelId: 'shared/model-b',
@@ -2124,7 +2040,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     const routeB = {
       ...clone(base),
       modelId: 'shared/highlight-b',
-      activeRequests: 0,
+      activeRequests: 1,
       candidates: [0, 1, 2, 3].map(idleCandidate).concat([sharedIdle]),
     }
     snapshot.routes = [routeA, routeB]
