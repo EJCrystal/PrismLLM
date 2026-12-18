@@ -196,6 +196,8 @@ data class RedactionHit(
     val placeholder: String,
     val action: RedactionAction,
     val count: Int,
+    /** 仅在管理员“试一试”预览场景收集的命中原值，从不持久化或进入请求日志。 */
+    val values: List<String> = emptyList(),
 )
 
 data class RedactionRequestResult(

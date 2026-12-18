@@ -41,6 +41,7 @@ import dev.soven.prismllm.proxy.fingerprint.FingerprintDetector
 import dev.soven.prismllm.admin.persistence.AdminSessionRepository
 import dev.soven.prismllm.admin.persistence.AdminUserRepository
 import dev.soven.prismllm.admin.persistence.RedactionRepository
+import dev.soven.prismllm.shared.redaction.RedactionConversationCache
 import dev.soven.prismllm.admin.persistence.AdminAuditRepository
 import dev.soven.prismllm.repo.ChannelHealthDirectoryRepository
 import dev.soven.prismllm.repo.PricingChannelNames
@@ -403,6 +404,7 @@ class GatewayApplication(
     val retentionSettingsRepository = RetentionSettingsRepository(databaseFactory.database)
     val redactionRepository = RedactionRepository(databaseFactory.database)
     internal val redactionBodyComparisonCache = RedactionBodyComparisonCache()
+    internal val redactionConversationCache = RedactionConversationCache()
     val modelTestSettingsRepository = ModelTestSettingsRepository(databaseFactory.database)
     val upstreamModelSyncSettingsRepository = UpstreamModelSyncSettingsRepository(databaseFactory.database)
     val webSearchSettingsRepository = WebSearchSettingsRepository(databaseFactory.database, credentialCipher)

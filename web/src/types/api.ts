@@ -1666,6 +1666,7 @@ export interface RedactionPreviewHit {
   placeholder: string
   action: string
   count: number
+  values?: string[]
 }
 
 export interface RedactionPreview {

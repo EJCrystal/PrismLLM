@@ -1661,6 +1661,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             } catch (cause: IllegalArgumentException) {
                 throw badRequest("invalid_redaction_settings", cause.message ?: "脱敏设置无效")
             }
+            app.redactionConversationCache.clear()
             call.respond(saved.toResponse())
         }
 
@@ -1689,6 +1690,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                             placeholder = it.placeholder,
                             action = it.action.name.lowercase(),
                             count = it.count,
+                            values = it.values,
                         )
                     },
                     blocked = preview.blocked,

@@ -192,7 +192,7 @@ async function save(): Promise<void> {
       <section class="redaction-section">
         <div class="redaction-section-head">
           <h3>从不脱敏</h3>
-          <p>每行一个值，大小写不敏感；也可用 * 通配符匹配非密钥类名称。</p>
+          <p>每行一个值，大小写不敏感；也可用 * 通配符匹配非密钥类名称，或填写历史占位符（如 <span v-pre>{{EMAIL_...}}</span>）实现免明文加白。</p>
         </div>
         <label class="field">
           <span>白名单</span>

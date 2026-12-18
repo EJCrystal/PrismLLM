@@ -308,11 +308,15 @@ private suspend fun handleProxyRequest(
             if (redactionSettings.isActive()) requestBodyCapture.replaceWith("")
             throw cause
         }
-        call.attributes.put(UPSTREAM_CONVERSATION, UpstreamConversation.fromRequest(
+        val conversation = UpstreamConversation.fromRequest(
             { name -> call.request.headers[name] }, rawRequestJson, clientKey.id,
-        ))
+        )
+        call.attributes.put(UPSTREAM_CONVERSATION, conversation)
         val requestJson = if (redactionSettings.isActive()) {
-            val session = RedactionSession(redactionSettings, app.config.masterKey)
+            val priorMappings = if (conversation.stable) {
+                app.redactionConversationCache.get(clientKey.id, conversation.sessionId)
+            } else emptyMap()
+            val session = RedactionSession(redactionSettings, app.config.masterKey, priorMappings)
             val masked = try {
                 session.maskRequest(rawRequestJson)
             } catch (cause: Throwable) {
@@ -329,6 +333,13 @@ private suspend fun handleProxyRequest(
                     "invalid_request_error",
                 )
             }
+            if (conversation.stable) {
+                val captured = session.capturedMappings()
+                if (captured.isNotEmpty()) {
+                    app.redactionConversationCache.put(clientKey.id, conversation.sessionId, captured)
+                }
+            }
+            if (session.hasRestorableBindings()) state.redaction = session
             if (masked.hitCount > 0) {
                 requestBodyCapture.replaceWith(masked.element.toString())
             }
@@ -494,7 +505,6 @@ private suspend fun handleProxyRequest(
             .getOrNull()
             ?: ModelRoutingPolicy(alias, routingSettings.defaultStrategy, routingSettings.defaultPriorityMode, 0, 0)
         val effectivePolicy = if (routingSettings.schedulerEnabled) policy else policy.copy(strategy = RoutingStrategy.ORDERED)
-        val conversation = call.attributes[UPSTREAM_CONVERSATION]
         val affinityKey = app.cacheAffinityRouter.affinityKey(
             clientKeyId = clientKey.id,
             model = alias,

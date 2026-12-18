@@ -1874,6 +1874,7 @@ data class RedactionPreviewHitResponse(
     val placeholder: String,
     val action: String,
     val count: Int,
+    val values: List<String> = emptyList(),
 )
 
 @Serializable

@@ -18,24 +18,57 @@ import kotlin.math.max
 class RedactionSession(
     private val settings: RedactionSettings,
     key: ByteArray,
+    priorMappings: Map<String, String> = emptyMap(),
 ) {
     private val hmacKey = key.copyOf()
     private val detectors: List<Detector> = buildDetectors(settings)
     private val valuePlaceholders = LinkedHashMap<String, String>()
     private val bodyToValue = LinkedHashMap<String, String>()
     private val bodyToFull = LinkedHashMap<String, String>()
+    private val newlyCaptured = LinkedHashMap<String, String>()
     private val hits = LinkedHashMap<String, MutableHit>()
     private val restoredPlaceholders = LinkedHashSet<String>()
     private val unrecoveredPlaceholders = LinkedHashSet<String>()
     private val blockedKinds = LinkedHashSet<String>()
-    private val allowExact = settings.allowlist.map { it.lowercase() }.toHashSet()
-    private val allowWildcards = settings.allowlist.mapNotNull { parseWildcard(it) }
+    private val allowExact: Set<String>
+    private val allowPlaceholders: Set<String>
+    private val allowWildcards: List<Wildcard>
 
     private var maskedCount = 0
     private var warnedCount = 0
     private var blocked = false
     private var restoredCount = 0
     private var unrecoveredCount = 0
+    private var collectPreviewValues = false
+
+    init {
+        val exact = HashSet<String>()
+        val placeholders = HashSet<String>()
+        val wildcards = ArrayList<Wildcard>()
+        for (raw in settings.allowlist) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            if (PLACEHOLDER_FULL_REGEX.matches(trimmed)) {
+                normalizedBody(trimmed)?.let { placeholders += it }
+            } else {
+                exact += trimmed.lowercase()
+                parseWildcard(trimmed)?.let { wildcards += it }
+            }
+        }
+        allowExact = exact
+        allowPlaceholders = placeholders
+        allowWildcards = wildcards
+
+        for ((placeholder, value) in priorMappings) {
+            if (value.isEmpty() || !PLACEHOLDER_FULL_REGEX.matches(placeholder)) continue
+            val body = normalizedBody(placeholder) ?: continue
+            if (body in allowPlaceholders) continue
+            val kind = body.substringBeforeLast('_')
+            if (isAllowed(kind, value)) continue
+            bodyToValue[body] = value
+            bodyToFull[body] = placeholder
+        }
+    }
 
     fun maskRequest(request: JsonObject): RedactionRequestResult {
         val masked = maskElement(request, key = null, parentKey = null, context = WalkContext(), topLevel = true) as? JsonObject ?: request
@@ -51,12 +84,21 @@ class RedactionSession(
     }
 
     fun preview(text: String): RedactionPreviewResult {
-        val maskedText = maskText(text)
-        val previewHits = currentHits()
-        val wasBlocked = blocked
-        val restoredText = restoreText(maskedText, escaped = false)
-        return RedactionPreviewResult(maskedText, restoredText, previewHits, wasBlocked)
+        collectPreviewValues = true
+        return try {
+            val maskedText = maskText(text)
+            val previewHits = currentHits(includeValues = true)
+            val wasBlocked = blocked
+            val restoredText = restoreText(maskedText, escaped = false)
+            RedactionPreviewResult(maskedText, restoredText, previewHits, wasBlocked)
+        } finally {
+            collectPreviewValues = false
+        }
     }
+
+    fun capturedMappings(): Map<String, String> = newlyCaptured.toMap()
+
+    fun hasRestorableBindings(): Boolean = bodyToValue.isNotEmpty()
 
     fun restoreText(text: String, escaped: Boolean = false): String {
         if (text.isEmpty() || bodyToValue.isEmpty()) return text
@@ -169,16 +211,26 @@ class RedactionSession(
         )
     }
 
-    private fun currentHits(): List<RedactionHit> = hits.values.map {
-        RedactionHit(it.kind, it.placeholder, it.action, it.requestCount)
+    private fun currentHits(includeValues: Boolean = false): List<RedactionHit> = hits.values.map {
+        RedactionHit(
+            kind = it.kind,
+            placeholder = it.placeholder,
+            action = it.action,
+            count = it.requestCount,
+            values = if (includeValues) it.values.toList() else emptyList(),
+        )
     }
 
-    private fun recordHit(kind: String, placeholder: String, action: RedactionAction) {
+    private fun recordHit(kind: String, placeholder: String, action: RedactionAction, rawValue: String? = null) {
         val existing = hits[placeholder]
-        if (existing != null) {
+        val hit = if (existing != null) {
             existing.requestCount += 1
+            existing
         } else {
-            hits[placeholder] = MutableHit(placeholder, kind, action, requestCount = 1)
+            MutableHit(placeholder, kind, action, requestCount = 1).also { hits[placeholder] = it }
+        }
+        if (collectPreviewValues && rawValue != null && rawValue.length <= 256 && hit.values.size < 10) {
+            hit.values += rawValue
         }
         if (action == RedactionAction.WARN) {
             warnedCount += 1
@@ -205,6 +257,7 @@ class RedactionSession(
         val body = placeholder.removePrefix("{{").removeSuffix("}}")
         bodyToValue[body] = value
         bodyToFull[body] = placeholder
+        newlyCaptured[placeholder] = value
         return placeholder
     }
 
@@ -212,6 +265,7 @@ class RedactionSession(
         val lower = value.lowercase()
         if (lower in allowExact) return true
         if (kind in WILDCARD_KINDS && allowWildcards.any { wildcardMatches(it, lower) }) return true
+        if (allowPlaceholders.isNotEmpty() && normalizedBody(tagFor(kind, value)) in allowPlaceholders) return true
         return false
     }
 
@@ -221,12 +275,12 @@ class RedactionSession(
         val minLength = if (kind == "PASSWORD") 4 else 8
         val action = settings.actionFor(kind)
         if (value.length < minLength || action == RedactionAction.WARN) {
-            if (value.length >= minLength) recordHit(kind, tagFor(kind, value), action)
+            if (value.length >= minLength) recordHit(kind, tagFor(kind, value), action, value)
             return maskDetectedText(value)
         }
         recordForcedBlocks(value)
         val placeholder = placeholderFor(kind, value)
-        recordHit(kind, placeholder, action)
+        recordHit(kind, placeholder, action, value)
         return placeholder
     }
 
@@ -249,7 +303,7 @@ class RedactionSession(
                 !allowedIndex.contains(span.start, span.end) &&
                 settings.actionFor(span.kind) == RedactionAction.BLOCK
         }.forEach { span ->
-            recordHit(span.kind, tagFor(span.kind, span.value), RedactionAction.BLOCK)
+            recordHit(span.kind, tagFor(span.kind, span.value), RedactionAction.BLOCK, span.value)
         }
     }
 
@@ -325,7 +379,7 @@ class RedactionSession(
             if (span.start < warnNext) continue
             while (selectedIndex < selected.size && selected[selectedIndex].end <= span.start) selectedIndex++
             if (selectedIndex < selected.size && selected[selectedIndex].start < span.end) continue
-            recordHit(span.kind, tagFor(span.kind, span.value), RedactionAction.WARN)
+            recordHit(span.kind, tagFor(span.kind, span.value), RedactionAction.WARN, span.value)
             warnNext = span.end
         }
         if (selected.isEmpty()) return text
@@ -336,7 +390,7 @@ class RedactionSession(
             builder.append(text, last, span.start)
             val action = settings.actionFor(span.kind)
             val placeholder = placeholderFor(span.kind, span.value)
-            recordHit(span.kind, placeholder, action)
+            recordHit(span.kind, placeholder, action, span.value)
             builder.append(placeholder)
             last = span.end
         }
@@ -716,6 +770,7 @@ class RedactionSession(
         val action: RedactionAction,
         var requestCount: Int,
         var restoredCount: Int = 0,
+        val values: LinkedHashSet<String> = LinkedHashSet(),
     )
 
     private data class Span(
