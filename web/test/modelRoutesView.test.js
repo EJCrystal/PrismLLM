@@ -206,6 +206,41 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.match(text(host.querySelector('.route-empty')), /启用模型映射并授权密钥/)
   })
 
+  it('refreshes the selected model after a same-model search once discarding the pin draft is confirmed', async () => {
+    await mount()
+    const current = fixture.details.get(modelA)
+    fixture.details.set(modelA, {
+      ...current,
+      availableCredentials: [...current.availableCredentials, credential('channel-new', 'key-new', '新增渠道')],
+    })
+    fixture.list[0] = { ...fixture.list[0], availableCount: 3, totalCount: 4 }
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+    search.value = modelA
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    fixture.confirmResult = false
+    button('搜索').click()
+    await settle()
+    assert.equal(select.value, 'channel-c')
+    assert.equal(host.querySelector('.route-list-footer span').textContent, '2 个模型')
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+
+    fixture.confirmResult = true
+    button('搜索').click()
+    await settle()
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelA)
+    assert.equal(text(host.querySelector('.route-detail-head p')), '3 / 4 个密钥当前可参与路由')
+    assert.equal(host.querySelectorAll('.route-credential').length, 4)
+    const refreshedSelect = host.querySelector('select[aria-label="首选渠道"]')
+    assert.equal(refreshedSelect.value, '')
+    assert.ok(refreshedSelect.querySelector('option[value="channel-new"]:not(:disabled)'))
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+  })
+
   it('keeps the newly selected model visible while another model finishes saving its pin', async () => {
     await mount()
     let finishSave
@@ -423,6 +458,38 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.equal(host.querySelectorAll('.route-model-item').length, 1)
     assert.equal(button('上一页').disabled, true)
     assert.equal(button('下一页').disabled, true)
+  })
+
+  it('leaves the rendered page in place on failure and lets both controls retry the missing page', async () => {
+    const paging = makeFixture()
+    const attemptedOffsets = []
+    paging.listOverride = ({ offset }) => {
+      attemptedOffsets.push(offset)
+      if (offset === 100 && attemptedOffsets.length < 4) {
+        return new Response(JSON.stringify({ error: { message: '第二页加载失败' } }), { status: 500 })
+      }
+      const items = offset === 0 ? [paging.list[0]] : [paging.list[1]]
+      return new Response(JSON.stringify({ items, total: 205, offset, limit: 100 }))
+    }
+    await mount(paging)
+
+    button('下一页').click()
+    await settle()
+    assert.match(text(host.querySelector('[role="alert"]')), /第二页加载失败/)
+    assert.equal(text(host.querySelector('.route-model-name')), modelA)
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelA)
+    assert.equal(button('上一页').disabled, true)
+    assert.equal(button('下一页').disabled, false)
+
+    button('下一页').click()
+    await settle()
+    button('重试').click()
+    await settle()
+    assert.deepEqual(attemptedOffsets, [0, 100, 100, 100])
+    assert.equal(text(host.querySelector('.route-model-name')), modelB)
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
+    assert.equal(button('上一页').disabled, false)
+    assert.equal(host.querySelector('[role="alert"]'), null)
   })
 
   it('resets pagination when a later page returns an empty catalog', async () => {

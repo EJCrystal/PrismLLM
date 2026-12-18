@@ -25,6 +25,7 @@ const total = ref(0)
 const limit = 100
 let listRequest = 0
 let detailRequest = 0
+let pendingPage: { query: string; offset: number } | null = null
 
 const selectableChannels = computed(() => {
   const byId = new Map<string, string>()
@@ -107,32 +108,34 @@ async function loadDetail(modelId: string, preserveDraft = false): Promise<void>
   }
 }
 
-async function loadModels(nextOffset = offset.value): Promise<void> {
+async function loadModels(request = { query: search.value, offset: offset.value }): Promise<void> {
   const requestId = ++listRequest
-  const query = search.value
+  const { query } = request
+  let requestedOffset = request.offset
   detailRequest++
   loadingDetail.value = false
-  offset.value = nextOffset
   loadingModels.value = true
   error.value = ''
   try {
     while (true) {
-      const page = await api.listModelRoutes({ q: query, offset: offset.value, limit })
+      pendingPage = { query, offset: requestedOffset }
+      const page = await api.listModelRoutes({ q: query, offset: requestedOffset, limit })
       if (requestId !== listRequest) return
       const lastOffset = Math.max(0, Math.floor((page.total - 1) / limit) * limit)
-      if (page.total > 0 && offset.value > lastOffset) {
-        offset.value = lastOffset
+      if (page.total > 0 && requestedOffset > lastOffset) {
+        requestedOffset = lastOffset
         continue
       }
-      if (page.total === 0) offset.value = 0
+      pendingPage = null
+      search.value = query
+      offset.value = page.total === 0 ? 0 : requestedOffset
       models.value = page.items
       total.value = page.total
       if (!models.value.some(model => model.modelId === selectedModelId.value)) {
         selectedModelId.value = models.value[0]?.modelId ?? ''
       }
-      if (detail.value?.modelId !== selectedModelId.value && !loadingDetail.value) {
-        void loadDetail(selectedModelId.value)
-      }
+      const preserveConflictDraft = detail.value?.modelId === selectedModelId.value && pinConflict.value !== null
+      void loadDetail(selectedModelId.value, preserveConflictDraft)
       return
     }
   } catch (cause) {
@@ -155,14 +158,13 @@ function retry(): void {
   if (pinConflict.value === 'refresh') {
     void loadDetail(selectedModelId.value, true)
   } else if (confirmDiscardDraft()) {
-    void loadModels()
+    void loadModels(pendingPage ?? undefined)
   }
 }
 
 function applySearch(): void {
   if (!confirmDiscardDraft()) return
-  search.value = searchDraft.value.trim()
-  void loadModels(0)
+  void loadModels({ query: searchDraft.value.trim(), offset: 0 })
 }
 
 function selectModel(modelId: string): void {
@@ -195,7 +197,11 @@ async function savePin(): Promise<void> {
       pinConflict.value = null
       notice.value = '首选渠道已保存。'
     }
-    if (pinnedChannelId === null || loadingModels.value) void loadModels()
+    if (loadingModels.value) {
+      void loadModels(pendingPage ?? undefined)
+    } else if (pinnedChannelId === null) {
+      void loadModels()
+    }
   } catch (cause) {
     if (selectedModelId.value === current.modelId) {
       if (cause instanceof ApiError && cause.status === 409 && cause.code === 'model_route_pin_revision_changed') {
@@ -213,7 +219,7 @@ async function savePin(): Promise<void> {
 function pageBy(delta: number): void {
   const nextOffset = offset.value + delta * limit
   if (nextOffset < 0 || nextOffset >= total.value || loadingModels.value || !confirmDiscardDraft()) return
-  void loadModels(nextOffset)
+  void loadModels({ query: search.value, offset: nextOffset })
 }
 
 defineExpose({ canLeave: () => !savingPin.value, hasUnsavedChanges: () => pinChanged.value })
