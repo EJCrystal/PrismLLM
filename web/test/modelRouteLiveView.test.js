@@ -965,6 +965,42 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelectorAll('.live-flight:not(.is-return)').length, 1)
   })
 
+  it('按模型名字典序固定展示路由卡片，活跃度变化不改变顺序', async () => {
+    snapshot = makeSnapshot()
+    const now = Date.now()
+    const baseRoute = snapshot.routes[0]
+    const baseCandidate = clone(baseRoute.candidates[0])
+    const makeRoute = (modelId, activeRequests) => ({
+      ...clone(baseRoute),
+      modelId,
+      activeRequests,
+      lastUsedAt: now - 1000,
+      candidates: [{
+        ...clone(baseCandidate),
+        activeRequests,
+        state: activeRequests > 0 ? 'active' : 'success',
+        lastUsedAt: now - 1000,
+        attempts: 1,
+      }],
+    })
+    snapshot.routes = [makeRoute('zeta-model', 0), makeRoute('alpha-model', 0), makeRoute('beta-model', 0)]
+    snapshot.traces = []
+    await mount()
+    const cardOrder = () => [...host.querySelectorAll('.live-route-card')].map(card => card.dataset.routeKey)
+    assert.deepEqual(cardOrder(), ['alpha-model', 'beta-model', 'zeta-model'])
+
+    const active = clone(snapshot)
+    active.sampledAt = now + 1000
+    active.routes = active.routes.map(route => route.modelId === 'zeta-model'
+      ? { ...route, activeRequests: 1, candidates: route.candidates.map(candidate => ({ ...candidate, activeRequests: 1, state: 'active' })) }
+      : route)
+    snapshot = active
+    fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
+    await delay(200)
+    await settle()
+    assert.deepEqual(cardOrder(), ['alpha-model', 'beta-model', 'zeta-model'])
+  })
+
   it('大量并发候选只保留前 16 条流动动画，其余降级为静态亮线', async () => {
     snapshot = makeSnapshot()
     const now = Date.now()

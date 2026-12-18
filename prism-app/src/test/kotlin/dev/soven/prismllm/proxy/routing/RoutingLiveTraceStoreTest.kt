@@ -565,6 +565,30 @@ class RoutingLiveTraceStoreTest {
     }
 
     @Test
+    fun ordersRoutesLexicographicallyByModelIdRegardlessOfActivity() {
+        var now = 1_000L
+        val store = RoutingLiveTraceStore(clock = { now })
+        fun start(modelId: String, active: Boolean) {
+            val handle = store.start("req-$modelId", null, null, modelId, "chat_completions", false)
+            val candidate = candidate("channel-$modelId", "渠道 $modelId", "key-$modelId", "密钥 $modelId", "upstream-$modelId", 0)
+            handle.configureCandidates("ordered", "hard", false, listOf(candidate))
+            handle.attemptStarted(candidate, "chat_completions", null)
+            if (!active) handle.finish(200, null, null, 10, null, false)
+        }
+
+        start("zeta-model", true)
+        now += 10
+        start("beta-model", false)
+        now += 10
+        start("alpha-model", false)
+
+        assertEquals(
+            listOf("alpha-model", "beta-model", "zeta-model"),
+            store.snapshot().routes.map { it.modelId },
+        )
+    }
+
+    @Test
     fun `same millisecond completion keeps the later request result`() {
         val store = RoutingLiveTraceStore(clock = { 2_000L })
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
