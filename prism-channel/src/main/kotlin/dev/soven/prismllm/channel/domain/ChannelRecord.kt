@@ -6,6 +6,7 @@ import dev.soven.prismllm.shared.crypto.EncryptedCredential
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
+import dev.soven.prismllm.shared.domain.effectiveBaseUrl
 
 /**
  * 渠道记录。上游凭据只以密文形式存在，读取时按需解密。
@@ -131,6 +132,8 @@ data class ChannelRecord(
     val quotaCredential: EncryptedCredential? = null,
     /** Optional per-protocol overrides; an absent entry inherits [authType]. */
     val protocolAuthTypes: Map<String, String> = emptyMap(),
+    /** Optional per-protocol base URL overrides; an absent entry inherits [baseUrl]. */
+    val protocolBaseUrls: Map<String, String> = emptyMap(),
     /** 渠道级密钥自动禁用策略的形态：继承全局、自定义（未命中回落全局）或关闭。 */
     val keyDisableMode: ChannelKeyDisableMode = ChannelKeyDisableMode.INHERIT,
     /** 共享模型映射的独立乐观锁版本，不受渠道基础配置更新影响。 */
@@ -140,6 +143,8 @@ data class ChannelRecord(
 ) {
     /** 是否配置了渠道级策略；只有继承全局时为 false。 */
     val keyDisablePolicySet: Boolean get() = keyDisableMode != ChannelKeyDisableMode.INHERIT
+
+    fun baseUrlFor(protocol: GatewayProtocol?): String = effectiveBaseUrl(baseUrl, protocolBaseUrls, protocol)
 
     val models: List<String> get() = modelMappings.filter { it.catalogActive }.map { it.upstreamModel }
 

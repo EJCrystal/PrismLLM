@@ -18,18 +18,27 @@ fun upstreamRequestUrl(
     return "$base/models/$modelPath:$action" + if (stream) "?alt=sse" else ""
 }
 
+fun upstreamRequestUrl(
+    channel: ChannelRecord,
+    protocol: GatewayProtocol,
+    model: String,
+    stream: Boolean = false,
+): String = upstreamRequestUrl(channel.baseUrlFor(protocol), protocol, model, stream)
+
 fun ChannelRecord.modelListProtocol(): GatewayProtocol? =
-    modelListProtocol(protocols, authType, protocolAuthTypes)
+    modelListProtocol(protocols, authType, protocolAuthTypes, protocolBaseUrls)
 
 /**
  * The model-list endpoint is protocol-neutral, but its URL and auth headers
  * still need one protocol context. Prefer explicit Gemini/Messages overrides, then
- * legacy special auth, other configured overrides, and a single declared protocol.
+ * legacy special auth, other configured overrides, a protocol with a base URL
+ * override, and a single declared protocol.
  */
 fun modelListProtocol(
     protocols: List<GatewayProtocol>,
     authType: String,
     protocolAuthTypes: Map<String, String> = emptyMap(),
+    protocolBaseUrls: Map<String, String> = emptyMap(),
 ): GatewayProtocol? {
     val explicitGemini = protocols.firstOrNull {
         it == GatewayProtocol.GEMINI && protocolAuthTypes.containsKey(it.value)
@@ -43,7 +52,10 @@ fun modelListProtocol(
         "google" -> GatewayProtocol.GEMINI
         else -> null
     }
-    return explicitGemini ?: explicitMessages ?: legacySpecial ?: explicitOther ?: protocols.singleOrNull()
+    val overridden = protocols.firstOrNull { protocol ->
+        protocolBaseUrls[protocol.value]?.isNotBlank() == true
+    }
+    return explicitGemini ?: explicitMessages ?: legacySpecial ?: explicitOther ?: overridden ?: protocols.singleOrNull()
 }
 
 fun isGeminiRequestPath(path: String): Boolean =

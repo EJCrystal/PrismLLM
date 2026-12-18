@@ -58,15 +58,16 @@ suspend fun probeUpstreamProtocols(
         try {
             withTimeout(timeoutMs) {
                 val authType = channel.authTypeFor(protocol)
+                val baseUrl = channel.baseUrlFor(protocol)
                 val policy = UpstreamRequestPolicy(
-                    globalOverrides, channel.requestOverrides, protocol, authType, headerProfiles, channel.baseUrl,
+                    globalOverrides, channel.requestOverrides, protocol, authType, headerProfiles, baseUrl,
                     conversation = conversation,
                 )
                 val body = policy.body(
                     kotlinx.serialization.json.Json.parseToJsonElement(probeBody(protocol, model)) as kotlinx.serialization.json.JsonObject,
                     model,
                 )
-                val response = httpClient.post(upstreamRequestUrl(channel.baseUrl, protocol, model)) {
+                val response = httpClient.post(upstreamRequestUrl(baseUrl, protocol, model)) {
                     applyUpstreamAuthentication(credential, authType, protocol)
                     header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
                     policy.applyHeaders(this)

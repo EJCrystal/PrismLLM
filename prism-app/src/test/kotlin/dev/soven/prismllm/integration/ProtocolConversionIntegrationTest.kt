@@ -604,7 +604,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
                 header("X-CSRF-Token", session.session.csrf)
                 contentType(ContentType.Application.Json)
                 setBody(
-                    """{"name":"protocol-order","baseUrl":"${fake.baseUrl}/ok/v1","credential":"sk-test","authType":"bearer","protocolAuthTypes":{"messages":"anthropic","responses":"google"},"protocols":[" messages ","responses","messages","chat_completions"],"enabled":true}""",
+                    """{"name":"protocol-order","baseUrl":"${fake.baseUrl}/ok/v1","credential":"sk-test","authType":"bearer","protocolAuthTypes":{"messages":"anthropic","responses":"google"},"protocolBaseUrls":{"messages":"https://messages.example/v1","gemini":"https://gemini.example/v1beta"},"protocols":[" messages ","responses","messages","chat_completions"],"enabled":true}""",
                 )
             }
             assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
@@ -614,7 +614,13 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(createdOrder, createdJson["protocols"]!!.jsonArray.map { it.jsonPrimitive.content })
             assertEquals("anthropic", createdJson["protocolAuthTypes"]!!.jsonObject["messages"]!!.jsonPrimitive.content)
             assertEquals("google", createdJson["protocolAuthTypes"]!!.jsonObject["responses"]!!.jsonPrimitive.content)
+            assertEquals("https://messages.example/v1", createdJson["protocolBaseUrls"]!!.jsonObject["messages"]!!.jsonPrimitive.content)
+            assertEquals("https://gemini.example/v1beta", createdJson["protocolBaseUrls"]!!.jsonObject["gemini"]!!.jsonPrimitive.content)
             assertEquals(createdOrder, assertNotNull(app.channelRepository.find(id)).protocols.map { it.value })
+            assertEquals(
+                mapOf("messages" to "https://messages.example/v1", "gemini" to "https://gemini.example/v1beta"),
+                assertNotNull(app.channelRepository.find(id)).protocolBaseUrls,
+            )
 
             val updated = client.put("/admin/api/channels/$id") {
                 header(HttpHeaders.Cookie, "gw_session=${session.token}")
@@ -650,7 +656,20 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(updatedOrder, partialJson["protocols"]!!.jsonArray.map { it.jsonPrimitive.content })
             assertEquals("anthropic", partialJson["protocolAuthTypes"]!!.jsonObject["messages"]!!.jsonPrimitive.content)
             assertEquals("google", partialJson["protocolAuthTypes"]!!.jsonObject["responses"]!!.jsonPrimitive.content)
+            assertEquals("https://messages.example/v1", partialJson["protocolBaseUrls"]!!.jsonObject["messages"]!!.jsonPrimitive.content)
+            assertEquals("https://gemini.example/v1beta", partialJson["protocolBaseUrls"]!!.jsonObject["gemini"]!!.jsonPrimitive.content)
             assertEquals(updatedOrder, assertNotNull(app.channelRepository.find(id)).protocols.map { it.value })
+
+            val cleared = client.put("/admin/api/channels/$id") {
+                header(HttpHeaders.Cookie, "gw_session=${session.token}")
+                header("X-CSRF-Token", session.session.csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"protocol-order","baseUrl":"${fake.baseUrl}/ok/v1","enabled":true,"protocolBaseUrls":{}}""")
+            }
+            assertEquals(HttpStatusCode.OK, cleared.status, cleared.bodyAsText())
+            val clearedJson = Json.parseToJsonElement(cleared.bodyAsText()).jsonObject
+            assertTrue(clearedJson["protocolBaseUrls"]!!.jsonObject.isEmpty())
+            assertTrue(assertNotNull(app.channelRepository.find(id)).protocolBaseUrls.isEmpty())
         }
     }
 

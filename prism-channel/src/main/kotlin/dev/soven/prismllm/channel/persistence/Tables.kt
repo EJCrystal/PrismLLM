@@ -15,6 +15,7 @@ object Channels : Table("channels") {
     val baseUrl = varchar("base_url", 500)
     val authType = varchar("auth_type", 20)
     val protocolAuthTypes = text("protocol_auth_types").default("{}")
+    val protocolBaseUrls = text("protocol_base_urls").default("{}")
     val protocols = varchar("protocols", 100)
     val requestOverrides = text("request_overrides").default("{}")
     val egressProxies = text("egress_proxies").default("[]")

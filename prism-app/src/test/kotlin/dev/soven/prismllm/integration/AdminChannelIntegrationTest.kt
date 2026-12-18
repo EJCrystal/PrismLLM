@@ -443,6 +443,167 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `admin model test uses protocol base URL override for Gemini`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "gemini-beta-override",
+            baseUrl = "${fake.baseUrl}/gemini-beta-only/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "gemini-key",
+                    credential = app.credentialCipher.encrypt("upstream-secret"),
+                    models = listOf("gemini-4-neon"),
+                ),
+            ),
+            authType = "bearer",
+            protocols = listOf(GatewayProtocol.GEMINI),
+            enabled = true,
+            modelMappings = listOf(ChannelModelRecord("gemini-4-neon")),
+            protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "${fake.baseUrl}/gemini-beta-only/v1beta"),
+        )
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val response = client.post("/admin/api/channels/${channel.id}/model-test") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"gemini-4-neon","protocol":"gemini"}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val json = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            assertEquals(true, json["success"]?.jsonPrimitive?.content?.toBoolean())
+            assertEquals("Hello!", json["responseText"]?.jsonPrimitive?.content)
+            assertTrue(fake.requests.last().path.orEmpty().contains("/v1beta/models/gemini-4-neon:generateContent"))
+        }
+    }
+
+    @Test
+    fun `admin model discovery uses protocol base URL override and reuses saved credential`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "gemini-discovery-override",
+            baseUrl = "${fake.baseUrl}/gemini-beta-only/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "gemini-key",
+                    credential = app.credentialCipher.encrypt("upstream-secret"),
+                    models = listOf("gemini-4-neon"),
+                ),
+            ),
+            authType = "bearer",
+            protocols = listOf(GatewayProtocol.GEMINI),
+            enabled = true,
+            modelMappings = listOf(ChannelModelRecord("gemini-4-neon")),
+            protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "${fake.baseUrl}/gemini-beta-only/v1beta"),
+        )
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val response = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"baseUrl":"${fake.baseUrl}/gemini-beta-only/v1","channelId":"${channel.id}","keyId":"${channel.keys.single().id}","protocols":["gemini"],"protocolBaseUrls":{"gemini":"${fake.baseUrl}/gemini-beta-only/v1beta"}}""",
+                )
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val models = Json.parseToJsonElement(response.bodyAsText()).jsonObject["data"]!!.jsonArray
+            assertTrue(models.any { it.jsonObject["id"]!!.jsonPrimitive.content == "gemini-2.5-pro" })
+            assertTrue(fake.modelRequests.last().path.orEmpty().contains("/v1beta/models"))
+        }
+    }
+
+    @Test
+    fun `admin model discovery uses protocol base URL override for multi protocol channels`() = runBlocking {
+        val channel = createChannelWithBaseUrl(
+            name = "multi-protocol-discovery-override",
+            baseUrl = "${fake.baseUrl}/legacy/v1",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES),
+            modelMappings = mappingsOf("m1"),
+            protocolBaseUrls = mapOf(
+                GatewayProtocol.CHAT_COMPLETIONS.value to "${fake.baseUrl}/chat/v1",
+                GatewayProtocol.RESPONSES.value to "${fake.baseUrl}/responses/v1",
+            ),
+        )
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val response = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"${channel.keys.single().id}"}""",
+                )
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            assertEquals("/chat/v1/models", fake.modelRequests.last().path)
+        }
+    }
+
+    @Test
+    fun `admin model discovery reuses saved credential after switching to another configured protocol`() = runBlocking {
+        val channel = createChannelWithBaseUrl(
+            name = "discovery-switch-protocol",
+            baseUrl = "${fake.baseUrl}/chat/v1",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+            modelMappings = mappingsOf("m1"),
+            protocolAuthTypes = mapOf(GatewayProtocol.GEMINI.value to "google"),
+            protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "${fake.baseUrl}/gemini/v1beta"),
+        )
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val response = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"${channel.keys.single().id}","protocols":["chat_completions"]}""",
+                )
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            assertEquals("/chat/v1/models", fake.modelRequests.last().path)
+        }
+    }
+
+    @Test
+    fun `admin rejects invalid protocol base URLs`() = runBlocking {
+        val session = app.sessions.create("admin")
+        testApplication {
+            application { app.install(this) }
+            for ((protocolBaseUrls, expectedMessage) in listOf(
+                """{"gemini":"ftp://example.com"}""" to "协议级基础地址必须以 http:// 或 https:// 开头",
+                """{"unknown":"https://example.com"}""" to "协议级基础地址包含未知协议",
+                """{"gemini":"   "}""" to "协议级基础地址不能为空",
+            )) {
+                val response = client.post("/admin/api/channels") {
+                    header(HttpHeaders.Cookie, "gw_session=${session.token}")
+                    header("X-CSRF-Token", session.session.csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """{"name":"invalid-protocol-base-url","baseUrl":"${fake.baseUrl}/ok/v1","credential":"sk-test","protocolBaseUrls":$protocolBaseUrls,"enabled":true}""",
+                    )
+                }
+                assertEquals(HttpStatusCode.BadRequest, response.status, response.bodyAsText())
+                assertTrue(response.bodyAsText().contains(expectedMessage), response.bodyAsText())
+            }
+        }
+    }
+
+    @Test
     fun `admin login requires csrf and created key can call models`() = runBlocking {
         testApplication {
             application { app.install(this) }

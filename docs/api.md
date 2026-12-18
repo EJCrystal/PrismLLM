@@ -147,6 +147,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   "baseUrl": "https://api.openai.com/v1",
   "authType": "bearer",
   "protocolAuthTypes": { "responses": "anthropic" },
+  "protocolBaseUrls": { "gemini": "https://api.example.com/v1beta" },
   "protocols": ["chat_completions", "responses"],
   "enabled": true,
   "modelMappings": [
@@ -180,6 +181,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   - **客户端可提交状态**：`ACTIVE`（正常启用）、`MANUAL_DISABLED`（人工停用）。
   - **接口可返回的状态**：包含上述人工状态，以及由网关容灾规则自动触发的 `AUTO_TEMPORARY`（自动临时停用，到期后通过单探测抢占租约自愈）与 `AUTO_PERMANENT`（自动永久停用，需管理员人工重新启用）。客户端提交 `AUTO_*` 自动状态会被拒绝。
 - 凭据加密：网关入库前使用 `GATEWAY_MASTER_KEY` 进行 AES-256-GCM 加密，前端界面和读取接口永不回显明文。
+- `protocolBaseUrls`：可选的按协议基础地址覆盖，键为 `chat_completions`、`responses`、`messages` 或 `gemini`。未配置的协议继续使用渠道 `baseUrl`；模型发现、协议探测、连通性测试和数据面都使用解析后的地址。值必须以 `http://` 或 `https://` 开头，最长 500 个字符。更新时省略该字段保留原配置，传 `{}` 清除。
 
 #### 定时同步上游模型
 
@@ -231,7 +233,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 - 创建或更新渠道时在 `keys[]` 中指定 `egressProxyId`，不要随渠道提交代理池列表。每个密钥最多绑定一个代理，不同渠道的密钥可共用。未绑定的新密钥沿用网关原出口，池内代理不会自动轮换。
 - 更新已有密钥时，省略 `egressProxyId` 或传 `null` 保留原绑定。提交 `clearEgressProxy: true` 显式解绑，不能同时指定非空 ID。绑定不存在的代理会返回 `400 invalid_channel_proxy`，渠道写入整体回滚。
-- 流式及非流式转发、模型目录读取、模型发现、连通性测试和协议探测都使用所选密钥的出口。代理配置无效或连接失败时，该密钥不会回退直连。原有模型路由仍可按保存顺序尝试其他凭据。
+- 流式及非流式转发、模型目录读取、模型发现、连通性测试和协议探测都使用所选密钥的出口。代理配置无效或连接失败时，该密钥不会回退直连。转发仍可按当前路由顺序尝试自动池内的其他合格凭据。
 - `POST /admin/api/channels/model-discovery` 支持 `egressProxyId`、旧版草稿对象 `egressProxy` 或 `clearEgressProxy: true`，三者互斥。都省略时沿用已选密钥的绑定。草稿测试不保存代理或绑定。
 
 **旧版兼容**
@@ -257,7 +259,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 每个模型的候选密钥池使用统一评分：成功率贡献 40%、延迟贡献 30%、空闲度贡献 20%、密钥权重贡献 10%。评分相同则按确定的候选顺序稳定排序。首选渠道的候选始终排在非首选渠道前面，其余候选依评分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。
 
-已移除旧路由列表、路由模式/模板/规则、全局自动开关、按模型策略、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。部署前请查看 [V98 升级与回退](configuration.md#v98-自动模型池)。
+已移除旧路由列表、路由模式/模板/规则、全局自动开关、按模型策略、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。部署前请查看 [V99 升级与回退](configuration.md#v99-自动模型池)。
 
 ### 3. 模型发现与协议探测
 

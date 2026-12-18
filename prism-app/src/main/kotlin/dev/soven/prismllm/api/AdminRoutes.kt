@@ -23,6 +23,7 @@ import dev.soven.prismllm.shared.redaction.RedactionSession
 import dev.soven.prismllm.shared.redaction.normalizeRedactionSettings
 import dev.soven.prismllm.shared.domain.SUPPORTED_UPSTREAM_AUTH_TYPES
 import dev.soven.prismllm.shared.domain.effectiveAuthType
+import dev.soven.prismllm.shared.domain.effectiveBaseUrl
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.admin.domain.SystemPromptSettingsRecord
@@ -678,11 +679,20 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 throw badRequest("invalid_channel", "上游鉴权方式必须是 bearer、anthropic 或 google")
             }
             validateProtocolAuthTypes(request.protocolAuthTypes)
+            validateProtocolBaseUrls(request.protocolBaseUrls)
             request.requestOverrides?.let(::validateUpstreamRequestOverrides)
+            val discoveryProtocols = request.protocols?.takeIf { it.isNotEmpty() }?.let(::parseProtocols)
+                ?: saved?.protocols.orEmpty()
+            val protocolAuthTypes = request.protocolAuthTypes ?: saved?.protocolAuthTypes.orEmpty()
+            val protocolBaseUrls = request.protocolBaseUrls ?: saved?.protocolBaseUrls.orEmpty()
+            val discoveryProtocol = modelListProtocol(discoveryProtocols, authType, protocolAuthTypes, protocolBaseUrls)
+            val discoveryAuthType = effectiveAuthType(authType, protocolAuthTypes, discoveryProtocol)
+            val discoveryBaseUrl = effectiveBaseUrl(baseUrl, protocolBaseUrls, discoveryProtocol)
             val credential = request.credential
                 ?.takeIf { it.isNotBlank() }
                 ?: saved?.let { channel ->
-                    if (baseUrl.trimEnd('/') != channel.baseUrl.trimEnd('/')) {
+                    val savedBaseUrl = effectiveBaseUrl(channel.baseUrl, channel.protocolBaseUrls, discoveryProtocol)
+                    if (discoveryBaseUrl.trimEnd('/') != savedBaseUrl.trimEnd('/')) {
                         throw badRequest("invalid_channel", "基础地址已变更，请重新输入上游凭据")
                     }
                     val target = savedCredential ?: throw badRequest("invalid_channel", "渠道没有可用上游凭据")
@@ -692,11 +702,6 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val authorizationCredential = savedCredential.takeIf { request.credential.isNullOrBlank() }
             val authorized = authorizationCredential?.models?.toSet().orEmpty()
             val mappingByUpstream = saved?.modelMappings?.associateBy { it.upstreamModel }.orEmpty()
-            val discoveryProtocols = request.protocols?.takeIf { it.isNotEmpty() }?.let(::parseProtocols)
-                ?: saved?.protocols.orEmpty()
-            val protocolAuthTypes = request.protocolAuthTypes ?: saved?.protocolAuthTypes.orEmpty()
-            val discoveryProtocol = modelListProtocol(discoveryProtocols, authType, protocolAuthTypes)
-            val discoveryAuthType = effectiveAuthType(authType, protocolAuthTypes, discoveryProtocol)
             if (listOf(request.clearEgressProxy, request.egressProxy != null, request.egressProxyId != null).count { it } > 1) {
                 throw badRequest("invalid_channel_proxy", "不能同时指定多个出口代理或清除绑定")
             }
@@ -711,7 +716,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             } else null
             val models = withUpstreamClient(app, egressProxy) { egressClient ->
                 fetchUpstreamModels(
-                    baseUrl, credential, egressClient, discoveryAuthType,
+                    discoveryBaseUrl, credential, egressClient, discoveryAuthType,
                     protocol = discoveryProtocol,
                     globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
                     channelOverrides = request.requestOverrides ?: saved?.requestOverrides ?: UpstreamRequestOverrides(),
@@ -1101,6 +1106,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 authType = request.authType ?: "bearer",
                 protocols = protocols,
                 protocolAuthTypes = request.protocolAuthTypes ?: emptyMap(),
+                protocolBaseUrls = normalizeProtocolBaseUrls(request.protocolBaseUrls).orEmpty(),
                 enabled = request.enabled,
                 modelMappings = modelMappings,
                 priority = request.priority ?: 1,
@@ -1147,6 +1153,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         authType = request.authType,
                         protocols = protocols,
                         protocolAuthTypes = request.protocolAuthTypes,
+                        protocolBaseUrls = normalizeProtocolBaseUrls(request.protocolBaseUrls),
                         enabled = request.enabled,
                         modelMappings = modelMappings,
                         priority = request.priority,
@@ -1887,6 +1894,7 @@ private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A,
 private val JPEG_MAGIC = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
 private const val MAX_AVATAR_DATA_URL_CHARS = 600_000
 private const val MAX_AVATAR_BYTES = 400_000
+private const val MAX_CHANNEL_BASE_URL_LENGTH = 500
 
 private fun parseProtocols(values: List<String>): List<GatewayProtocol> {
     if (values.isEmpty()) throw badRequest("invalid_channel", "渠道至少需要支持一个协议")
@@ -2017,6 +2025,7 @@ private fun validateChannel(request: ChannelRequest, credentialRequired: Boolean
         throw badRequest("invalid_channel", "上游鉴权方式必须是 bearer、anthropic 或 google")
     }
     validateProtocolAuthTypes(request.protocolAuthTypes)
+    validateProtocolBaseUrls(request.protocolBaseUrls)
     request.requestOverrides?.let(::validateUpstreamRequestOverrides)
     request.quota?.let(::validateQuotaSettings)
     request.keys?.forEach { it.quota?.let(::validateQuotaSettings) }
@@ -2053,6 +2062,32 @@ private fun validateProtocolAuthTypes(protocolAuthTypes: Map<String, String>?) {
         }
     }
 }
+
+private fun validateProtocolBaseUrls(protocolBaseUrls: Map<String, String>?) {
+    protocolBaseUrls ?: return
+    if (protocolBaseUrls.size > GatewayProtocol.entries.size) {
+        throw badRequest("invalid_channel", "协议级基础地址配置数量无效")
+    }
+    protocolBaseUrls.forEach { (protocol, raw) ->
+        if (GatewayProtocol.fromValue(protocol) == null) {
+            throw badRequest("invalid_channel", "协议级基础地址包含未知协议：$protocol")
+        }
+        val baseUrl = raw.trim()
+        if (baseUrl.isEmpty()) throw badRequest("invalid_channel", "协议级基础地址不能为空")
+        if (baseUrl.length > MAX_CHANNEL_BASE_URL_LENGTH) {
+            throw badRequest("invalid_channel", "协议级基础地址不能超过 $MAX_CHANNEL_BASE_URL_LENGTH 个字符")
+        }
+        if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
+            throw badRequest("invalid_channel", "协议级基础地址必须以 http:// 或 https:// 开头")
+        }
+        if (baseUrl.any(Char::isISOControl)) {
+            throw badRequest("invalid_channel", "协议级基础地址不能包含控制字符")
+        }
+    }
+}
+
+private fun normalizeProtocolBaseUrls(protocolBaseUrls: Map<String, String>?): Map<String, String>? =
+    protocolBaseUrls?.mapValues { (_, value) -> value.trim() }
 
 private fun validateQuotaSettings(settings: ChannelQuotaSettingsRequest) {
     if (settings.providerId.isNotEmpty() && !Regex(ChannelQuotaProvider.ID_PATTERN).matches(settings.providerId)) {

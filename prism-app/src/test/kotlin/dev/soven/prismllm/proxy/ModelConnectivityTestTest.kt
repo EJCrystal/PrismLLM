@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertNotNull
 import java.net.InetSocketAddress
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 
 @Tag("component")
@@ -487,6 +488,65 @@ class ModelConnectivityTestTest {
             assertTrue(probes.first { it.protocol == GatewayProtocol.RESPONSES }.supported)
             val (header, body) = received.first { it.second["max_output_tokens"]?.jsonPrimitive?.content == "1" }
             assertEquals(header, body["prompt_cache_key"]?.jsonPrimitive?.content)
+        } finally {
+            client.close()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `Gemini connectivity test uses protocol base URL override and falls back to channel base URL`() = runBlocking {
+        val requestedPaths = CopyOnWriteArrayList<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            requestedPaths += exchange.requestURI.path
+            if (exchange.requestURI.path.startsWith("/v1/models/")) {
+                val error = """{"error":{"code":"model_not_found","message":"No available channel for model gemini-4-neon"}}""".toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(503, error.size.toLong())
+                exchange.responseBody.use { it.write(error) }
+            } else {
+                reply(exchange, """{"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}""")
+            }
+        }
+        server.start()
+        val client = HttpClient(Java)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}/v1"
+            val channel = ChannelRecord(
+                id = "provider",
+                name = "provider",
+                baseUrl = base,
+                authType = "bearer",
+                protocols = listOf(GatewayProtocol.GEMINI),
+                enabled = true,
+                createdAt = 0,
+                updatedAt = 0,
+                modelMappings = listOf(ChannelModelRecord("gemini-4-neon")),
+            )
+            suspend fun test(candidate: ChannelRecord) = testChannelModelConnectivity(
+                channel = candidate,
+                credentialRef = testKey(),
+                credentials = KeyCredentialResolver { "access-token" },
+                model = "gemini-4-neon",
+                protocol = GatewayProtocol.GEMINI,
+                prompt = "say ok",
+                httpClient = client,
+            )
+
+            val withoutOverride = test(channel)
+            assertFalse(withoutOverride.success)
+            assertEquals(503, withoutOverride.statusCode)
+
+            val withOverride = test(
+                channel.copy(protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "http://127.0.0.1:${server.address.port}/v1beta")),
+            )
+            assertTrue(withOverride.success)
+            assertEquals("OK", withOverride.responseText)
+            assertEquals(
+                listOf("/v1/models/gemini-4-neon:generateContent", "/v1beta/models/gemini-4-neon:generateContent"),
+                requestedPaths,
+            )
         } finally {
             client.close()
             server.stop(0)

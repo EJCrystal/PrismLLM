@@ -51,7 +51,7 @@ import {
   type ProviderListItem,
 } from '../utils/providerDisplay'
 import type { ChannelFormDraft, OriginalModelMapping } from '../utils/channelForm'
-import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, isKeyRoutable, mergeProbedProtocols, removeProbeAddedProtocols } from '../utils/channelForm'
+import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, isKeyRoutable, mergeProbedProtocols, normalizeProtocolBaseUrls, removeProbeAddedProtocols } from '../utils/channelForm'
 import { channelKeyRateLimitSummary, normalizeChannelKeyRateLimit, validateChannelKeyRateLimit } from '../utils/channelKeyRateLimit'
 import {
   canProbeSavedChannel,
@@ -85,9 +85,10 @@ type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'stat
   quota?: ChannelQuotaSettings | null
 }
 
-interface ChannelFormState extends Omit<ChannelFormDraft, 'requestOverrides' | 'authType' | 'protocolAuthTypes'> {
+interface ChannelFormState extends Omit<ChannelFormDraft, 'requestOverrides' | 'authType' | 'protocolAuthTypes' | 'protocolBaseUrls'> {
   authType: string
   protocolAuthTypes: Record<string, string>
+  protocolBaseUrls: Record<string, string>
   requestOverrides: UpstreamRequestOverrides
 }
 
@@ -402,6 +403,7 @@ function channelFormSnapshot(useEditor = true): string {
       baseUrl: form.baseUrl,
       authType: form.authType,
       protocolAuthTypes: form.protocolAuthTypes,
+      protocolBaseUrls: normalizeProtocolBaseUrls(form.protocolBaseUrls),
       protocols: form.protocols,
       enabled: form.enabled,
       priority: form.priority,
@@ -492,6 +494,7 @@ const form = reactive<ChannelFormState>({
   baseUrl: '',
   authType: 'bearer',
   protocolAuthTypes: {},
+  protocolBaseUrls: {},
   protocols: ['chat_completions'],
   enabled: true,
   priority: 1,
@@ -519,6 +522,17 @@ function setProtocolAuthType(protocol: string, value: string): void {
 
 function setProtocolAuthTypeFromEvent(protocol: string, event: Event): void {
   if (event.target instanceof HTMLSelectElement) setProtocolAuthType(protocol, event.target.value)
+}
+
+function setProtocolBaseUrl(protocol: string, value: string): void {
+  keepProtocolAsManual(protocol)
+  const trimmed = value.trim()
+  if (trimmed) form.protocolBaseUrls[protocol] = trimmed
+  else delete form.protocolBaseUrls[protocol]
+}
+
+function setProtocolBaseUrlFromEvent(protocol: string, event: Event): void {
+  if (event.target instanceof HTMLInputElement) setProtocolBaseUrl(protocol, event.target.value)
 }
 
 function keepProtocolAsManual(protocol: string): void {
@@ -705,6 +719,7 @@ const canProbeProtocols = computed(() => {
     credential: hasCredentialDraft(channelKeys.value) ? 'draft' : '',
     authType: form.authType,
     protocolAuthTypes: form.protocolAuthTypes,
+    protocolBaseUrls: form.protocolBaseUrls,
     requestOverrides,
   })
 })
@@ -882,6 +897,7 @@ async function loadKeyModels(key: ChannelKeyEditorDraft): Promise<void> {
   const credential = key.credential.trim()
   const authType = form.authType
   const protocolAuthTypes = { ...form.protocolAuthTypes }
+  const protocolBaseUrls = { ...form.protocolBaseUrls }
   const protocols = [...form.protocols]
   if (!baseUrl) {
     notify('请先填写基础地址', 'warning')
@@ -900,6 +916,7 @@ async function loadKeyModels(key: ChannelKeyEditorDraft): Promise<void> {
       credential: credential || null,
       authType,
       protocolAuthTypes,
+      protocolBaseUrls,
       channelId: editingId.value,
       keyId: credential ? null : (key.id || null),
       protocols,
@@ -912,6 +929,7 @@ async function loadKeyModels(key: ChannelKeyEditorDraft): Promise<void> {
       form.baseUrl.trim() !== baseUrl ||
       form.authType !== authType ||
       JSON.stringify(form.protocolAuthTypes || {}) !== JSON.stringify(protocolAuthTypes) ||
+      JSON.stringify(form.protocolBaseUrls || {}) !== JSON.stringify(protocolBaseUrls) ||
       key.credential.trim() !== credential ||
       !sameProtocolSelection(form.protocols, protocols)
     ) return
@@ -1183,6 +1201,7 @@ function openCreate() {
       baseUrl: '',
       authType: 'bearer',
       protocolAuthTypes: {},
+      protocolBaseUrls: {},
       protocols: ['chat_completions'],
       enabled: true,
       priority: 1,
@@ -1238,6 +1257,7 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       baseUrl: channel.baseUrl,
       authType: channel.authType || 'bearer',
       protocolAuthTypes: { ...(channel.protocolAuthTypes || {}) },
+      protocolBaseUrls: { ...(channel.protocolBaseUrls || {}) },
       protocols: channel.protocols?.length ? [...channel.protocols] : ['chat_completions'],
       enabled: channel.enabled,
       priority: channel.priority ?? 1,
@@ -1296,12 +1316,14 @@ async function probeProtocols(): Promise<void> {
   const probeCredential = channelKeys.value.map((key) => key.credential).join('\u0000')
   const probeAuthType = form.authType
   const probeProtocolAuthTypes = { ...form.protocolAuthTypes }
+  const probeProtocolBaseUrls = { ...form.protocolBaseUrls }
   const savedChannel = channels.value.find((channel) => channel.id === channelId)
   if (!canProbeSavedChannel(savedChannel, {
     baseUrl: probeBaseUrl,
     credential: hasCredentialDraft(channelKeys.value) ? 'draft' : '',
     authType: probeAuthType,
     protocolAuthTypes: probeProtocolAuthTypes,
+    protocolBaseUrls: probeProtocolBaseUrls,
   })) {
     notify('请先保存基础地址、凭据或鉴权方式，再探测协议', 'error')
     return
@@ -1317,7 +1339,8 @@ async function probeProtocols(): Promise<void> {
       form.baseUrl.trim() !== probeBaseUrl ||
       channelKeys.value.map((key) => key.credential).join('\u0000') !== probeCredential ||
       form.authType !== probeAuthType ||
-      JSON.stringify(form.protocolAuthTypes || {}) !== JSON.stringify(probeProtocolAuthTypes)
+      JSON.stringify(form.protocolAuthTypes || {}) !== JSON.stringify(probeProtocolAuthTypes) ||
+      JSON.stringify(form.protocolBaseUrls || {}) !== JSON.stringify(probeProtocolBaseUrls)
     ) {
       return
     }
@@ -1352,6 +1375,14 @@ async function save(): Promise<void> {
     focusFormSection('protocols')
     notify('至少选择一个支持协议', 'error')
     return
+  }
+  for (const [protocol, baseUrl] of Object.entries(normalizeProtocolBaseUrls(form.protocolBaseUrls))) {
+    if (baseUrl.length > 500 || (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://'))) {
+      focusFormSection('protocols')
+      const label = protocolOptions.find((option) => option.value === protocol)?.label || protocol
+      notify(`协议「${label}」的基础地址必须以 http:// 或 https:// 开头且不超过 500 个字符`, 'error')
+      return
+    }
   }
   const names = new Set()
   for (const key of channelKeys.value) {
@@ -1952,7 +1983,7 @@ onMounted(() => {
             <label class="field">
               <span>基础地址</span>
               <input v-model="form.baseUrl" placeholder="https://api.openai.com/v1" autocomplete="off" />
-              <small>按协议自动追加端点；模型可读取或手动添加。</small>
+              <small>按协议自动追加端点；模型可读取或手动添加。如需按协议覆盖地址（例如 Gemini 使用 /v1beta），请到「协议」页签填写。</small>
             </label>
             <div class="channel-form-row channel-form-row-two">
               <label class="field">
@@ -1987,6 +2018,7 @@ onMounted(() => {
                 <span>启用</span>
                 <span>协议</span>
                 <span>鉴权方式</span>
+                <span>基础地址</span>
                 <span>顺序</span>
                 <span>探测</span>
               </div>
@@ -2019,6 +2051,16 @@ onMounted(() => {
                   <option value="anthropic">Anthropic</option>
                   <option value="google">Google</option>
                 </select>
+                <input
+                  class="protocol-base-url"
+                  type="text"
+                  :value="form.protocolBaseUrls[row.value] || ''"
+                  :disabled="!row.enabled"
+                  :aria-label="row.label + '基础地址覆盖'"
+                  placeholder="留空继承基础地址"
+                  autocomplete="off"
+                  @input="setProtocolBaseUrlFromEvent(row.value, $event)"
+                />
                 <div class="protocol-order-actions" aria-label="协议顺序">
                   <button type="button" class="icon-button" :disabled="row.index <= 0" title="上移" :aria-label="'上移 ' + row.label" @click="moveProtocol(row.index, -1)">↑</button>
                   <button type="button" class="icon-button" :disabled="row.index < 0 || row.index >= form.protocols.length - 1" title="下移" :aria-label="'下移 ' + row.label" @click="moveProtocol(row.index, 1)">↓</button>
@@ -2040,10 +2082,11 @@ onMounted(() => {
                 {{ probing ? '探测中…' : '探测全部协议' }}
               </button>
               <span v-if="!editingId" class="muted small">保存渠道后可探测。</span>
-              <span v-else-if="!canProbeProtocols" class="muted small">保存地址、凭据、鉴权或出口代理后可探测。</span>
+              <span v-else-if="!canProbeProtocols" class="muted small">保存地址（含协议级覆盖）、凭据、鉴权或出口代理后可探测。</span>
               <span v-else class="muted small">使用已保存密钥探测四种协议，每种最多 1 token。</span>
             </div>
             <p class="channel-form-note">同协议优先；需要转换时按上方顺序选择目标协议。</p>
+            <p class="channel-form-note">基础地址留空时继承渠道基础地址；同一接入点的不同协议使用不同版本前缀时可按协议覆盖，例如 Gemini 填写 https://api.example.com/v1beta。</p>
 
             <details class="request-overrides-details">
               <summary>高级：上游请求覆盖（UA / 请求头 / 请求体）</summary>
@@ -2419,8 +2462,8 @@ onMounted(() => {
 .channel-form-empty-inline { margin: 0; padding: 16px; color: var(--form-muted); font-size: 12px; text-align: center; }
 
 .protocol-table { display: grid; gap: 6px; }
-.protocol-table-head { display: grid; grid-template-columns: 30px minmax(0, 1.1fr) minmax(0, 1.5fr) 76px 110px; align-items: center; gap: 10px; padding: 0 10px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .02em; }
-.protocol-row { display: grid; grid-template-columns: 30px minmax(0, 1.1fr) minmax(0, 1.5fr) 76px 110px; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); transition: border-color .14s ease, opacity .14s ease; }
+.protocol-table-head { display: grid; grid-template-columns: 30px minmax(0, .85fr) minmax(0, 1.05fr) minmax(0, 1.7fr) 70px 96px; align-items: center; gap: 10px; padding: 0 10px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .02em; }
+.protocol-row { display: grid; grid-template-columns: 30px minmax(0, .85fr) minmax(0, 1.05fr) minmax(0, 1.7fr) 70px 96px; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); transition: border-color .14s ease, opacity .14s ease; }
 .protocol-row:not(.is-disabled):hover { border-color: var(--glass-highlight); }
 .protocol-row.is-disabled { opacity: .58; background: var(--glass-field); }
 .protocol-check { display: grid; place-items: center; }
@@ -2428,6 +2471,7 @@ onMounted(() => {
 .protocol-name { min-width: 0; }
 .protocol-name strong { display: block; overflow: hidden; color: var(--ink); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .protocol-row select { min-height: 34px; padding: 6px 30px 6px 9px; font-size: 12px; }
+.protocol-row .protocol-base-url { min-width: 0; min-height: 34px; padding: 6px 9px; font-size: 12px; }
 .protocol-order-actions { display: flex; gap: 4px; }
 .protocol-order-actions .icon-button { width: 32px; height: 32px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--glass-field); color: var(--muted); font-size: 14px; }
 .protocol-order-actions .icon-button:hover:not(:disabled) { border-color: var(--brand); color: var(--brand); }
@@ -2592,6 +2636,7 @@ onMounted(() => {
     grid-template-areas:
       "check name order"
       "auth auth auth"
+      "base base base"
       "probe probe probe";
     gap: 8px;
     padding: 10px;
@@ -2600,6 +2645,7 @@ onMounted(() => {
   .protocol-check input { width: 18px; height: 18px; }
   .protocol-name { grid-area: name; }
   .protocol-row select { grid-area: auth; width: 100%; min-height: 44px; font-size: 16px; }
+  .protocol-row .protocol-base-url { grid-area: base; width: 100%; min-height: 44px; font-size: 16px; }
   .protocol-order-actions { grid-area: order; }
   .protocol-order-actions .icon-button { width: 40px; height: 40px; }
   .protocol-probe-cell { grid-area: probe; }
