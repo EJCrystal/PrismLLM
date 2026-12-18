@@ -32,3 +32,14 @@ data class AdminUserRecord(
     val passwordHash: String,
     val avatarDataUrl: String? = null,
 )
+
+/**
+ * 持久化管理面会话元数据，仅保存令牌的 SHA-256 哈希，不保存 Cookie 原值。
+ */
+data class AdminSessionRecord(
+    val tokenHash: String,
+    val username: String,
+    val csrf: String,
+    val expiresAt: Long,
+    val createdAt: Long,
+)

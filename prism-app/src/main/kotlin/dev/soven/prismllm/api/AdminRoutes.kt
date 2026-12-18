@@ -1803,7 +1803,7 @@ private fun CandidateCooldown.channelCooldownSummary(
     return ChannelCooldownSummary(earliest, reason, cooling, total)
 }
 
-internal fun ApplicationCall.requireAdmin(app: GatewayApplication): AdminSessions.Session {
+internal suspend fun ApplicationCall.requireAdmin(app: GatewayApplication): AdminSessions.Session {
     val token = request.cookies["gw_session"] ?: run {
         markAdminAuditError("admin_session_missing")
         throw adminUnauthorized("管理面未登录")

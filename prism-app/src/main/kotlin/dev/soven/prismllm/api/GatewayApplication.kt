@@ -38,6 +38,7 @@ import dev.soven.prismllm.routing.readmodel.UpstreamModelCatalog
 import dev.soven.prismllm.proxy.ModelPriceReferenceService
 import dev.soven.prismllm.proxy.UpstreamHeaderCatalogService
 import dev.soven.prismllm.proxy.fingerprint.FingerprintDetector
+import dev.soven.prismllm.admin.persistence.AdminSessionRepository
 import dev.soven.prismllm.admin.persistence.AdminUserRepository
 import dev.soven.prismllm.admin.persistence.RedactionRepository
 import dev.soven.prismllm.admin.persistence.AdminAuditRepository
@@ -366,6 +367,7 @@ class GatewayApplication(
         ensureSettled = ::ensureQuotaSettled,
     )
     val adminUserRepository = AdminUserRepository(databaseFactory.database)
+    val adminSessionRepository = AdminSessionRepository(databaseFactory.database)
     val adminAuditRepository = AdminAuditRepository(databaseFactory.database)
     val keyStateAudit = KeyStateAudit { actor, action, method, path, statusCode, requestId, sourceIp, errorCode, details ->
         adminAuditRepository.recordInTransaction(
@@ -423,7 +425,7 @@ class GatewayApplication(
     val modelPriceRepository = ModelPriceRepository(databaseFactory.database, PricingChannelNames())
     val modelDefaultPriceRepository = ModelDefaultPriceRepository(databaseFactory.database)
     val modelPricingService = ModelPricingService(modelPriceRepository, modelDefaultPriceRepository)
-    val sessions = AdminSessions()
+    val sessions = AdminSessions(repository = adminSessionRepository)
     internal val adminEvents = AdminEvents()
     internal val routingLiveTraces = RoutingLiveTraceStore(onChange = adminEvents::routingChanged)
     internal val routingLiveScoringConfiguration = RoutingLiveScoringConfigurationCache()

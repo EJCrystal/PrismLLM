@@ -114,6 +114,39 @@ class AdminConsoleIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `admin session survives memory cache eviction across restarts and revokes on logout`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val token = sessionCookie.substringAfter("gw_session=")
+            assertEquals(0, scalarInt("select count(*) from admin_sessions where token_hash = ?", token))
+            assertEquals(1, scalarInt("select count(*) from admin_sessions where username = ?", "admin"))
+
+            // 模拟容器重启：内存会话缓存清空，请求仍应通过 PostgreSQL 中的哈希会话恢复
+            app.sessions.evictMemoryCache()
+            val me = client.get("/admin/api/me") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            assertEquals(HttpStatusCode.OK, me.status)
+            assertTrue(me.bodyAsText().contains("admin"))
+
+            val logout = client.post("/admin/api/logout") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.NoContent, logout.status)
+            assertEquals(0, scalarInt("select count(*) from admin_sessions where username = ?", "admin"))
+
+            app.sessions.evictMemoryCache()
+            val afterLogout = client.get("/admin/api/me") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            assertEquals(HttpStatusCode.Unauthorized, afterLogout.status)
+        }
+    }
+
+    @Test
     fun `admin updates upstream model sync cron and rejects invalid expressions`() = runBlocking {
         testApplication {
             application { app.install(this) }
