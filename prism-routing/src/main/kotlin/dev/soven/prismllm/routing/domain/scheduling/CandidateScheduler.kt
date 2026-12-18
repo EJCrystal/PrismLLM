@@ -1,6 +1,7 @@
 package dev.soven.prismllm.routing.domain.scheduling
 
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
 
 data class CandidateLoadKey(val channelId: String, val keyId: String)
 
@@ -28,7 +29,7 @@ class CandidateScheduler {
         stats: RouteCandidateStatsProvider,
         occupancy: Map<CandidateLoadKey, Int>,
         stream: Boolean,
-    ): Map<RouteCandidate, CandidateScore> = scoring.scores(candidates, stats, occupancy, stream)
+    ): Map<RouteCandidateKey, CandidateScore> = scoring.scores(candidates, stats, occupancy, stream)
 
     fun schedule(
         candidates: List<RouteCandidate>,
@@ -41,7 +42,7 @@ class CandidateScheduler {
         val groups = candidates.sortedBy { it.position }.groupBy { it.channel.id to it.credential.id }.values
         val orderedGroups = groups.sortedWith(
             compareByDescending<List<RouteCandidate>> { it.first().channel.id == pinnedChannelId }
-                .thenByDescending { scores.getValue(it.first()).total }
+                .thenByDescending { scores.getValue(it.first().key).total }
                 .thenBy { it.first().position },
         )
         return CandidateSchedule(orderedGroups.flatten(), scores)

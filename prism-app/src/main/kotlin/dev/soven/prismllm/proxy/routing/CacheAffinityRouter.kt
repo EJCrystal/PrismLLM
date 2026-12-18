@@ -5,6 +5,7 @@ import com.google.common.cache.Cache
 import com.google.common.cache.CacheBuilder
 import dev.soven.prismllm.config.RoutingAffinityConfig
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
 import dev.soven.prismllm.routing.domain.scheduling.CandidateScore
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -21,16 +22,13 @@ class CacheAffinityRouter(
     private val policy: RoutingAffinityConfig,
     ticker: Ticker = Ticker.systemTicker(),
 ) {
-    private data class CredentialKey(
-        val channelId: String,
-        val credentialId: String,
-    )
-
     /** home 及其写入版本；回写时据此识别"请求开始后 home 已被别人替换"，避免迟到结果覆盖新 home。 */
     private data class Home(
         val credential: CredentialKey,
         val version: Long,
     )
+
+    private data class CredentialKey(val channelId: String, val credentialId: String)
 
     /**
      * 一次排序的结果：调整后的候选，以及当时 home 的版本。
@@ -85,35 +83,28 @@ class CacheAffinityRouter(
         candidates: List<RouteCandidate>,
         pinnedChannelId: String? = null,
         chooseHome: Boolean = true,
-        scores: Map<RouteCandidate, CandidateScore> = emptyMap(),
+        scores: Map<RouteCandidateKey, CandidateScore> = emptyMap(),
     ): Order {
         if (!policy.enabled || affinityKey == null) return Order(candidates, null)
         val pinned = candidates.filter { it.channel.id == pinnedChannelId }
         val unpinned = candidates.filter { it.channel.id != pinnedChannelId }
         val base = if (pinned.isNotEmpty()) pinned + unpinned else candidates
-        val cached = homes.getIfPresent(affinityKey)
+        val existing = homes.getIfPresent(affinityKey)
         // 单候选也要带上观察到的 home 版本：调用方仍会回写成功，不能绕过迟到结果保护。
-        if (base.size < 2) return Order(base, cached?.version)
-        if (cached != null) {
-            val preferred = if (pinned.isNotEmpty()) pinned else base
-            val highestScore = preferred.maxOfOrNull { scores[it]?.total ?: 0.0 }
-            val tiedHighest = preferred.filter { (scores[it]?.total ?: 0.0) == highestScore }
-            if (tiedHighest.any { it.credentialKey() == cached.credential }) {
-                val preferredOrder = promote(cached.credential, preferred)
-                return Order(
-                    if (pinned.isNotEmpty()) preferredOrder + unpinned else preferredOrder,
-                    cached.version,
-                )
-            }
-            // Home 不再可用或评分更低时不改变当前评分顺序。
-            return Order(base, cached.version)
+        if (base.size < 2) return Order(base, existing?.version)
+        val home = existing ?: run {
+            if (!chooseHome) return Order(base, null)
+            val proposed = Home(base.first().credentialKey(), versions.incrementAndGet())
+            homes.asMap().putIfAbsent(affinityKey, proposed) ?: proposed
         }
-
-        if (!chooseHome) return Order(base, null)
-        val chosen = base.firstOrNull() ?: return Order(base, null)
-        val version = versions.incrementAndGet()
-        homes.put(affinityKey, Home(chosen.credentialKey(), version))
-        return Order(promote(chosen.credentialKey(), base), version)
+        val preferred = if (pinned.isNotEmpty()) pinned else base
+        val highestScore = preferred.maxOf { scores[it.key]?.total ?: 0.0 }
+        if (preferred.any { (scores[it.key]?.total ?: 0.0) == highestScore && it.credentialKey() == home.credential }) {
+            val preferredOrder = promote(home.credential, preferred)
+            return Order(if (pinned.isNotEmpty()) preferredOrder + unpinned else preferredOrder, home.version)
+        }
+        // Home 不再可用或评分更低时不改变当前评分顺序。
+        return Order(base, home.version)
     }
 
     /**

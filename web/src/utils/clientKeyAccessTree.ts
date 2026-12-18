@@ -368,7 +368,7 @@ export function effectiveStaticKeyCount(policy: ClientKeyAccessPolicy, channels:
 }
 
 export interface ModelAvailability {
-  /** 在当前生效的渠道/密钥与已保存模型路由下是否可调用。 */
+  /** 当前渠道与密钥范围内是否有该模型的自动池候选。 */
   supported: boolean
   /** 支撑该模型的生效静态密钥数量。 */
   staticKeyCount: number

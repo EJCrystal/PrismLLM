@@ -117,16 +117,16 @@ const conflictingModels = computed(() => props.modelValue.models.mode === 'allow
 
 const modelSearch = ref('')
 const supportedModels = computed(() => catalogModelIds.value.filter(id => availability.value.get(id)?.supported ?? false))
-const unsupportedCheckedModels = computed(() => props.modelValue.models.ids
-  .filter(id => catalogModelIds.value.includes(id) && !(availability.value.get(id)?.supported ?? false))
-  .sort())
+const unsupportedModels = computed(() => catalogModelIds.value.filter(id =>
+  !availability.value.get(id)?.supported &&
+  (props.modelValue.models.mode === 'denylist' || props.modelValue.models.ids.includes(id))))
 const conflictStaleModels = computed(() => missingModels.value)
 function matchesModelSearch(id: string): boolean {
   const query = modelSearch.value.trim().toLowerCase()
   return query === '' || id.toLowerCase().includes(query)
 }
 const visibleSupportedModels = computed(() => supportedModels.value.filter(matchesModelSearch))
-const visibleUnsupportedModels = computed(() => unsupportedCheckedModels.value.filter(matchesModelSearch))
+const visibleUnsupportedModels = computed(() => unsupportedModels.value.filter(matchesModelSearch))
 const visibleStaleModels = computed(() => conflictStaleModels.value.filter(matchesModelSearch))
 
 const routeReasonLabels: Record<string, string> = {
@@ -383,7 +383,7 @@ const missingScopes = computed(() => loaded.value ? [
           <div v-for="id in visibleUnsupportedModels" :key="id" class="access-model-item">
             <div class="access-option is-model is-conflict access-model-row">
               <label class="access-model-label">
-                <input type="checkbox" checked @change="changeModelId(id, $event)" />
+                <input type="checkbox" :checked="modelValue.models.ids.includes(id)" @change="changeModelId(id, $event)" />
                 <span class="access-model-main">
                   <span class="access-model-head">
                     <span class="access-model-id"><code>{{ id }}</code></span>

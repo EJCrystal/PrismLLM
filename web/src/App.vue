@@ -75,6 +75,7 @@ const user = ref<MeResponse | null>(null)
 const view = ref<keyof typeof meta>('channels')
 const navOpen = ref(false)
 const accountOpen = ref(false)
+const loggingOut = ref(false)
 const modelRoutesView = ref<InstanceType<typeof ModelRoutesView> | null>(null)
 const channelsView = ref<InstanceType<typeof ChannelsView> | null>(null)
 const pendingBinding = ref<ProxyBinding | null>(null)
@@ -127,13 +128,16 @@ function editProxyBinding(binding: ProxyBinding) {
 }
 
 async function logout() {
-  if (!canLeaveCurrentView()) return
+  if (loggingOut.value || !canLeaveCurrentView()) return
+  loggingOut.value = true
   try {
     await api.logout()
   } catch {
     // 会话已经失效时也直接回到登录页。
+  } finally {
+    user.value = null
+    loggingOut.value = false
   }
-  user.value = null
 }
 
 function handleUnauthorized() {
@@ -208,7 +212,7 @@ onBeforeUnmount(() => {
           <span class="pulse"></span>
           <span>数据面运行中</span>
         </div>
-        <button type="button" class="logout-button" @click="logout">
+        <button type="button" class="logout-button" :disabled="loggingOut" @click="logout">
           <Icon name="logout" :size="17" />
           退出登录
         </button>
@@ -261,7 +265,7 @@ onBeforeUnmount(() => {
 
       <main class="content" :class="{ 'content-data': isDataView, 'content-fill': isListView }">
         <ChannelsView v-if="view === 'channels'" ref="channelsView" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" />
-        <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" @open-live-routing="selectView('live-routing')" />
+        <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" :pin-editing-disabled="loggingOut" @open-live-routing="selectView('live-routing')" />
         <ModelRouteLiveView v-else-if="view === 'live-routing'" />
         <ClientKeysView v-else-if="view === 'client-keys'" />
         <LogsView v-else-if="view === 'logs'" />

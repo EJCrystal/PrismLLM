@@ -2,6 +2,7 @@ package dev.soven.prismllm.api
 
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.proxy.routing.RoutingLiveScore
+import dev.soven.prismllm.proxy.routing.RoutingLiveScorePhase
 import dev.soven.prismllm.proxy.routing.RoutingLiveSnapshot
 import dev.soven.prismllm.routing.domain.scheduling.CandidateLoadKey
 import dev.soven.prismllm.routing.readmodel.RoutingConfigurationReader
@@ -64,7 +65,7 @@ internal suspend fun GatewayApplication.routingLiveScores(
     configuration: RoutingLiveScoringConfiguration?,
 ): Map<RoutingLiveScoreKey, RoutingLiveScore> {
     if (snapshot.routes.isEmpty()) return emptyMap()
-    val contexts = snapshot.traces.filter { it.candidates.isNotEmpty() }
+    val contexts = snapshot.traces.filter { it.candidates.isNotEmpty() || it.fallbackCandidates.isNotEmpty() }
         .groupBy { it.modelId }.mapValues { (_, traces) -> traces.maxBy { it.startedSeq } }
     if (contexts.isEmpty()) return emptyMap()
     return try {
@@ -76,16 +77,23 @@ internal suspend fun GatewayApplication.routingLiveScores(
                 val context = contexts[route.modelId] ?: continue
                 val protocol = GatewayProtocol.fromValue(context.protocol) ?: continue
                 val available = current.catalog.resolve(route.modelId, protocol, sampledAt)
-                val candidates = available.candidates.filter {
-                    !candidateCooldown.isBlocked(it.channel.id, it.credential.id, it.upstreamModel)
+                val regular = available.candidates.filterNot {
+                    candidateCooldown.isBlocked(it.channel.id, it.credential.id, it.upstreamModel)
                 }
-                val scores = candidateScheduler.scores(
-                    candidates, routeCandidateStats, occupancy, context.stream,
-                )
-                for ((candidate, score) in scores) {
+                val regularScores = candidateScheduler.scores(regular, routeCandidateStats, occupancy, context.stream)
+                val fullScores = if (regular.size != available.candidates.size) {
+                    candidateScheduler.scores(available.candidates, routeCandidateStats, occupancy, context.stream)
+                } else {
+                    emptyMap()
+                }
+                for (candidate in available.candidates) {
+                    val key = candidate.key
+                    val regularScore = regularScores[key]
+                    val score = regularScore ?: fullScores.getValue(key)
+                    val phase = if (regularScore != null) RoutingLiveScorePhase.REGULAR else RoutingLiveScorePhase.COOLDOWN_FALLBACK
                     put(
-                        RoutingLiveScoreKey(route.modelId, candidate.channel.id, candidate.credential.id, candidate.upstreamModel),
-                        RoutingLiveScore(score, sampledAt, context.stream, protocol.value),
+                        RoutingLiveScoreKey(route.modelId, key.channelId, key.credentialId, key.upstreamModel),
+                        RoutingLiveScore(score, sampledAt, context.stream, protocol.value, phase),
                     )
                 }
             }
@@ -113,4 +121,5 @@ internal fun RoutingLiveScore.toResponse() = RoutingLiveScoreResponse(
     sampledAt = sampledAt,
     stream = stream,
     protocol = protocol,
+    phase = phase.value,
 )

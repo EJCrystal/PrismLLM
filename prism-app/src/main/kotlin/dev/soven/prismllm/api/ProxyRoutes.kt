@@ -21,6 +21,7 @@ import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.domain.channelKey
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
 import dev.soven.prismllm.routing.domain.scheduling.CandidateLoadKey
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
@@ -475,11 +476,11 @@ private suspend fun handleProxyRequest(
         }
 
         // 冷却候选暂缓常规尝试；账号级窗口与并发是硬限制，不进入 fail-open。
-        val blocked = mutableListOf<RouteCandidate>()
+        val blocked = mutableSetOf<RouteCandidateKey>()
         for (candidate in candidates) {
             if (app.candidateCooldown.isBlocked(candidate.channel.id, candidate.credential.id, candidate.upstreamModel)) {
                 app.metrics.upstreamCooldownSkipped(candidate.channel.name)
-                blocked.add(candidate)
+                blocked.add(candidate.key)
                 markSkipped(candidate, RouteSkipReasons.COOLDOWN)
                 continue
             }
@@ -505,9 +506,9 @@ private suspend fun handleProxyRequest(
             occupancy = schedulerOccupancy,
             stream = stream,
         )
-        val scheduled = schedule(candidates)
-        val initiallyBlocked = blocked.toHashSet()
-        val regularSchedule = if (initiallyBlocked.isEmpty()) scheduled else schedule(candidates.filterNot { it in initiallyBlocked })
+        val fullSchedule = schedule(candidates)
+        val regularSchedule = if (blocked.isEmpty()) fullSchedule else schedule(candidates.filterNot { it.key in blocked })
+        val scoreSampledAt = System.currentTimeMillis()
         // Session affinity may break ties, but cannot override scores or a pinned channel.
         val routed = app.cacheAffinityRouter.order(
             affinityKey,
@@ -516,10 +517,9 @@ private suspend fun handleProxyRequest(
             scores = regularSchedule.scores,
         )
         trace.configureCandidates(
-            scores = if (regularSchedule === scheduled) scheduled.scores else scheduled.scores + regularSchedule.scores,
-            candidates = (routed.candidates + scheduled.candidates.filter { it in initiallyBlocked }).distinctBy {
-                Triple(it.channel.id, it.credential.id, it.upstreamModel)
-            },
+            candidates = routed.candidates,
+            scores = regularSchedule.scores,
+            sampledAt = scoreSampledAt,
         )
 
         /**
@@ -872,7 +872,7 @@ private suspend fun handleProxyRequest(
                 }
                 if (permit == null) {
                     app.metrics.upstreamCooldownSkipped(candidate.channel.name)
-                    blocked.add(candidate)
+                    blocked.add(candidate.key)
                     markSkipped(candidate, RouteSkipReasons.COOLDOWN)
                     return@use GatewayError(
                         HttpStatusCode.BadGateway, "no_candidate", "候选处于冷却，请尝试其他候选", "api_error",
@@ -926,9 +926,15 @@ private suspend fun handleProxyRequest(
             retryReason = error.code
         }
         // 冷却 fail-open 只重试本模型已配置的候选，沿用完整候选池的评分顺序。
-        val blockedAfterRegularAttempts = blocked.toHashSet()
-        for (candidate in scheduled.candidates) {
-            if (candidate !in blockedAfterRegularAttempts) continue
+        val fallbackCandidates = if (blocked.isEmpty() || upstreamAttempts >= app.config.maxAttempts) {
+            emptyList()
+        } else {
+            fullSchedule.candidates.filter { it.key in blocked }
+        }
+        if (fallbackCandidates.isNotEmpty()) {
+            trace.configureCooldownFallback(fallbackCandidates, fullSchedule.scores, scoreSampledAt)
+        }
+        for (candidate in fallbackCandidates) {
             if (upstreamAttempts >= app.config.maxAttempts) break
             val recordedBefore = recordedAttempts
             val error = admitAndAttempt(candidate, failOpen = true)

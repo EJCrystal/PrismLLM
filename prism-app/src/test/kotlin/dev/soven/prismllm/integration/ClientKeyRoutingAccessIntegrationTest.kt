@@ -575,6 +575,24 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
+    @Test
+    fun outOfScopeDisabledCredentialsDoNotTurnUnavailableInScopeMappingsIntoAccessDenial() = runBlocking {
+        val inScope = app.channelRepository.create(
+            "in-scope-no-grant", "${fake.baseUrl}/ok/v1", emptyList(), "bearer", GatewayProtocol.default,
+            enabled = true, modelMappings = listOf(ChannelModelRecord("m1")),
+        )
+        accessChannel("outside-disabled-grant", enabled = false)
+        val key = scopedKey(ClientKeyAccessPolicy(allowedChannelIds = setOf(inScope.id)))
+        testApplication {
+            application { app.install(this) }
+            val response = client.chat(key)
+            val body = response.bodyAsText()
+            assertEquals(HttpStatusCode.ServiceUnavailable, response.status, body)
+            assertTrue(body.contains("model_credentials_unavailable"))
+            assertEquals(0, fake.requests.size)
+        }
+    }
+
     /** 创建带并发上限的调用方密钥，使每次拒绝后的租约泄漏可被直接观测。 */
     private suspend fun scopedKey(policy: ClientKeyAccessPolicy): String {
         val generated = ClientKeyHasher.generate()

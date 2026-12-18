@@ -33,6 +33,7 @@ const makeFixture = () => ({
   list: [{ modelId, pinnedChannelId: null, availableCount: 2, totalCount: 2, revision: 0 }],
   detail: { modelId, revision: 0, effectiveRevision: 17, pinnedChannelId: null, availableCredentials: [clone(entryA), clone(entryB)] },
   logoutCalls: 0,
+  pendingLogout: null,
   pendingPut: null,
   puts: [],
 })
@@ -43,6 +44,7 @@ function createFetch(fixture) {
     if (url.pathname === '/admin/api/me' && method === 'GET') return new Response(JSON.stringify({ username: 'admin', avatarDataUrl: null }))
     if (url.pathname === '/admin/api/logout' && method === 'POST') {
       fixture.logoutCalls++
+      if (fixture.pendingLogout) return new Promise(resolve => { fixture.pendingLogout.resolve = () => resolve(new Response('null')) })
       return new Response('null')
     }
     if (url.pathname === '/admin/api/model-routes' && method === 'GET') return new Response(JSON.stringify({ items: clone(fixture.list), total: 1, offset: 0, limit: 100 }))
@@ -234,5 +236,19 @@ describe('App navigation protects model route pin drafts', () => {
     button(host.querySelector('nav'), '提供商').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '提供商')
+  })
+
+  it('locks pin editing while logout is waiting for the server', async () => {
+    await mount()
+    fixture.pendingLogout = {}
+    button(host, '退出登录').click()
+    await settle()
+    assert.equal(fixture.logoutCalls, 1)
+    assert.equal(confirmCalls.length, 0)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').disabled, true)
+    assert.equal(button(host, '保存首选渠道').disabled, true)
+    fixture.pendingLogout.resolve()
+    await settle()
+    assert.equal(host.querySelector('.app-shell'), null)
   })
 })

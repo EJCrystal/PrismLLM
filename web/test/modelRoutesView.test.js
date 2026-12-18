@@ -33,6 +33,12 @@ const first = credential('channel-a', 'key-a', '渠道 A')
 const unavailable = credential('channel-b', 'key-b', '渠道 B', false, 'credential_disabled')
 const second = credential('channel-c', 'key-c', '渠道 C')
 const clone = value => structuredClone(value)
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((accept, fail) => { resolve = accept; reject = fail })
+  return { promise, resolve, reject }
+}
 const makeFixture = () => ({
   list: [
     { modelId: modelA, pinnedChannelId: null, availableCount: 2, totalCount: 3, revision: 0 },
@@ -44,6 +50,12 @@ const makeFixture = () => ({
   ]),
   requests: [],
   pinWrites: [],
+  listOverride: null,
+  detailOverrides: new Map(),
+  afterPinWrite: null,
+  afterConflict: null,
+  confirmResult: true,
+  forceConflict: false,
 })
 function createFetch(fixture) {
   return async (input, init = {}) => {
@@ -53,24 +65,41 @@ function createFetch(fixture) {
     fixture.requests.push(request)
     if (url.pathname === '/admin/api/model-routes' && method === 'GET') {
       const query = (url.searchParams.get('q') || '').toLowerCase()
+      if (fixture.listOverride) {
+        const response = await fixture.listOverride({ query, offset: Number(url.searchParams.get('offset') || 0), request })
+        if (response) return response
+      }
       const items = fixture.list.filter(item => item.modelId.toLowerCase().includes(query))
       const offset = Number(url.searchParams.get('offset') || 0)
       const limit = Number(url.searchParams.get('limit') || 100)
       return new Response(JSON.stringify({ items: items.slice(offset, offset + limit), total: items.length, offset, limit }))
     }
     if (url.pathname === '/admin/api/model-routes/detail' && method === 'GET') {
-      const detail = fixture.details.get(url.searchParams.get('modelId'))
+      const modelId = url.searchParams.get('modelId')
+      if (fixture.detailOverrides.has(modelId)) {
+        const response = await fixture.detailOverrides.get(modelId)()
+        if (response) return response
+      }
+      const detail = fixture.details.get(modelId)
       return detail ? new Response(JSON.stringify(clone(detail))) : new Response('{}', { status: 404 })
     }
     if (url.pathname === '/admin/api/model-routes' && method === 'PUT') {
       fixture.pinWrites.push(request.body)
       if (fixture.pinSaveWait) await fixture.pinSaveWait
+      if (fixture.forceConflict) {
+        fixture.forceConflict = false
+        const current = fixture.details.get(request.body.modelId)
+        fixture.details.set(request.body.modelId, { ...current, pinnedChannelId: 'channel-a', revision: current.revision + 1 })
+        fixture.afterConflict?.(request.body.modelId)
+        return new Response(JSON.stringify({ error: { code: 'model_route_pin_revision_changed', message: '版本已变更' } }), { status: 409 })
+      }
       const detail = fixture.details.get(request.body.modelId)
       const updated = { ...detail, pinnedChannelId: request.body.pinnedChannelId, revision: detail.revision + 1 }
       fixture.details.set(request.body.modelId, updated)
       fixture.list = fixture.list.map(item => item.modelId === updated.modelId
         ? { ...item, pinnedChannelId: updated.pinnedChannelId, revision: updated.revision }
         : item)
+      fixture.afterPinWrite?.(request.body, updated)
       return new Response(JSON.stringify(clone(updated)))
     }
     throw new Error('Unexpected synthetic request ' + method + ' ' + url.pathname)
@@ -93,6 +122,8 @@ describe('ModelRoutesView automatically generated pools', () => {
   let viewRef
   let host
   let fixture
+  const originalConfirm = window.confirm
+  let confirmations
   const button = label => {
     const found = [...host.querySelectorAll('button')].find(node => text(node) === label)
     assert.ok(found, 'Expected button ' + label)
@@ -100,6 +131,11 @@ describe('ModelRoutesView automatically generated pools', () => {
   }
   async function mount(initialFixture = makeFixture()) {
     fixture = initialFixture
+    confirmations = []
+    window.confirm = message => {
+      confirmations.push(message)
+      return fixture.confirmResult
+    }
     globalThis.fetch = window.fetch = createFetch(fixture)
     host = document.createElement('div')
     document.body.append(host)
@@ -119,6 +155,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     await settle()
     host?.remove(); host = null
     globalThis.fetch = window.fetch = originalFetch
+    window.confirm = originalConfirm
   })
   after(async () => { await server?.close(); dom.window.close() })
 
@@ -131,6 +168,8 @@ describe('ModelRoutesView automatically generated pools', () => {
     const options = [...host.querySelector('select[aria-label="首选渠道"]').options].map(option => [option.value, text(option)])
     assert.deepEqual(options, [['', '不固定渠道，全部候选按评分排序'], ['channel-a', '渠道 A'], ['channel-c', '渠道 C']])
     assert.equal(host.querySelector('.route-rules-trigger'), null)
+    assert.equal(host.querySelector('main'), null)
+    assert.ok(host.querySelector('section.route-model-detail[aria-label="模型路由详情"]'))
     assert.equal(fixture.requests.filter(request => request.path.startsWith('/admin/api/model-route-rules')).length, 0)
   })
 
@@ -189,6 +228,271 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
     assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, '')
     assert.match(text(host.querySelector('.route-model-item')), /已设首选渠道/)
+  })
+
+  it('ignores an older list success after a newer search has loaded its detail', async () => {
+    await mount()
+    const oldPage = deferred()
+    fixture.listOverride = ({ query }) => query === 'old' ? oldPage.promise : null
+    const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+    search.value = 'old'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    await nextTick()
+    search.value = 'model-b'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    await settle()
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
+
+    oldPage.resolve(new Response(JSON.stringify({
+      items: [{ modelId: modelA, pinnedChannelId: 'stale-channel', availableCount: 1, totalCount: 1, revision: 1 }],
+      total: 1, offset: 0, limit: 100,
+    })))
+    await settle()
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
+    assert.match(text(host.querySelector('.route-model-item')), new RegExp(modelB))
+    assert.equal(host.querySelector('[role="alert"]'), null)
+    assert.equal(viewRef.value.canLeave(), true)
+  })
+
+  it('ignores stale list failures without replacing the latest error or loading state', async () => {
+    await mount()
+    const oldPage = deferred()
+    const currentPage = deferred()
+    fixture.listOverride = ({ query }) => query === 'old' ? oldPage.promise : query === 'model-b' ? currentPage.promise : null
+    const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+    search.value = 'old'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    await nextTick()
+    search.value = 'model-b'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    await nextTick()
+    oldPage.reject(new Error('stale list failure'))
+    await settle()
+    assert.equal(host.querySelector('.route-model-item:disabled') !== null, true)
+    assert.equal(host.querySelector('[role="alert"]'), null)
+
+    currentPage.resolve(new Response(JSON.stringify({ error: { message: 'latest list failure' } }), { status: 500 }))
+    await settle()
+    assert.match(text(host.querySelector('[role="alert"]')), /latest list failure/)
+    assert.equal(host.querySelector('.route-model-item:disabled'), null)
+  })
+
+  it('invalidates detail requests started by an older list selection', async () => {
+    await mount()
+    const oldDetail = deferred()
+    const currentPage = deferred()
+    fixture.detailOverrides.set(modelB, () => oldDetail.promise)
+    fixture.listOverride = ({ query }) => query === 'model-a' ? currentPage.promise : null
+    const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+    search.value = 'model-b'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    await settle()
+    assert.match(text(host.querySelector('.route-model-detail')), /正在载入路由池/)
+
+    search.value = 'model-a'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    oldDetail.resolve(new Response(JSON.stringify({
+      ...clone(fixture.details.get(modelB)), pinnedChannelId: 'stale-channel', revision: 99,
+    })))
+    await settle()
+    assert.equal(host.querySelector('.route-model-detail h2'), null)
+
+    currentPage.resolve(new Response(JSON.stringify({ items: [fixture.list[0]], total: 1, offset: 0, limit: 100 })))
+    await settle()
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelA)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, '')
+    assert.equal(host.querySelector('[role="alert"]'), null)
+  })
+
+  it('ignores stale detail errors without clearing the current detail loading state', async () => {
+    await mount()
+    const oldDetail = deferred()
+    const currentDetail = deferred()
+    fixture.detailOverrides.set(modelB, () => oldDetail.promise)
+    fixture.detailOverrides.set(modelA, () => currentDetail.promise)
+
+    host.querySelectorAll('.route-model-item')[1].click()
+    await nextTick()
+    host.querySelectorAll('.route-model-item')[0].click()
+    await nextTick()
+    oldDetail.reject(new Error('stale detail failure'))
+    await settle()
+    assert.match(text(host.querySelector('.route-model-detail')), /正在载入路由池/)
+    assert.equal(host.querySelector('[role="alert"]'), null)
+
+    currentDetail.resolve(new Response(JSON.stringify(clone(fixture.details.get(modelA)))))
+    await settle()
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelA)
+    assert.equal(host.querySelector('[role="alert"]'), null)
+  })
+
+  it('guards same-model, model, search, and page actions against unsaved pin drafts', async () => {
+    const guarded = makeFixture()
+    guarded.confirmResult = false
+    guarded.listOverride = ({ query, offset }) => new Response(JSON.stringify({
+      items: guarded.list.filter(item => item.modelId.toLowerCase().includes(query)), total: 200, offset, limit: 100,
+    }))
+    await mount(guarded)
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    const detailRequests = () => fixture.requests.filter(request => request.path.startsWith('/admin/api/model-routes/detail')).length
+    const listRequests = () => fixture.requests.filter(request => request.path.startsWith('/admin/api/model-routes?')).length
+    const initialDetailRequests = detailRequests()
+    host.querySelector('.route-model-item').click()
+    await settle()
+    assert.equal(detailRequests(), initialDetailRequests)
+    assert.equal(select.value, 'channel-c')
+
+    host.querySelectorAll('.route-model-item')[1].click()
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    assert.match(host.querySelector('.route-model-item[aria-pressed="true"]').textContent, new RegExp(modelA))
+    const initialListRequests = listRequests()
+    const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+    search.value = 'model-b'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    host.querySelectorAll('.route-list-footer button')[1].click()
+    await settle()
+    assert.equal(listRequests(), initialListRequests)
+    assert.equal(confirmations.length, 3)
+    assert.equal(select.value, 'channel-c')
+
+    fixture.confirmResult = true
+    host.querySelectorAll('.route-model-item')[1].click()
+    await settle()
+    assert.match(text(host.querySelector('.route-model-detail h2')), new RegExp(modelB))
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+  })
+
+  it('refreshes the list after clearing a pin from a model that has no mappings', async () => {
+    const orphanFixture = makeFixture()
+    const orphan = 'vendor/pinned-only'
+    orphanFixture.list.push({ modelId: orphan, pinnedChannelId: 'channel-a', availableCount: 0, totalCount: 0, revision: 1 })
+    orphanFixture.details.set(orphan, { modelId: orphan, revision: 1, effectiveRevision: null, pinnedChannelId: 'channel-a', availableCredentials: [] })
+    orphanFixture.afterPinWrite = ({ modelId, pinnedChannelId }) => {
+      if (modelId === orphan && pinnedChannelId === null) orphanFixture.list = orphanFixture.list.filter(item => item.modelId !== orphan)
+    }
+    await mount(orphanFixture)
+    host.querySelectorAll('.route-model-item')[2].click()
+    await settle()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = ''
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(orphanFixture.requests.filter(request => request.path.startsWith('/admin/api/model-routes?')).length, 2)
+    assert.deepEqual([...host.querySelectorAll('.route-model-name')].map(text), [modelA, modelB])
+    assert.equal(orphanFixture.pinWrites[0].pinnedChannelId, null)
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelA)
+    assert.equal(host.querySelector('.route-model-item[aria-pressed="true"] .route-model-name').textContent, modelA)
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+  })
+
+  it('clamps a page invalidated by directory changes', async () => {
+    const changing = makeFixture()
+    let invalidPage = true
+    changing.listOverride = ({ offset }) => {
+      if (offset === 0 && invalidPage) {
+        return new Response(JSON.stringify({ items: changing.list, total: 200, offset: 0, limit: 100 }))
+      }
+      if (offset === 100 && invalidPage) {
+        invalidPage = false
+        return new Response(JSON.stringify({ items: [], total: 5, offset: 100, limit: 100 }))
+      }
+      if (offset === 0 && !invalidPage) {
+        return new Response(JSON.stringify({ items: changing.list.slice(0, 1), total: 5, offset: 0, limit: 100 }))
+      }
+      return null
+    }
+    await mount(changing)
+    const page = host.querySelectorAll('.route-list-footer button')[1]
+    assert.equal(page.disabled, false)
+    page.click()
+    await settle()
+    const pages = changing.requests.filter(request => request.path.startsWith('/admin/api/model-routes?'))
+    assert.deepEqual(pages.map(request => new URLSearchParams(request.path.split('?')[1]).get('offset')), ['0', '100', '0'])
+    assert.equal(host.querySelectorAll('.route-model-item').length, 1)
+    assert.equal(button('上一页').disabled, true)
+    assert.equal(button('下一页').disabled, true)
+  })
+
+  it('resets pagination when a later page returns an empty catalog', async () => {
+    const changing = makeFixture()
+    changing.listOverride = ({ offset }) => new Response(JSON.stringify({
+      items: offset === 0 ? changing.list : [], total: offset === 0 ? 101 : 0, offset, limit: 100,
+    }))
+    await mount(changing)
+    assert.equal(button('下一页').disabled, false)
+    button('下一页').click()
+    await settle()
+    assert.equal(button('上一页').disabled, true)
+    assert.equal(button('下一页').disabled, true)
+    assert.equal(host.querySelector('.route-model-item'), null)
+    assert.equal(host.querySelector('.route-model-detail h2'), null)
+  })
+
+  it('recovers pin revision conflicts without replacing the draft or silently resubmitting', async () => {
+    await mount()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    fixture.details.set(modelA, { ...fixture.details.get(modelA), pinnedChannelId: 'channel-a', revision: 4 })
+    fixture.forceConflict = true
+
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(fixture.pinWrites.length, 1)
+    assert.equal(fixture.pinWrites[0].expectedRevision, 0)
+    assert.equal(select.value, 'channel-c')
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    assert.match(text(host.querySelector('[role="alert"]')), /当前保存值：渠道 A/)
+    assert.equal(button('保存首选渠道').disabled, false)
+
+    fixture.confirmResult = false
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(fixture.pinWrites.length, 1)
+    assert.equal(select.value, 'channel-c')
+
+    fixture.confirmResult = true
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(fixture.pinWrites.length, 2)
+    assert.equal(fixture.pinWrites[1].expectedRevision, 5)
+    assert.equal(fixture.pinWrites[1].pinnedChannelId, 'channel-c')
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+  })
+
+  it('blocks saving a conflict draft whose channel is no longer available', async () => {
+    await mount()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    fixture.afterConflict = modelId => {
+      if (modelId === modelA) {
+        const current = fixture.details.get(modelId)
+        fixture.details.set(modelId, { ...current, availableCredentials: [clone(first)] })
+      }
+    }
+    fixture.forceConflict = true
+
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(select.value, 'channel-c')
+    assert.match(text(host.querySelector('.route-pin-conflict')), /草稿渠道已不可用/)
+    assert.equal(button('保存首选渠道').disabled, true)
+    assert.equal(fixture.pinWrites.length, 1)
   })
 
   it('does not hide a disabled key reason when its channel is pinned', async () => {

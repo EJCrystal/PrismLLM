@@ -1397,13 +1397,18 @@ onBeforeUnmount(() => {
                   <span v-if="attemptFailoverText(attempt)" class="live-attempt-failover">{{ attemptFailoverText(attempt) }}</span>
                 </li>
               </ol>
-              <div v-if="trace.candidates?.length" class="live-skip-list">
-                <span class="muted small">候选顺序：</span>
-                <div v-for="(candidate, candidateIndex) in trace.candidates" :key="liveCandidateKey(candidate)" class="live-decision-candidate">
-                  #{{ candidateIndex + 1 }} {{ candidate.channelName }} / {{ maskCredential(candidate.credentialName) }} / <code>{{ candidate.upstreamModel }}</code>
-                  <RoutingScore :score="candidate.score" decision @layout="scheduleWires" />
+              <template v-for="phase in [
+                { key: 'regular', label: '常规候选顺序', candidates: trace.candidates },
+                { key: 'cooldown_fallback', label: '冷却兜底顺序', candidates: trace.fallbackCandidates },
+              ]" :key="phase.key">
+                <div v-if="phase.candidates?.length" class="live-skip-list" :data-phase="phase.key">
+                  <span class="muted small">{{ phase.label }}：</span>
+                  <div v-for="(candidate, candidateIndex) in phase.candidates" :key="liveCandidateKey(candidate)" class="live-decision-candidate">
+                    #{{ candidateIndex + 1 }} {{ candidate.channelName }} / {{ maskCredential(candidate.credentialName) }} / <code>{{ candidate.upstreamModel }}</code>
+                    <RoutingScore :score="candidate.score" decision @layout="scheduleWires" />
+                  </div>
                 </div>
-              </div>
+              </template>
               <div v-if="trace.skipped.length" class="live-skip-list">
                 <span class="muted small">路由跳过：</span>
                 <span v-for="(skip, skipIndex) in trace.skipped" :key="`${skip.channelId}-${skip.credentialId}-${skipIndex}`" class="live-skip-chip">

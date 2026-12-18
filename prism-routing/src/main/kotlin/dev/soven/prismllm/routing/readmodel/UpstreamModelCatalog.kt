@@ -112,7 +112,7 @@ class UpstreamModelCatalog(
         val route = snapshot.routes.firstOrNull { it.modelId == model && it.configured }
         val configuredModels = configuredModels(model, snapshot.channels)
         val modelsWithGrants = configuredModels.filter { (channel, mapping) ->
-            channel.keys.any { it.supports(mapping.upstreamModel) }
+            (channel.enabled || scope.allowsChannel(channel.id)) && channel.keys.any { it.supports(mapping.upstreamModel) }
         }
         val authorizedModels = if (modelsWithGrants.isEmpty()) {
             configuredModels.filter { scope.allowsChannel(it.channel.id) }

@@ -17,12 +17,13 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
 <template>
   <details v-if="score" class="routing-score" :data-kind="decision ? 'decision' : 'current'" :open="expanded" @toggle="handleToggle">
     <summary>
-      <span>{{ decision ? '决策分' : '当前参考分' }}</span>
+      <span>{{ score.phase === 'cooldown_fallback' ? '冷却兜底' : '' }}{{ decision ? '决策分' : '当前参考分' }}</span>
       <strong class="routing-score-value">{{ points(score.total) }}<small> / 100</small></strong>
       <span v-if="!score.applied" class="routing-score-hint">未参与排序</span>
     </summary>
     <div v-if="expanded" class="routing-score-detail">
       <p>{{ decision ? '固定为请求调度时的分数，不随刷新改变。' : '按当前负载与指标重新采样；仅供比较。' }}</p>
+      <p v-if="score.phase === 'cooldown_fallback'">按完整候选池计算；兜底仅尝试因冷却跳过的候选。</p>
       <p v-if="!decision">采用管理员全局候选池、最近请求的协议与流式类型；具体调用方的授权范围可能更小。</p>
       <p>{{ score.stream ? '流式 · 首 token 延迟' : '非流式 · 总耗时' }} · {{ score.protocol }}</p>
       <dl class="routing-score-parts">

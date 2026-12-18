@@ -10,6 +10,9 @@ import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.routing.domain.scheduling.CandidateScore
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import org.junit.jupiter.api.Tag
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -53,11 +56,11 @@ class CacheAffinityRouterTest {
             samples = 0, liveSamples = 0, successSource = "neutral", latencySource = "neutral",
             groupSize = 1, applied = true, reason = null,
         )
-        val initialScores = mapOf(previousWinner to score(0.9), currentWinner to score(0.8))
+        val initialScores = mapOf(previousWinner.key to score(0.9), currentWinner.key to score(0.8))
         val initial = router.order(key, listOf(previousWinner, currentWinner), scores = initialScores)
         router.recordSuccess(key, initial.version, previousWinner)
 
-        val updatedScores = mapOf(previousWinner to score(0.7), currentWinner to score(1.0))
+        val updatedScores = mapOf(previousWinner.key to score(0.7), currentWinner.key to score(1.0))
         assertEquals(
             listOf(currentWinner, previousWinner),
             router.order(key, listOf(currentWinner, previousWinner), scores = updatedScores).candidates,
@@ -95,6 +98,52 @@ class CacheAffinityRouterTest {
             listOf(primaryA, primaryB, backup),
             router.order(key, listOf(backup, primaryA, primaryB)).candidates,
         )
+    }
+
+    @Test
+    fun concurrentFirstOrdersUseTheSameHomeAndVersion() {
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val first = candidate("channel-a", "key-a")
+        val second = candidate("channel-b", "key-b")
+        val bothChoosing = CountDownLatch(2)
+        fun synchronizedFirstRead(candidates: List<RouteCandidate>) = object : List<RouteCandidate> by candidates {
+            override fun get(index: Int): RouteCandidate {
+                if (index == 0) {
+                    bothChoosing.countDown()
+                    check(bothChoosing.await(5, SECONDS))
+                }
+                return candidates[index]
+            }
+        }
+
+        Executors.newFixedThreadPool(2).use { workers ->
+            val left = workers.submit<CacheAffinityRouter.Order> {
+                router.order("key", synchronizedFirstRead(listOf(first, second)))
+            }
+            val right = workers.submit<CacheAffinityRouter.Order> {
+                router.order("key", synchronizedFirstRead(listOf(second, first)))
+            }
+            val winningOrder = left.get(10, SECONDS)
+            assertNotNull(winningOrder.version)
+            assertEquals(winningOrder, right.get(10, SECONDS))
+            assertEquals(winningOrder, router.order("key", listOf(first, second)))
+        }
+    }
+
+    @Test
+    fun emptyAndSingleCandidateOrdersObserveButDoNotCreateHome() {
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val first = candidate("channel-a", "key-a")
+        val second = candidate("channel-b", "key-b")
+        assertNull(router.order("key", listOf(first)).version)
+        assertNull(router.order("key", emptyList()).version)
+
+        val ordered = router.order("key", listOf(second, first))
+        assertEquals(second, ordered.candidates.first())
+        val version = assertNotNull(ordered.version)
+        assertEquals(CacheAffinityRouter.Order(emptyList(), version), router.order("key", emptyList()))
+        assertEquals(CacheAffinityRouter.Order(listOf(first), version), router.order("key", listOf(first)))
+        assertEquals(ordered, router.order("key", listOf(first, second)))
     }
 
     @Test

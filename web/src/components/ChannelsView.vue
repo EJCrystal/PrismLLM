@@ -1956,9 +1956,9 @@ onMounted(() => {
             </label>
             <div class="channel-form-row channel-form-row-two">
               <label class="field">
-                <span>自动路由顺序</span>
+                <span>渠道优先级</span>
                 <input v-model.number="form.priority" type="number" min="1" max="1000" />
-                <small>数值小的优先；仅自动路由使用，手动路由不受影响。</small>
+                <small>不参与模型路由；尝试顺序由首选渠道和评分决定。</small>
               </label>
               <label class="field">
                 <span>渠道标签</span>

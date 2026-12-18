@@ -15,12 +15,12 @@ export interface ModelRouteCredential extends ModelRouteIdentity {
   upstreamModels: string[]
   protocols: string[]
   selectable: boolean
-  reason: string | null
+  reason?: string | null
 }
 
 export interface ModelRouteSummary {
   modelId: string
-  pinnedChannelId: string | null
+  pinnedChannelId?: string | null
   availableCount: number
   totalCount: number
   revision: number
@@ -42,8 +42,8 @@ export interface ModelRoutePage {
 export interface ModelRouteDetail {
   modelId: string
   revision: number
-  effectiveRevision: number | null
-  pinnedChannelId: string | null
+  effectiveRevision?: number | null
+  pinnedChannelId?: string | null
   availableCredentials: ModelRouteCredential[]
 }
 
@@ -159,6 +159,7 @@ export interface RoutingLiveTrace {
   bytesOut: number
   tokensPerSecond: number | null
   candidates: RoutingLiveTraceCandidate[]
+  fallbackCandidates?: RoutingLiveTraceCandidate[]
   attempts: RoutingLiveAttempt[]
   skipped: RoutingLiveSkip[]
 }
@@ -198,6 +199,7 @@ export interface RoutingLiveScore {
   sampledAt: number
   stream: boolean
   protocol: string
+  phase?: 'regular' | 'cooldown_fallback'
 }
 
 export type HealthWindow = '24h' | '7d' | '15d' | '30d'

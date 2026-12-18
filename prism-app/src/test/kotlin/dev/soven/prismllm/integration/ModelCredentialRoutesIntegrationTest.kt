@@ -19,6 +19,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -51,9 +54,10 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             application { app.install(this) }
             val (cookie, _) = client.loginAdmin()
             val model = "pool/automatic"
-            val first = routeChannel("pool-first", model, aliases = listOf("upstream-a", "upstream-b"), keyModels = listOf("upstream-a"))
-            val second = routeChannel("pool-second", model, aliases = listOf("upstream-c"), keyModels = listOf("upstream-c"))
-            val disabled = routeChannel("pool-disabled", model, enabled = false)
+            val first = routeChannel("pool-first", model, "pool-first-test-secret",
+                aliases = listOf("upstream-a", "upstream-b"), keyModels = listOf("upstream-a"))
+            val second = routeChannel("pool-second", model, "pool-second-test-secret", aliases = listOf("upstream-c"))
+            val disabled = routeChannel("pool-disabled", model, "pool-disabled-test-secret", enabled = false)
 
             val response = client.get("/admin/api/model-routes/detail") {
                 header(HttpHeaders.Cookie, cookie)
@@ -68,7 +72,13 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(entries.filter { it["channelId"]!!.jsonPrimitive.content != disabled.id }
                 .all { it["selectable"]!!.jsonPrimitive.boolean })
             assertFalse(entries.single { it["channelId"]!!.jsonPrimitive.content == disabled.id }["selectable"]!!.jsonPrimitive.boolean)
-            assertFalse(response.bodyAsText().contains("credential-material"))
+            val body = response.bodyAsText()
+            for ((channel, credential) in listOf(first to "pool-first-test-secret", second to "pool-second-test-secret",
+                disabled to "pool-disabled-test-secret")) {
+                assertFalse(body.contains(credential))
+                assertFalse(body.contains(channel.keys.single().credentialCiphertext))
+                assertFalse(body.contains(channel.keys.single().credentialNonce))
+            }
             assertEquals(setOf(first.keys.single().id, second.keys.single().id), app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).map { it.credential.id }.toSet())
         }
     }
@@ -95,6 +105,20 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertNotEquals(fingerprint, detail["effectiveRevision"]!!.jsonPrimitive.content)
             assertEquals(second.id, app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).first().channel.id)
 
+            val legacySave = client.put("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"modelId":"$model","expectedRevision":1,"mode":"manual","entries":[]}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, legacySave.status, legacySave.bodyAsText())
+            val stillPinned = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals("1", stillPinned["revision"]!!.jsonPrimitive.content)
+            assertEquals(second.id, stillPinned["pinnedChannelId"]!!.jsonPrimitive.content)
+
             val stale = client.savePin(model, first.id, 0, cookie, csrf)
             assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
             val unavailable = client.savePin(model, "missing-channel", 1, cookie, csrf)
@@ -104,6 +128,38 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, unpinned.status, unpinned.bodyAsText())
             assertTrue(unpinned.payload()["pinnedChannelId"].let { it == null || it is kotlinx.serialization.json.JsonNull })
             assertEquals(fingerprint, unpinned.payload()["effectiveRevision"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun concurrentPinsWithTheSameRevisionKeepOnlyTheWinningPreference() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val model = "pool/concurrent-pin"
+            val first = routeChannel("concurrent-first", model)
+            val second = routeChannel("concurrent-second", model)
+            val saves = coroutineScope {
+                listOf(first, second).map { channel ->
+                    async { channel.id to client.savePin(model, channel.id, 0, cookie, csrf) }
+                }.awaitAll()
+            }
+            assertEquals(setOf(HttpStatusCode.OK, HttpStatusCode.Conflict), saves.map { it.second.status }.toSet())
+            val (winningId, winningResponse) = saves.single { it.second.status == HttpStatusCode.OK }
+            val conflict = saves.single { it.second.status == HttpStatusCode.Conflict }.second
+            assertTrue(conflict.bodyAsText().contains("model_route_pin_revision_changed"))
+            val saved = winningResponse.payload()
+            assertEquals(winningId, saved["pinnedChannelId"]!!.jsonPrimitive.content)
+            assertEquals("1", saved["revision"]!!.jsonPrimitive.content)
+
+            val detail = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals(saved, detail)
+            assertEquals(setOf(first.id, second.id), detail["availableCredentials"]!!.jsonArray
+                .map { it.jsonObject["channelId"]!!.jsonPrimitive.content }.toSet())
+            assertEquals(winningId, app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).first().channel.id)
         }
     }
 
@@ -211,8 +267,8 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             val deadlines = mapOf(
                 expired to (now - 2_000L to null),
                 expiredProbe to (now - 2_000L to now - 1_000L),
-                activeProbe to (now - 2_000L to now + 60_000L),
-                future to (now + 60_000L to null),
+                activeProbe to (now - 2_000L to Long.MAX_VALUE),
+                future to (Long.MAX_VALUE to null),
                 missingExpiry to (null to null),
             )
             deadlines.forEach { (channel, times) ->

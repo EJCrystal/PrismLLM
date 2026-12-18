@@ -174,7 +174,7 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val firstCandidate = activeCandidate
             val currentBefore = current(before, firstCandidate.credential.id).getValue("score").jsonObject
             val expected = app.candidateScheduler.scores(candidates, app.routeCandidateStats, emptyMap(), false)
-                .getValue(firstCandidate)
+                .getValue(firstCandidate.key)
             assertEquals(expected.total, currentBefore.getValue("total").jsonPrimitive.double, 0.000001)
             assertEquals(false.toString(), currentBefore.getValue("stream").jsonPrimitive.content)
             fun frozenCandidates(payload: kotlinx.serialization.json.JsonObject) = payload.getValue("traces").jsonArray
@@ -208,6 +208,61 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             }.toSet())
             assertEquals(frozen, frozenCandidates(removed))
             active.finish(200, null, null, 10, null, false)
+        }
+    }
+
+    @Test
+    fun admissionTimeCooldownUsesFrozenFullPoolOrderAndScores() = runBlocking {
+        val model = "late-cooldown-model"
+        val pinned = createChannel("late-cooldown-pin", "model-route-500")
+        val cooled = createChannelWithBaseUrl("initially-cooled", "${fake.baseUrl}/ok/v1", keyWeight = 10)
+        exposeAsModel(model, pinned to "m1", pinned to "m2", cooled to "deepseek-chat")
+        pinModelChannel(model, pinned)
+        fake.failingModels.add("m1")
+        val permit = assertNotNull(app.candidateCooldown.acquire(cooled.id, cooled.keys.single().id, "deepseek-chat"))
+        app.candidateCooldown.recordFailure(permit, FailureKind.RATE_LIMITED, retryAfterMs = 60_000)
+        val pool = app.modelCatalog.resolve(model, GatewayProtocol.CHAT_COMPLETIONS).candidates
+        val fullScores = app.candidateScheduler.scores(pool, app.routeCandidateStats, emptyMap(), false)
+        val regularScores = app.candidateScheduler.scores(
+            pool.filter { it.channel.id != cooled.id }, app.routeCandidateStats, emptyMap(), false,
+        )
+        val lateCandidate = pool.single { it.upstreamModel == "m2" }
+        val fullLateScore = fullScores.getValue(lateCandidate.key)
+        val regularLateScore = regularScores.getValue(lateCandidate.key)
+        assertTrue(fullLateScore.total < regularLateScore.total)
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Request-Id", "late-cooldown-request")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"$model","messages":[{"role":"user","content":"hello"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val live = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, live.status)
+            val trace = Json.parseToJsonElement(live.bodyAsText()).jsonObject.getValue("traces").jsonArray
+                .map { it.jsonObject }.single { it.getValue("requestId").jsonPrimitive.content == "late-cooldown-request" }
+            fun entries(name: String) = trace.getValue(name).jsonArray.map { it.jsonObject }
+            fun models(name: String) = entries(name).map { it.getValue("upstreamModel").jsonPrimitive.content }
+            fun score(list: String, index: Int) = entries(list)[index].getValue("score").jsonObject
+
+            assertEquals(listOf("m1", "m2"), models("candidates"))
+            assertEquals(listOf("m1", "m2"), models("attempts"))
+            assertEquals(listOf("deepseek-chat", "m2"), models("skipped"))
+            assertEquals(listOf("m2", "deepseek-chat"), models("fallbackCandidates"))
+            assertEquals(listOf(0, 1), entries("fallbackCandidates").map { it.getValue("order").jsonPrimitive.int })
+            val regular = score("candidates", 1)
+            val fallback = score("fallbackCandidates", 0)
+            assertEquals("regular", regular.getValue("phase").jsonPrimitive.content)
+            assertEquals("cooldown_fallback", fallback.getValue("phase").jsonPrimitive.content)
+            assertEquals(regularLateScore.total, regular.getValue("total").jsonPrimitive.double, 1e-9)
+            assertEquals(fullLateScore.total, fallback.getValue("total").jsonPrimitive.double, 1e-9)
+            assertEquals(2, fallback.getValue("groupSize").jsonPrimitive.int)
+            assertEquals(regular.getValue("sampledAt"), fallback.getValue("sampledAt"))
         }
     }
 
@@ -282,6 +337,14 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
                     assertEquals(listOf(primary.id, alternate.id), trace.getValue("candidates").jsonArray.map {
                         it.jsonObject.getValue("channelId").jsonPrimitive.content
                     })
+                    val permit = assertNotNull(app.candidateCooldown.acquire(alternate.id, alternate.keys.single().id, "m1"))
+                    app.candidateCooldown.recordFailure(permit, FailureKind.RATE_LIMITED, retryAfterMs = 60_000)
+                    val refreshed = live().getValue("routes").jsonArray.single().jsonObject.getValue("candidates").jsonArray
+                        .map { it.jsonObject }.associateBy { it.getValue("channelId").jsonPrimitive.content }
+                    val cooledScore = refreshed.getValue(alternate.id).getValue("score").jsonObject
+                    assertEquals("cooldown_fallback", cooledScore.getValue("phase").jsonPrimitive.content)
+                    val regularScore = refreshed.getValue(primary.id).getValue("score").jsonObject
+                    assertEquals("regular", regularScore.getValue("phase").jsonPrimitive.content)
                 } finally {
                     release.complete(Unit)
                     val response = pending.await()

@@ -1,6 +1,7 @@
 package dev.soven.prismllm.routing.domain.scheduling
 
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
 
 data class CandidateScore(
     val total: Double,
@@ -19,7 +20,7 @@ data class CandidateScore(
 
 data class CandidateSchedule(
     val candidates: List<RouteCandidate>,
-    val scores: Map<RouteCandidate, CandidateScore>,
+    val scores: Map<RouteCandidateKey, CandidateScore>,
 )
 
 internal class CandidateScoring {
@@ -28,16 +29,16 @@ internal class CandidateScoring {
         stats: RouteCandidateStatsProvider,
         occupancy: Map<CandidateLoadKey, Int>,
         stream: Boolean,
-    ): Map<RouteCandidate, CandidateScore> {
+    ): Map<RouteCandidateKey, CandidateScore> {
         if (candidates.isEmpty()) return emptyMap()
-        val values = candidates.associateWith(stats::stats)
+        val values = candidates.associate { it.key to stats.stats(it) }
         val groups = candidates.sortedBy { it.position }.groupBy { it.channel.id to it.credential.id }.values
         val maxWeight = groups.maxOf { it.first().credential.weight.coerceAtLeast(1) }.toDouble()
         val maxLoad = groups.maxOf {
             occupancy[CandidateLoadKey(it.first().channel.id, it.first().credential.id)] ?: 0
         }.coerceAtLeast(1)
         val coldStart = candidates.size > 1 && candidates.all { candidate ->
-            val value = values.getValue(candidate)
+            val value = values.getValue(candidate.key)
             value.samples < 20 && value.liveSamples < 5 &&
                 (occupancy[CandidateLoadKey(candidate.channel.id, candidate.credential.id)] ?: 0) == 0
         }
@@ -45,7 +46,7 @@ internal class CandidateScoring {
         return buildMap {
             groups.forEach { group ->
                 val components = group.map { candidate ->
-                    val value = values.getValue(candidate)
+                    val value = values.getValue(candidate.key)
                     val successSource = when {
                         value.liveSamples >= 5 -> if (value.liveSuccessRate == null) "neutral" else "live"
                         value.samples >= 20 -> if (value.successRate == null) "neutral" else "historical"
@@ -102,7 +103,7 @@ internal class CandidateScoring {
                     latencySource = source { it.latencySource },
                     groupSize = group.size,
                 )
-                group.forEach { put(it, groupScore) }
+                group.forEach { put(it.key, groupScore) }
             }
         }
     }

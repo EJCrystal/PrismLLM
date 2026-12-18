@@ -84,7 +84,7 @@ curl "http://localhost:8080/v1beta/models/gemini-2.5-flash:streamGenerateContent
 | 模型已配置且协议可达，但未解析到有效路由、路由为空或候选凭据均不可用 | `503` | `model_credentials_unavailable` |
 | 模型已配置，但当前协议不受支持且无法转换 | `400` | `protocol_not_supported` |
 
-`model_credentials_unavailable` 不表示可以使用未选凭据兜底。缺少路由或路由为空时应检查路由模式、匹配规则和凭据授权；凭据停用时需等待自动恢复或人工处理。只有路由中存在符合本次授权及协议范围的临时停用静态密钥时才会返回 `Retry-After`，取这些密钥中最早的可路由时间；密钥被探测租约占用时，重试提示同样等到租约结束。人工与永久停用不会自行恢复，因此不给出重试提示。
+`model_credentials_unavailable` 不表示可以使用未选凭据兜底。候选池为空时应检查有效的渠道模型映射、密钥模型授权和可用状态；凭据停用时需等待自动恢复或人工处理。只有模型池中存在符合本次授权及协议范围的临时停用静态密钥时才会返回 `Retry-After`，取这些密钥中最早的可路由时间；密钥被探测租约占用时，重试提示同样等到租约结束。人工与永久停用不会自行恢复，因此不给出重试提示。
 
 ---
 
@@ -185,7 +185,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 默认关闭。自建渠道可在「密钥 → 管理模型」开启当前密钥的「定时同步上游模型」。系统按管理台「系统配置 → 模型目录同步」中的五段式 cron 表达式执行，默认 `*/5 * * * *`（每 5 分钟，按网关服务器时区）；每次用该密钥自己的鉴权和出口读取上游目录，成功后以返回的模型更新该密钥授权，其他密钥不受影响。关闭后保留当前授权供手动编辑。
 
-渠道或凭据停用时暂停；请求失败、超时、响应无效或空目录时保留上次结果。已配置的 Canonical 映射会保留，模型回归后可继续使用原映射和路由。同步不会创建新路由、修改调用方访问范围或配置价格；新模型进入目录后，需要在「模型路由」配置凭据才能对外调用。
+渠道或凭据停用时暂停；请求失败、超时、响应无效或空目录时保留上次结果。已配置的 Canonical 映射会保留，模型回归后可继续使用原映射和路由。同步不会创建新路由、修改调用方访问范围或配置价格；模型池按有效渠道映射与密钥模型授权自动生成。
 
 已启用并保存定时同步后，可在密钥的「管理模型」点击「立即同步」。只刷新这条凭据，沿用定时同步的规则，不改动定时任务。自建渠道需要先保存未提交的编辑，同步使用已保存的地址、凭据和出口。相同凭据已在同步时不重复请求上游。
 
@@ -247,7 +247,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 | GET /admin/api/model-routes?q=&offset=&limit= | 搜索与分页有模型映射或仍设有首选渠道的对外模型，包括当前离线的模型。q 为模型 ID 子串，最长 200 字符；offset 默认 0，limit 默认 100、范围 1..500。返回 {items,total,offset,limit}；每项含 modelId、pinnedChannelId、availableCount、totalCount、revision。 |
 | GET /admin/api/model-routes/options | 调用方访问范围编辑器使用的自动池目录。返回 models[]，每项含 modelId、revision 与 entries[]，候选项仅含 channelId、credentialType、credentialId、selectable 和 reason。 |
 | GET /admin/api/model-routes/detail?modelId= | 精确读取模型自动池。返回 modelId、revision、effectiveRevision、pinnedChannelId、availableCredentials；凭据项包含只读渠道/密钥名称、upstreamModels、protocols、selectable 与不可用原因。 |
-| PUT /admin/api/model-routes | 设置或清除首选渠道。管理员会话与 CSRF 必需；请求为 {modelId,pinnedChannelId,expectedRevision}，清除首选时 pinnedChannelId 为 null。成功返回最新详情并递增 revision。 |
+| PUT /admin/api/model-routes | 设置或清除首选渠道。管理员会话与 CSRF 必需；请求为 {modelId,pinnedChannelId,expectedRevision}，请求必须显式包含 pinnedChannelId，清除首选时传 null。成功返回同一快照的详情并递增 revision。 |
 
 模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。删除首选渠道时自动清除 pin 并递增 revision；模型离线或失去映射时仍可清除已有 pin，没有可用渠道映射时 effectiveRevision 为空。模型既无映射也未设首选时返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin。池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选密钥，totalCount 包含池中不可用密钥。
 
@@ -257,7 +257,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 每个模型的候选密钥池使用统一评分：成功率贡献 40%、延迟贡献 30%、空闲度贡献 20%、密钥权重贡献 10%。评分相同则按确定的候选顺序稳定排序。首选渠道的候选始终排在非首选渠道前面，其余候选依评分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。
 
-已移除旧路由列表、路由模式/模板/规则、全局自动开关、按模型策略、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。
+已移除旧路由列表、路由模式/模板/规则、全局自动开关、按模型策略、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。部署前请查看 [V98 升级与回退](configuration.md#v98-自动模型池)。
 
 ### 3. 模型发现与协议探测
 

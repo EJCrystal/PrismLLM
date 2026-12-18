@@ -56,6 +56,16 @@ class ModelRoutePinRepository(private val database: Database) : ModelRoutePinRea
         expectedRevision: Long,
         validate: (ModelRoutePinSnapshot) -> Unit = {},
     ): ModelRoutePinSnapshot = suspendTransaction(database) {
+        saveInTransaction(modelId, pinnedChannelId, expectedRevision, validate)
+    }
+
+    internal fun saveInTransaction(
+        modelId: String,
+        pinnedChannelId: String?,
+        expectedRevision: Long,
+        validate: (ModelRoutePinSnapshot) -> Unit,
+    ): ModelRoutePinSnapshot {
+        requireTransaction()
         require(modelId.length in 1..200)
         require(pinnedChannelId == null || pinnedChannelId.length in 1..36)
         require(expectedRevision >= 0)
@@ -80,7 +90,7 @@ class ModelRoutePinRepository(private val database: Database) : ModelRoutePinRea
             it[revision] = expectedRevision + 1
             it[updatedAt] = now
         }
-        ModelRoutePinSnapshot(modelId, expectedRevision + 1, pinnedChannelId)
+        return ModelRoutePinSnapshot(modelId, expectedRevision + 1, pinnedChannelId)
     }
 
     private fun ResultRow.toSnapshot() = ModelRoutePinSnapshot(

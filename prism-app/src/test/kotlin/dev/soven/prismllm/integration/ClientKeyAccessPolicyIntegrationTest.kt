@@ -284,7 +284,27 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
                 contentType(ContentType.Application.Json)
                 setBody("""{"name":"disabled-model","accessPolicy":$policy}""")
             }
-            assertEquals(HttpStatusCode.BadRequest, disabledModel.status)
+            assertEquals(HttpStatusCode.BadRequest, disabledModel.status, disabledModel.bodyAsText())
+
+            val denyPolicy = unrestricted.replace("\"models\":{\"mode\":\"unrestricted\",\"ids\":[]}",
+                "\"models\":{\"mode\":\"denylist\",\"ids\":[\"Configured-Model\"]}")
+            val deniedKey = client.create(auth, denyPolicy)
+            assertEquals(setOf("Configured-Model"), assertNotNull(app.clientKeyRepository.find(deniedKey.id())).accessPolicy.deniedModelIds)
+            java.sql.DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeUpdate("UPDATE channels SET enabled = true WHERE id = '${channel.id}'")
+                    statement.executeUpdate("UPDATE channel_keys SET state = 'ACTIVE' WHERE id = '${channel.keys.single().id}'")
+                }
+            }
+            assertTrue(app.modelCatalog.findCandidates("Configured-Model", null).isNotEmpty())
+            val denied = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer ${deniedKey["key"]!!.jsonPrimitive.content}")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"Configured-Model","messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.Forbidden, denied.status, denied.bodyAsText())
+            assertEquals("model_access_denied", denied.headers["X-Prism-Error-Code"])
+            assertTrue(fake.requests.isEmpty())
         }
     }
 

@@ -261,6 +261,29 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelector('.live-flight:not(.is-return)'), flight)
   })
 
+  it('区分冷却兜底参考分、全池兜底决策分与常规决策分', async () => {
+    const [, initiallyCooled] = snapshot.traces[0].candidates
+    const lateCooled = snapshot.traces[0].candidates[0]
+    lateCooled.score = makeScore({ total: 0.82 })
+    snapshot.traces[0].fallbackCandidates = [
+      { ...lateCooled, order: 0, score: makeScore({ total: 0.61, phase: 'cooldown_fallback' }) },
+      { ...initiallyCooled, order: 1, score: makeScore({ total: 0.77, phase: 'cooldown_fallback' }) },
+    ]
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.54, phase: 'cooldown_fallback' })
+
+    await mount()
+    const reference = host.querySelector('.routing-score[data-kind="current"]')
+    assert.match(text(reference.querySelector('summary')), /冷却兜底当前参考分\s*54.0/)
+    host.querySelector('.live-trace-button').click()
+    await settle()
+    assert.match(text(host.querySelector('[data-phase="regular"] summary')), /决策分\s*82.0/)
+    const fallback = host.querySelector('[data-phase="cooldown_fallback"]')
+    assert.match(text(fallback), /冷却兜底顺序/)
+    const summaries = [...fallback.querySelectorAll('summary')].map(text)
+    assert.match(summaries[0], /冷却兜底决策分\s*61.0/)
+    assert.match(summaries[1], /冷却兜底决策分\s*77.0/)
+  })
+
   it('处理无评分快照并说明冷启动和非流式评分', async () => {
     snapshot.routes[0].candidates[2].attempts = 1
     snapshot.routes[0].candidates[0].score = makeScore({

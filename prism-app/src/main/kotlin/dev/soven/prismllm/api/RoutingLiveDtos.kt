@@ -73,6 +73,7 @@ data class RoutingLiveTraceResponse(
     val bytesOut: Long = 0,
     val tokensPerSecond: Double? = null,
     val candidates: List<RoutingLiveTraceCandidateResponse> = emptyList(),
+    val fallbackCandidates: List<RoutingLiveTraceCandidateResponse> = emptyList(),
     val attempts: List<RoutingLiveAttemptResponse> = emptyList(),
     val skipped: List<RoutingLiveSkipResponse> = emptyList(),
 )
@@ -139,4 +140,5 @@ data class RoutingLiveScoreResponse(
     val sampledAt: Long,
     val stream: Boolean,
     val protocol: String,
+    val phase: String = "regular",
 )

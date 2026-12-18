@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class SaveModelRoutePinRequest(
     val modelId: String,
-    val pinnedChannelId: String? = null,
+    val pinnedChannelId: String?,
     val expectedRevision: Long,
 )
 

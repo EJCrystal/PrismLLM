@@ -14,13 +14,20 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.put
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
-import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
+import org.jetbrains.exposed.v1.jdbc.transactions.inTopLevelSuspendTransaction
+import java.sql.Connection
 
 /** Mounted inside /admin/api; model IDs remain query/body values because canonical IDs may contain '/'. */
 internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
-    val directory = ModelCredentialRouteDirectory(app.databaseFactory.database)
+    val database = app.databaseFactory.database
+    val directory = ModelCredentialRouteDirectory(database)
+    val pinRepository = app.modelRoutePinRepository
 
     get("/model-routes") {
         call.requireAdmin(app)
@@ -30,12 +37,13 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         if (query.length > 200 || query.any(Char::isISOControl)) {
             throw badRequest("invalid_model_route_query", "模型路由搜索条件无效")
         }
-        val current = directory.load()
-        val pins = app.modelRoutePinRepository.list().associateBy { it.modelId }
-        val items = (current.modelIds + pins.values.filter { it.pinnedChannelId != null }.map { it.modelId }).asSequence()
-            .filter { it.contains(query, ignoreCase = true) }
-            .sorted()
-            .map { modelId ->
+        val page = inTopLevelSuspendTransaction(database, Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) {
+            val current = directory.loadInTransaction()
+            val pins = pinRepository.listInTransaction().associateBy { it.modelId }
+            val modelIds = (current.modelIds + pins.values.filter { it.pinnedChannelId != null }.map { it.modelId })
+                .filter { it.contains(query, ignoreCase = true) }
+                .sorted()
+            val items = modelIds.drop(offset).take(limit).map { modelId ->
                 val credentials = current.available(modelId)
                 ModelRouteListItem(
                     modelId = modelId,
@@ -44,17 +52,19 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
                     totalCount = credentials.size,
                     revision = pins[modelId]?.revision ?: 0,
                 )
-            }.toList()
+            }
+            ModelRouteListResponse(items, modelIds.size, offset, limit)
+        }
         call.response.headers.append("Cache-Control", "no-store")
-        call.respond(ModelRouteListResponse(items.drop(offset).take(limit), items.size, offset, limit))
+        call.respond(page)
     }
 
     /** Dynamic pool identities for caller-key access scopes; no credential material is returned. */
     get("/model-routes/options") {
         call.requireAdmin(app)
-        val models = suspendTransaction(app.databaseFactory.database) {
+        val models = inTopLevelSuspendTransaction(database, Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) {
             val current = directory.loadInTransaction()
-            val pins = app.modelRoutePinRepository.listInTransaction().associateBy { it.modelId }
+            val pins = pinRepository.listInTransaction().associateBy { it.modelId }
             current.modelIds.sorted().map { modelId ->
                 ModelRouteAccessOptionResponse(
                     modelId = modelId,
@@ -70,33 +80,32 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
     get("/model-routes/detail") {
         call.requireAdmin(app)
         val modelId = validateModelRouteModelId(call.requiredQuery("modelId", "缺少对外模型 ID"))
-        val channels = app.channelRepository.list()
-        val pin = app.modelRoutePinRepository.find(modelId)
-        val current = directory.load()
-        val resolved = app.modelRouteResolver.resolve(modelId, channels, pin)
-        if (modelId !in current.modelIds && pin?.pinnedChannelId == null) {
-            throw notFound("model_route_not_found", "对外模型不存在")
+        val detail = inTopLevelSuspendTransaction(database, Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) {
+            val pin = pinRepository.findInTransaction(modelId)
+            val current = directory.loadInTransaction()
+            if (modelId !in current.modelIds && pin?.pinnedChannelId == null) {
+                throw notFound("model_route_not_found", "对外模型不存在")
+            }
+            val resolved = app.modelRouteResolver.resolve(modelId, app.channelRepository.listInTransaction(), pin)
+            modelRouteDetail(modelId, pin, resolved, current)
         }
         call.response.headers.append("Cache-Control", "no-store")
-        call.respond(modelRouteDetail(modelId, pin, resolved, current))
+        call.respond(detail)
     }
 
     put("/model-routes") {
         call.requireAdmin(app)
-        val request = call.receive<SaveModelRoutePinRequest>()
+        val request = decodeModelRoutePinRequest(call.receive<JsonObject>())
         val modelId = validateModelRouteModelId(request.modelId)
-        val pinnedChannelId = request.pinnedChannelId?.trim()?.takeIf { it.isNotEmpty() }
+        val pinnedChannelId = request.pinnedChannelId?.trim()
         if (request.expectedRevision < 0) throw badRequest("invalid_model_route_revision", "路由版本无效")
-        if (pinnedChannelId != null && (pinnedChannelId.length > 36 || pinnedChannelId.any(Char::isISOControl))) {
+        if (pinnedChannelId != null && (pinnedChannelId.length !in 1..36 || pinnedChannelId.any(Char::isISOControl))) {
             throw badRequest("invalid_model_route_pin", "首选渠道 ID 无效")
         }
-        val saved = try {
-            app.modelRoutePinRepository.save(
-                modelId = modelId,
-                pinnedChannelId = pinnedChannelId,
-                expectedRevision = request.expectedRevision,
-                validate = { existing ->
-                    val current = directory.loadInTransaction()
+        val detail = try {
+            inTopLevelSuspendTransaction(database, Connection.TRANSACTION_REPEATABLE_READ) {
+                val current = directory.loadInTransaction()
+                val saved = pinRepository.saveInTransaction(modelId, pinnedChannelId, request.expectedRevision) { existing ->
                     if (modelId !in current.modelIds && existing.pinnedChannelId == null) {
                         throw notFound("model_route_not_found", "对外模型不存在")
                     }
@@ -105,8 +114,10 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
                         }) {
                         throw badRequest("invalid_model_route_pin", "所选渠道没有当前可用的模型密钥")
                     }
-                },
-            )
+                }
+                val resolved = app.modelRouteResolver.resolve(modelId, app.channelRepository.listInTransaction(), saved)
+                modelRouteDetail(modelId, saved, resolved, current)
+            }
         } catch (cause: ModelRoutePinRevisionChangedException) {
             throw GatewayError(
                 HttpStatusCode.Conflict,
@@ -116,16 +127,19 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
             )
         }
         call.markAdminAuditDetails(buildJsonObject {
-            put("modelId", saved.modelId)
-            put("revision", saved.revision)
-            put("pinnedChannelId", saved.pinnedChannelId)
+            put("modelId", detail.modelId)
+            put("revision", detail.revision)
+            put("pinnedChannelId", detail.pinnedChannelId)
         })
-        val channels = app.channelRepository.list()
-        val current = directory.load()
-        val resolved = app.modelRouteResolver.resolve(modelId, channels, saved)
         call.response.headers.append("Cache-Control", "no-store")
-        call.respond(modelRouteDetail(modelId, saved, resolved, current))
+        call.respond(detail)
     }
+}
+
+internal fun decodeModelRoutePinRequest(body: JsonObject): SaveModelRoutePinRequest = try {
+    Json.decodeFromJsonElement<SaveModelRoutePinRequest>(body)
+} catch (_: SerializationException) {
+    throw badRequest("invalid_model_route_pin", "请明确指定首选渠道，清除时提交 null")
 }
 
 private fun modelRouteDetail(

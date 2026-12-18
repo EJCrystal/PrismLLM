@@ -29,9 +29,9 @@ class CandidateSchedulerTest {
         val result = scheduler.schedule(listOf(fallback, preferredAlias, preferred), null, stats, emptyMap(), false)
 
         assertEquals(listOf(preferred, preferredAlias, fallback), result.candidates)
-        assertEquals(result.scores.getValue(preferred), result.scores.getValue(preferredAlias))
-        assertEquals(2, result.scores.getValue(preferred).groupSize)
-        assertTrue(result.scores.getValue(preferred).total > result.scores.getValue(fallback).total)
+        assertEquals(result.scores.getValue(preferred.key), result.scores.getValue(preferredAlias.key))
+        assertEquals(2, result.scores.getValue(preferred.key).groupSize)
+        assertTrue(result.scores.getValue(preferred.key).total > result.scores.getValue(fallback.key).total)
     }
 
     @Test
@@ -49,10 +49,26 @@ class CandidateSchedulerTest {
 
         val result = scheduler.schedule(listOf(first, pinnedLowScore, pinnedHighScore), "b", stats, emptyMap(), false)
 
-        assertTrue(result.scores.getValue(first).total > result.scores.getValue(pinnedHighScore).total)
+        assertTrue(result.scores.getValue(first.key).total > result.scores.getValue(pinnedHighScore.key).total)
         assertEquals(listOf(pinnedHighScore, pinnedLowScore, first), result.candidates)
         val unpinned = scheduler.schedule(listOf(first, pinnedLowScore, pinnedHighScore), null, stats, emptyMap(), false)
         assertEquals(listOf(first, pinnedHighScore, pinnedLowScore), unpinned.candidates)
+    }
+
+    @Test
+    fun equalScoresUseStablePositionAndWeightIsPartOfTheScore() {
+        val heavier = candidate("a", "heavy", 1, weight = 2)
+        val lighter = candidate("b", "light", 0, weight = 1)
+        val stats = RouteCandidateStatsProvider { RouteCandidateStats() }
+
+        val result = scheduler.schedule(listOf(lighter, heavier), null, stats, emptyMap(), false)
+
+        assertTrue(result.scores.getValue(heavier.key).total > result.scores.getValue(lighter.key).total)
+        assertEquals(listOf(heavier, lighter), result.candidates)
+        val equalWeight = candidate("a", "heavy", 1, weight = 1)
+        val tied = scheduler.schedule(listOf(equalWeight, lighter), null, stats, emptyMap(), false)
+        assertEquals(listOf(lighter, equalWeight), tied.candidates)
+        assertEquals(tied.scores.getValue(equalWeight.key).total, tied.scores.getValue(lighter.key).total)
     }
 
     @Test
@@ -92,18 +108,18 @@ class CandidateSchedulerTest {
 
         val scores = scheduler.scores(candidates, stats, emptyMap(), stream = false)
 
-        assertScore(0.2, scores.getValue(candidates[0]).success)
-        assertEquals("neutral", scores.getValue(candidates[0]).successSource)
-        assertScore(0.1, scores.getValue(candidates[1]).success)
-        assertEquals("historical", scores.getValue(candidates[1]).successSource)
-        assertScore(0.1, scores.getValue(candidates[2]).success)
-        assertEquals("historical", scores.getValue(candidates[2]).successSource)
-        assertScore(0.3, scores.getValue(candidates[3]).success)
-        assertEquals("live", scores.getValue(candidates[3]).successSource)
-        assertScore(0.2, scores.getValue(candidates[4]).success)
-        assertEquals("neutral", scores.getValue(candidates[4]).successSource)
-        assertScore(0.0, scores.getValue(candidates[5]).success)
-        assertScore(0.4, scores.getValue(candidates[6]).success)
+        assertScore(0.2, scores.getValue(candidates[0].key).success)
+        assertEquals("neutral", scores.getValue(candidates[0].key).successSource)
+        assertScore(0.1, scores.getValue(candidates[1].key).success)
+        assertEquals("historical", scores.getValue(candidates[1].key).successSource)
+        assertScore(0.1, scores.getValue(candidates[2].key).success)
+        assertEquals("historical", scores.getValue(candidates[2].key).successSource)
+        assertScore(0.3, scores.getValue(candidates[3].key).success)
+        assertEquals("live", scores.getValue(candidates[3].key).successSource)
+        assertScore(0.2, scores.getValue(candidates[4].key).success)
+        assertEquals("neutral", scores.getValue(candidates[4].key).successSource)
+        assertScore(0.0, scores.getValue(candidates[5].key).success)
+        assertScore(0.4, scores.getValue(candidates[6].key).success)
     }
 
     @Test
@@ -129,16 +145,16 @@ class CandidateSchedulerTest {
 
         val streamScores = scheduler.scores(streaming, streamingStats, emptyMap(), stream = true)
 
-        assertScore(0.15, streamScores.getValue(streaming[0]).latency)
-        assertEquals("live", streamScores.getValue(streaming[0]).latencySource)
-        assertScore(0.0, streamScores.getValue(streaming[1]).latency)
-        assertEquals("historical", streamScores.getValue(streaming[1]).latencySource)
-        assertScore(0.2, streamScores.getValue(streaming[2]).latency)
-        assertEquals("historical", streamScores.getValue(streaming[2]).latencySource)
-        assertScore(0.15, streamScores.getValue(streaming[3]).latency)
-        assertEquals("neutral", streamScores.getValue(streaming[3]).latencySource)
-        assertScore(0.0, streamScores.getValue(streaming[4]).latency)
-        assertScore(0.15, streamScores.getValue(streaming[5]).latency)
+        assertScore(0.15, streamScores.getValue(streaming[0].key).latency)
+        assertEquals("live", streamScores.getValue(streaming[0].key).latencySource)
+        assertScore(0.0, streamScores.getValue(streaming[1].key).latency)
+        assertEquals("historical", streamScores.getValue(streaming[1].key).latencySource)
+        assertScore(0.2, streamScores.getValue(streaming[2].key).latency)
+        assertEquals("historical", streamScores.getValue(streaming[2].key).latencySource)
+        assertScore(0.15, streamScores.getValue(streaming[3].key).latency)
+        assertEquals("neutral", streamScores.getValue(streaming[3].key).latencySource)
+        assertScore(0.0, streamScores.getValue(streaming[4].key).latency)
+        assertScore(0.15, streamScores.getValue(streaming[5].key).latency)
 
         val nonStreaming = listOf(
             candidate("g", "nonstream-history", 6),
@@ -154,12 +170,12 @@ class CandidateSchedulerTest {
         }
 
         val nonStreamScores = scheduler.scores(nonStreaming, nonStreamingStats, emptyMap(), stream = false)
-        assertScore(0.15, nonStreamScores.getValue(nonStreaming[0]).latency)
-        assertEquals("historical", nonStreamScores.getValue(nonStreaming[0]).latencySource)
-        assertScore(0.0, nonStreamScores.getValue(nonStreaming[1]).latency)
-        assertEquals("live", nonStreamScores.getValue(nonStreaming[1]).latencySource)
-        assertScore(0.225, nonStreamScores.getValue(nonStreaming[2]).latency)
-        assertEquals("historical", nonStreamScores.getValue(nonStreaming[2]).latencySource)
+        assertScore(0.15, nonStreamScores.getValue(nonStreaming[0].key).latency)
+        assertEquals("historical", nonStreamScores.getValue(nonStreaming[0].key).latencySource)
+        assertScore(0.0, nonStreamScores.getValue(nonStreaming[1].key).latency)
+        assertEquals("live", nonStreamScores.getValue(nonStreaming[1].key).latencySource)
+        assertScore(0.225, nonStreamScores.getValue(nonStreaming[2].key).latency)
+        assertEquals("historical", nonStreamScores.getValue(nonStreaming[2].key).latencySource)
     }
 
     @Test
@@ -173,12 +189,12 @@ class CandidateSchedulerTest {
             stream = false,
         )
 
-        assertScore(0.2, occupiedScores.getValue(light).load)
-        assertScore(0.0, occupiedScores.getValue(heavy).load)
-        assertScore(0.1 / 3, occupiedScores.getValue(light).weight)
-        assertScore(0.1, occupiedScores.getValue(heavy).weight)
-        assertScore(0.2 + 0.15 + 0.2 + 0.1 / 3, occupiedScores.getValue(light).total)
-        assertScore(0.2 + 0.15 + 0.1, occupiedScores.getValue(heavy).total)
+        assertScore(0.2, occupiedScores.getValue(light.key).load)
+        assertScore(0.0, occupiedScores.getValue(heavy.key).load)
+        assertScore(0.1 / 3, occupiedScores.getValue(light.key).weight)
+        assertScore(0.1, occupiedScores.getValue(heavy.key).weight)
+        assertScore(0.2 + 0.15 + 0.2 + 0.1 / 3, occupiedScores.getValue(light.key).total)
+        assertScore(0.2 + 0.15 + 0.1, occupiedScores.getValue(heavy.key).total)
 
         val idleScores = scheduler.scores(listOf(light, heavy), stats, emptyMap(), stream = false)
         assertTrue(idleScores.values.all { it.load == 0.2 })
@@ -199,9 +215,9 @@ class CandidateSchedulerTest {
         }
 
         val scores = scheduler.scores(listOf(first, alias), stats, emptyMap(), stream = false)
-        val sharedScore = scores.getValue(first)
+        val sharedScore = scores.getValue(first.key)
 
-        assertEquals(sharedScore, scores.getValue(alias))
+        assertEquals(sharedScore, scores.getValue(alias.key))
         assertScore(0.2, sharedScore.success)
         assertScore(0.075, sharedScore.latency)
         assertScore(0.2, sharedScore.load)

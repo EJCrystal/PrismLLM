@@ -61,6 +61,22 @@ class ModelRouteResolverTest {
         assertNull(resolver.resolve("not-configured", listOf(channel("a"))))
     }
 
+    @Test
+    fun fingerprintTracksGrantedAliasesButNotInputOrderOrInactiveMappings() {
+        val primary = ChannelModelRecord("upstream", "model-a")
+        val alias = ChannelModelRecord("alias", "model-a")
+        val inactive = ChannelModelRecord("inactive", "model-a", catalogActive = false)
+        val original = channel("a", mappings = listOf(primary, alias), keys = listOf(key("a", "a-key", "upstream", "alias")))
+        val other = channel("b")
+
+        val fingerprint = resolver.resolve("model-a", listOf(original, other))?.routeFingerprint
+        val reordered = original.copy(modelMappings = listOf(inactive, alias, primary))
+        assertEquals(fingerprint, resolver.resolve("model-a", listOf(other, reordered))?.routeFingerprint)
+
+        val reduced = original.copy(keys = listOf(key("a", "a-key", "upstream")))
+        assertNotEquals(fingerprint, resolver.resolve("model-a", listOf(reduced, other))?.routeFingerprint)
+    }
+
     private fun key(channelId: String, id: String, vararg models: String) = ChannelKeyRecord(
         id = id,
         channelId = channelId,

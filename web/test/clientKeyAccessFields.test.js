@@ -369,6 +369,12 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(state.value.models.mode, 'denylist')
   })
 
+  it('可以把仅由停用渠道承载的模型预先加入模型黑名单', async () => {
+    await mount({ ...unrestricted(), models: { mode: 'denylist', ids: [] } })
+    await chooseModel('model-b')
+    assert.deepEqual(state.value.models, { mode: 'denylist', ids: ['model-b'] })
+  })
+
   it('渠道与密钥混合模式挂载即统一为渠道模式并提示重新确认', async () => {
     await mount({
       channels: { mode: 'allowlist', ids: ['channel-a'] },

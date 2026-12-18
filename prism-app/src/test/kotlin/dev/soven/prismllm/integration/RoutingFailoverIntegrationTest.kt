@@ -540,10 +540,9 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     fun `cache affinity resets when the route fingerprint changes`() = runBlocking {
         app.close()
         app = GatewayApplication(config())
-        val first = createChannelWithBaseUrl("affinity-first", "${fake.baseUrl}/ok/v1")
-        val second = createChannelWithBaseUrl("affinity-second", "${fake.baseUrl}/ok/v1")
-        exposeAsModel("affinity-revision", first to "m1", second to "m2")
-        authorizeModelKeysFor("affinity-revision", first to first.keys.single(), second to second.keys.single())
+        val first = createChannelWithBaseUrl("affinity-z-original", "${fake.baseUrl}/ok/v1")
+        val second = createChannelWithBaseUrl("affinity-a-new", "${fake.baseUrl}/ok/v1")
+        exposeAsModel("affinity-revision", first to "m1")
         val key = createClientKey()
 
         testApplication {
@@ -558,8 +557,9 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, send().status)
             assertEquals(first.id, awaitRequestLog().channelId)
 
-            // 自动池成员变化会改变指纹；旧亲和不能越过新的池成员。
-            authorizeModelKeysFor("affinity-revision", second to second.keys.single())
+            exposeAsModel("affinity-revision", second to "m2")
+            assertEquals(listOf(second.id, first.id),
+                app.modelCatalog.findCandidates("affinity-revision", GatewayProtocol.CHAT_COMPLETIONS).map { it.channel.id })
             assertEquals(HttpStatusCode.OK, send().status)
             awaitRequestLogCount(2)
             val secondLog = app.requestLogRepository.list(10).first()
@@ -626,32 +626,39 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
         app.close()
         app = GatewayApplication(config(cooldownTransientBaseMs = 300))
         val failing = createChannelWithBaseUrl(
-            "affinity-post-commit",
+            "affinity-post-commit-z-failing",
             "${fake.baseUrl}/responses-failed/v1",
             protocols = listOf(GatewayProtocol.RESPONSES),
             modelMappings = mappingsOf("m1"),
         )
         val backup = createChannelWithBaseUrl(
-            "affinity-post-commit-backup",
+            "affinity-post-commit-a-backup",
             "${fake.baseUrl}/ok/v1",
             protocols = listOf(GatewayProtocol.RESPONSES),
             modelMappings = mappingsOf("m1"),
         )
-        exposeAsModel("affinity-post-commit-model", failing to "m1", backup to "m1")
-        authorizeModelKeysFor(
-            "affinity-post-commit-model",
-            failing to failing.keys.single(),
-            backup to backup.keys.single(),
-        )
+        val model = "affinity-post-commit-model"
+        val session = "affinity-post-commit-session"
+        exposeAsModel(model, failing to "m1", backup to "m1")
         val key = createClientKey()
+        val route = app.modelCatalog.resolve(model, GatewayProtocol.RESPONSES)
+        assertEquals(listOf(backup.id, failing.id), route.candidates.map { it.channel.id })
+        val affinityKey = app.cacheAffinityRouter.affinityKey(
+            clientKeyId = app.clientKeyRepository.list().single().id,
+            model = model,
+            routeFingerprint = assertNotNull(route.routeFingerprint),
+            promptCacheKey = null,
+            sessionId = session,
+        )
+        app.cacheAffinityRouter.recordSuccess(assertNotNull(affinityKey), null, route.candidates.last())
 
         testApplication {
             application { app.install(this) }
             suspend fun send() = client.post("/v1/responses") {
                 header(HttpHeaders.Authorization, "Bearer $key")
-                header("x-session-id", "affinity-post-commit-session")
+                header("x-session-id", session)
                 contentType(ContentType.Application.Json)
-                setBody("""{"model":"affinity-post-commit-model","input":[],"stream":true}""")
+                setBody("""{"model":"$model","input":[],"stream":true}""")
             }
 
             // 原生 Responses 流先输出内容（已提交）再发送 response.failed：不故障转移，但 home 必须失效。
@@ -663,17 +670,11 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             awaitCondition("failing channel cooldown to expire", timeoutMs = 5_000) {
                 !app.candidateCooldown.isBlocked(failing.id, failing.keys.single().id, "m1")
             }
-            // 让原 home 的在途负载高于备用渠道：home 未失效时请求仍会先试它，失效后才会按负载改选备用。
-            val slot = app.upstreamOccupancy.begin(failing.id, failing.keys.single().id, "m1")
-            try {
-                assertEquals(HttpStatusCode.OK, send().status)
-                awaitRequestLogCount(2)
-                val second = app.requestLogRepository.list(10).first()
-                assertEquals(backup.id, second.channelId)
-                assertEquals(1, second.upstreamAttempts)
-            } finally {
-                app.upstreamOccupancy.end(slot)
-            }
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitRequestLogCount(2)
+            val second = app.requestLogRepository.list(10).first()
+            assertEquals(backup.id, second.channelId)
+            assertEquals(1, second.upstreamAttempts)
         }
     }
 

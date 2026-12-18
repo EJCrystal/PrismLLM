@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { ApiError } from '../types/api'
 import type { ModelRouteCredential, ModelRouteDetail, ModelRouteSummary } from '../types/api'
 import Icon from './Icon.vue'
 
+const props = defineProps<{ pinEditingDisabled?: boolean }>()
 const emit = defineEmits<{ (event: 'open-live-routing'): void }>()
 
 const models = ref<ModelRouteSummary[]>([])
@@ -17,9 +19,11 @@ const loadingDetail = ref(false)
 const savingPin = ref(false)
 const error = ref('')
 const notice = ref('')
+const pinConflict = ref<'refresh' | 'review' | null>(null)
 const offset = ref(0)
 const total = ref(0)
 const limit = 100
+let listRequest = 0
 let detailRequest = 0
 
 const selectableChannels = computed(() => {
@@ -38,7 +42,19 @@ const stalePin = computed(() => {
   return { id, name: credential?.channelName ?? id }
 })
 const pinChanged = computed(() => (pinDraft.value || null) !== (detail.value?.pinnedChannelId || null))
+const unavailableDraft = computed(() => pinDraft.value !== '' && pinChanged.value &&
+  !selectableChannels.value.some(channel => channel.id === pinDraft.value))
+const canSavePin = computed(() => pinChanged.value && !unavailableDraft.value && pinConflict.value !== 'refresh' &&
+  !loadingModels.value && !loadingDetail.value && !savingPin.value && !props.pinEditingDisabled)
+const savedPinLabel = computed(() => {
+  const id = detail.value?.pinnedChannelId
+  return id ? channelLabel(id) : '未固定渠道'
+})
 const availableCount = computed(() => detail.value?.availableCredentials.filter(item => item.selectable).length ?? 0)
+
+function channelLabel(id: string): string {
+  return detail.value?.availableCredentials.find(entry => entry.channelId === id)?.channelName ?? id
+}
 
 function reasonLabel(credential: ModelRouteCredential): string {
   if (credential.selectable) return '可参与路由'
@@ -57,55 +73,100 @@ function showError(cause: unknown): string {
   return cause instanceof Error ? cause.message : '请求失败，请重试。'
 }
 
-async function loadDetail(modelId: string): Promise<void> {
+function updatePinSummary(result: ModelRouteDetail): void {
+  const index = models.value.findIndex(model => model.modelId === result.modelId)
+  if (index >= 0) models.value[index] = { ...models.value[index], pinnedChannelId: result.pinnedChannelId, revision: result.revision }
+}
+
+async function loadDetail(modelId: string, preserveDraft = false): Promise<void> {
   const requestId = ++detailRequest
-  if (detail.value?.modelId !== modelId) {
+  if (!preserveDraft) {
     detail.value = null
     pinDraft.value = ''
+    pinConflict.value = null
   }
-  if (!modelId) {
-    loadingDetail.value = false
-    return
-  }
-  loadingDetail.value = true
+  loadingDetail.value = !!modelId
+  if (!modelId) return
   error.value = ''
   try {
     const result = await api.getModelRoute(modelId)
     if (requestId !== detailRequest) return
     detail.value = result
-    pinDraft.value = result.pinnedChannelId ?? ''
+    if (preserveDraft) {
+      updatePinSummary(result)
+      pinConflict.value = 'review'
+    } else {
+      pinDraft.value = result.pinnedChannelId ?? ''
+    }
   } catch (cause) {
-    if (requestId === detailRequest) error.value = showError(cause)
+    if (requestId === detailRequest) {
+      error.value = preserveDraft ? '无法读取最新首选渠道：' + showError(cause) : showError(cause)
+    }
   } finally {
     if (requestId === detailRequest) loadingDetail.value = false
   }
 }
 
-async function loadModels(resetOffset = false): Promise<void> {
-  if (resetOffset) offset.value = 0
+async function loadModels(nextOffset = offset.value): Promise<void> {
+  const requestId = ++listRequest
+  const query = search.value
+  detailRequest++
+  loadingDetail.value = false
+  offset.value = nextOffset
   loadingModels.value = true
   error.value = ''
   try {
-    const page = await api.listModelRoutes({ q: search.value, offset: offset.value, limit })
-    models.value = page.items
-    total.value = page.total
-    if (!models.value.some(model => model.modelId === selectedModelId.value)) {
-      selectedModelId.value = models.value[0]?.modelId ?? ''
+    while (true) {
+      const page = await api.listModelRoutes({ q: query, offset: offset.value, limit })
+      if (requestId !== listRequest) return
+      const lastOffset = Math.max(0, Math.floor((page.total - 1) / limit) * limit)
+      if (page.total > 0 && offset.value > lastOffset) {
+        offset.value = lastOffset
+        continue
+      }
+      if (page.total === 0) offset.value = 0
+      models.value = page.items
+      total.value = page.total
+      if (!models.value.some(model => model.modelId === selectedModelId.value)) {
+        selectedModelId.value = models.value[0]?.modelId ?? ''
+      }
+      if (detail.value?.modelId !== selectedModelId.value && !loadingDetail.value) {
+        void loadDetail(selectedModelId.value)
+      }
+      return
     }
-    await loadDetail(selectedModelId.value)
   } catch (cause) {
-    error.value = showError(cause)
+    if (requestId === listRequest) error.value = showError(cause)
   } finally {
-    loadingModels.value = false
+    if (requestId === listRequest) loadingModels.value = false
+  }
+}
+
+function confirmDiscardDraft(): boolean {
+  if (savingPin.value || !pinChanged.value) return true
+  if (!window.confirm('首选渠道尚未保存，离开页面将丢弃修改。')) return false
+  if (pinConflict.value === 'refresh') detail.value = null
+  pinConflict.value = null
+  pinDraft.value = detail.value?.pinnedChannelId ?? ''
+  return true
+}
+
+function retry(): void {
+  if (pinConflict.value === 'refresh') {
+    void loadDetail(selectedModelId.value, true)
+  } else if (confirmDiscardDraft()) {
+    void loadModels()
   }
 }
 
 function applySearch(): void {
+  if (!confirmDiscardDraft()) return
   search.value = searchDraft.value.trim()
-  void loadModels(true)
+  void loadModels(0)
 }
 
 function selectModel(modelId: string): void {
+  if (modelId === selectedModelId.value || loadingModels.value || !confirmDiscardDraft()) return
   selectedModelId.value = modelId
   notice.value = ''
   void loadDetail(modelId)
@@ -113,27 +174,37 @@ function selectModel(modelId: string): void {
 
 async function savePin(): Promise<void> {
   const current = detail.value
-  if (!current || current.modelId !== selectedModelId.value || loadingDetail.value || savingPin.value || !pinChanged.value) return
+  if (!current || current.modelId !== selectedModelId.value || !canSavePin.value) return
+  if (pinConflict.value === 'review' && !window.confirm('当前保存的首选渠道：' + savedPinLabel.value + '。确认覆盖？')) return
+  const pinnedChannelId = pinDraft.value || null
   savingPin.value = true
   error.value = ''
   notice.value = ''
   try {
     const saved = await api.updateModelRoutePin({
       modelId: current.modelId,
-      pinnedChannelId: pinDraft.value || null,
+      pinnedChannelId,
       expectedRevision: current.revision,
     })
-    const index = models.value.findIndex(model => model.modelId === saved.modelId)
-    if (index >= 0) models.value[index] = { ...models.value[index], pinnedChannelId: saved.pinnedChannelId, revision: saved.revision }
+    updatePinSummary(saved)
     if (selectedModelId.value === saved.modelId) {
       detailRequest++
       loadingDetail.value = false
       detail.value = saved
       pinDraft.value = saved.pinnedChannelId ?? ''
+      pinConflict.value = null
       notice.value = '首选渠道已保存。'
     }
+    if (pinnedChannelId === null || loadingModels.value) void loadModels()
   } catch (cause) {
-    if (selectedModelId.value === current.modelId) error.value = showError(cause)
+    if (selectedModelId.value === current.modelId) {
+      if (cause instanceof ApiError && cause.status === 409 && cause.code === 'model_route_pin_revision_changed') {
+        pinConflict.value = 'refresh'
+        void loadDetail(current.modelId, true)
+      } else {
+        error.value = showError(cause)
+      }
+    }
   } finally {
     savingPin.value = false
   }
@@ -141,9 +212,8 @@ async function savePin(): Promise<void> {
 
 function pageBy(delta: number): void {
   const nextOffset = offset.value + delta * limit
-  if (nextOffset < 0 || nextOffset >= total.value) return
-  offset.value = nextOffset
-  void loadModels()
+  if (nextOffset < 0 || nextOffset >= total.value || loadingModels.value || !confirmDiscardDraft()) return
+  void loadModels(nextOffset)
 }
 
 defineExpose({ canLeave: () => !savingPin.value, hasUnsavedChanges: () => pinChanged.value })
@@ -164,7 +234,7 @@ onMounted(() => { void loadModels() })
 
     <div v-if="error" class="route-message error" role="alert">
       <span>{{ error }}</span>
-      <button class="button secondary" type="button" @click="loadModels()">重试</button>
+      <button class="button secondary" type="button" @click="retry">重试</button>
     </div>
     <div v-if="notice" class="route-message success" role="status">{{ notice }}</div>
 
@@ -184,6 +254,7 @@ onMounted(() => { void loadModels() })
             class="route-model-item"
             :class="{ selected: model.modelId === selectedModelId }"
             :aria-pressed="model.modelId === selectedModelId"
+            :disabled="loadingModels"
             @click="selectModel(model.modelId)"
           >
             <span class="route-model-name">{{ model.modelId }}</span>
@@ -200,7 +271,7 @@ onMounted(() => { void loadModels() })
         </footer>
       </aside>
 
-      <main class="panel route-model-detail">
+      <section class="panel route-model-detail" aria-label="模型路由详情">
         <div v-if="loadingDetail" class="route-empty">正在载入路由池…</div>
         <div v-else-if="!detail" class="route-empty">选择一个模型查看自动候选池。</div>
         <template v-else>
@@ -218,14 +289,18 @@ onMounted(() => { void loadModels() })
               <p>首选渠道只在有可用密钥时排在最前；不可用或失败时仍会自动回退。</p>
             </div>
             <div class="route-pin-control">
-              <select v-model="pinDraft" aria-label="首选渠道" :disabled="savingPin">
+              <select v-model="pinDraft" aria-label="首选渠道" :disabled="savingPin || loadingModels || props.pinEditingDisabled">
                 <option value="">不固定渠道，全部候选按评分排序</option>
                 <option v-if="stalePin" :value="stalePin.id">{{ stalePin.name }}（当前无可用密钥）</option>
+                <option v-if="unavailableDraft" :value="pinDraft" disabled>{{ channelLabel(pinDraft) }}（草稿，已不可用）</option>
                 <option v-for="channel in selectableChannels" :key="channel.id" :value="channel.id">{{ channel.name }}</option>
               </select>
-              <button class="button primary" type="button" :disabled="!pinChanged || savingPin" @click="savePin">
+              <button class="button primary" type="button" :disabled="!canSavePin" @click="savePin">
                 {{ savingPin ? '保存中…' : '保存首选渠道' }}
               </button>
+            </div>
+            <div v-if="pinConflict === 'review'" class="route-message error route-pin-conflict" role="alert">
+              <span>首选渠道已变更。当前保存值：{{ savedPinLabel }}。<template v-if="unavailableDraft">草稿渠道已不可用，请重新选择。</template></span>
             </div>
           </section>
 
@@ -264,7 +339,7 @@ onMounted(() => { void loadModels() })
             </div>
           </section>
         </template>
-      </main>
+      </section>
     </div>
   </section>
 </template>
@@ -297,6 +372,7 @@ onMounted(() => { void loadModels() })
 .route-pin-section p, .route-section-head p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .route-pin-control { display: flex; align-items: center; gap: 8px; }
 .route-pin-control .button { flex: 0 0 auto; }
+.route-pin-conflict { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .route-pool-section { display: grid; gap: 12px; padding-top: 16px; }
 .route-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .route-count { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 7px; background: var(--surface-solid); color: var(--ink-soft); font-size: 12px; font-weight: 650; }
