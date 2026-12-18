@@ -8,6 +8,7 @@ import {
   modelTestProtocolLabel,
   modelTestTargetKey,
   normalizeModelTestSettings,
+  resolveModelTestFeatureFlags,
 } from '../src/utils/modelTest'
 
 describe('modelTest: 渠道模型连通性测试', () => {
@@ -104,5 +105,28 @@ describe('modelTest: 渠道模型连通性测试', () => {
     assert.equal(view.title, 'unexpected teapot')
     assert.equal(view.detail, null)
     assert.equal(view.hint, null)
+  })
+
+  it('功能开关默认开启，部署禁用优先于管理台设置', () => {
+    assert.deepEqual(resolveModelTestFeatureFlags(null), {
+      iqTestEnabled: true,
+      fingerprintTestEnabled: true,
+      iqTestAvailable: true,
+      fingerprintTestAvailable: true,
+    })
+    assert.deepEqual(
+      resolveModelTestFeatureFlags({
+        iqTestEnabled: false,
+        fingerprintTestEnabled: true,
+        iqTestAvailable: true,
+        fingerprintTestAvailable: false,
+      }),
+      {
+        iqTestEnabled: false,
+        fingerprintTestEnabled: false,
+        iqTestAvailable: true,
+        fingerprintTestAvailable: false,
+      },
+    )
   })
 })

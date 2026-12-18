@@ -353,7 +353,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         get("/model-test-settings") {
             call.requireAdmin(app)
-            call.respond(app.modelTestSettingsRepository.load().toResponse())
+            call.respond(app.loadModelTestSettingsResponse())
         }
 
         put("/model-test-settings") {
@@ -363,8 +363,15 @@ fun Route.adminRoutes(app: GatewayApplication) {
             if (prompt.isEmpty() || prompt.length > MODEL_TEST_PROMPT_MAX) {
                 throw badRequest("invalid_model_test_settings", "默认提示词长度必须在 1..$MODEL_TEST_PROMPT_MAX 之间")
             }
-            app.modelTestSettingsRepository.save(prompt)
-            call.respond(app.modelTestSettingsRepository.load().toResponse())
+            val current = app.modelTestSettingsRepository.load()
+            val iqEnabled = resolvedFeatureToggle(app.config.iqTestEnabled, request.iqTestEnabled, current.iqTestEnabled)
+            val fingerprintEnabled = resolvedFeatureToggle(
+                app.config.fingerprintEnabled,
+                request.fingerprintTestEnabled,
+                current.fingerprintTestEnabled,
+            )
+            app.modelTestSettingsRepository.save(prompt, iqEnabled, fingerprintEnabled)
+            call.respond(app.loadModelTestSettingsResponse())
         }
 
         get("/upstream-model-sync-settings") {
@@ -816,11 +823,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         get("/iq-tests/benchmarks") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             call.respond(IqBenchmark.entries.map { it.toDefinitionResponse(app.config.iqTestTimeoutMs) })
         }
 
         get("/iq-tests/judges") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             call.respond(
                 IqJudgesResponse(
                     judges = app.iqJudgeRegistry.judgeInfos.map { it.toResponse() },
@@ -832,6 +841,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         get("/iq-tests/questions") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             val limit = call.request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 200) ?: 200
             val offset = call.request.queryParameters["offset"]?.toLongOrNull()?.coerceAtLeast(0) ?: 0
             call.response.headers.append("Cache-Control", "no-store")
@@ -840,6 +850,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         post("/iq-tests/questions") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             val question = app.iqQuestionRepository.create(call.receive<IqQuestionRequest>().validated())
             call.markAdminAuditDetails(buildJsonObject { put("questionId", question.id); put("title", question.title) })
             call.respond(HttpStatusCode.Created, question.toResponse())
@@ -847,6 +858,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         put("/iq-tests/questions/{id}") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             val id = call.requiredParam("id", "缺少题目 id").toLongOrNull()
                 ?: throw badRequest("invalid_iq_question", "题目 id 无效")
             val question = app.iqQuestionRepository.update(id, call.receive<IqQuestionRequest>().validated())
@@ -857,6 +869,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         delete("/iq-tests/questions/{id}") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             val id = call.requiredParam("id", "缺少题目 id").toLongOrNull()
                 ?: throw badRequest("invalid_iq_question", "题目 id 无效")
             if (!app.iqQuestionRepository.delete(id)) throw notFound("iq_question_not_found", "题目不存在")
@@ -866,6 +879,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         get("/iq-tests/targets") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             call.respond(app.modelTestTargets())
         }
 
@@ -885,6 +899,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         get("/model-tests/fingerprint/info") {
             call.requireAdmin(app)
+            app.requireFingerprintTestEnabled()
             val detector = app.fingerprintDetector
                 ?: throw serviceUnavailable(
                     "fingerprint_detector_unavailable",
@@ -917,6 +932,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         post("/model-tests/fingerprint") {
             call.requireAdmin(app)
+            app.requireFingerprintTestEnabled()
             val request = call.receive<FingerprintRunRequest>().let {
                 it.copy(
                     channelId = it.channelId.trim(),
@@ -1008,6 +1024,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         post("/iq-tests") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             val request = call.receive<IqTestRunRequest>()
             val spec = iqTestJobSpec(app, request, persisted = null)
             val jobId = app.iqTestJobs.newJobId()
@@ -1030,6 +1047,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         put("/iq-tests/{id}/manual-verdict") {
             call.requireAdmin(app)
+            app.requireIqTestEnabled()
             val id = call.requiredParam("id", "缺少检测记录 id").toLongOrNull()
                 ?: throw badRequest("invalid_iq_test", "检测记录 id 无效")
             val request = call.receive<IqTestManualVerdictRequest>()
@@ -1661,6 +1679,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             } catch (cause: IllegalArgumentException) {
                 throw badRequest("invalid_redaction_settings", cause.message ?: "脱敏设置无效")
             }
+            app.redactionConversationCache.clear()
             call.respond(saved.toResponse())
         }
 
@@ -1689,6 +1708,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                             placeholder = it.placeholder,
                             action = it.action.name.lowercase(),
                             count = it.count,
+                            values = it.values,
                         )
                     },
                     blocked = preview.blocked,
@@ -1803,7 +1823,7 @@ private fun CandidateCooldown.channelCooldownSummary(
     return ChannelCooldownSummary(earliest, reason, cooling, total)
 }
 
-internal fun ApplicationCall.requireAdmin(app: GatewayApplication): AdminSessions.Session {
+internal suspend fun ApplicationCall.requireAdmin(app: GatewayApplication): AdminSessions.Session {
     val token = request.cookies["gw_session"] ?: run {
         markAdminAuditError("admin_session_missing")
         throw adminUnauthorized("管理面未登录")
@@ -2917,4 +2937,25 @@ private suspend fun runIqTest(app: GatewayApplication, spec: IqTestJobSpec): IqT
         ),
     )
     return record.toResponse(includeDetail = true)
+}
+
+private suspend fun GatewayApplication.loadModelTestSettingsResponse(): ModelTestSettingsResponse =
+    modelTestSettingsRepository.load().toResponse(
+        iqTestAvailable = config.iqTestEnabled,
+        fingerprintTestAvailable = config.fingerprintEnabled,
+    )
+
+private fun resolvedFeatureToggle(available: Boolean, requested: Boolean?, persisted: Boolean): Boolean =
+    if (available) requested ?: persisted else persisted
+
+private suspend fun GatewayApplication.requireIqTestEnabled() {
+    if (!(config.iqTestEnabled && modelTestSettingsRepository.load().iqTestEnabled)) {
+        throw adminForbidden("feature_disabled", "智商检测功能已关闭")
+    }
+}
+
+private suspend fun GatewayApplication.requireFingerprintTestEnabled() {
+    if (!(config.fingerprintEnabled && modelTestSettingsRepository.load().fingerprintTestEnabled)) {
+        throw adminForbidden("feature_disabled", "指纹检测功能已关闭")
+    }
 }

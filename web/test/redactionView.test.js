@@ -36,7 +36,7 @@ const row = (id, changes = {}) => ({
 async function settle() { await nextTick(); await delay(30); await nextTick() }
 
 describe('RedactionView request pagination and ordering', () => {
-  let server, view, app, state, releaseFirst, lastListUrl, listUrls, handleRequests
+  let server, view, app, state, releaseFirst, lastListUrl, listUrls, handleRequests, previewPayload, valuesPayload
   let releaseComparison, holdComparison, comparisonPath, comparisonPayload
   const stub = { render: () => null }
   const comparisonStub = {
@@ -91,17 +91,29 @@ describe('RedactionView request pagination and ordering', () => {
     holdComparison = false
     comparisonPath = null
     comparisonPayload = { before: 'key=secret', after: 'key={{API_KEY_x}}', expiresAt: Date.now() + 60_000 }
-    globalThis.fetch = async (url) => {
+    previewPayload = { maskedText: '', restoredText: '', hits: [], blocked: false }
+    valuesPayload = []
+    settings.allowlist = []
+    globalThis.fetch = async (url, init = {}) => {
       const target = new URL(String(url), 'http://localhost')
-      if (target.pathname === '/admin/api/redaction/settings') return response(settings)
+      const method = init.method || 'GET'
+      if (target.pathname === '/admin/api/redaction/settings') {
+        if (method === 'PUT') {
+          const payload = JSON.parse(init.body)
+          const updated = { ...settings, ...payload, updatedAt: Date.now() }
+          settings.allowlist = [...updated.allowlist]
+          return response(updated)
+        }
+        return response(settings)
+      }
       if (target.pathname === '/admin/api/redaction/stats') return response(stats)
-      if (target.pathname === '/admin/api/redaction/preview') return response({ maskedText: '', restoredText: '', hits: [], blocked: false })
+      if (target.pathname === '/admin/api/redaction/preview') return response(previewPayload)
       if (target.pathname === '/admin/api/redaction/requests') {
         lastListUrl = target
         listUrls.push(target)
         return handleRequests(target)
       }
-      if (target.pathname === '/admin/api/redaction/values') return response([])
+      if (target.pathname === '/admin/api/redaction/values') return response(valuesPayload)
       if (target.pathname.startsWith('/admin/api/redaction/requests/') && target.pathname.endsWith('/comparison')) {
         comparisonPath = target.pathname
         if (holdComparison) return new Promise(resolve => { releaseComparison = () => resolve(response(comparisonPayload)) })
@@ -440,5 +452,42 @@ describe('RedactionView request pagination and ordering', () => {
     assert.equal(state.expandedRequestId.value, 2)
     assert.equal(state.redactionComparison.value, null)
     assert.equal(root.querySelector('.comparison-stub'), null)
+  })
+
+  it('one-click whitelists matched preview values and historical placeholders', async () => {
+    previewPayload = {
+      maskedText: 'mail={{EMAIL_abcd2345}}',
+      restoredText: 'mail=alice@acme-corp.cn',
+      hits: [{ kind: 'EMAIL', placeholder: '{{EMAIL_abcd2345}}', action: 'mask', count: 1, values: ['alice@acme-corp.cn'] }],
+      blocked: false,
+    }
+    valuesPayload = [{ placeholder: '{{SECRET_qrst2345}}', kind: 'SECRET', count: 3, restoredCount: 2, lastSeenAt: Date.now() }]
+
+    const root = await mount()
+    const previewAllowBtn = root.querySelector('.preview-hits .allowlist-chip')
+    assert.ok(previewAllowBtn)
+    previewAllowBtn.click()
+    await settle(); await settle()
+    assert.deepEqual(settings.allowlist, ['alice@acme-corp.cn'])
+    assert.match(previewAllowBtn.textContent, /已加白/)
+
+    state.requests.value = [row(1, { hits: [{ placeholder: '{{API_KEY_abcd2345}}', kind: 'API_KEY', action: 'mask', requestCount: 1, restoredCount: 1 }] })]
+    state.expandedRequestId.value = 1
+    await nextTick()
+    const detailBtn = root.querySelector('.detail-hit .allowlist-chip')
+    assert.ok(detailBtn)
+    detailBtn.click()
+    await settle()
+    assert.deepEqual(settings.allowlist, ['alice@acme-corp.cn', '{{API_KEY_abcd2345}}'])
+    assert.match(detailBtn.textContent, /已加白/)
+
+    const valuesTab = [...root.querySelectorAll('.list-tabs button')].find(btn => btn.textContent.trim() === '按值')
+    valuesTab.click()
+    await settle(); await settle()
+    const valueBtn = root.querySelector('.value-row .allowlist-chip')
+    assert.ok(valueBtn)
+    valueBtn.click()
+    await settle()
+    assert.deepEqual(settings.allowlist, ['alice@acme-corp.cn', '{{API_KEY_abcd2345}}', '{{SECRET_qrst2345}}'])
   })
 })

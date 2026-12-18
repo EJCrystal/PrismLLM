@@ -1,5 +1,6 @@
 package dev.soven.prismllm.integration
 
+import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.admin.domain.NewIqTestRun
 import io.ktor.client.request.header
@@ -110,6 +111,174 @@ class AdminConsoleIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("custom prompt", json["defaultPrompt"]?.jsonPrimitive?.content)
             assertTrue("defaultReasoningEffort" in json)
             assertEquals(JsonNull, json["defaultReasoningEffort"])
+            assertEquals(true, json["iqTestEnabled"]?.jsonPrimitive?.boolean)
+            assertEquals(true, json["fingerprintTestEnabled"]?.jsonPrimitive?.boolean)
+            assertEquals(true, json["iqTestAvailable"]?.jsonPrimitive?.boolean)
+            assertEquals(true, json["fingerprintTestAvailable"]?.jsonPrimitive?.boolean)
+        }
+    }
+
+    @Test
+    fun `admin can toggle iq and fingerprint tests off at runtime while keeping history readable`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+
+            val disableBoth = client.put("/admin/api/model-test-settings") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"defaultPrompt":"runtime prompt","iqTestEnabled":false,"fingerprintTestEnabled":false}""")
+            }
+            assertEquals(HttpStatusCode.OK, disableBoth.status, disableBoth.bodyAsText())
+            val disabledJson = Json.parseToJsonElement(disableBoth.bodyAsText()).jsonObject
+            assertEquals(false, disabledJson["iqTestEnabled"]?.jsonPrimitive?.boolean)
+            assertEquals(false, disabledJson["fingerprintTestEnabled"]?.jsonPrimitive?.boolean)
+
+            // 省略开关字段更新默认提示词时，已保存的启停状态保持不变
+            val promptOnly = client.put("/admin/api/model-test-settings") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"defaultPrompt":"prompt only"}""")
+            }
+            assertEquals(HttpStatusCode.OK, promptOnly.status)
+            val promptOnlyJson = Json.parseToJsonElement(promptOnly.bodyAsText()).jsonObject
+            assertEquals("prompt only", promptOnlyJson["defaultPrompt"]?.jsonPrimitive?.content)
+            assertEquals(false, promptOnlyJson["iqTestEnabled"]?.jsonPrimitive?.boolean)
+            assertEquals(false, promptOnlyJson["fingerprintTestEnabled"]?.jsonPrimitive?.boolean)
+
+            for ((method, path, body) in listOf(
+                Triple("GET", "/admin/api/iq-tests/benchmarks", null),
+                Triple("GET", "/admin/api/iq-tests/judges", null),
+                Triple("GET", "/admin/api/iq-tests/questions", null),
+                Triple("GET", "/admin/api/iq-tests/targets", null),
+                Triple("POST", "/admin/api/iq-tests", "{}"),
+                Triple("PUT", "/admin/api/iq-tests/1/manual-verdict", "{}"),
+                Triple("GET", "/admin/api/model-tests/fingerprint/info", null),
+                Triple("POST", "/admin/api/model-tests/fingerprint", "{}"),
+            )) {
+                val res = if (method == "GET") {
+                    client.get(path) { header(HttpHeaders.Cookie, sessionCookie) }
+                } else if (method == "PUT") {
+                    client.put(path) {
+                        header(HttpHeaders.Cookie, sessionCookie)
+                        header("X-CSRF-Token", csrf)
+                        contentType(ContentType.Application.Json)
+                        setBody(body!!)
+                    }
+                } else {
+                    client.post(path) {
+                        header(HttpHeaders.Cookie, sessionCookie)
+                        header("X-CSRF-Token", csrf)
+                        contentType(ContentType.Application.Json)
+                        setBody(body!!)
+                    }
+                }
+                assertEquals(HttpStatusCode.Forbidden, res.status, "$method $path -> ${res.bodyAsText()}")
+                assertTrue(res.bodyAsText().contains("feature_disabled"), "$method $path -> ${res.bodyAsText()}")
+            }
+
+            // 历史列表查询在关闭期间仍可访问
+            assertEquals(HttpStatusCode.OK, client.get("/admin/api/iq-tests") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }.status)
+            assertEquals(HttpStatusCode.OK, client.get("/admin/api/model-tests/fingerprint") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }.status)
+
+            val reenable = client.put("/admin/api/model-test-settings") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"defaultPrompt":"prompt only","iqTestEnabled":true,"fingerprintTestEnabled":true}""")
+            }
+            assertEquals(HttpStatusCode.OK, reenable.status)
+            assertEquals(HttpStatusCode.OK, client.get("/admin/api/iq-tests/benchmarks") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }.status)
+            assertEquals(HttpStatusCode.OK, client.get("/admin/api/model-tests/fingerprint/info") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }.status)
+        }
+    }
+
+    @Test
+    fun `deploy flags disable iq judges and fingerprint detector loading without overwriting db toggles`() = runBlocking {
+        app.close()
+        app = GatewayApplication(config().copy(iqTestEnabled = false, fingerprintEnabled = false))
+        assertNull(app.fingerprintDetector)
+        assertTrue(app.iqJudgeRegistry.judges.isEmpty())
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+
+            val loaded = client.get("/admin/api/model-test-settings") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            assertEquals(HttpStatusCode.OK, loaded.status)
+            val json = Json.parseToJsonElement(loaded.bodyAsText()).jsonObject
+            assertEquals(false, json["iqTestEnabled"]?.jsonPrimitive?.boolean)
+            assertEquals(false, json["fingerprintTestEnabled"]?.jsonPrimitive?.boolean)
+            assertEquals(false, json["iqTestAvailable"]?.jsonPrimitive?.boolean)
+            assertEquals(false, json["fingerprintTestAvailable"]?.jsonPrimitive?.boolean)
+
+            val updated = client.put("/admin/api/model-test-settings") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"defaultPrompt":"keep db toggles","iqTestEnabled":false,"fingerprintTestEnabled":false}""")
+            }
+            assertEquals(HttpStatusCode.OK, updated.status)
+            assertEquals(1, scalarInt("select count(*) from model_test_settings where iq_test_enabled = true and fingerprint_test_enabled = true"))
+
+            val iqForbidden = client.get("/admin/api/iq-tests/benchmarks") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            assertEquals(HttpStatusCode.Forbidden, iqForbidden.status)
+            assertTrue(iqForbidden.bodyAsText().contains("feature_disabled"))
+
+            val fpForbidden = client.get("/admin/api/model-tests/fingerprint/info") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            assertEquals(HttpStatusCode.Forbidden, fpForbidden.status)
+            assertTrue(fpForbidden.bodyAsText().contains("feature_disabled"))
+        }
+    }
+
+    @Test
+    fun `admin session survives memory cache eviction across restarts and revokes on logout`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val token = sessionCookie.substringAfter("gw_session=")
+            assertEquals(0, scalarInt("select count(*) from admin_sessions where token_hash = ?", token))
+            assertEquals(1, scalarInt("select count(*) from admin_sessions where username = ?", "admin"))
+
+            // 模拟容器重启：内存会话缓存清空，请求仍应通过 PostgreSQL 中的哈希会话恢复
+            app.sessions.evictMemoryCache()
+            val me = client.get("/admin/api/me") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            assertEquals(HttpStatusCode.OK, me.status)
+            assertTrue(me.bodyAsText().contains("admin"))
+
+            val logout = client.post("/admin/api/logout") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.NoContent, logout.status)
+            assertEquals(0, scalarInt("select count(*) from admin_sessions where username = ?", "admin"))
+
+            app.sessions.evictMemoryCache()
+            val afterLogout = client.get("/admin/api/me") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            assertEquals(HttpStatusCode.Unauthorized, afterLogout.status)
         }
     }
 

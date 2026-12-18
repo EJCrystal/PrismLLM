@@ -1,22 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from './api'
 import type { MeResponse, ProxyBinding } from './types/api'
 import Icon from './components/Icon.vue'
 import ToastStack from './components/ToastStack.vue'
 import LoginView from './components/LoginView.vue'
-import ChannelsView from './components/ChannelsView.vue'
-import ModelRoutesView from './components/ModelRoutesView.vue'
-import ModelRouteLiveView from './components/ModelRouteLiveView.vue'
-import ClientKeysView from './components/ClientKeysView.vue'
-import LogsView from './components/LogsView.vue'
-import RedactionView from './components/RedactionView.vue'
-import UsageReportsView from './components/UsageReportsView.vue'
-import AdminAuditLogsView from './components/AdminAuditLogsView.vue'
-import SystemSettingsView from './components/SystemSettingsView.vue'
-import AccountSettingsModal from './components/AccountSettingsModal.vue'
 import ThemeToggle from './components/ThemeToggle.vue'
 import InfoPopover from './components/InfoPopover.vue'
+
+const ChannelsView = defineAsyncComponent(() => import('./components/ChannelsView.vue'))
+const ModelRoutesView = defineAsyncComponent(() => import('./components/ModelRoutesView.vue'))
+const ModelRouteLiveView = defineAsyncComponent(() => import('./components/ModelRouteLiveView.vue'))
+const ClientKeysView = defineAsyncComponent(() => import('./components/ClientKeysView.vue'))
+const LogsView = defineAsyncComponent(() => import('./components/LogsView.vue'))
+const RedactionView = defineAsyncComponent(() => import('./components/RedactionView.vue'))
+const UsageReportsView = defineAsyncComponent(() => import('./components/UsageReportsView.vue'))
+const AdminAuditLogsView = defineAsyncComponent(() => import('./components/AdminAuditLogsView.vue'))
+const SystemSettingsView = defineAsyncComponent(() => import('./components/SystemSettingsView.vue'))
+const AccountSettingsModal = defineAsyncComponent(() => import('./components/AccountSettingsModal.vue'))
 
 const navItems = [
   { id: 'channels', label: '提供商', icon: 'channels' },

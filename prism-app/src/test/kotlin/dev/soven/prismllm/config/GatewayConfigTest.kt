@@ -238,4 +238,27 @@ class GatewayConfigTest {
         )
         assertEquals("http://127.0.0.1:8080", local.webSearch.baseUrl)
     }
+
+    @Test
+    fun iqAndFingerprintTestsDefaultEnabledAndRejectInvalidFlags() {
+        val defaults = GatewayConfig.fromEnv(requiredEnv)
+        assertTrue(defaults.iqTestEnabled)
+        assertTrue(defaults.fingerprintEnabled)
+
+        val disabled = GatewayConfig.fromEnv(
+            requiredEnv + mapOf(
+                "IQ_TEST_ENABLED" to "false",
+                "FINGERPRINT_ENABLED" to "false",
+            ),
+        )
+        assertFalse(disabled.iqTestEnabled)
+        assertFalse(disabled.fingerprintEnabled)
+
+        assertFailsWith<IllegalStateException> {
+            GatewayConfig.fromEnv(requiredEnv + ("IQ_TEST_ENABLED" to "yes"))
+        }
+        assertFailsWith<IllegalStateException> {
+            GatewayConfig.fromEnv(requiredEnv + ("FINGERPRINT_ENABLED" to "no"))
+        }
+    }
 }

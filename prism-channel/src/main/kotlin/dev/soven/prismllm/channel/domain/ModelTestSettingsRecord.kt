@@ -1,7 +1,9 @@
 package dev.soven.prismllm.channel.domain
 
-/** 渠道模型连通性测试的全局默认值。 */
+/** 全局模型测试与检测开关配置。 */
 data class ModelTestSettingsRecord(
     val defaultPrompt: String,
     val updatedAt: Long,
+    val iqTestEnabled: Boolean = true,
+    val fingerprintTestEnabled: Boolean = true,
 )

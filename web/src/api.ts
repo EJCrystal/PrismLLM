@@ -345,7 +345,11 @@ export const api = {
     request<UpstreamRequestSettings>(`/upstream-request-settings/header-profiles/${encodeURIComponent(profileId)}/pin`, {
       method: 'DELETE',
     }),
-  updateModelTestSettings: (payload: { defaultPrompt: string }) =>
+  updateModelTestSettings: (payload: {
+    defaultPrompt: string
+    iqTestEnabled?: boolean
+    fingerprintTestEnabled?: boolean
+  }) =>
     request<ModelTestSettings>('/model-test-settings', { method: 'PUT', body: JSON.stringify(payload) }),
   getNotificationSettings: (options: RequestOptions = {}) => request<NotificationSettings>('/notification-settings', options),
   updateNotificationSettings: (payload: NotificationSettingsRequest) =>

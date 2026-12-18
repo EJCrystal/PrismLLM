@@ -869,4 +869,50 @@ class RedactionEngineTest {
         assertFalse(session.containsPlaceholderCandidate(text))
     }
 
+    @Test
+    fun `preview exposes matched values and allowlist supports placeholder entries`() {
+        val initialSettings = RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true)
+        val preview = RedactionSession(initialSettings, key).preview("key=$openAiKey email=alice@acme-corp.cn")
+        val apiHit = preview.hits.first { it.kind == "API_KEY" }
+        val emailHit = preview.hits.first { it.kind == "EMAIL" }
+        assertEquals(listOf(openAiKey), apiHit.values)
+        assertEquals(listOf("alice@acme-corp.cn"), emailHit.values)
+
+        val whitelistedSettings = initialSettings.copy(allowlist = listOf(emailHit.placeholder))
+        val masked = RedactionSession(whitelistedSettings, key).maskRequest(buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject { put("content", "key=$openAiKey email=alice@acme-corp.cn") })
+            }
+        })
+        val output = masked.element.toString()
+        assertFalse(output.contains(openAiKey))
+        assertTrue(output.contains("alice@acme-corp.cn"))
+        assertEquals(1, masked.hitCount)
+    }
+
+    @Test
+    fun `conversation cache preserves mappings within ttl and isolates callers`() {
+        var now = 1_000L
+        val cache = RedactionConversationCache(ttlMs = 60_000L, nowMs = { now })
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true)
+
+        val turn1 = RedactionSession(settings, key)
+        val masked1 = turn1.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "key=$openAiKey") }) }
+        })
+        val placeholder = masked1.hits.single().placeholder
+        cache.put("caller-1", "sess-a", turn1.capturedMappings())
+
+        assertTrue(cache.get("caller-2", "sess-a").isEmpty())
+        val turn2 = RedactionSession(settings, key, cache.get("caller-1", "sess-a"))
+        val masked2 = turn2.maskRequest(buildJsonObject {
+            putJsonArray("messages") { add(buildJsonObject { put("content", "repeat $placeholder") }) }
+        })
+        assertEquals(0, masked2.hitCount)
+        assertTrue(turn2.hasRestorableBindings())
+        assertEquals("use $openAiKey", turn2.restoreText("use $placeholder"))
+
+        now = 62_000L
+        assertTrue(cache.get("caller-1", "sess-a").isEmpty())
+    }
 }

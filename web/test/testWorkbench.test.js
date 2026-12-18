@@ -320,7 +320,7 @@ describe('channel test workspace', () => {
     }
     await renderToString(createSSRApp(wrapped, { channel }))
     const focused = []
-    state.tabList.value = { querySelectorAll: () => state.tabs.map((tab) => ({ focus: () => focused.push(tab.id) })) }
+    state.tabList.value = { querySelectorAll: () => state.tabs.value.map((tab) => ({ focus: () => focused.push(tab.id) })) }
     let prevented = 0
     const press = (key, index) => state.navigateTabs({ key, preventDefault: () => prevented++ }, index)
     await press('ArrowLeft', 0)
@@ -349,10 +349,51 @@ describe('channel test workspace', () => {
     assert.match(source, /:aria-controls=/)
     assert.match(source, /role="tabpanel" :aria-labelledby=/)
     assert.match(source, /:tabindex="activeTab === tab.id \? 0 : -1"/)
-    assert.match(source, /grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/)
+    assert.match(source, /grid-template-columns: repeat\(var\(--tab-count, 4\), minmax\(0, 1fr\)\)/)
     assert.doesNotMatch(source, /tab\.summary|<small>/)
     assert.match(modal, /<DialogTitle[\s\S]*?<slot name="title-extra"/)
     assert.match(modal, /\.modal-title-row \{[\s\S]*?flex-wrap: wrap;/)
+  })
+
+  it('hides iq and fingerprint tabs and falls back to connectivity when disabled by settings', async () => {
+    let state
+    const wrapped = {
+      ...drawer,
+      setup(props, context) {
+        state = drawer.setup(props, context)
+        return state
+      },
+    }
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async (url) => {
+      assert.match(String(url), /\/admin\/api\/model-test-settings$/)
+      return new Response(
+        JSON.stringify({
+          defaultPrompt: '请只回复 OK',
+          iqTestEnabled: false,
+          fingerprintTestEnabled: false,
+          iqTestAvailable: true,
+          fingerprintTestAvailable: true,
+          updatedAt: 0,
+        }),
+        { status: 200 },
+      )
+    }
+    try {
+      const ctx = {}
+      await renderToString(createSSRApp(wrapped, { channel }), ctx)
+      state.activeTab.value = 'iq'
+      await state.loadTestSettings()
+      assert.equal(state.activeTab.value, 'connectivity')
+      assert.deepEqual(state.tabs.value.map((tab) => ({ id: tab.id, label: tab.label })), [
+        { id: 'connectivity', label: '连通性' },
+        { id: 'records', label: '记录' },
+      ])
+      const source = readFileSync(new URL('../src/components/ChannelTestDrawer.vue', import.meta.url), 'utf8')
+      assert.match(source, /:style="\{ '--tab-count': tabs\.length \}"/)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 
   for (const compact of [false, true]) {

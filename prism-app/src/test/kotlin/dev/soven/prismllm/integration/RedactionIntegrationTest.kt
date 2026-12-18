@@ -596,4 +596,60 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
             awaitRedactionRequests(1)
         }
     }
+
+    @Test
+    fun `conversation fallback restores prior-turn placeholder and allowlist placeholder skips masking`() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true))
+        val key = prepareModel()
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+
+            val turn1 = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("x-session-id", "conv-redact-1")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"redact-model","stream":false,"messages":[{"role":"user","content":"key=$secret"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, turn1.status, turn1.bodyAsText())
+            val upstream1 = Json.parseToJsonElement(fake.requests.last().body).jsonObject["messages"]!!.jsonArray[0]
+                .jsonObject["content"]!!.jsonPrimitive.content
+            val placeholder = Regex("""\{\{API_KEY_[a-z2-7]{8}\}\}""").find(upstream1)!!.value
+
+            // 第二轮仅回传占位符（不包含原始 secret），依赖短 TTL 会话内存兜底仍可恢复响应里的占位符
+            val turn2 = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("x-session-id", "conv-redact-1")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"redact-model","stream":false,"messages":[{"role":"user","content":"please echo $placeholder"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, turn2.status, turn2.bodyAsText())
+            val reply2 = Json.parseToJsonElement(turn2.bodyAsText()).jsonObject["choices"]!!.jsonArray[0]
+                .jsonObject["message"]!!.jsonObject["content"]!!.jsonPrimitive.content
+            assertTrue(reply2.contains(secret), reply2)
+            assertFalse(reply2.contains(placeholder), reply2)
+
+            // 通过占位符免明文加入「从不脱敏」后，再发送原始 secret 将不再脱敏，且内存兜底同步清理
+            val whitelistResp = client.put("/admin/api/redaction/settings") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"enabled":true,"secretsEnabled":true,"personalEnabled":true,"allowlist":["$placeholder"]}""")
+            }
+            assertEquals(HttpStatusCode.OK, whitelistResp.status, whitelistResp.bodyAsText())
+
+            val turn3 = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("x-session-id", "conv-redact-1")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"redact-model","stream":false,"messages":[{"role":"user","content":"key=$secret"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, turn3.status, turn3.bodyAsText())
+            val upstream3 = Json.parseToJsonElement(fake.requests.last().body).jsonObject["messages"]!!.jsonArray[0]
+                .jsonObject["content"]!!.jsonPrimitive.content
+            assertTrue(upstream3.contains(secret), upstream3)
+            assertFalse(upstream3.contains(placeholder), upstream3)
+        }
+    }
 }

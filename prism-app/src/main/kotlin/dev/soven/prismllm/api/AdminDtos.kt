@@ -1308,23 +1308,36 @@ data class ProtocolProbeResponse(
     val results: List<ProtocolProbeResultResponse>,
 )
 
-/** 模型连通性测试的全局默认设置。 */
+/** 模型连通性测试与检测功能的全局默认设置。 */
 @Serializable
 data class ModelTestSettingsRequest(
     val defaultPrompt: String,
     val defaultReasoningEffort: String? = null,
+    val iqTestEnabled: Boolean? = null,
+    val fingerprintTestEnabled: Boolean? = null,
 )
 
 @Serializable
 data class ModelTestSettingsResponse(
     val defaultPrompt: String,
     val defaultReasoningEffort: JsonElement = JsonNull,
+    val iqTestEnabled: Boolean = true,
+    val fingerprintTestEnabled: Boolean = true,
+    val iqTestAvailable: Boolean = true,
+    val fingerprintTestAvailable: Boolean = true,
     val updatedAt: Long,
 )
 
-fun ModelTestSettingsRecord.toResponse() = ModelTestSettingsResponse(
+fun ModelTestSettingsRecord.toResponse(
+    iqTestAvailable: Boolean = true,
+    fingerprintTestAvailable: Boolean = true,
+) = ModelTestSettingsResponse(
     defaultPrompt = defaultPrompt,
     defaultReasoningEffort = JsonNull,
+    iqTestEnabled = iqTestAvailable && iqTestEnabled,
+    fingerprintTestEnabled = fingerprintTestAvailable && fingerprintTestEnabled,
+    iqTestAvailable = iqTestAvailable,
+    fingerprintTestAvailable = fingerprintTestAvailable,
     updatedAt = updatedAt,
 )
 
@@ -1874,6 +1887,7 @@ data class RedactionPreviewHitResponse(
     val placeholder: String,
     val action: String,
     val count: Int,
+    val values: List<String> = emptyList(),
 )
 
 @Serializable

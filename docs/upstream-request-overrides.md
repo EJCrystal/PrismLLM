@@ -6,7 +6,7 @@
 
 | 范围 | 管理面入口 | API 配置字段 |
 | --- | --- | --- |
-| 全局默认 | 渠道 → 上游请求配置 | `PUT /admin/api/upstream-request-settings` 的 `overrides` |
+| 全局默认 | 系统配置 → 上游请求与系统提示词 → 请求头与请求体覆盖 | `PUT /admin/api/upstream-request-settings` 的 `overrides` |
 | 渠道覆盖 | 新建/编辑渠道 → 上游请求配置 | 渠道创建/更新请求中的 `requestOverrides` |
 
 两处均可选择通用配置或某个协议。协议键为 `chat_completions`、`responses`、`messages`、`gemini`；通用配置直接放在 `overrides` / `requestOverrides` 顶层，协议配置放在 `protocols` 下。

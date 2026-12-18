@@ -154,6 +154,7 @@ describe('notification settings modal interactions', () => {
       if (path === '/model-test-settings') return response({ defaultPrompt: 'test', updatedAt: 0 })
       if (path === '/upstream-model-sync-settings') return response({ cronExpression: '*/5 * * * *', timeZone: 'Asia/Shanghai', updatedAt: 0 })
       if (path === '/upstream-request-settings') return response({ profiles: [], overrides: { headers: {}, body: {}, protocols: {} }, updatedAt: 0, headerCatalog: {} })
+      if (path === '/system-prompt-settings') return response({ enabled: false, rules: [], updatedAt: 0 })
       if (path === '/web-search-settings') return response({ enabled: false, provider: 'tavily', apiKeySet: false, source: 'settings', updatedAt: 0 })
       if (path === '/key-auto-disable-settings') return response({ enabled: false, rules: [], updatedAt: 0 })
       if (path === '/request-log-retention') return response({ cleanupEnabled: false })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { api } from '../api'
 import { notify } from '../toast'
@@ -17,18 +17,19 @@ import ActionMenu from './ActionMenu.vue'
 import ChannelProtocols from './ChannelProtocols.vue'
 import { vScrollHint } from '../directives/scrollHint'
 import Modal from './Modal.vue'
-import PriceEditorModal from './PriceEditorModal.vue'
-import DefaultPriceModal from './DefaultPriceModal.vue'
-import ChannelTestDrawer from './ChannelTestDrawer.vue'
 import RequestOverridesEditor from './RequestOverridesEditor.vue'
-import ChannelKeyDisablePolicyModal from './ChannelKeyDisablePolicyModal.vue'
-import ChannelKeyRateLimitModal from './ChannelKeyRateLimitModal.vue'
-import ChannelQuotaModal from './ChannelQuotaModal.vue'
-import ChannelOccupancyModal from './ChannelOccupancyModal.vue'
-import ChannelHealthModal from './ChannelHealthModal.vue'
 import ChannelHealthSummary from './ChannelHealthSummary.vue'
 import ChannelModelPreview from './ChannelModelPreview.vue'
 import ChannelKeyEditor from './ChannelKeyEditor.vue'
+
+const PriceEditorModal = defineAsyncComponent(() => import('./PriceEditorModal.vue'))
+const DefaultPriceModal = defineAsyncComponent(() => import('./DefaultPriceModal.vue'))
+const ChannelTestDrawer = defineAsyncComponent(() => import('./ChannelTestDrawer.vue'))
+const ChannelKeyDisablePolicyModal = defineAsyncComponent(() => import('./ChannelKeyDisablePolicyModal.vue'))
+const ChannelKeyRateLimitModal = defineAsyncComponent(() => import('./ChannelKeyRateLimitModal.vue'))
+const ChannelQuotaModal = defineAsyncComponent(() => import('./ChannelQuotaModal.vue'))
+const ChannelOccupancyModal = defineAsyncComponent(() => import('./ChannelOccupancyModal.vue'))
+const ChannelHealthModal = defineAsyncComponent(() => import('./ChannelHealthModal.vue'))
 import type { ChannelEgressProxy, ProxyBinding } from '../types/api'
 import { cooldownSummaryText } from '../utils/cooldown'
 import TablePlaceholder from './TablePlaceholder.vue'

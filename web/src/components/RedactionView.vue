@@ -50,6 +50,7 @@ let listAbort: AbortController | null = null
 let filterTimer: number | null = null
 let redactionComparisonGeneration = 0
 let redactionComparisonExpiryTimer: ReturnType<typeof setTimeout> | undefined
+const allowlistingKey = ref('')
 const previewText = ref(
   [
     '请检查这段日志：',
@@ -219,6 +220,34 @@ async function toggleEnabled(): Promise<void> {
     notify(cause instanceof Error ? cause.message : String(cause), 'error')
   } finally {
     toggling.value = false
+  }
+}
+
+function isAllowlisted(entry: string): boolean {
+  const normalized = entry.trim().toLowerCase()
+  if (!normalized) return false
+  return (settings.value?.allowlist ?? []).some((item) => item.trim().toLowerCase() === normalized)
+}
+
+async function toggleAllowlist(rawEntry: string): Promise<void> {
+  const entry = rawEntry.trim()
+  const current = settings.value
+  if (!entry || !current || allowlistingKey.value) return
+  const normalized = entry.toLowerCase()
+  const exists = current.allowlist.some((item) => item.trim().toLowerCase() === normalized)
+  const next = exists
+    ? current.allowlist.filter((item) => item.trim().toLowerCase() !== normalized)
+    : [...current.allowlist, entry]
+  allowlistingKey.value = normalized
+  try {
+    const saved = await updateSettingsDraft(current, { allowlist: next })
+    settings.value = saved
+    notify(exists ? '已移出「从不脱敏」' : '已加入「从不脱敏」，后续请求生效')
+    if (previewText.value.trim()) await runPreview()
+  } catch (cause) {
+    notify(cause instanceof Error ? cause.message : String(cause), 'error')
+  } finally {
+    allowlistingKey.value = ''
   }
 }
 
@@ -528,9 +557,36 @@ onBeforeUnmount(() => {
             <pre>{{ previewResult.restoredText }}</pre>
           </div>
           <div class="preview-hits">
-            <span v-for="hit in previewResult.hits" :key="hit.placeholder" class="kind-pill" :class="kindGroup(hit.kind)">
-              {{ kindLabel(hit.kind) }} ×{{ hit.count }}
-            </span>
+            <div v-for="hit in previewResult.hits" :key="hit.placeholder" class="preview-hit-item">
+              <span class="kind-pill" :class="kindGroup(hit.kind)">
+                {{ kindLabel(hit.kind) }} ×{{ hit.count }}
+              </span>
+              <template v-if="hit.values && hit.values.length > 0">
+                <button
+                  v-for="sample in hit.values"
+                  :key="sample"
+                  type="button"
+                  class="allowlist-chip"
+                  :class="{ 'is-active': isAllowlisted(sample) }"
+                  :disabled="!settings || allowlistingKey === sample.trim().toLowerCase()"
+                  :title="`${sample}（点击加入「从不脱敏」）`"
+                  @click="toggleAllowlist(sample)"
+                >
+                  <span class="allowlist-chip-sample">{{ sample }}</span>
+                  <span>{{ isAllowlisted(sample) ? '已加白' : '从不脱敏' }}</span>
+                </button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="allowlist-chip"
+                :class="{ 'is-active': isAllowlisted(hit.placeholder) }"
+                :disabled="!settings || allowlistingKey === hit.placeholder.toLowerCase()"
+                @click="toggleAllowlist(hit.placeholder)"
+              >
+                {{ isAllowlisted(hit.placeholder) ? '已加白' : '从不脱敏' }}
+              </button>
+            </div>
             <span v-if="previewResult.hits.length === 0" class="muted-copy">没有发现需要脱敏的内容</span>
           </div>
         </div>
@@ -653,6 +709,15 @@ onBeforeUnmount(() => {
                 <span class="kind-pill" :class="kindGroup(hit.kind)">{{ kindLabel(hit.kind) }}</span>
                 <span class="action-tag" :class="hit.action">{{ actionLabel(hit.action) }}</span>
                 <span class="hit-counts">请求 {{ hit.requestCount }} · 恢复 {{ hit.restoredCount }}</span>
+                <button
+                  type="button"
+                  class="allowlist-chip"
+                  :class="{ 'is-active': isAllowlisted(hit.placeholder) }"
+                  :disabled="!settings || allowlistingKey === hit.placeholder.toLowerCase()"
+                  @click="toggleAllowlist(hit.placeholder)"
+                >
+                  {{ isAllowlisted(hit.placeholder) ? '已加白' : '从不脱敏' }}
+                </button>
               </div>
             </div>
             <div v-if="row.redactionComparisonAvailable" class="redaction-comparison">
@@ -675,6 +740,15 @@ onBeforeUnmount(() => {
           <span class="value-count">命中 {{ formatNumber(row.count) }}</span>
           <span class="value-restored">恢复 {{ formatNumber(row.restoredCount) }}</span>
           <span class="value-time">{{ formatTime(row.lastSeenAt, { style: 'short' }) }}</span>
+          <button
+            type="button"
+            class="allowlist-chip"
+            :class="{ 'is-active': isAllowlisted(row.placeholder) }"
+            :disabled="!settings || allowlistingKey === row.placeholder.toLowerCase()"
+            @click="toggleAllowlist(row.placeholder)"
+          >
+            {{ isAllowlisted(row.placeholder) ? '已加白' : '从不脱敏' }}
+          </button>
         </div>
       </div>
       <CursorLoadMore
@@ -991,7 +1065,52 @@ onBeforeUnmount(() => {
 .preview-hits {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
+}
+
+.preview-hit-item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.allowlist-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--glass-line);
+  border-radius: 999px;
+  background: var(--glass-field);
+  color: var(--ink-soft);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.allowlist-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--brand) 38%, var(--glass-line));
+  color: var(--brand-deep);
+}
+
+.allowlist-chip.is-active {
+  border-color: color-mix(in srgb, var(--success) 38%, var(--glass-line));
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.allowlist-chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.allowlist-chip-sample {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .summary-list {
@@ -1331,7 +1450,7 @@ onBeforeUnmount(() => {
 
 .value-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1.6fr) auto auto auto auto;
+  grid-template-columns: minmax(180px, 1.6fr) auto auto auto auto auto;
   align-items: center;
   gap: 12px;
   padding: 10px 12px;

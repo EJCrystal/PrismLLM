@@ -1134,6 +1134,10 @@ export interface ProtocolProbeResponse {
 export interface ModelTestSettings {
   defaultPrompt: string
   defaultReasoningEffort: string | null
+  iqTestEnabled?: boolean
+  fingerprintTestEnabled?: boolean
+  iqTestAvailable?: boolean
+  fingerprintTestAvailable?: boolean
   updatedAt: number
 }
 
@@ -1666,6 +1670,7 @@ export interface RedactionPreviewHit {
   placeholder: string
   action: string
   count: number
+  values?: string[]
 }
 
 export interface RedactionPreview {

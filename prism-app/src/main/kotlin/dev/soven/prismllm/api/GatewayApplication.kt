@@ -38,8 +38,10 @@ import dev.soven.prismllm.routing.readmodel.UpstreamModelCatalog
 import dev.soven.prismllm.proxy.ModelPriceReferenceService
 import dev.soven.prismllm.proxy.UpstreamHeaderCatalogService
 import dev.soven.prismllm.proxy.fingerprint.FingerprintDetector
+import dev.soven.prismllm.admin.persistence.AdminSessionRepository
 import dev.soven.prismllm.admin.persistence.AdminUserRepository
 import dev.soven.prismllm.admin.persistence.RedactionRepository
+import dev.soven.prismllm.shared.redaction.RedactionConversationCache
 import dev.soven.prismllm.admin.persistence.AdminAuditRepository
 import dev.soven.prismllm.repo.ChannelHealthDirectoryRepository
 import dev.soven.prismllm.repo.PricingChannelNames
@@ -366,6 +368,7 @@ class GatewayApplication(
         ensureSettled = ::ensureQuotaSettled,
     )
     val adminUserRepository = AdminUserRepository(databaseFactory.database)
+    val adminSessionRepository = AdminSessionRepository(databaseFactory.database)
     val adminAuditRepository = AdminAuditRepository(databaseFactory.database)
     val keyStateAudit = KeyStateAudit { actor, action, method, path, statusCode, requestId, sourceIp, errorCode, details ->
         adminAuditRepository.recordInTransaction(
@@ -401,6 +404,7 @@ class GatewayApplication(
     val retentionSettingsRepository = RetentionSettingsRepository(databaseFactory.database)
     val redactionRepository = RedactionRepository(databaseFactory.database)
     internal val redactionBodyComparisonCache = RedactionBodyComparisonCache()
+    internal val redactionConversationCache = RedactionConversationCache()
     val modelTestSettingsRepository = ModelTestSettingsRepository(databaseFactory.database)
     val upstreamModelSyncSettingsRepository = UpstreamModelSyncSettingsRepository(databaseFactory.database)
     val webSearchSettingsRepository = WebSearchSettingsRepository(databaseFactory.database, credentialCipher)
@@ -414,16 +418,20 @@ class GatewayApplication(
     internal val iqTestJobs = IqTestJobRegistry(iqTestJobRepository)
     val fingerprintTestRunRepository = dev.soven.prismllm.admin.persistence.FingerprintTestRunRepository(databaseFactory.database)
     internal val fingerprintTestJobRepository = dev.soven.prismllm.admin.persistence.FingerprintTestJobRepository(databaseFactory.database)
-    val fingerprintDetector: FingerprintDetector? = runCatching { FingerprintDetector.loadDefault() }
-        .onFailure { logger.warn("指纹检测参考库加载失败，相关接口将返回 503", it) }
-        .getOrNull()
+    val fingerprintDetector: FingerprintDetector? = if (config.fingerprintEnabled) {
+        runCatching { FingerprintDetector.loadDefault() }
+            .onFailure { logger.warn("指纹检测参考库加载失败，相关接口将返回 503", it) }
+            .getOrNull()
+    } else {
+        null
+    }
     val iqQuestionRepository = dev.soven.prismllm.admin.persistence.IqQuestionRepository(databaseFactory.database)
     val upstreamRequestSettingsRepository = UpstreamRequestSettingsRepository(databaseFactory.database)
     val upstreamHeaderCatalogRepository = UpstreamHeaderCatalogRepository(databaseFactory.database)
     val modelPriceRepository = ModelPriceRepository(databaseFactory.database, PricingChannelNames())
     val modelDefaultPriceRepository = ModelDefaultPriceRepository(databaseFactory.database)
     val modelPricingService = ModelPricingService(modelPriceRepository, modelDefaultPriceRepository)
-    val sessions = AdminSessions()
+    val sessions = AdminSessions(repository = adminSessionRepository)
     internal val adminEvents = AdminEvents()
     internal val routingLiveTraces = RoutingLiveTraceStore(onChange = adminEvents::routingChanged)
     internal val routingLiveScoringConfiguration = RoutingLiveScoringConfigurationCache()
@@ -570,12 +578,16 @@ class GatewayApplication(
     )
     /** 判分器列表可由插件目录扩展；内置保留本地结构检查与满血分类。 */
     val iqJudgeRegistry = dev.soven.prismllm.plugin.iq.IqJudgeRegistry(
-        pluginDirectory = config.iqJudgePluginDir,
-        builtIns = buildList {
-            add(dev.soven.prismllm.plugin.iq.LocalStructureIqJudge())
-            if (config.manxueEnabled) {
-                add(dev.soven.prismllm.plugin.iq.ManxueIqJudge(manxueHtmlClassifier))
+        pluginDirectory = if (config.iqTestEnabled) config.iqJudgePluginDir else null,
+        builtIns = if (config.iqTestEnabled) {
+            buildList {
+                add(dev.soven.prismllm.plugin.iq.LocalStructureIqJudge())
+                if (config.manxueEnabled) {
+                    add(dev.soven.prismllm.plugin.iq.ManxueIqJudge(manxueHtmlClassifier))
+                }
             }
+        } else {
+            emptyList()
         },
     )
     val iqJudgeService = dev.soven.prismllm.plugin.iq.IqJudgeService(
@@ -631,7 +643,7 @@ class GatewayApplication(
         // 每次启动都处理 V54 留下的待搬迁账号；逐账号清除标记，上次失败的重启后继续。
         runBlocking { candidateCooldown.restore(cooldownStateRepository.loadAll()) }
         runBlocking { runCatching { routeCandidateStats.refresh() } }
-        val resumedJobs = runBlocking { iqTestJobs.running() }
+        val resumedJobs = if (config.iqTestEnabled) runBlocking { iqTestJobs.running() } else emptyList()
         runBlocking {
             val storedCleanupEnabled = retentionSettingsRepository.loadCleanupEnabled()
             if (storedCleanupEnabled != null) {

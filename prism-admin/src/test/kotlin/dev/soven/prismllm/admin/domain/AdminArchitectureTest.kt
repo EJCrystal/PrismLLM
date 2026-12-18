@@ -68,6 +68,18 @@ class AdminArchitectureTest {
             "ArchUnit 未导入管理员账号仓储，规则会空跑",
         )
         assertTrue(
+            classes.any { it.name == "dev.soven.prismllm.admin.domain.AdminSessionRecord" },
+            "ArchUnit 未导入管理员会话记录，规则会空跑",
+        )
+        assertTrue(
+            classes.any { it.name == "dev.soven.prismllm.admin.persistence.AdminSessionsTable" },
+            "ArchUnit 未导入管理员会话表，规则会空跑",
+        )
+        assertTrue(
+            classes.any { it.name == "dev.soven.prismllm.admin.persistence.AdminSessionRepository" },
+            "ArchUnit 未导入管理员会话仓储，规则会空跑",
+        )
+        assertTrue(
             classes.any { it.name == "dev.soven.prismllm.admin.persistence.AdminAuditRepository" },
             "ArchUnit 未导入审计仓储，规则会空跑",
         )

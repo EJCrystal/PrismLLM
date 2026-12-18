@@ -85,6 +85,7 @@ POST 立即返回 HTTP 202 与 `{jobId,status,runId,error}`；每条后台采样
 - 任务保存在 `fingerprint_test_jobs` 表，编号保留用于防重；超过 8 分钟仍未完成的任务会在查询时标记失败，服务重启只清理超过该时限的遗留任务，不会中断其他实例仍在执行的采样，也不自动重跑付费采样。已淘汰结果的详情返回 404。
 - 每条记录保存完整排名快照与三条原始回答；单条回答最多保存 20000 字符。
 - 参考库加载失败时，指纹接口返回 503，连通性与智商检测不受影响。
+- 可通过部署环境变量 `IQ_TEST_ENABLED=false` / `FINGERPRINT_ENABLED=false` 或管理台「系统配置 → 模型测试」按需关闭智商或指纹检测；关闭后测试面板隐藏对应页签，运行/题库写接口返回 `403 feature_disabled`，历史记录列表与详情仍可查看。
 - 参考库由 lm-detector 的数据构建；升级参考库需要替换 `shared_detector.bin` 与 `models.json`，并同步
   `detector_sha256` 校验值。许可证见 `prism-app/src/main/resources/fingerprint/LICENSE`。
 
