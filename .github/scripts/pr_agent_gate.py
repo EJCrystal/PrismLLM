@@ -4,12 +4,13 @@
 读取 PR-Agent 的持久化状态块，只统计当前 HEAD 上仍未解决、且没有被人工
 豁免或判定为过期描述的意见。输出一行：
 
-    <active> <waived> <stale> <unresolved>
+    <active> <waived> <stale> <unresolved> <coverage>
 
 - active: 当前 HEAD 的 ACTIVE 意见总数
 - waived: 命中 .github/pr-agent-waivers.json 的数量
 - stale: 引用的代码已不在标注行附近的数量
 - unresolved: 最终需要门禁拦截的数量
+- coverage: complete / incomplete / failed_chunks / missing
 
 退出码：0 正常；2 解析/请求失败；3 状态块来自未知机器人。
 """
@@ -27,6 +28,8 @@ from urllib.parse import quote
 ALLOWED_BOTS = {"github-actions[bot]", "pr-agent[bot]", "qodo-merge-pro[bot]"}
 STATE_MARKER = "pr-agent-review-state:v1"
 STATE_PATTERN = re.compile(r"<!--\s*pr-agent-review-state:v1\s*(\{.*?\})\s*-->", re.S)
+REVIEW_BODY_PATTERN = re.compile(r"^## PR Reviewer Guide\b|^<!--\s*pr-agent:review:", re.M)
+REVIEW_HEAD_PATTERN = re.compile(r"^#### \(Review updated until commit [^\s)]+/commit/([0-9a-f]{40})\)", re.M)
 WAIVER_PATH = os.environ.get("WAIVER_PATH", ".github/pr-agent-waivers.json")
 STALE_LINE_MARGIN = int(os.environ.get("STALE_LINE_MARGIN", "10"))
 
@@ -63,14 +66,30 @@ def gh_raw(endpoint: str) -> str | None:
     raise GateError(f"gh api {endpoint} 失败：{result.stderr.strip()}")
 
 
-def fetch_comments(repo: str, pr_number: str) -> list[dict]:
-    raw = gh(["api", f"repos/{repo}/issues/{pr_number}/comments", "--paginate", "--jq", ".[]"])
-    comments = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if line:
-            comments.append(json.loads(line))
-    return comments
+def fetch_paginated(endpoint: str) -> list[dict]:
+    raw = gh(["api", endpoint, "--paginate", "--jq", ".[]"])
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def recent_review_coverage(comments: list[dict], since: str, head_sha: str) -> str:
+    bodies = []
+    for comment in comments:
+        if (comment.get("user") or {}).get("login") not in ALLOWED_BOTS:
+            continue
+        if (comment.get("updated_at") or comment.get("created_at") or "") < since:
+            continue
+        body = comment.get("body") or ""
+        if not REVIEW_BODY_PATTERN.search(body):
+            continue
+        reported_head = REVIEW_HEAD_PATTERN.search(body)
+        if reported_head and reported_head.group(1) != head_sha:
+            continue
+        bodies.append(body)
+    if any(re.search(r"[0-9]+ chunk\(s\) failed", body) for body in bodies):
+        return "failed_chunks"
+    if any("**Review coverage:**" in body for body in bodies):
+        return "incomplete"
+    return "complete" if bodies else "missing"
 
 
 def parse_state(body: str) -> dict:
@@ -216,7 +235,20 @@ def main() -> int:
     pr_number = os.environ["PR_NUMBER"]
     head_sha = os.environ["HEAD_SHA"]
 
-    comments = fetch_comments(repo, pr_number)
+    comments = fetch_paginated(f"repos/{repo}/issues/{pr_number}/comments")
+    since = os.environ["REVIEW_SINCE"]
+    coverage = recent_review_coverage(comments, since, head_sha)
+    if coverage == "missing":
+        reviews = fetch_paginated(f"repos/{repo}/pulls/{pr_number}/reviews")
+        coverage = recent_review_coverage(
+            [
+                {"user": review.get("user"), "body": review.get("body"), "created_at": review.get("submitted_at")}
+                for review in reviews
+                if review.get("commit_id") == head_sha
+            ],
+            since,
+            head_sha,
+        )
     marked = [
         comment
         for comment in comments
@@ -231,7 +263,7 @@ def main() -> int:
         )
         return 3
     if not allowed:
-        print("0 0 0 0")
+        print(f"0 0 0 0 {coverage}")
         return 0
 
     # 同一 finding 可能在多个状态块里出现；按时间顺序合并，后者覆盖前者。
@@ -271,7 +303,7 @@ def main() -> int:
         unresolved.append(finding)
         print(f"UNRESOLVED {finding_id} {finding.get('path')}：{reason}", file=sys.stderr)
 
-    print(f"{len(active)} {waived} {stale} {len(unresolved)}")
+    print(f"{len(active)} {waived} {stale} {len(unresolved)} {coverage}")
     return 0
 
 
