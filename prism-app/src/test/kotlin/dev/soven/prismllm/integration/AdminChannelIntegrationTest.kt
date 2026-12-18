@@ -650,6 +650,222 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `model sync and discovery fall back when inherited protocol host is unreachable`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "unreachable-inherited-candidate",
+            baseUrl = "http://127.0.0.1:1/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "gemini-key",
+                    credential = app.credentialCipher.encrypt("upstream-secret"),
+                    models = listOf("gemini-2.5-pro"),
+                    autoSyncModels = true,
+                ),
+            ),
+            authType = "bearer",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+            protocolAuthTypes = mapOf(GatewayProtocol.GEMINI.value to "google"),
+            protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "${fake.baseUrl}/gemini/v1beta"),
+            enabled = true,
+            modelMappings = mappingsOf("gemini-2.5-pro"),
+        )
+        val keyId = channel.keys.single().id
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+
+            val synced = client.post("/admin/api/channels/${channel.id}/keys/$keyId/models/refresh") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.OK, synced.status, synced.bodyAsText())
+            assertTrue(synced.bodyAsText().contains("gemini-2.5-pro"))
+            assertEquals(listOf("/gemini/v1beta/models"), fake.modelRequests.map { it.path })
+
+            fake.modelRequests.clear()
+            val discovered = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"$keyId"}""")
+            }
+            assertEquals(HttpStatusCode.OK, discovered.status, discovered.bodyAsText())
+            assertTrue(discovered.bodyAsText().contains("gemini-2.5-pro"))
+            assertEquals(listOf("/gemini/v1beta/models"), fake.modelRequests.map { it.path })
+        }
+    }
+
+    @Test
+    fun `model sync and discovery prefer a non-empty overridden protocol over an empty inherited catalog`() = runBlocking {
+        fake.modelListBodies["empty-first"] = """{"data":[]}"""
+        val channel = app.channelRepository.create(
+            name = "empty-inherited-candidate",
+            baseUrl = "${fake.baseUrl}/empty-first/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "gemini-key",
+                    credential = app.credentialCipher.encrypt("upstream-secret"),
+                    models = listOf("gemini-2.5-pro"),
+                    autoSyncModels = true,
+                ),
+            ),
+            authType = "bearer",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+            protocolAuthTypes = mapOf(GatewayProtocol.GEMINI.value to "google"),
+            protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "${fake.baseUrl}/empty-first/v1beta"),
+            enabled = true,
+            modelMappings = mappingsOf("gemini-2.5-pro"),
+        )
+        val keyId = channel.keys.single().id
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+
+            val synced = client.post("/admin/api/channels/${channel.id}/keys/$keyId/models/refresh") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.OK, synced.status, synced.bodyAsText())
+            assertTrue(synced.bodyAsText().contains("gemini-2.5-pro"))
+            assertEquals(
+                listOf("/empty-first/v1/models", "/empty-first/v1beta/models"),
+                fake.modelRequests.map { it.path },
+            )
+
+            fake.modelRequests.clear()
+            val discovered = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"$keyId"}""")
+            }
+            assertEquals(HttpStatusCode.OK, discovered.status, discovered.bodyAsText())
+            assertTrue(discovered.bodyAsText().contains("gemini-2.5-pro"))
+            assertEquals(
+                listOf("/empty-first/v1/models", "/empty-first/v1beta/models"),
+                fake.modelRequests.map { it.path },
+            )
+        }
+    }
+
+    @Test
+    fun `model sync and discovery fall back when a non-Gemini catalog is incomplete`() = runBlocking {
+        fake.modelListBodies["gemini-shaped-loop"] =
+            """{"models":[{"name":"models/wrong"}],"nextPageToken":"repeat"}"""
+        val channel = app.channelRepository.create(
+            name = "gemini-shaped-inherited",
+            baseUrl = "${fake.baseUrl}/gemini-shaped-loop/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "gemini-key",
+                    credential = app.credentialCipher.encrypt("upstream-secret"),
+                    models = listOf("gemini-2.5-pro"),
+                    autoSyncModels = true,
+                ),
+            ),
+            authType = "bearer",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+            protocolAuthTypes = mapOf(GatewayProtocol.GEMINI.value to "google"),
+            protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "${fake.baseUrl}/gemini-shaped-loop/v1beta"),
+            enabled = true,
+            modelMappings = mappingsOf("gemini-2.5-pro"),
+        )
+        val keyId = channel.keys.single().id
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+
+            val synced = client.post("/admin/api/channels/${channel.id}/keys/$keyId/models/refresh") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.OK, synced.status, synced.bodyAsText())
+            val syncedChannel = Json.parseToJsonElement(synced.bodyAsText()).jsonObject
+            val syncedModels = syncedChannel["keys"]!!.jsonArray.single().jsonObject["models"]!!
+                .jsonArray.map { it.jsonPrimitive.content }.toSet()
+            assertEquals(setOf("gemini-2.5-pro"), syncedModels)
+            assertEquals(
+                listOf(
+                    "/gemini-shaped-loop/v1/models",
+                    "/gemini-shaped-loop/v1/models",
+                    "/gemini-shaped-loop/v1beta/models",
+                ),
+                fake.modelRequests.map { it.path },
+            )
+            assertTrue(fake.modelRequests.elementAt(1).uri.orEmpty().contains("pageToken=repeat"))
+
+            fake.modelRequests.clear()
+            val discovered = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"$keyId"}""")
+            }
+            assertEquals(HttpStatusCode.OK, discovered.status, discovered.bodyAsText())
+            assertTrue(discovered.bodyAsText().contains("gemini-2.5-pro"))
+            assertFalse(discovered.bodyAsText().contains("wrong"))
+            assertEquals(
+                listOf(
+                    "/gemini-shaped-loop/v1/models",
+                    "/gemini-shaped-loop/v1/models",
+                    "/gemini-shaped-loop/v1beta/models",
+                ),
+                fake.modelRequests.map { it.path },
+            )
+        }
+    }
+
+    @Test
+    fun `admin model discovery reuses saved credential from an unchanged protocol candidate`() = runBlocking {
+        val channel = createChannelWithBaseUrl(
+            name = "discovery-safe-candidate",
+            baseUrl = "${fake.baseUrl}/saved-origin/v1",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+            modelMappings = mappingsOf("gemini-2.5-pro"),
+            protocolAuthTypes = mapOf(GatewayProtocol.GEMINI.value to "google"),
+            protocolBaseUrls = mapOf(
+                GatewayProtocol.GEMINI.value to "${fake.baseUrl}/gemini-saved/v1beta",
+            ),
+        )
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val discovered = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"baseUrl":"${fake.baseUrl}/changed-base/v1","channelId":"${channel.id}","keyId":"${channel.keys.single().id}","protocols":["chat_completions","gemini"],"protocolAuthTypes":{"gemini":"google"},"protocolBaseUrls":{"gemini":"${fake.baseUrl}/gemini-saved/v1beta"}}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, discovered.status, discovered.bodyAsText())
+            assertTrue(discovered.bodyAsText().contains("gemini-2.5-pro"))
+            assertEquals(listOf("/gemini-saved/v1beta/models"), fake.modelRequests.map { it.path })
+
+            fake.modelRequests.clear()
+            val unsafe = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"baseUrl":"${fake.baseUrl}/changed-base/v1","channelId":"${channel.id}","keyId":"${channel.keys.single().id}","protocols":["chat_completions","gemini"],"protocolAuthTypes":{"gemini":"google"},"protocolBaseUrls":{"gemini":"${fake.baseUrl}/gemini-changed/v1beta"}}""",
+                )
+            }
+            assertEquals(HttpStatusCode.BadRequest, unsafe.status, unsafe.bodyAsText())
+            assertTrue(unsafe.bodyAsText().contains("基础地址已变更，请重新输入上游凭据"))
+            assertTrue(fake.modelRequests.isEmpty())
+        }
+    }
+
+    @Test
     fun `admin rejects invalid protocol base URLs`() = runBlocking {
         val session = app.sessions.create("admin")
         testApplication {

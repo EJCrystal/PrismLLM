@@ -29,6 +29,7 @@ import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.admin.domain.SystemPromptSettingsRecord
 import dev.soven.prismllm.admin.domain.systemPromptSettingsError
 import dev.soven.prismllm.domain.effective
+import dev.soven.prismllm.domain.UpstreamModel
 import dev.soven.prismllm.proxy.validateUpstreamRequestOverrides
 import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.pricing.domain.BILLING_CURRENCY
@@ -687,20 +688,26 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val protocolAuthTypes = request.protocolAuthTypes ?: saved?.protocolAuthTypes.orEmpty()
             val protocolBaseUrls = request.protocolBaseUrls ?: saved?.protocolBaseUrls.orEmpty()
             val discoveryCandidates = modelListProtocolCandidates(discoveryProtocols, authType, protocolAuthTypes, protocolBaseUrls)
-            val discoveryProtocol = discoveryCandidates.first()
-            val discoveryBaseUrl = effectiveBaseUrl(baseUrl, protocolBaseUrls, discoveryProtocol)
             val usingSavedCredential = request.credential.isNullOrBlank()
+            val candidates = if (usingSavedCredential && saved != null) {
+                discoveryCandidates.filter { candidate ->
+                    effectiveBaseUrl(baseUrl, protocolBaseUrls, candidate).trimEnd('/') ==
+                        effectiveBaseUrl(saved.baseUrl, saved.protocolBaseUrls, candidate).trimEnd('/')
+                }
+            } else {
+                discoveryCandidates
+            }
+            if (usingSavedCredential && saved != null && candidates.isEmpty()) {
+                throw badRequest("invalid_channel", "基础地址已变更，请重新输入上游凭据")
+            }
             val credential = request.credential
                 ?.takeIf { it.isNotBlank() }
-                ?: saved?.let { channel ->
-                    val savedBaseUrl = effectiveBaseUrl(channel.baseUrl, channel.protocolBaseUrls, discoveryProtocol)
-                    if (discoveryBaseUrl.trimEnd('/') != savedBaseUrl.trimEnd('/')) {
-                        throw badRequest("invalid_channel", "基础地址已变更，请重新输入上游凭据")
-                    }
+                ?: if (saved != null) {
                     val target = savedCredential ?: throw badRequest("invalid_channel", "渠道没有可用上游凭据")
                     resolveSavedCredential(app.channelCredentials, target)
+                } else {
+                    throw badRequest("invalid_channel", "发现上游模型需要提供凭据")
                 }
-                ?: throw badRequest("invalid_channel", "发现上游模型需要提供凭据")
             val authorizationCredential = savedCredential.takeIf { request.credential.isNullOrBlank() }
             val authorized = authorizationCredential?.models?.toSet().orEmpty()
             val mappingByUpstream = saved?.modelMappings?.associateBy { it.upstreamModel }.orEmpty()
@@ -717,18 +724,11 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 channelEgressProxy(app, saved, savedCredential)
             } else null
             val models = withUpstreamClient(app, egressProxy) { egressClient ->
-                val candidates = if (usingSavedCredential && saved != null) {
-                    discoveryCandidates.filter { candidate ->
-                        effectiveBaseUrl(baseUrl, protocolBaseUrls, candidate).trimEnd('/') ==
-                            effectiveBaseUrl(saved.baseUrl, saved.protocolBaseUrls, candidate).trimEnd('/')
-                    }
-                } else {
-                    discoveryCandidates
-                }
                 var lastError: GatewayError? = null
+                var sawEmptyCatalog = false
                 for (candidate in candidates) {
                     try {
-                        return@withUpstreamClient fetchUpstreamModels(
+                        val fetched = fetchUpstreamModels(
                             effectiveBaseUrl(baseUrl, protocolBaseUrls, candidate),
                             credential,
                             egressClient,
@@ -738,11 +738,17 @@ fun Route.adminRoutes(app: GatewayApplication) {
                             channelOverrides = request.requestOverrides ?: saved?.requestOverrides ?: UpstreamRequestOverrides(),
                             headerProfiles = app.upstreamHeaderCatalogService.profiles(),
                         )
+                        if (fetched.isEmpty()) {
+                            sawEmptyCatalog = true
+                            continue
+                        }
+                        return@withUpstreamClient fetched
                     } catch (cause: GatewayError) {
                         if (!cause.allowsModelListProtocolFallback()) throw cause
                         lastError = cause
                     }
                 }
+                if (sawEmptyCatalog) return@withUpstreamClient emptyList<UpstreamModel>()
                 throw lastError ?: GatewayError(
                     HttpStatusCode.BadGateway,
                     "upstream_models_invalid",
