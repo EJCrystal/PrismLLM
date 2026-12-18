@@ -169,6 +169,8 @@ data class ChannelRequest(
     val requestOverrides: UpstreamRequestOverrides? = null,
     /** Optional protocol-specific overrides; omitted entries inherit authType. */
     val protocolAuthTypes: Map<String, String>? = null,
+    /** Optional protocol-specific base URLs; omitted entries inherit baseUrl. */
+    val protocolBaseUrls: Map<String, String>? = null,
     val quota: ChannelQuotaSettingsRequest? = null,
     val egressProxies: List<ChannelEgressProxyRequest>? = null,
     val tags: List<String>? = null,
@@ -251,6 +253,7 @@ data class ChannelResponse(
     val modelMappingRevision: Long = 0,
     val requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
     val protocolAuthTypes: Map<String, String> = emptyMap(),
+    val protocolBaseUrls: Map<String, String> = emptyMap(),
     val quota: ChannelQuotaSettingsResponse = ChannelQuotaSettingsResponse(),
     val provider: String? = null,
     /** 是否配置了渠道级密钥自动禁用策略；false 表示继承全局设置。 */
@@ -391,6 +394,7 @@ fun ChannelRecord.toResponse() = ChannelResponse(
     baseUrl = baseUrl,
     authType = authType,
     protocolAuthTypes = protocolAuthTypes,
+    protocolBaseUrls = protocolBaseUrls,
     protocols = protocols.map { it.value },
     enabled = enabled,
     credentialSet = keys.any { it.credentialSet },
@@ -1266,6 +1270,7 @@ data class ChannelModelDiscoveryRequest(
     val protocols: List<String>? = null,
     val requestOverrides: UpstreamRequestOverrides? = null,
     val protocolAuthTypes: Map<String, String>? = null,
+    val protocolBaseUrls: Map<String, String>? = null,
     val egressProxy: ChannelEgressProxyRequest? = null,
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,

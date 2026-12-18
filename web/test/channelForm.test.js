@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, parseManualModelIds, removeProbeAddedProtocols } from '../src/utils/channelForm'
+import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, normalizeProtocolBaseUrls, parseManualModelIds, removeProbeAddedProtocols, sameProtocolBaseUrls } from '../src/utils/channelForm'
 import { createQuotaDraft } from '../src/utils/channelQuota'
 
 describe('供应商表单中的可选上游额度查询', () => {
@@ -162,6 +162,30 @@ describe('channelForm: 渠道保存请求体', () => {
     assert.equal(payload.authType, 'anthropic')
   })
 
+  it('按协议基础地址覆盖会去除空白并忽略空值，未配置时发送空对象', () => {
+    assert.deepEqual(normalizeProtocolBaseUrls({
+      gemini: ' https://anyrouter.top/v1beta ',
+      messages: '   ',
+    }), { gemini: 'https://anyrouter.top/v1beta' })
+    const payload = buildChannelPayload({
+      ...baseForm,
+      protocolBaseUrls: { gemini: ' https://anyrouter.top/v1beta ', messages: '  ' },
+    }, [], {})
+    assert.deepEqual(payload.protocolBaseUrls, { gemini: 'https://anyrouter.top/v1beta' })
+    assert.deepEqual(buildChannelPayload(baseForm, [], {}).protocolBaseUrls, {})
+  })
+
+  it('比较协议基础地址时忽略键顺序和空白', () => {
+    assert.equal(sameProtocolBaseUrls(
+      { gemini: ' https://anyrouter.top/v1beta ', messages: 'https://anyrouter.top' },
+      { messages: 'https://anyrouter.top', gemini: 'https://anyrouter.top/v1beta' },
+    ), true)
+    assert.equal(sameProtocolBaseUrls(
+      { gemini: 'https://anyrouter.top/v1beta' },
+      { gemini: 'https://anyrouter.top/v1' },
+    ), false)
+  })
+
   it('正确生成规范 ID 映射和映射来源', () => {
     const payload = buildChannelPayload(
       baseForm,
@@ -232,6 +256,25 @@ describe('channelForm: 渠道保存请求体', () => {
       enabled: true,
       priority: 4,
     })
+  })
+
+  it('行内修改优先级或启停时保留按协议基础地址', () => {
+    const channel = {
+      name: 'anyrouter',
+      baseUrl: 'https://anyrouter.top/v1',
+      authType: 'bearer',
+      protocolAuthTypes: {},
+      protocolBaseUrls: { gemini: 'https://anyrouter.top/v1beta' },
+      protocols: ['chat_completions', 'gemini'],
+      enabled: true,
+    }
+    assert.deepEqual(buildPriorityUpdatePayload(channel, 5).protocolBaseUrls, {
+      gemini: 'https://anyrouter.top/v1beta',
+    })
+    assert.equal('protocolBaseUrls' in buildPriorityUpdatePayload({
+      ...channel,
+      protocolBaseUrls: {},
+    }, 5), false)
   })
 
   it('探测协议时保留已有优先级并追加新协议', () => {

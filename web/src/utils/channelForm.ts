@@ -18,6 +18,7 @@ export interface ChannelFormDraft {
   credential?: string | null
   authType?: string | null
   protocolAuthTypes?: Record<string, string> | null
+  protocolBaseUrls?: Record<string, string> | null
   protocols: string[]
   enabled: boolean
   priority?: number | string | null
@@ -108,6 +109,27 @@ export function parseManualModelIds(text: string): string[] {
   return models
 }
 
+export function normalizeProtocolBaseUrls(input: Record<string, string> | null | undefined): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [protocol, raw] of Object.entries(input || {})) {
+    const value = String(raw ?? '').trim()
+    if (value) result[protocol] = value
+  }
+  return result
+}
+
+export function sameProtocolBaseUrls(
+  left: Record<string, string> | null | undefined,
+  right: Record<string, string> | null | undefined,
+): boolean {
+  const normalizedLeft = normalizeProtocolBaseUrls(left)
+  const normalizedRight = normalizeProtocolBaseUrls(right)
+  const leftKeys = Object.keys(normalizedLeft).sort()
+  const rightKeys = Object.keys(normalizedRight).sort()
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key, index) => key === rightKeys[index] && normalizedLeft[key] === normalizedRight[key])
+}
+
 export function buildChannelPayload(
   form: ChannelFormDraft,
   authorizedModels: string[],
@@ -130,6 +152,7 @@ export function buildChannelPayload(
     credential: keys.length ? null : String(form.credential ?? '').trim() || null,
     authType: form.authType || 'bearer',
     protocolAuthTypes: { ...(form.protocolAuthTypes || {}) },
+    protocolBaseUrls: normalizeProtocolBaseUrls(form.protocolBaseUrls),
     protocols: [...form.protocols],
     enabled: form.enabled,
     ...(proxies ? { egressProxies: proxies } : {}),
@@ -235,7 +258,8 @@ export function channelRoutingHint(channel: Pick<Channel, 'enabled' | 'keys'> | 
   return channel?.keys?.length ? '密钥全部停用' : '未配置密钥'
 }
 
-export function buildPriorityUpdatePayload(channel: Pick<Channel, 'name' | 'baseUrl' | 'authType' | 'protocolAuthTypes' | 'protocols' | 'enabled'>, priority: number): ChannelRequest {
+export function buildPriorityUpdatePayload(channel: Pick<Channel, 'name' | 'baseUrl' | 'authType' | 'protocolAuthTypes' | 'protocolBaseUrls' | 'protocols' | 'enabled'>, priority: number): ChannelRequest {
+  const protocolBaseUrls = normalizeProtocolBaseUrls(channel.protocolBaseUrls)
   return {
     name: channel.name,
     baseUrl: channel.baseUrl,
@@ -243,6 +267,7 @@ export function buildPriorityUpdatePayload(channel: Pick<Channel, 'name' | 'base
     ...(Object.keys(channel.protocolAuthTypes || {}).length
       ? { protocolAuthTypes: { ...(channel.protocolAuthTypes || {}) } }
       : {}),
+    ...(Object.keys(protocolBaseUrls).length ? { protocolBaseUrls } : {}),
     protocols: [...(channel.protocols || [])],
     enabled: channel.enabled,
     priority,

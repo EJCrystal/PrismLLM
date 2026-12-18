@@ -1748,7 +1748,7 @@ private suspend fun searchChatCaller(
     headerProfiles: List<UpstreamHeaderProfile>,
 ): ChatCaller {
     val upstreamProtocol = GatewayProtocol.CHAT_COMPLETIONS
-    val upstreamUrl = upstreamRequestUrl(candidate.channel.baseUrl, upstreamProtocol, candidate.upstreamModel)
+    val upstreamUrl = upstreamRequestUrl(candidate.channel.baseUrlFor(upstreamProtocol), upstreamProtocol, candidate.upstreamModel)
     val credential = decryptCredential(app, candidate)
     val egressProxy = channelEgressProxy(app, candidate.channel, candidate.credential)
     val authType = candidate.channel.authTypeFor(upstreamProtocol)
@@ -1842,7 +1842,7 @@ private suspend fun prepareUpstreamRequest(
     stream: Boolean,
 ): PreparedUpstreamRequest {
     val upstreamUrl = upstreamRequestUrl(
-        candidate.channel.baseUrl,
+        candidate.channel.baseUrlFor(upstreamProtocol),
         upstreamProtocol,
         candidate.upstreamModel,
         stream = stream,
@@ -1898,7 +1898,7 @@ private fun outboundRequestPolicy(
     protocol = upstreamProtocol,
     authType = authType,
     profiles = headerProfiles,
-    baseUrl = candidate.channel.baseUrl,
+    baseUrl = candidate.channel.baseUrlFor(upstreamProtocol),
     systemPrompt = systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol),
     conversation = call.attributes[UPSTREAM_CONVERSATION],
 )

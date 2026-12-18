@@ -18,6 +18,13 @@ fun upstreamRequestUrl(
     return "$base/models/$modelPath:$action" + if (stream) "?alt=sse" else ""
 }
 
+fun upstreamRequestUrl(
+    channel: ChannelRecord,
+    protocol: GatewayProtocol,
+    model: String,
+    stream: Boolean = false,
+): String = upstreamRequestUrl(channel.baseUrlFor(protocol), protocol, model, stream)
+
 fun ChannelRecord.modelListProtocol(): GatewayProtocol? =
     modelListProtocol(protocols, authType, protocolAuthTypes)
 

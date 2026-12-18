@@ -785,6 +785,13 @@ class FakeUpstream {
             call.respondText(GEMINI_ERROR_404, ContentType.Application.Json, HttpStatusCode.NotFound)
             return
         }
+        if (scenario == "gemini-beta-only" && !call.request.path().contains("/v1beta/")) {
+            call.respondText(
+                """{"error":{"code":"model_not_found","message":"No available channel for model gemini-4-neon"}}""",
+                ContentType.Application.Json, HttpStatusCode.ServiceUnavailable,
+            )
+            return
+        }
         if (scenario == "429" || scenario == "500") {
             call.respondText(
                 if (scenario == "429") GEMINI_ERROR_429 else GEMINI_ERROR_500, ContentType.Application.Json,

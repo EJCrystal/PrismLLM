@@ -161,6 +161,7 @@ class ChannelRepository(
         quota: ChannelQuotaSettings = ChannelQuotaSettings(),
         quotaCredential: EncryptedCredential? = null,
         protocolAuthTypes: Map<String, String> = emptyMap(),
+        protocolBaseUrls: Map<String, String> = emptyMap(),
         egressProxies: List<ChannelEgressProxy> = emptyList(),
         tags: List<String> = emptyList(),
     ): ChannelRecord = suspendTransaction(database) {
@@ -175,6 +176,7 @@ class ChannelRepository(
             it[Channels.baseUrl] = baseUrl
             it[Channels.authType] = authType
             it[Channels.protocolAuthTypes] = Json.encodeToString(protocolAuthTypes)
+            it[Channels.protocolBaseUrls] = Json.encodeToString(protocolBaseUrls)
             it[Channels.protocols] = storedProtocols.joinToString(",") { protocol -> protocol.value }
             it[Channels.enabled] = enabled
             it[Channels.priority] = priority
@@ -221,6 +223,7 @@ class ChannelRepository(
         quotaCredential: EncryptedCredential? = null,
         clearQuotaCredential: Boolean = false,
         protocolAuthTypes: Map<String, String>? = null,
+        protocolBaseUrls: Map<String, String>? = null,
         egressProxies: List<ChannelEgressProxy>? = null,
         tags: List<String>? = null,
         expectedModelMappingRevision: Long? = null,
@@ -248,6 +251,7 @@ class ChannelRepository(
             it[Channels.baseUrl] = baseUrl
             if (authType != null) it[Channels.authType] = authType
             protocolAuthTypes?.let { value -> it[Channels.protocolAuthTypes] = Json.encodeToString(value) }
+            protocolBaseUrls?.let { value -> it[Channels.protocolBaseUrls] = Json.encodeToString(value) }
             protocols?.let { values ->
                 val storedProtocols = values.distinct()
                 require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
@@ -287,7 +291,8 @@ class ChannelRepository(
             ?.let(::toRecordWithRelations) ?: return false
         if (!channel.enabled || channel.baseUrl != source.baseUrl ||
             channel.protocols != source.protocols || channel.authType != source.authType ||
-            channel.protocolAuthTypes != source.protocolAuthTypes || channel.requestOverrides != source.requestOverrides ||
+            channel.protocolAuthTypes != source.protocolAuthTypes || channel.protocolBaseUrls != source.protocolBaseUrls ||
+            channel.requestOverrides != source.requestOverrides ||
             channel.egressProxies != source.egressProxies
         ) return false
         val row = ChannelKeys.selectAll().where { ChannelKeys.id eq key.id }.forUpdate().singleOrNull() ?: return false
@@ -607,6 +612,7 @@ class ChannelRepository(
         baseUrl = row[Channels.baseUrl],
         authType = row[Channels.authType],
         protocolAuthTypes = Json.decodeFromString<Map<String, String>>(row[Channels.protocolAuthTypes]),
+        protocolBaseUrls = Json.decodeFromString<Map<String, String>>(row[Channels.protocolBaseUrls]),
         protocols = GatewayProtocol.parse(row[Channels.protocols]),
         enabled = row[Channels.enabled],
         priority = row[Channels.priority],

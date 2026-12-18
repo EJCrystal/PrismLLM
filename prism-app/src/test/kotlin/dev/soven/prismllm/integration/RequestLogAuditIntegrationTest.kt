@@ -567,7 +567,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("97", result.getString(1))
+                        assertEquals("98", result.getString(1))
                     }
                     statement.executeQuery("select count(*) from channels where egress_proxies <> '[]'").use { result ->
                         assertTrue(result.next())
@@ -592,13 +592,14 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         assertTrue(result.next())
                         assertEquals(1, result.getInt(1), "V67 应为 model_prices 加 USD-only CHECK")
                     }
-                    statement.executeQuery("select request_overrides, quota_settings, quota_credential_ciphertext, quota_credential_nonce, protocol_auth_types from channels where id = 'migration-channel'").use { result ->
+                    statement.executeQuery("select request_overrides, quota_settings, quota_credential_ciphertext, quota_credential_nonce, protocol_auth_types, protocol_base_urls from channels where id = 'migration-channel'").use { result ->
                         assertTrue(result.next())
                         assertEquals("{}", result.getString(1), "历史渠道应默认继承全局请求配置")
                         assertEquals("{}", result.getString(2), "历史渠道应默认关闭额度插件")
                         assertEquals("", result.getString(3), "历史渠道没有独立额度凭据")
                         assertEquals("", result.getString(4))
                         assertEquals("{}", result.getString(5), "历史渠道应默认继承渠道级鉴权方式")
+                        assertEquals("{}", result.getString(6), "历史渠道应默认继承渠道级基础地址")
                     }
                     statement.executeQuery("select enabled, auth_failure_threshold, failure_threshold, failure_window_minutes from key_auto_disable_settings where id = 1").use { result ->
                         assertTrue(result.next())
@@ -1278,7 +1279,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("97", result.getString(1))
+                        assertEquals("98", result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1783,7 +1784,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
     fun `database factory applies pending migrations out of order`() {
         val databaseName = createMigrationDatabase("migration_out_of_order")
         val url = migrationDatabaseUrl(databaseName)
-        val migrations = copyMigrationsExcluding("90", "91", "92", "94", "95", "96", "97")
+        val migrations = copyMigrationsExcluding("90", "91", "92", "94", "95", "96", "97", "98")
         try {
             Flyway.configure()
                 .dataSource(url, postgres.username, postgres.password)
@@ -1792,13 +1793,13 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 .load()
                 .migrate()
             val applied = DatabaseFactory(config().copy(databaseUrl = url)).use { it.migrate() }
-            assertEquals(setOf("90", "91", "92", "94", "95", "96", "97"), applied)
+            assertEquals(setOf("90", "91", "92", "94", "95", "96", "97", "98"), applied)
             DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where version::int >= 90 order by installed_rank").use { result ->
                         val versions = mutableListOf<String>()
                         while (result.next()) versions += result.getString(1)
-                        assertEquals(listOf("93", "90", "91", "92", "94", "95", "96", "97"), versions)
+                        assertEquals(listOf("93", "90", "91", "92", "94", "95", "96", "97", "98"), versions)
                     }
                 }
             }

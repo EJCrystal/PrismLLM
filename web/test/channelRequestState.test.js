@@ -60,6 +60,27 @@ describe('channel request state', () => {
     }), false)
   })
 
+  it('按协议基础地址变更后需保存才能探测', () => {
+    const saved = {
+      baseUrl: 'https://anyrouter.top/v1',
+      authType: 'bearer',
+      protocolBaseUrls: { gemini: 'https://anyrouter.top/v1beta' },
+    }
+    const inputs = { baseUrl: saved.baseUrl, authType: saved.authType, credential: '' }
+    assert.equal(canProbeSavedChannel(saved, {
+      ...inputs,
+      protocolBaseUrls: { gemini: 'https://anyrouter.top/v1beta' },
+    }), true)
+    assert.equal(canProbeSavedChannel(saved, {
+      ...inputs,
+      protocolBaseUrls: { gemini: 'https://anyrouter.top/v1' },
+    }), false)
+    assert.equal(canProbeSavedChannel(saved, {
+      ...inputs,
+      protocolBaseUrls: {},
+    }), false)
+  })
+
   it('多个密钥的凭据都未修改时不产生凭据草稿', () => {
     assert.equal(hasCredentialDraft([{ credential: '' }, { credential: '' }, { credential: '' }]), false)
     assert.equal(hasCredentialDraft([{ credential: '   ' }, { credential: null }]), false)
@@ -130,6 +151,26 @@ describe('channel request state', () => {
 
     form.credential = 'sk-replacement'
     assert.deepEqual(changes, [false, false, true, true], '修改凭据换了上游，应清空模型授权')
+    stop()
+  })
+
+  it('修改协议基础地址视为换上游并清空模型授权', () => {
+    const form = reactive({
+      baseUrl: 'https://anyrouter.top/v1',
+      credential: '',
+      authType: 'bearer',
+      protocolAuthTypes: {},
+      protocolBaseUrls: {},
+    })
+    const changes = []
+    const stop = watchChannelRequestInputs(form, {
+      modelRequests: createRequestTracker(),
+      probeRequests: createRequestTracker(),
+      onInputsChanged: ({ upstreamIdentityChanged }) => { changes.push(upstreamIdentityChanged) },
+    })
+
+    form.protocolBaseUrls.gemini = 'https://anyrouter.top/v1beta'
+    assert.deepEqual(changes, [true])
     stop()
   })
 
