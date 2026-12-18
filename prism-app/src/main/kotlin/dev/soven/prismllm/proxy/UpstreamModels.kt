@@ -51,15 +51,35 @@ suspend fun fetchUpstreamModels(
     if (authorizedOnly && credentialRef.models.isEmpty()) return emptyList()
     val credential = resolveSavedCredential(credentials, credentialRef)
 
-    val protocol = channel.modelListProtocol()
-    val baseUrl = channel.baseUrlFor(protocol)
-    val models = fetchUpstreamModels(
-        baseUrl, credential, httpClient, channel.authTypeFor(protocol),
-        protocol = protocol, globalOverrides = globalOverrides, channelOverrides = channel.requestOverrides,
-        headerProfiles = headerProfiles, strictCatalog = strictCatalog,
-    )
-    return if (authorizedOnly) models.filter { credentialRef.supports(it.id) } else models
+    var lastError: GatewayError? = null
+    var sawEmptyCatalog = false
+    for (protocol in channel.modelListProtocolCandidates()) {
+        try {
+            val models = fetchUpstreamModels(
+                channel.baseUrlFor(protocol), credential, httpClient, channel.authTypeFor(protocol),
+                protocol = protocol, globalOverrides = globalOverrides, channelOverrides = channel.requestOverrides,
+                headerProfiles = headerProfiles, strictCatalog = strictCatalog,
+            )
+            if (models.isEmpty()) {
+                sawEmptyCatalog = true
+                continue
+            }
+            return if (authorizedOnly) models.filter { credentialRef.supports(it.id) } else models
+        } catch (cause: GatewayError) {
+            if (!cause.allowsModelListProtocolFallback()) throw cause
+            lastError = cause
+        }
+    }
+    if (sawEmptyCatalog && lastError == null) return emptyList()
+    throw lastError ?: invalidModelList()
 }
+
+internal fun GatewayError.allowsModelListProtocolFallback(): Boolean =
+    code == "upstream_models_error" ||
+        code == "upstream_models_invalid" ||
+        code == "upstream_models_too_large" ||
+        code == "upstream_models_timeout" ||
+        code == "upstream_models_unreachable"
 
 /**
  * 使用尚未保存的渠道地址和凭据发现上游模型，供新增渠道时预选授权模型。
@@ -82,18 +102,19 @@ suspend fun fetchUpstreamModels(
         return withTimeout(MODEL_LIST_TIMEOUT_MS) {
             val models = mutableListOf<UpstreamModel>()
             val seenPageTokens = mutableSetOf<String>()
-            var pageToken: String? = null
+            var nextPage: ModelListNextPage? = null
             var remainingBytes = MODEL_LIST_MAX_BYTES
             do {
-                pageToken = httpClient.prepareGet(url) {
+                val currentPage = nextPage
+                val page = httpClient.prepareGet(url) {
                     applyUpstreamAuthentication(credential, authType, protocol)
                     header(HttpHeaders.Accept, "application/json")
                     policy.applyHeaders(this)
                     if (protocol == GatewayProtocol.GEMINI) {
                         parameter("pageSize", 1000)
-                        pageToken?.let { parameter("pageToken", it) }
-                    } else if (strictCatalog && anthropicPagination) {
-                        pageToken?.let { parameter("after_id", it) }
+                        currentPage?.let { parameter(it.parameter, it.token) }
+                    } else if (currentPage != null) {
+                        parameter(currentPage.parameter, currentPage.token)
                     }
                 }.execute { response ->
                     if (!response.status.isSuccess()) {
@@ -117,9 +138,11 @@ suspend fun fetchUpstreamModels(
                         )
                     }
                     val root = runCatching { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) }.getOrNull()
-                    models += parseModelList(root, strictIds = strictCatalog)
-                    nextModelPage(root as? JsonObject, protocol, strictCatalog, anthropicPagination)
+                    parseModelListPage(root, protocol, strictCatalog, anthropicPagination)
                 }
+                models += page.models
+                nextPage = page.nextPage
+                val pageToken = nextPage?.token
                 if (pageToken != null && !seenPageTokens.add(pageToken)) {
                     throw GatewayError(
                         HttpStatusCode.BadGateway,
@@ -128,10 +151,8 @@ suspend fun fetchUpstreamModels(
                         "api_error",
                     )
                 }
-            } while (pageToken != null)
-            models.map { model ->
-                if (protocol == GatewayProtocol.GEMINI) model.copy(id = model.id.removePrefix("models/")) else model
-            }.distinctBy { it.id }.sortedBy { it.id }.also { normalized ->
+            } while (nextPage != null)
+            models.distinctBy { it.id }.sortedBy { it.id }.also { normalized ->
                 if (strictCatalog && normalized.any { !validSyncModelId(it.id) }) throw invalidModelList()
             }
         }
@@ -159,36 +180,88 @@ suspend fun fetchUpstreamModels(
 internal fun parseModelList(text: String): List<UpstreamModel> =
     parseModelList(runCatching { Json.parseToJsonElement(text) }.getOrNull())
 
-private fun nextModelPage(
-    root: JsonObject?,
+private data class ModelListPage(
+    val models: List<UpstreamModel>,
+    val nextPage: ModelListNextPage? = null,
+)
+
+private data class ModelListNextPage(
+    val token: String,
+    val parameter: String,
+)
+
+private enum class ModelListShape {
+    DATA,
+    MODELS,
+    ARRAY,
+}
+
+private fun parseModelListPage(
+    root: JsonElement?,
     protocol: GatewayProtocol?,
     strictCatalog: Boolean,
     anthropicPagination: Boolean,
-): String? {
-    if (protocol == GatewayProtocol.GEMINI) {
-        val token = root?.get("nextPageToken")
-        if (strictCatalog && token != null && token != JsonNull && (token !is JsonPrimitive || !token.isString)) {
-            throw invalidModelList()
-        }
-        return (token as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+): ModelListPage {
+    val (array, shape) = modelListArray(root) ?: throw invalidModelList()
+    val parsed = parseModelArray(array, strictIds = strictCatalog)
+    val models = if (protocol == GatewayProtocol.GEMINI || shape == ModelListShape.MODELS) {
+        parsed.map { model -> model.copy(id = model.id.removePrefix("models/")) }
+    } else {
+        parsed
+    }
+    return ModelListPage(
+        models = models,
+        nextPage = nextModelPage(root as? JsonObject, protocol, shape, strictCatalog, anthropicPagination),
+    )
+}
+
+private fun nextModelPage(
+    root: JsonObject?,
+    protocol: GatewayProtocol?,
+    shape: ModelListShape,
+    strictCatalog: Boolean,
+    anthropicPagination: Boolean,
+): ModelListNextPage? {
+    if (protocol == GatewayProtocol.GEMINI || shape == ModelListShape.MODELS) {
+        nextPageToken(root, strictCatalog)?.let { return it }
+        if (protocol == GatewayProtocol.GEMINI) return null
     }
     if (!strictCatalog) return null
     val hasMore = root?.get("has_more") ?: return null
     val more = (hasMore as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: throw invalidModelList()
     if (!more) return null
     if (!anthropicPagination) throw invalidModelList()
-    return root.stringField("last_id", strict = true)?.takeIf(::validSyncModelId) ?: throw invalidModelList()
+    return root.stringField("last_id", strict = true)?.takeIf(::validSyncModelId)?.let {
+        ModelListNextPage(it, "after_id")
+    } ?: throw invalidModelList()
+}
+
+private fun nextPageToken(root: JsonObject?, strictCatalog: Boolean): ModelListNextPage? {
+    val token = root?.get("nextPageToken")
+    if (token == null || token == JsonNull) return null
+    if (strictCatalog && (token !is JsonPrimitive || !token.isString)) {
+        throw invalidModelList()
+    }
+    return (token as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+        ModelListNextPage(it, "pageToken")
+    }
 }
 
 private fun parseModelList(root: JsonElement?, strictIds: Boolean = false): List<UpstreamModel> {
-    val array = when (root) {
-        is JsonArray -> root
-        is JsonObject -> (root["data"] as? JsonArray)
-            ?: (root["models"] as? JsonArray)
-            ?: ((root["data"] as? JsonObject)?.get("models") as? JsonArray)
-        else -> null
-    } ?: throw invalidModelList()
-    return array.mapNotNull { item ->
+    val array = modelListArray(root)?.first ?: throw invalidModelList()
+    return parseModelArray(array, strictIds)
+}
+
+private fun modelListArray(root: JsonElement?): Pair<JsonArray, ModelListShape>? = when (root) {
+    is JsonArray -> root to ModelListShape.ARRAY
+    is JsonObject -> (root["data"] as? JsonArray)?.let { it to ModelListShape.DATA }
+        ?: (root["models"] as? JsonArray)?.let { it to ModelListShape.MODELS }
+        ?: ((root["data"] as? JsonObject)?.get("models") as? JsonArray)?.let { it to ModelListShape.MODELS }
+    else -> null
+}
+
+private fun parseModelArray(array: JsonArray, strictIds: Boolean = false): List<UpstreamModel> =
+    array.mapNotNull { item ->
         val model = when (item) {
             is JsonPrimitive -> item.takeIf { !strictIds || it.isString }
                 ?.contentOrNull?.takeIf { it.isNotBlank() }?.let { UpstreamModel(it) }
@@ -210,7 +283,6 @@ private fun parseModelList(root: JsonElement?, strictIds: Boolean = false): List
         if (strictIds && model == null) throw invalidModelList()
         model
     }.distinctBy { it.id }.sortedBy { it.id }
-}
 
 private fun invalidModelList() = GatewayError(
     HttpStatusCode.BadGateway, "upstream_models_invalid", "上游返回的模型列表格式无法识别", "api_error",

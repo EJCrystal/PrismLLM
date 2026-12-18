@@ -7,6 +7,7 @@ import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.effectiveAuthType
 
 import dev.soven.prismllm.proxy.modelListProtocol
+import dev.soven.prismllm.proxy.modelListProtocolCandidates
 import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -117,5 +118,34 @@ class ChannelAuthTest {
             "explicit protocol auth still owns the model-list protocol and headers",
         )
         assertNull(modelListProtocol(protocols, AUTH_TYPE_BEARER), "legacy multi-protocol channels keep the channel base URL")
+    }
+
+    @Test
+    fun `model list candidates prefer channel base URL protocols before an overridden protocol`() {
+        val protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES, GatewayProtocol.GEMINI)
+        val authTypes = mapOf(
+            GatewayProtocol.CHAT_COMPLETIONS.value to AUTH_TYPE_BEARER,
+            GatewayProtocol.RESPONSES.value to AUTH_TYPE_ANTHROPIC,
+            GatewayProtocol.GEMINI.value to AUTH_TYPE_GOOGLE,
+        )
+        val baseUrls = mapOf(GatewayProtocol.GEMINI.value to "https://agentrouter.org/v1beta")
+
+        assertEquals(
+            listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES, GatewayProtocol.GEMINI),
+            modelListProtocolCandidates(protocols, AUTH_TYPE_BEARER, authTypes, baseUrls),
+        )
+        assertEquals(
+            listOf(GatewayProtocol.GEMINI),
+            modelListProtocolCandidates(listOf(GatewayProtocol.GEMINI), AUTH_TYPE_BEARER, authTypes, baseUrls),
+        )
+        assertEquals(
+            listOf(null, GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES, GatewayProtocol.GEMINI),
+            modelListProtocolCandidates(protocols, AUTH_TYPE_BEARER),
+        )
+        assertEquals(
+            listOf(GatewayProtocol.GEMINI, GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES),
+            modelListProtocolCandidates(protocols, AUTH_TYPE_BEARER, authTypes),
+            "an explicit protocol on the channel base URL keeps its priority",
+        )
     }
 }

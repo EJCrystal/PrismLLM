@@ -28,6 +28,9 @@ fun upstreamRequestUrl(
 fun ChannelRecord.modelListProtocol(): GatewayProtocol? =
     modelListProtocol(protocols, authType, protocolAuthTypes, protocolBaseUrls)
 
+fun ChannelRecord.modelListProtocolCandidates(): List<GatewayProtocol?> =
+    modelListProtocolCandidates(protocols, authType, protocolAuthTypes, protocolBaseUrls)
+
 /**
  * The model-list endpoint is protocol-neutral, but its URL and auth headers
  * still need one protocol context. Prefer explicit Gemini/Messages overrides, then
@@ -56,6 +59,32 @@ fun modelListProtocol(
         protocolBaseUrls[protocol.value]?.isNotBlank() == true
     }
     return explicitGemini ?: explicitMessages ?: legacySpecial ?: explicitOther ?: overridden ?: protocols.singleOrNull()
+}
+
+/**
+ * Ordered protocol contexts for the protocol-neutral model-list endpoint.
+ * When the preferred protocol has its own base URL override while another
+ * protocol still uses the channel base URL, try the channel-base protocols
+ * first because /models conventionally lives at the channel root; the
+ * preferred context remains available as a fallback.
+ */
+fun modelListProtocolCandidates(
+    protocols: List<GatewayProtocol>,
+    authType: String,
+    protocolAuthTypes: Map<String, String> = emptyMap(),
+    protocolBaseUrls: Map<String, String> = emptyMap(),
+): List<GatewayProtocol?> {
+    val preferred = modelListProtocol(protocols, authType, protocolAuthTypes, protocolBaseUrls)
+    val inherited = protocols.filter { protocolBaseUrls[it.value].isNullOrBlank() }
+    val ordered = when {
+        preferred == null -> listOf(null) + protocols
+        protocolBaseUrls[preferred.value]?.isNotBlank() == true && inherited.isNotEmpty() -> {
+            val overridden = protocols.filter { !protocolBaseUrls[it.value].isNullOrBlank() }
+            inherited + preferred + overridden.filter { it != preferred }
+        }
+        else -> listOf(preferred) + protocols.filter { it != preferred }
+    }
+    return ordered.distinct()
 }
 
 fun isGeminiRequestPath(path: String): Boolean =

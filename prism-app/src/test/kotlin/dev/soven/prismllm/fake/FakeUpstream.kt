@@ -115,8 +115,17 @@ class FakeUpstream {
                 call.respondText(MODELS_BODY, ContentType.Application.Json)
             }
             get("/{scenario}/v1beta/models") {
-                recordModelRequest(call, call.parameters["scenario"] ?: "ok")
-                call.respondText(GEMINI_MODELS_BODY, ContentType.Application.Json)
+                val scenario = call.parameters["scenario"] ?: "ok"
+                recordModelRequest(call, scenario)
+                if (scenario == "agentrouter-like") {
+                    call.respondText(
+                        """{"error":{"message":"Invalid URL (GET /v1beta/models)"}}""",
+                        ContentType.Application.Json,
+                        HttpStatusCode.NotFound,
+                    )
+                } else {
+                    call.respondText(GEMINI_MODELS_BODY, ContentType.Application.Json)
+                }
             }
             get("/v1beta/models") {
                 recordModelRequest(call, "ok")

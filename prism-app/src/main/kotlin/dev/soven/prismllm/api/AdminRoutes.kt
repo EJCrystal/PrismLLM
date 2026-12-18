@@ -29,6 +29,7 @@ import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.admin.domain.SystemPromptSettingsRecord
 import dev.soven.prismllm.admin.domain.systemPromptSettingsError
 import dev.soven.prismllm.domain.effective
+import dev.soven.prismllm.domain.UpstreamModel
 import dev.soven.prismllm.proxy.validateUpstreamRequestOverrides
 import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.pricing.domain.BILLING_CURRENCY
@@ -49,10 +50,11 @@ import dev.soven.prismllm.spi.iq.IqJudgeResult
 import dev.soven.prismllm.spi.iq.IqJudgeVerdict
 import dev.soven.prismllm.spi.iq.IqJudge
 import dev.soven.prismllm.proxy.fetchUpstreamModels
+import dev.soven.prismllm.proxy.allowsModelListProtocolFallback
 import dev.soven.prismllm.proxy.fingerprint.FingerprintChallengeGenerator
 import dev.soven.prismllm.proxy.fingerprint.FingerprintOutput
 import dev.soven.prismllm.proxy.fingerprint.FingerprintSamplePayload
-import dev.soven.prismllm.proxy.modelListProtocol
+import dev.soven.prismllm.proxy.modelListProtocolCandidates
 import dev.soven.prismllm.proxy.probeUpstreamProtocols
 import dev.soven.prismllm.proxy.resolveSavedCredential
 import dev.soven.prismllm.proxy.ModelConnectivityTestResult
@@ -685,20 +687,27 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 ?: saved?.protocols.orEmpty()
             val protocolAuthTypes = request.protocolAuthTypes ?: saved?.protocolAuthTypes.orEmpty()
             val protocolBaseUrls = request.protocolBaseUrls ?: saved?.protocolBaseUrls.orEmpty()
-            val discoveryProtocol = modelListProtocol(discoveryProtocols, authType, protocolAuthTypes, protocolBaseUrls)
-            val discoveryAuthType = effectiveAuthType(authType, protocolAuthTypes, discoveryProtocol)
-            val discoveryBaseUrl = effectiveBaseUrl(baseUrl, protocolBaseUrls, discoveryProtocol)
+            val discoveryCandidates = modelListProtocolCandidates(discoveryProtocols, authType, protocolAuthTypes, protocolBaseUrls)
+            val usingSavedCredential = request.credential.isNullOrBlank()
+            val candidates = if (usingSavedCredential && saved != null) {
+                discoveryCandidates.filter { candidate ->
+                    effectiveBaseUrl(baseUrl, protocolBaseUrls, candidate).trimEnd('/') ==
+                        effectiveBaseUrl(saved.baseUrl, saved.protocolBaseUrls, candidate).trimEnd('/')
+                }
+            } else {
+                discoveryCandidates
+            }
+            if (usingSavedCredential && saved != null && candidates.isEmpty()) {
+                throw badRequest("invalid_channel", "基础地址已变更，请重新输入上游凭据")
+            }
             val credential = request.credential
                 ?.takeIf { it.isNotBlank() }
-                ?: saved?.let { channel ->
-                    val savedBaseUrl = effectiveBaseUrl(channel.baseUrl, channel.protocolBaseUrls, discoveryProtocol)
-                    if (discoveryBaseUrl.trimEnd('/') != savedBaseUrl.trimEnd('/')) {
-                        throw badRequest("invalid_channel", "基础地址已变更，请重新输入上游凭据")
-                    }
+                ?: if (saved != null) {
                     val target = savedCredential ?: throw badRequest("invalid_channel", "渠道没有可用上游凭据")
                     resolveSavedCredential(app.channelCredentials, target)
+                } else {
+                    throw badRequest("invalid_channel", "发现上游模型需要提供凭据")
                 }
-                ?: throw badRequest("invalid_channel", "发现上游模型需要提供凭据")
             val authorizationCredential = savedCredential.takeIf { request.credential.isNullOrBlank() }
             val authorized = authorizationCredential?.models?.toSet().orEmpty()
             val mappingByUpstream = saved?.modelMappings?.associateBy { it.upstreamModel }.orEmpty()
@@ -715,12 +724,36 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 channelEgressProxy(app, saved, savedCredential)
             } else null
             val models = withUpstreamClient(app, egressProxy) { egressClient ->
-                fetchUpstreamModels(
-                    discoveryBaseUrl, credential, egressClient, discoveryAuthType,
-                    protocol = discoveryProtocol,
-                    globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
-                    channelOverrides = request.requestOverrides ?: saved?.requestOverrides ?: UpstreamRequestOverrides(),
-                    headerProfiles = app.upstreamHeaderCatalogService.profiles(),
+                var lastError: GatewayError? = null
+                var sawEmptyCatalog = false
+                for (candidate in candidates) {
+                    try {
+                        val fetched = fetchUpstreamModels(
+                            effectiveBaseUrl(baseUrl, protocolBaseUrls, candidate),
+                            credential,
+                            egressClient,
+                            effectiveAuthType(authType, protocolAuthTypes, candidate),
+                            protocol = candidate,
+                            globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
+                            channelOverrides = request.requestOverrides ?: saved?.requestOverrides ?: UpstreamRequestOverrides(),
+                            headerProfiles = app.upstreamHeaderCatalogService.profiles(),
+                        )
+                        if (fetched.isEmpty()) {
+                            sawEmptyCatalog = true
+                            continue
+                        }
+                        return@withUpstreamClient fetched
+                    } catch (cause: GatewayError) {
+                        if (!cause.allowsModelListProtocolFallback()) throw cause
+                        lastError = cause
+                    }
+                }
+                if (sawEmptyCatalog && lastError == null) return@withUpstreamClient emptyList<UpstreamModel>()
+                throw lastError ?: GatewayError(
+                    HttpStatusCode.BadGateway,
+                    "upstream_models_invalid",
+                    "上游返回的模型列表格式无法识别",
+                    "api_error",
                 )
             }
                 .map {

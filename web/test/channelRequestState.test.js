@@ -154,7 +154,7 @@ describe('channel request state', () => {
     stop()
   })
 
-  it('修改协议基础地址视为换上游并清空模型授权', () => {
+  it('修改协议基础地址只作废进行中的读取和探测，不清空已有模型授权', () => {
     const form = reactive({
       baseUrl: 'https://anyrouter.top/v1',
       credential: '',
@@ -162,15 +162,21 @@ describe('channel request state', () => {
       protocolAuthTypes: {},
       protocolBaseUrls: {},
     })
+    const models = createRequestTracker()
+    const probes = createRequestTracker()
+    const modelId = models.begin()
+    const probeId = probes.begin()
     const changes = []
     const stop = watchChannelRequestInputs(form, {
-      modelRequests: createRequestTracker(),
-      probeRequests: createRequestTracker(),
+      modelRequests: models,
+      probeRequests: probes,
       onInputsChanged: ({ upstreamIdentityChanged }) => { changes.push(upstreamIdentityChanged) },
     })
 
     form.protocolBaseUrls.gemini = 'https://anyrouter.top/v1beta'
-    assert.deepEqual(changes, [true])
+    assert.deepEqual(changes, [false])
+    assert.equal(models.isCurrent(modelId), false)
+    assert.equal(probes.isCurrent(probeId), false)
     stop()
   })
 

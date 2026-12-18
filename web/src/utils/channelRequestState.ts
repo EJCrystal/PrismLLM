@@ -74,7 +74,7 @@ export function watchChannelRequestInputs(
       modelRequests.invalidate()
       probeRequests.invalidate()
       onInputsChanged({
-        upstreamIdentityChanged: current[0] !== previous[0] || current[1] !== previous[1] || current[5] !== previous[5],
+        upstreamIdentityChanged: current[0] !== previous[0] || current[1] !== previous[1],
       })
     },
     { flush: 'sync' },

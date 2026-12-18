@@ -16,6 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @Tag("component")
 class UpstreamModelsTest {
@@ -161,6 +162,55 @@ class UpstreamModelsTest {
         val models = fetchUpstreamModels("$UPSTREAM_HOST/v1/", "secret", client, protocol = GatewayProtocol.CHAT_COMPLETIONS)
         assertEquals(listOf("a", "z"), models.map { it.id })
         assertEquals(1, requests)
+    }
+
+    @Test
+    fun `models-shaped response on a non-Gemini protocol follows pagination and normalizes prefixes`() = testApplication {
+        val requestedTokens = mutableListOf<String?>()
+        externalServices {
+            hosts(UPSTREAM_HOST) {
+                routing {
+                    get("/v1/models") {
+                        assertNull(call.request.queryParameters["pageSize"])
+                        val token = call.request.queryParameters["pageToken"]
+                        requestedTokens += token
+                        call.respondText(
+                            if (token == null) {
+                                """{"models":[{"name":"models/z"},{"name":"models/a"}],"nextPageToken":"next"}"""
+                            } else {
+                                """{"models":[{"name":"models/m"}]}"""
+                            },
+                            ContentType.Application.Json,
+                        )
+                    }
+                }
+            }
+        }
+        val models = fetchUpstreamModels(
+            "$UPSTREAM_HOST/v1", "secret", client, protocol = GatewayProtocol.CHAT_COMPLETIONS, strictCatalog = true,
+        )
+        assertEquals(listOf("a", "m", "z"), models.map { it.id })
+        assertEquals(listOf(null, "next"), requestedTokens)
+    }
+
+    @Test
+    fun `model list protocol fallback covers timeouts unreachable hosts and catalog failures`() {
+        for (code in listOf(
+            "upstream_models_error",
+            "upstream_models_invalid",
+            "upstream_models_too_large",
+            "upstream_models_timeout",
+            "upstream_models_unreachable",
+        )) {
+            assertTrue(
+                GatewayError(HttpStatusCode.BadGateway, code, "x", "api_error").allowsModelListProtocolFallback(),
+                code,
+            )
+        }
+        assertFalse(
+            GatewayError(HttpStatusCode.BadGateway, "model_catalog_unavailable", "x", "api_error")
+                .allowsModelListProtocolFallback(),
+        )
     }
 
     @Test
