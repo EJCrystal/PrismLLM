@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, ref, useId, type Component } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, useId, type Component } from 'vue'
+import { api } from '../api'
 import type { Channel } from '../types/api'
+import { resolveModelTestFeatureFlags } from '../utils/modelTest'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 import TestRecordsView from './TestRecordsView.vue'
@@ -13,14 +15,24 @@ const emit = defineEmits<{
   (event: 'close'): void
 }>()
 
-const tabs = [
+const allTabs = [
   { id: 'connectivity', label: '连通性', icon: 'bolt' },
   { id: 'iq', label: '智商', icon: 'brain' },
   { id: 'fingerprint', label: '指纹', icon: 'fingerprint' },
   { id: 'records', label: '记录', icon: 'logs' },
 ] as const
 
-type TabId = (typeof tabs)[number]['id']
+type TabId = (typeof allTabs)[number]['id']
+
+const iqEnabled = ref(true)
+const fingerprintEnabled = ref(true)
+const tabs = computed(() =>
+  allTabs.filter((tab) => {
+    if (tab.id === 'iq') return iqEnabled.value
+    if (tab.id === 'fingerprint') return fingerprintEnabled.value
+    return true
+  }),
+)
 
 const components: Record<string, Component> = {
   connectivity: defineAsyncComponent(() => import('./ChannelConnectivityPanel.vue')),
@@ -45,16 +57,18 @@ function selectTab(id: TabId) {
 
 async function navigateTabs(event: KeyboardEvent, index: number) {
   if (event.altKey || event.ctrlKey || event.metaKey) return
+  const visibleTabs = tabs.value
+  if (!visibleTabs.length) return
   let targetIndex: number
   switch (event.key) {
-    case 'ArrowRight': targetIndex = (index + 1) % tabs.length; break
-    case 'ArrowLeft': targetIndex = (index - 1 + tabs.length) % tabs.length; break
+    case 'ArrowRight': targetIndex = (index + 1) % visibleTabs.length; break
+    case 'ArrowLeft': targetIndex = (index - 1 + visibleTabs.length) % visibleTabs.length; break
     case 'Home': targetIndex = 0; break
-    case 'End': targetIndex = tabs.length - 1; break
+    case 'End': targetIndex = visibleTabs.length - 1; break
     default: return
   }
   event.preventDefault()
-  selectTab(tabs[targetIndex]!.id)
+  selectTab(visibleTabs[targetIndex]!.id)
   await nextTick()
   tabList.value?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[targetIndex]?.focus()
 }
@@ -66,6 +80,23 @@ function openRecord(id: number) {
   recordTarget.value = { type, id }
   activeTab.value = 'records'
 }
+
+async function loadTestSettings() {
+  try {
+    const flags = resolveModelTestFeatureFlags(await api.getModelTestSettings())
+    iqEnabled.value = flags.iqTestEnabled
+    fingerprintEnabled.value = flags.fingerprintTestEnabled
+    if ((activeTab.value === 'iq' && !iqEnabled.value) || (activeTab.value === 'fingerprint' && !fingerprintEnabled.value)) {
+      activeTab.value = 'connectivity'
+    }
+  } catch {
+    // 保留默认页签集合，避免配置接口瞬时失败阻塞连通性排查。
+  }
+}
+
+onMounted(() => {
+  void loadTestSettings()
+})
 </script>
 
 <template>
@@ -77,7 +108,13 @@ function openRecord(id: number) {
       </span>
     </template>
     <template #subhead>
-      <div ref="tabList" class="channel-test-tabs" role="tablist" aria-label="模型测试方式">
+      <div
+        ref="tabList"
+        class="channel-test-tabs"
+        :style="{ '--tab-count': tabs.length }"
+        role="tablist"
+        aria-label="模型测试方式"
+      >
         <button
           v-for="(tab, index) in tabs"
           :key="tab.id"
@@ -124,7 +161,7 @@ function openRecord(id: number) {
 <style scoped>
 .channel-test-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--tab-count, 4), minmax(0, 1fr));
   gap: 6px;
   padding: 8px 0;
 }
@@ -189,7 +226,7 @@ function openRecord(id: number) {
 @media (max-width: 720px) {
   .channel-test-tabs {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--tab-count, 4), minmax(0, 1fr));
     gap: 4px;
   }
 

@@ -2,17 +2,24 @@
 import { onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
-import { normalizeModelTestSettings } from '../utils/modelTest'
+import { normalizeModelTestSettings, resolveModelTestFeatureFlags } from '../utils/modelTest'
 import Modal from './Modal.vue'
 
 const emit = defineEmits(['close', 'saved'])
-const form = reactive({ defaultPrompt: '' })
+const form = reactive({
+  defaultPrompt: '',
+  iqTestEnabled: true,
+  fingerprintTestEnabled: true,
+  iqTestAvailable: true,
+  fingerprintTestAvailable: true,
+})
 const loading = ref(true)
 const saving = ref(false)
 
 onMounted(async () => {
   try {
-    Object.assign(form, normalizeModelTestSettings(await api.getModelTestSettings()))
+    const loaded = await api.getModelTestSettings()
+    Object.assign(form, normalizeModelTestSettings(loaded), resolveModelTestFeatureFlags(loaded))
   } catch (cause) {
     notify(cause instanceof Error ? cause.message : String(cause), 'error')
   } finally {
@@ -28,7 +35,11 @@ async function save() {
   }
   saving.value = true
   try {
-    await api.updateModelTestSettings({ defaultPrompt: prompt })
+    await api.updateModelTestSettings({
+      defaultPrompt: prompt,
+      ...(form.iqTestAvailable ? { iqTestEnabled: form.iqTestEnabled } : {}),
+      ...(form.fingerprintTestAvailable ? { fingerprintTestEnabled: form.fingerprintTestEnabled } : {}),
+    })
     notify('模型测试设置已保存')
     emit('saved')
     emit('close')
@@ -54,6 +65,30 @@ async function save() {
         ></textarea>
         <small>每次打开模型测试会默认填入这段提示词，单次测试仍可临时修改。</small>
       </label>
+
+      <label class="checkbox-row">
+        <input
+          v-model="form.iqTestEnabled"
+          type="checkbox"
+          :disabled="loading || saving || !form.iqTestAvailable"
+        >
+        <span>启用智商检测</span>
+      </label>
+      <small v-if="!form.iqTestAvailable" class="muted">
+        已通过环境变量 IQ_TEST_ENABLED=false 在部署层关闭，需修改部署配置并重启后恢复。
+      </small>
+
+      <label class="checkbox-row">
+        <input
+          v-model="form.fingerprintTestEnabled"
+          type="checkbox"
+          :disabled="loading || saving || !form.fingerprintTestAvailable"
+        >
+        <span>启用指纹检测</span>
+      </label>
+      <small v-if="!form.fingerprintTestAvailable" class="muted">
+        已通过环境变量 FINGERPRINT_ENABLED=false 在部署层关闭，需修改部署配置并重启后恢复。
+      </small>
     </form>
     <template #footer>
       <button type="button" class="button ghost" @click="$emit('close')">取消</button>

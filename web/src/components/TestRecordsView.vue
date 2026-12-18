@@ -9,12 +9,14 @@ import {
   testRecordChannelOptions,
   testRecordModelOptions,
   testRecordTypeLabel,
+  testRecordTypeOptions,
   type TestRecordFilters,
   type TestRecordRow,
   type TestRecordTone,
   type TestRecordType,
 } from '../utils/testRecords'
 import { formatDuration, formatTime } from '../utils/format'
+import { resolveModelTestFeatureFlags } from '../utils/modelTest'
 import ErrorState from './ErrorState.vue'
 import FilterPanel from './FilterPanel.vue'
 import FilterSelect from './FilterSelect.vue'
@@ -45,11 +47,10 @@ const RESULT_LABELS: Record<TestRecordTone, string> = {
   danger: '未通过',
 }
 
-const typeOptions = [
-  { value: '', label: '全部类型' },
-  { value: 'iq', label: '智商' },
-  { value: 'fingerprint', label: '指纹' },
-]
+const iqEnabled = ref(true)
+const fingerprintEnabled = ref(true)
+
+const typeOptions = computed(() => testRecordTypeOptions(iqEnabled.value, fingerprintEnabled.value))
 
 const resultOptions = [
   { value: '', label: '全部结论' },
@@ -126,11 +127,20 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    // 两类记录分开处理：一类失败时仍展示另一类，避免整页被单个请求拖垮。
-    const [iqResult, fingerprintResult] = await Promise.allSettled([
+    // 两类记录分开处理：一类失败时仍展示另一类，避免整页被单个请求拖垮；开关读取失败时保持两类选项可用。
+    const [iqResult, fingerprintResult, settingsResult] = await Promise.allSettled([
       api.listIqRuns(IQ_LIMIT),
       api.listFingerprintRuns(FINGERPRINT_LIMIT),
+      api.getModelTestSettings(),
     ])
+    if (settingsResult.status === 'fulfilled') {
+      const flags = resolveModelTestFeatureFlags(settingsResult.value)
+      iqEnabled.value = flags.iqTestEnabled
+      fingerprintEnabled.value = flags.fingerprintTestEnabled
+      if ((filters.value.type === 'iq' && !flags.iqTestEnabled) || (filters.value.type === 'fingerprint' && !flags.fingerprintTestEnabled)) {
+        filters.value.type = ''
+      }
+    }
     const failures: string[] = []
     if (iqResult.status === 'rejected') failures.push(`智商记录：${errorMessage(iqResult.reason)}`)
     if (fingerprintResult.status === 'rejected') {
@@ -200,7 +210,11 @@ onMounted(load)
       <div class="test-records-summary">
         <strong>{{ visibleRows.length }}</strong>
         <span class="muted">条记录</span>
-        <span class="muted small">智商 {{ iqCount }} · 指纹 {{ fingerprintCount }}</span>
+        <span class="muted small">
+          <template v-if="iqEnabled || iqCount > 0">智商 {{ iqCount }}</template>
+          <template v-if="(iqEnabled || iqCount > 0) && (fingerprintEnabled || fingerprintCount > 0)"> · </template>
+          <template v-if="fingerprintEnabled || fingerprintCount > 0">指纹 {{ fingerprintCount }}</template>
+        </span>
       </div>
       <button type="button" class="button ghost mini" :disabled="loading" @click="load">
         <Icon name="refresh" :size="14" />

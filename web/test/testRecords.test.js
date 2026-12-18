@@ -9,6 +9,7 @@ import {
   scopeTestRecords,
   testRecordChannelOptions,
   testRecordModelOptions,
+  testRecordTypeOptions,
 } from '../src/utils/testRecords'
 
 function iqRun(overrides = {}) {
@@ -174,5 +175,12 @@ describe('testRecords: 筛选与选项', () => {
     assert.deepEqual(testRecordModelOptions(rows).map((option) => option.value), ['claude', 'gpt-4.1'])
     assert.deepEqual(testRecordModelOptions(rows, 'a').map((option) => option.value), ['claude', 'gpt-4.1'])
     assert.deepEqual(testRecordModelOptions(rows, 'b').map((option) => option.value), ['claude'])
+  })
+
+  it('关闭检测能力时隐藏对应类型筛选项', () => {
+    assert.deepEqual(testRecordTypeOptions(true, true).map((option) => option.value), ['', 'iq', 'fingerprint'])
+    assert.deepEqual(testRecordTypeOptions(false, true).map((option) => option.value), ['', 'fingerprint'])
+    assert.deepEqual(testRecordTypeOptions(true, false).map((option) => option.value), ['', 'iq'])
+    assert.deepEqual(testRecordTypeOptions(false, false).map((option) => option.value), [''])
   })
 })

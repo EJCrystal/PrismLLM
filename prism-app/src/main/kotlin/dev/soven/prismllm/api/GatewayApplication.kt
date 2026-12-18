@@ -418,9 +418,13 @@ class GatewayApplication(
     internal val iqTestJobs = IqTestJobRegistry(iqTestJobRepository)
     val fingerprintTestRunRepository = dev.soven.prismllm.admin.persistence.FingerprintTestRunRepository(databaseFactory.database)
     internal val fingerprintTestJobRepository = dev.soven.prismllm.admin.persistence.FingerprintTestJobRepository(databaseFactory.database)
-    val fingerprintDetector: FingerprintDetector? = runCatching { FingerprintDetector.loadDefault() }
-        .onFailure { logger.warn("指纹检测参考库加载失败，相关接口将返回 503", it) }
-        .getOrNull()
+    val fingerprintDetector: FingerprintDetector? = if (config.fingerprintEnabled) {
+        runCatching { FingerprintDetector.loadDefault() }
+            .onFailure { logger.warn("指纹检测参考库加载失败，相关接口将返回 503", it) }
+            .getOrNull()
+    } else {
+        null
+    }
     val iqQuestionRepository = dev.soven.prismllm.admin.persistence.IqQuestionRepository(databaseFactory.database)
     val upstreamRequestSettingsRepository = UpstreamRequestSettingsRepository(databaseFactory.database)
     val upstreamHeaderCatalogRepository = UpstreamHeaderCatalogRepository(databaseFactory.database)
@@ -574,12 +578,16 @@ class GatewayApplication(
     )
     /** 判分器列表可由插件目录扩展；内置保留本地结构检查与满血分类。 */
     val iqJudgeRegistry = dev.soven.prismllm.plugin.iq.IqJudgeRegistry(
-        pluginDirectory = config.iqJudgePluginDir,
-        builtIns = buildList {
-            add(dev.soven.prismllm.plugin.iq.LocalStructureIqJudge())
-            if (config.manxueEnabled) {
-                add(dev.soven.prismllm.plugin.iq.ManxueIqJudge(manxueHtmlClassifier))
+        pluginDirectory = if (config.iqTestEnabled) config.iqJudgePluginDir else null,
+        builtIns = if (config.iqTestEnabled) {
+            buildList {
+                add(dev.soven.prismllm.plugin.iq.LocalStructureIqJudge())
+                if (config.manxueEnabled) {
+                    add(dev.soven.prismllm.plugin.iq.ManxueIqJudge(manxueHtmlClassifier))
+                }
             }
+        } else {
+            emptyList()
         },
     )
     val iqJudgeService = dev.soven.prismllm.plugin.iq.IqJudgeService(
@@ -635,7 +643,7 @@ class GatewayApplication(
         // 每次启动都处理 V54 留下的待搬迁账号；逐账号清除标记，上次失败的重启后继续。
         runBlocking { candidateCooldown.restore(cooldownStateRepository.loadAll()) }
         runBlocking { runCatching { routeCandidateStats.refresh() } }
-        val resumedJobs = runBlocking { iqTestJobs.running() }
+        val resumedJobs = if (config.iqTestEnabled) runBlocking { iqTestJobs.running() } else emptyList()
         runBlocking {
             val storedCleanupEnabled = retentionSettingsRepository.loadCleanupEnabled()
             if (storedCleanupEnabled != null) {

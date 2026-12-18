@@ -218,6 +218,14 @@ function apiKeySourceLabel(source: WebSearchApiKeySource): string {
   return '无'
 }
 
+function modelTestSummaryValue(settings: ModelTestSettings): string {
+  const promptText = promptValue(settings.defaultPrompt)
+  const disabled: string[] = []
+  if (settings.iqTestEnabled === false || settings.iqTestAvailable === false) disabled.push('智商检测')
+  if (settings.fingerprintTestEnabled === false || settings.fingerprintTestAvailable === false) disabled.push('指纹检测')
+  return disabled.length ? `${promptText} · 已关闭：${disabled.join('、')}` : promptText
+}
+
 const settingRows = computed<SettingRow[]>(() => {
   const modelTest = cards.modelTest
   const modelSync = cards.modelSync
@@ -232,12 +240,12 @@ const settingRows = computed<SettingRow[]>(() => {
     {
       id: 'model-test',
       title: '模型测试',
-      description: '全局默认测试提示词',
+      description: '全局默认测试提示词与检测开关',
       icon: 'models',
       group: 'request',
       loading: modelTest.loading,
       error: modelTest.error,
-      value: modelTest.data ? promptValue(modelTest.data.defaultPrompt) : '',
+      value: modelTest.data ? modelTestSummaryValue(modelTest.data) : '',
       valueTitle: modelTest.data?.defaultPrompt ?? '',
       meta: modelTest.data ? updatedLabel(modelTest.data.updatedAt) : '',
       alert: '',

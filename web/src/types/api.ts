@@ -1134,6 +1134,10 @@ export interface ProtocolProbeResponse {
 export interface ModelTestSettings {
   defaultPrompt: string
   defaultReasoningEffort: string | null
+  iqTestEnabled?: boolean
+  fingerprintTestEnabled?: boolean
+  iqTestAvailable?: boolean
+  fingerprintTestAvailable?: boolean
   updatedAt: number
 }
 

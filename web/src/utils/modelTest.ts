@@ -15,6 +15,26 @@ export function normalizeModelTestSettings(settings: ModelTestSettings | null | 
   }
 }
 
+export interface ModelTestFeatureFlags {
+  iqTestEnabled: boolean
+  fingerprintTestEnabled: boolean
+  iqTestAvailable: boolean
+  fingerprintTestAvailable: boolean
+}
+
+export function resolveModelTestFeatureFlags(
+  settings: Partial<ModelTestSettings> | null | undefined,
+): ModelTestFeatureFlags {
+  const iqTestAvailable = settings?.iqTestAvailable !== false
+  const fingerprintTestAvailable = settings?.fingerprintTestAvailable !== false
+  return {
+    iqTestEnabled: iqTestAvailable && settings?.iqTestEnabled !== false,
+    fingerprintTestEnabled: fingerprintTestAvailable && settings?.fingerprintTestEnabled !== false,
+    iqTestAvailable,
+    fingerprintTestAvailable,
+  }
+}
+
 export function modelTestProtocolLabel(protocol: string): string {
   return MODEL_TEST_PROTOCOL_LABELS[protocol] || protocol
 }

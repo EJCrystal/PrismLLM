@@ -43,6 +43,10 @@ data class GatewayConfig(
     val upstreamHeaderRefreshEnabled: Boolean = true,
     /** 可信额度插件 JAR 所在目录；不存在时视为空目录。 */
     val quotaPluginDir: Path = Path.of("plugins"),
+    /** 部署级开关：是否启用智商检测功能及题库/运行接口。 */
+    val iqTestEnabled: Boolean = true,
+    /** 部署级开关：是否启用指纹检测参考库加载及运行接口。 */
+    val fingerprintEnabled: Boolean = true,
     /** 智商检测的 HTML 作品是否交给满血AI 分类。关闭时 manxue 判分器不注册。 */
     val manxueEnabled: Boolean = true,
     val manxueApiBaseUrl: String = "https://manxue.ai",
@@ -214,6 +218,10 @@ data class GatewayConfig(
                     .toBooleanStrictOrNull()
                     ?: error("UPSTREAM_HEADER_REFRESH_ENABLED 必须是 true 或 false"),
                 quotaPluginDir = Path.of(value("QUOTA_PLUGIN_DIR", "plugins")),
+                iqTestEnabled = value("IQ_TEST_ENABLED", "true").toBooleanStrictOrNull()
+                    ?: error("IQ_TEST_ENABLED 必须是 true 或 false"),
+                fingerprintEnabled = value("FINGERPRINT_ENABLED", "true").toBooleanStrictOrNull()
+                    ?: error("FINGERPRINT_ENABLED 必须是 true 或 false"),
                 manxueEnabled = value("MANXUE_ENABLED", "true").toBooleanStrictOrNull()
                     ?: error("MANXUE_ENABLED 必须是 true 或 false"),
                 manxueApiBaseUrl = manxueApiBaseUrl,

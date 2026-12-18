@@ -130,3 +130,14 @@ export function testRecordModelOptions(
     .sort((left, right) => left.localeCompare(right, 'zh-CN'))
     .map((model) => ({ value: model, label: model }))
 }
+
+/** 按功能开关生成检测记录类型筛选项；已关闭类型不再作为筛选选项展示。 */
+export function testRecordTypeOptions(
+  iqEnabled = true,
+  fingerprintEnabled = true,
+): Array<{ value: '' | TestRecordType; label: string }> {
+  const options: Array<{ value: '' | TestRecordType; label: string }> = [{ value: '', label: '全部类型' }]
+  if (iqEnabled) options.push({ value: 'iq', label: '智商' })
+  if (fingerprintEnabled) options.push({ value: 'fingerprint', label: '指纹' })
+  return options
+}
