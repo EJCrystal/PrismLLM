@@ -273,12 +273,8 @@ internal class RoutingLiveTraceStore(
         val builders = LinkedHashMap<String, RouteBuilder>()
         val tracesByModel = LinkedHashMap<String, MutableList<RoutingLiveTrace>>()
         for (trace in orderedTraces) {
-            val attempts = trace.attempts.filter { attempt ->
-                (trace.finishedAt == null && attempt.state == "active") ||
-                    (attempt.finishedAt ?: attempt.startedAt) >= now - ROUTING_LIVE_ACTIVITY_WINDOW_MS
-            }
-            if (attempts.isEmpty()) continue
-            tracesByModel.getOrPut(trace.modelId) { mutableListOf() }.add(trace.copy(attempts = attempts))
+            if (trace.finishedAt != null || trace.attempts.none { it.state == "active" }) continue
+            tracesByModel.getOrPut(trace.modelId) { mutableListOf() }.add(trace)
         }
         for ((modelId, modelTraces) in tracesByModel) {
             val builder = RouteBuilder(modelId)
