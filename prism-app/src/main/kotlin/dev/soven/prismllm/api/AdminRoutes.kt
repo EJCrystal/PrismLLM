@@ -748,7 +748,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         lastError = cause
                     }
                 }
-                if (sawEmptyCatalog) return@withUpstreamClient emptyList<UpstreamModel>()
+                if (sawEmptyCatalog && lastError == null) return@withUpstreamClient emptyList<UpstreamModel>()
                 throw lastError ?: GatewayError(
                     HttpStatusCode.BadGateway,
                     "upstream_models_invalid",

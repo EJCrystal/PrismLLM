@@ -70,7 +70,7 @@ suspend fun fetchUpstreamModels(
             lastError = cause
         }
     }
-    if (sawEmptyCatalog) return emptyList()
+    if (sawEmptyCatalog && lastError == null) return emptyList()
     throw lastError ?: invalidModelList()
 }
 

@@ -822,6 +822,57 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `model sync and discovery fail when an empty candidate is followed by a failing candidate`() = runBlocking {
+        fake.modelListBodies["empty-then-fail"] = """{"data":[]}"""
+        val channel = app.channelRepository.create(
+            name = "empty-before-failure",
+            baseUrl = "${fake.baseUrl}/empty-then-fail/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "gemini-key",
+                    credential = app.credentialCipher.encrypt("upstream-secret"),
+                    models = listOf("gemini-2.5-pro"),
+                    autoSyncModels = true,
+                ),
+            ),
+            authType = "bearer",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+            protocolAuthTypes = mapOf(GatewayProtocol.GEMINI.value to "google"),
+            protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "http://127.0.0.1:1/v1beta"),
+            enabled = true,
+            modelMappings = mappingsOf("gemini-2.5-pro"),
+        )
+        val keyId = channel.keys.single().id
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+
+            val synced = client.post("/admin/api/channels/${channel.id}/keys/$keyId/models/refresh") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.BadGateway, synced.status, synced.bodyAsText())
+            assertTrue(synced.bodyAsText().contains("upstream_models_unreachable"), synced.bodyAsText())
+            val persisted = app.channelRepository.find(channel.id)!!
+            assertEquals(listOf("gemini-2.5-pro"), persisted.keys.single().models)
+            assertEquals(listOf("/empty-then-fail/v1/models"), fake.modelRequests.map { it.path })
+
+            fake.modelRequests.clear()
+            val discovered = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"$keyId"}""")
+            }
+            assertEquals(HttpStatusCode.BadGateway, discovered.status, discovered.bodyAsText())
+            assertTrue(discovered.bodyAsText().contains("upstream_models_unreachable"), discovered.bodyAsText())
+            assertEquals(listOf("/empty-then-fail/v1/models"), fake.modelRequests.map { it.path })
+        }
+    }
+
+    @Test
     fun `admin model discovery reuses saved credential from an unchanged protocol candidate`() = runBlocking {
         val channel = createChannelWithBaseUrl(
             name = "discovery-safe-candidate",
