@@ -12,176 +12,230 @@ import kotlin.test.assertTrue
 
 class CandidateSchedulerTest {
     private val scheduler = CandidateScheduler()
-    private val emptyStats = RouteCandidateStatsProvider { RouteCandidateStats() }
 
     @Test
-    fun displayedHardScoresAreTheExactSchedulingContributions() {
-        val first = candidate("a", "a", 0, weight = 2)
-        val second = candidate("b", "b", 1)
-        var reads = 0
+    fun ranksCredentialsByScoreAndKeepsAliasesTogether() {
+        val preferred = candidate("a", "a-key", 0, weight = 2)
+        val preferredAlias = preferred.copy(upstreamModel = "upstream-alias", position = 1)
+        val fallback = candidate("b", "b-key", 2, weight = 1)
         val stats = RouteCandidateStatsProvider {
-            reads++
-            RouteCandidateStats(samples = 20, successRate = 0.8, p95FirstTokenMs = 6_000.0)
-        }
-        val result = scheduler.schedule("model", listOf(first, second), policy(RoutingStrategy.ADAPTIVE), stats,
-            mapOf(CandidateLoadKey("b", "b") to 2), true, seed = 1)
-        val score = result.scores.getValue(first)
-        assertEquals(2, reads)
-        assertEquals(0.32, score.success, 0.000001)
-        assertEquals(0.24, score.latency, 0.000001)
-        assertEquals(0.20, score.load, 0.000001)
-        assertEquals(0.10, score.weight, 0.000001)
-        assertEquals(0.86, score.total, 0.000001)
-        assertEquals(null, score.priority)
-        assertEquals("historical", score.successSource)
-        assertTrue(score.applied)
-        assertEquals(0.61, result.scores.getValue(second).total, 0.000001)
-    }
-
-    @Test
-    fun softScoresAverageAliasesAndUseTheStreamLatencyContext() {
-        val first = candidate("a", "a", 0, weight = 2)
-        val alias = first.copy(upstreamModel = "other")
-        val second = candidate("b", "b", 1, channelPriority = 3)
-        val stats = RouteCandidateStatsProvider {
-            RouteCandidateStats(samples = 100, successRate = 1.0, liveSamples = 5,
-                liveSuccessRate = if (it.upstreamModel == "other") 0.0 else 1.0,
-                liveFirstTokenMs = 15_000.0, liveTotalMs = 6_000.0)
-        }
-        val policy = policy(RoutingStrategy.ADAPTIVE, RoutingPriorityMode.SOFT)
-        val scores = scheduler.scores(listOf(first, alias, second), policy, stats, emptyMap(), true)
-        val score = scores.getValue(first)
-        assertEquals(score, scores.getValue(alias))
-        assertEquals(2, score.groupSize)
-        assertEquals(0.15, score.success, 0.000001)
-        assertEquals(0.10, score.latency, 0.000001)
-        assertEquals(0.25, score.priority!!, 0.000001)
-        assertEquals("live", score.successSource)
-        assertEquals("live", score.latencySource)
-        val nonStream = scheduler.scores(listOf(first, second), policy, stats, emptyMap(), false).getValue(first)
-        assertEquals(0.18, nonStream.latency, 0.000001)
-        val manual = scheduler.scores(listOf(first, second), policy, stats, emptyMap(), true, respectPriority = false)
-        assertEquals(null, manual.getValue(first).priority)
-        assertEquals(0.4, manual.getValue(first).success, 0.000001)
-    }
-
-    @Test
-    fun referenceScoresMarkColdStartAndNeverAdvanceSchedulerState() {
-        val candidates = listOf(candidate("a", "a", 0), candidate("b", "b", 1))
-        val scores = scheduler.scores(candidates, policy(RoutingStrategy.ADAPTIVE), emptyStats, emptyMap(), true)
-        assertTrue(scores.values.all { !it.applied && it.reason == "cold_start" && it.successSource == "neutral" })
-        assertEquals("single_candidate", scheduler.scores(candidates.take(1), policy(RoutingStrategy.ADAPTIVE),
-            emptyStats, emptyMap(), true).values.single().reason)
-        for (strategy in listOf(RoutingStrategy.ROUND_ROBIN, RoutingStrategy.WEIGHTED)) {
-            val control = CandidateScheduler()
-            val routingPolicy = policy(strategy)
-            repeat(6) {
-                repeat(3) { assertTrue(scheduler.scores(candidates, routingPolicy, emptyStats, emptyMap(), true).isEmpty()) }
-                assertEquals(control.order("model", candidates, routingPolicy, emptyStats, emptyMap(), true),
-                    scheduler.order("model", candidates, routingPolicy, emptyStats, emptyMap(), true))
+            if (it.channel.id == "a") {
+                RouteCandidateStats(samples = 20, successRate = 1.0, totalP95Ms = 5_000.0)
+            } else {
+                RouteCandidateStats(samples = 20, successRate = 0.5, totalP95Ms = 45_000.0)
             }
         }
+
+        val result = scheduler.schedule(listOf(fallback, preferredAlias, preferred), null, stats, emptyMap(), false)
+
+        assertEquals(listOf(preferred, preferredAlias, fallback), result.candidates)
+        assertEquals(result.scores.getValue(preferred.key), result.scores.getValue(preferredAlias.key))
+        assertEquals(2, result.scores.getValue(preferred.key).groupSize)
+        assertTrue(result.scores.getValue(preferred.key).total > result.scores.getValue(fallback.key).total)
     }
 
     @Test
-    fun hardScoreNormalizationStaysInsidePriorityBuckets() {
-        val first = candidate("a", "a", 0)
-        val second = candidate("b", "b", 1, channelPriority = 2, weight = 100)
-        val stats = RouteCandidateStatsProvider { RouteCandidateStats(samples = 20, successRate = 1.0) }
-        val scores = scheduler.scores(listOf(first, second), policy(RoutingStrategy.ADAPTIVE), stats, emptyMap(), true)
-        assertEquals(0.1, scores.getValue(first).weight, 0.000001)
-        assertEquals(0.1, scores.getValue(second).weight, 0.000001)
-    }
-
-    @Test
-    fun scoresOnlyParticipateWithinCompetingCredentialGroups() {
-        val first = candidate("a", "a", 2)
-        val alias = first.copy(upstreamModel = "alias", position = 3)
-        val second = candidate("b", "b", 1, channelPriority = 2)
-        val third = candidate("c", "c", 0, channelPriority = 2)
-        val candidates = listOf(third, alias, second, first)
-        val stats = RouteCandidateStatsProvider {
-            RouteCandidateStats(samples = 20, successRate = if (it == second) 1.0 else 0.0)
-        }
-        val result = scheduler.schedule("model", candidates, policy(RoutingStrategy.ADAPTIVE, topK = 1),
-            stats, emptyMap(), true)
-        assertEquals(listOf(first, alias, second, third), result.candidates)
-        assertTrue(result.scores.getValue(first).total < result.scores.getValue(second).total)
-        for (candidate in listOf(first, alias)) {
-            val score = result.scores.getValue(candidate)
-            assertEquals(false, score.applied)
-            assertEquals("single_group", score.reason)
-            assertEquals(2, score.groupSize)
-        }
-        assertTrue(listOf(second, third).all { result.scores.getValue(it).applied })
-        for (respectPriority in listOf(false, true)) {
-            val scores = scheduler.scores(candidates, policy(RoutingStrategy.ADAPTIVE, RoutingPriorityMode.SOFT),
-                stats, emptyMap(), true, respectPriority = respectPriority)
-            assertTrue(scores.values.all { it.applied && it.reason == null })
-        }
-        val cold = scheduler.schedule("model", candidates, policy(RoutingStrategy.ADAPTIVE), emptyStats, emptyMap(), true)
-        assertEquals(candidates.sortedBy { it.position }, cold.candidates)
-        assertTrue(cold.scores.values.all { !it.applied && it.reason == "cold_start" })
-    }
-
-    @Test
-    fun aliasesAloneDoNotMakeACompetingScoringPool() {
-        val first = candidate("a", "a", 0)
-        val alias = first.copy(upstreamModel = "alias", position = 1)
-        val stats = RouteCandidateStatsProvider { RouteCandidateStats(liveSamples = 5, liveSuccessRate = 1.0) }
-        for (strategy in listOf(RoutingStrategy.ADAPTIVE, RoutingStrategy.WEIGHTED)) {
-            for (priorityMode in RoutingPriorityMode.entries) {
-                for (respectPriority in listOf(false, true)) {
-                    val result = scheduler.schedule("model", listOf(alias, first), policy(strategy, priorityMode),
-                        stats, emptyMap(), true, respectPriority = respectPriority)
-                    assertEquals(listOf(first, alias), result.candidates)
-                    assertTrue(result.scores.values.all { !it.applied && it.reason == "single_group" })
-                }
+    fun pinnedChannelAlwaysLeadsRegardlessOfScore() {
+        val first = candidate("a", "a-key", 0, weight = 100)
+        val pinnedLowScore = candidate("b", "b-low-score", 1)
+        val pinnedHighScore = candidate("b", "b-high-score", 2)
+        val stats = RouteCandidateStatsProvider { candidate ->
+            when (candidate.credential.id) {
+                "a-key" -> RouteCandidateStats(samples = 100, successRate = 1.0, totalP95Ms = 1.0)
+                "b-low-score" -> RouteCandidateStats(samples = 100, successRate = 0.0, totalP95Ms = 60_000.0)
+                else -> RouteCandidateStats(samples = 100, successRate = 0.5, totalP95Ms = 30_000.0)
             }
         }
+
+        val result = scheduler.schedule(listOf(first, pinnedLowScore, pinnedHighScore), "b", stats, emptyMap(), false)
+
+        assertTrue(result.scores.getValue(first.key).total > result.scores.getValue(pinnedHighScore.key).total)
+        assertEquals(listOf(pinnedHighScore, pinnedLowScore, first), result.candidates)
+        val unpinned = scheduler.schedule(listOf(first, pinnedLowScore, pinnedHighScore), null, stats, emptyMap(), false)
+        assertEquals(listOf(first, pinnedHighScore, pinnedLowScore), unpinned.candidates)
     }
 
     @Test
-    fun displayedGroupScoresSelectTheActualTopCandidateAcrossMetricModes() {
-        val first = candidate("a", "a", 0)
-        val alias = first.copy(upstreamModel = "alias", position = 1)
-        val second = candidate("b", "b", 2)
-        val candidates = listOf(first, alias, second)
-        for (stream in listOf(false, true)) {
-            for (priorityMode in RoutingPriorityMode.entries) {
-                for (liveSamples in listOf(4L, 5L)) {
-                    var reads = 0
-                    val stats = RouteCandidateStatsProvider {
-                        reads++
-                        RouteCandidateStats(
-                            samples = 20, successRate = if (it == second) 1.0 else 0.0,
-                            liveSamples = liveSamples, liveSuccessRate = if (it == second) 0.0 else 1.0,
-                            p95FirstTokenMs = 6_000.0, totalP95Ms = 12_000.0,
-                            liveFirstTokenMs = 3_000.0, liveTotalMs = 6_000.0,
-                        )
-                    }
-                    val result = scheduler.schedule("model", candidates,
-                        policy(RoutingStrategy.ADAPTIVE, priorityMode, topK = 1), stats, emptyMap(), stream)
-                    assertEquals(candidates.size, reads)
-                    val expected = if (liveSamples == 5L) first else second
-                    assertEquals(expected, result.candidates.first())
-                    assertEquals(expected, result.scores.maxBy { it.value.total }.key)
-                    assertEquals(result.scores.getValue(first), result.scores.getValue(alias))
-                    assertEquals(if (liveSamples == 5L) "live" else "historical", result.scores.getValue(expected).latencySource)
-                }
-            }
-        }
+    fun equalScoresUseStablePositionAndWeightIsPartOfTheScore() {
+        val heavier = candidate("a", "heavy", 1, weight = 2)
+        val lighter = candidate("b", "light", 0, weight = 1)
+        val stats = RouteCandidateStatsProvider { RouteCandidateStats() }
+
+        val result = scheduler.schedule(listOf(lighter, heavier), null, stats, emptyMap(), false)
+
+        assertTrue(result.scores.getValue(heavier.key).total > result.scores.getValue(lighter.key).total)
+        assertEquals(listOf(heavier, lighter), result.candidates)
+        val equalWeight = candidate("a", "heavy", 1, weight = 1)
+        val tied = scheduler.schedule(listOf(equalWeight, lighter), null, stats, emptyMap(), false)
+        assertEquals(listOf(lighter, equalWeight), tied.candidates)
+        assertEquals(tied.scores.getValue(equalWeight.key).total, tied.scores.getValue(lighter.key).total)
     }
 
-    private fun candidate(
-        channelId: String,
-        keyId: String,
-        position: Int,
-        channelPriority: Int = 1,
-        keyPriority: Int = 1,
-        weight: Int = 1,
-        upstreamModel: String = "upstream",
-    ): RouteCandidate {
+    @Test
+    fun scoreTiesPreserveDeterministicPoolOrderAndMissingPinIsIgnored() {
+        val first = candidate("a", "a-key", 0)
+        val second = candidate("b", "b-key", 1)
+        val stats = RouteCandidateStatsProvider { RouteCandidateStats() }
+
+        val result = scheduler.schedule(listOf(second, first), "missing", stats, emptyMap(), true)
+
+        assertEquals(listOf(first, second), result.candidates)
+        assertTrue(result.scores.values.all { it.reason == "cold_start" })
+    }
+
+    @Test
+    fun scoringUsesHistoricalAndLiveMetricsAtTheirSampleBoundaries() {
+        val candidates = listOf(
+            candidate("a", "below-history", 0),
+            candidate("b", "history", 1),
+            candidate("c", "below-live", 2),
+            candidate("d", "live", 3),
+            candidate("e", "live-missing", 4),
+            candidate("f", "success-low", 5),
+            candidate("g", "success-high", 6),
+        )
+        val stats = RouteCandidateStatsProvider { candidate ->
+            when (candidate.credential.id) {
+                "below-history" -> RouteCandidateStats(samples = 19, successRate = 1.0)
+                "history" -> RouteCandidateStats(samples = 20, successRate = 0.25)
+                "below-live" -> RouteCandidateStats(samples = 100, successRate = 0.25, liveSamples = 4, liveSuccessRate = 1.0)
+                "live" -> RouteCandidateStats(samples = 100, successRate = 0.0, liveSamples = 5, liveSuccessRate = 0.75)
+                "live-missing" -> RouteCandidateStats(samples = 20, successRate = 1.0, liveSamples = 5)
+                "success-low" -> RouteCandidateStats(samples = 20, successRate = -1.0)
+                else -> RouteCandidateStats(samples = 20, successRate = 2.0)
+            }
+        }
+
+        val scores = scheduler.scores(candidates, stats, emptyMap(), stream = false)
+
+        assertScore(0.2, scores.getValue(candidates[0].key).success)
+        assertEquals("neutral", scores.getValue(candidates[0].key).successSource)
+        assertScore(0.1, scores.getValue(candidates[1].key).success)
+        assertEquals("historical", scores.getValue(candidates[1].key).successSource)
+        assertScore(0.1, scores.getValue(candidates[2].key).success)
+        assertEquals("historical", scores.getValue(candidates[2].key).successSource)
+        assertScore(0.3, scores.getValue(candidates[3].key).success)
+        assertEquals("live", scores.getValue(candidates[3].key).successSource)
+        assertScore(0.2, scores.getValue(candidates[4].key).success)
+        assertEquals("neutral", scores.getValue(candidates[4].key).successSource)
+        assertScore(0.0, scores.getValue(candidates[5].key).success)
+        assertScore(0.4, scores.getValue(candidates[6].key).success)
+    }
+
+    @Test
+    fun scoringUsesProtocolSpecificLatencyWithNeutralFallbackAndClamps() {
+        val streaming = listOf(
+            candidate("a", "stream-live", 0),
+            candidate("b", "stream-history", 1),
+            candidate("c", "stream-history-fallback", 2),
+            candidate("d", "stream-neutral", 3),
+            candidate("e", "stream-clamped", 4),
+            candidate("f", "stream-nonpositive", 5),
+        )
+        val streamingStats = RouteCandidateStatsProvider { candidate ->
+            when (candidate.credential.id) {
+                "stream-live" -> RouteCandidateStats(samples = 20, liveSamples = 5, liveFirstTokenMs = 15_000.0)
+                "stream-history" -> RouteCandidateStats(samples = 20, p95FirstTokenMs = 30_000.0)
+                "stream-history-fallback" -> RouteCandidateStats(samples = 20, liveSamples = 5, liveFirstTokenMs = 0.0, p95FirstTokenMs = 10_000.0)
+                "stream-neutral" -> RouteCandidateStats(samples = 19, p95FirstTokenMs = 1.0, liveSamples = 4, liveFirstTokenMs = 1.0)
+                "stream-clamped" -> RouteCandidateStats(samples = 20, p95FirstTokenMs = 45_000.0)
+                else -> RouteCandidateStats(samples = 20, p95FirstTokenMs = -1.0)
+            }
+        }
+
+        val streamScores = scheduler.scores(streaming, streamingStats, emptyMap(), stream = true)
+
+        assertScore(0.15, streamScores.getValue(streaming[0].key).latency)
+        assertEquals("live", streamScores.getValue(streaming[0].key).latencySource)
+        assertScore(0.0, streamScores.getValue(streaming[1].key).latency)
+        assertEquals("historical", streamScores.getValue(streaming[1].key).latencySource)
+        assertScore(0.2, streamScores.getValue(streaming[2].key).latency)
+        assertEquals("historical", streamScores.getValue(streaming[2].key).latencySource)
+        assertScore(0.15, streamScores.getValue(streaming[3].key).latency)
+        assertEquals("neutral", streamScores.getValue(streaming[3].key).latencySource)
+        assertScore(0.0, streamScores.getValue(streaming[4].key).latency)
+        assertScore(0.15, streamScores.getValue(streaming[5].key).latency)
+
+        val nonStreaming = listOf(
+            candidate("g", "nonstream-history", 6),
+            candidate("h", "nonstream-live", 7),
+            candidate("i", "nonstream-history-fallback", 8),
+        )
+        val nonStreamingStats = RouteCandidateStatsProvider { candidate ->
+            when (candidate.credential.id) {
+                "nonstream-history" -> RouteCandidateStats(samples = 20, p95FirstTokenMs = 1.0, totalP95Ms = 30_000.0)
+                "nonstream-live" -> RouteCandidateStats(samples = 20, liveSamples = 5, liveFirstTokenMs = 1.0, liveTotalMs = 60_000.0)
+                else -> RouteCandidateStats(samples = 20, liveSamples = 5, liveTotalMs = 0.0, totalP95Ms = 15_000.0)
+            }
+        }
+
+        val nonStreamScores = scheduler.scores(nonStreaming, nonStreamingStats, emptyMap(), stream = false)
+        assertScore(0.15, nonStreamScores.getValue(nonStreaming[0].key).latency)
+        assertEquals("historical", nonStreamScores.getValue(nonStreaming[0].key).latencySource)
+        assertScore(0.0, nonStreamScores.getValue(nonStreaming[1].key).latency)
+        assertEquals("live", nonStreamScores.getValue(nonStreaming[1].key).latencySource)
+        assertScore(0.225, nonStreamScores.getValue(nonStreaming[2].key).latency)
+        assertEquals("historical", nonStreamScores.getValue(nonStreaming[2].key).latencySource)
+    }
+
+    @Test
+    fun scoringNormalizesWeightsAndLoadsIncludingEmptyPools() {
+        val light = candidate("a", "light", 0, weight = 0)
+        val heavy = candidate("b", "heavy", 1, weight = 3)
+        val stats = RouteCandidateStatsProvider { RouteCandidateStats() }
+        val occupiedScores = scheduler.scores(
+            listOf(light, heavy), stats,
+            mapOf(CandidateLoadKey("a", "light") to 0, CandidateLoadKey("b", "heavy") to 3),
+            stream = false,
+        )
+
+        assertScore(0.2, occupiedScores.getValue(light.key).load)
+        assertScore(0.0, occupiedScores.getValue(heavy.key).load)
+        assertScore(0.1 / 3, occupiedScores.getValue(light.key).weight)
+        assertScore(0.1, occupiedScores.getValue(heavy.key).weight)
+        assertScore(0.2 + 0.15 + 0.2 + 0.1 / 3, occupiedScores.getValue(light.key).total)
+        assertScore(0.2 + 0.15 + 0.1, occupiedScores.getValue(heavy.key).total)
+
+        val idleScores = scheduler.scores(listOf(light, heavy), stats, emptyMap(), stream = false)
+        assertTrue(idleScores.values.all { it.load == 0.2 })
+        assertTrue(scheduler.scores(emptyList(), stats, emptyMap(), stream = false).isEmpty())
+    }
+
+    @Test
+    fun credentialAliasesShareAveragedScoresAndMixedSources() {
+        val first = candidate("a", "shared-key", 0)
+        val alias = first.copy(upstreamModel = "upstream-alias", position = 1)
+        val stats = RouteCandidateStatsProvider { candidate ->
+            if (candidate.upstreamModel == "upstream") {
+                RouteCandidateStats(samples = 20, successRate = 0.0, totalP95Ms = 60_000.0)
+            } else {
+                RouteCandidateStats(samples = 30, successRate = 0.0, totalP95Ms = 60_000.0,
+                    liveSamples = 5, liveSuccessRate = 1.0, liveTotalMs = 30_000.0)
+            }
+        }
+
+        val scores = scheduler.scores(listOf(first, alias), stats, emptyMap(), stream = false)
+        val sharedScore = scores.getValue(first.key)
+
+        assertEquals(sharedScore, scores.getValue(alias.key))
+        assertScore(0.2, sharedScore.success)
+        assertScore(0.075, sharedScore.latency)
+        assertScore(0.2, sharedScore.load)
+        assertScore(0.1, sharedScore.weight)
+        assertScore(0.575, sharedScore.total)
+        assertEquals(20, sharedScore.samples)
+        assertEquals(0, sharedScore.liveSamples)
+        assertEquals("mixed", sharedScore.successSource)
+        assertEquals("mixed", sharedScore.latencySource)
+        assertEquals(2, sharedScore.groupSize)
+        assertTrue(!sharedScore.applied)
+    }
+
+    private fun assertScore(expected: Double, actual: Double) {
+        assertTrue(kotlin.math.abs(expected - actual) < 1e-9, "Expected $expected but got $actual")
+    }
+
+    private fun candidate(channelId: String, keyId: String, position: Int, weight: Int = 1): RouteCandidate {
         val key = ChannelKeyRecord(
             id = keyId,
             channelId = channelId,
@@ -190,9 +244,9 @@ class CandidateSchedulerTest {
             credentialNonce = "nonce",
             credentialKeyVersion = 1,
             state = ChannelKeyState.ACTIVE,
-            priority = keyPriority,
+            priority = 1,
             weight = weight,
-            models = listOf("upstream"),
+            models = listOf("upstream", "upstream-alias"),
             createdAt = 0,
             updatedAt = 0,
         )
@@ -205,406 +259,9 @@ class CandidateSchedulerTest {
             enabled = true,
             createdAt = 0,
             updatedAt = 0,
-            modelMappings = listOf(ChannelModelRecord("upstream", "model")),
-            priority = channelPriority,
+            modelMappings = listOf(ChannelModelRecord("upstream", "model"), ChannelModelRecord("upstream-alias", "model")),
             keys = listOf(key),
         )
-        return RouteCandidate(channel, key, upstreamModel, position)
-    }
-
-    private fun policy(strategy: RoutingStrategy, priorityMode: RoutingPriorityMode = RoutingPriorityMode.HARD, topK: Int = 0) =
-        ModelRoutingPolicy("model", strategy, priorityMode, topK, 1)
-
-    @Test
-    fun `ordered keeps route position`() {
-        val first = candidate("a", "a-key", 0)
-        val second = candidate("b", "b-key", 1)
-        assertEquals(listOf(first, second), scheduler.order("model", listOf(second, first), policy(RoutingStrategy.ORDERED), emptyStats, emptyMap(), false))
-    }
-
-    @Test
-    fun `round robin rotates within a priority bucket`() {
-        val first = candidate("a", "a-key", 0)
-        val second = candidate("b", "b-key", 1)
-        val p = policy(RoutingStrategy.ROUND_ROBIN)
-        val firstPick = scheduler.order("model", listOf(first, second), p, emptyStats, emptyMap(), false).first()
-        val secondPick = scheduler.order("model", listOf(first, second), p, emptyStats, emptyMap(), false).first()
-        assertEquals(first, firstPick)
-        assertEquals(second, secondPick)
-    }
-
-    @Test
-    fun `round robin rotates credential groups without splitting aliases`() {
-        val firstAlias = candidate("a", "a-key", 0, upstreamModel = "alias-1")
-        val secondAlias = candidate("a", "a-key", 1, upstreamModel = "alias-2")
-        val otherCredential = candidate("b", "b-key", 2, upstreamModel = "alias-3")
-        val p = policy(RoutingStrategy.ROUND_ROBIN)
-        val candidates = listOf(firstAlias, secondAlias, otherCredential)
-        assertEquals(
-            listOf(firstAlias, secondAlias, otherCredential),
-            scheduler.order("alias-round-robin", candidates, p, emptyStats, emptyMap(), false),
-        )
-        assertEquals(
-            listOf(otherCredential, firstAlias, secondAlias),
-            scheduler.order("alias-round-robin", candidates, p, emptyStats, emptyMap(), false),
-        )
-    }
-
-    @Test
-    fun `weighted counts credential weight once across multiple aliases`() {
-        val firstAlias = candidate("a", "a-key", 0, upstreamModel = "alias-1")
-        val secondAlias = candidate("a", "a-key", 1, upstreamModel = "alias-2")
-        val otherCredential = candidate("b", "b-key", 2, upstreamModel = "alias-3")
-        val p = policy(RoutingStrategy.WEIGHTED)
-        val candidates = listOf(firstAlias, secondAlias, otherCredential)
-        val picks = (0 until 4).map {
-            scheduler.order("alias-weighted", candidates, p, emptyStats, emptyMap(), false).first()
-        }
-        assertEquals(2, picks.count { it.channel.id == "a" })
-        assertEquals(2, picks.count { it.channel.id == "b" })
-        val ordered = scheduler.order("alias-weighted", candidates, p, emptyStats, emptyMap(), false)
-        val aliasPositions = ordered.withIndex().filter { it.value.channel.id == "a" }.map { it.index }
-        assertEquals(1, aliasPositions[1] - aliasPositions[0], "同一凭据的别名必须保持相邻")
-    }
-
-    @Test
-    fun `soft weighted counts credential once across multiple aliases`() {
-        val firstAlias = candidate("a", "a-key", 0, upstreamModel = "alias-1")
-        val secondAlias = candidate("a", "a-key", 1, upstreamModel = "alias-2")
-        val otherCredential = candidate("b", "b-key", 2, upstreamModel = "alias-3")
-        val candidates = listOf(firstAlias, secondAlias, otherCredential)
-        val pickedChannels = (0 until 1_000).map { seed ->
-            val ordered = scheduler.order(
-                "soft-alias-weighted-$seed",
-                candidates,
-                policy(RoutingStrategy.WEIGHTED, RoutingPriorityMode.SOFT, topK = 1),
-                emptyStats,
-                emptyMap(),
-                false,
-                seed = kotlin.random.Random(seed.toLong()).nextLong(),
-            )
-            val aliasPositions = ordered.withIndex().filter { it.value.channel.id == "a" }.map { it.index }
-            assertEquals(1, aliasPositions[1] - aliasPositions[0], "同一凭据的别名必须保持相邻")
-            ordered.first().channel.id
-        }
-
-        val firstCredentialPicks = pickedChannels.count { it == "a" }
-        assertTrue(firstCredentialPicks in 450..550, "equal-weight credentials should be selected evenly, got $firstCredentialPicks/1000")
-    }
-
-    @Test
-    fun `weighted smooths a heavier key to the front`() {
-        val light = candidate("a", "a-key", 0, weight = 1)
-        val heavy = candidate("b", "b-key", 1, weight = 3)
-        val p = policy(RoutingStrategy.WEIGHTED)
-        val picks = (0 until 4).map {
-            scheduler.order("weighted", listOf(light, heavy), p, emptyStats, emptyMap(), false).first()
-        }
-        assertEquals(3, picks.count { it === heavy })
-        assertEquals(1, picks.count { it === light })
-    }
-
-    @Test
-    fun `least busy puts the idle candidate first`() {
-        val busy = candidate("a", "a-key", 0)
-        val idle = candidate("b", "b-key", 1)
-        val occupancy = mapOf(CandidateLoadKey("a", "a-key") to 4)
-        assertEquals(
-            idle,
-            scheduler.order("model", listOf(busy, idle), policy(RoutingStrategy.LEAST_BUSY), emptyStats, occupancy, false).first(),
-        )
-    }
-
-    @Test
-    fun `adaptive gives each credential one draw even when it has multiple aliases`() {
-        val first = candidate("shared", "key-a", 0, upstreamModel = "alias-1")
-        val other = candidate("shared", "key-b", 1)
-        val alias = candidate("shared", "key-a", 2, upstreamModel = "alias-2")
-        val stats = RouteCandidateStatsProvider { RouteCandidateStats(samples = 100, successRate = 1.0) }
-
-        for (mode in listOf(RoutingPriorityMode.HARD, RoutingPriorityMode.SOFT)) {
-            for (topK in listOf(0, 2)) {
-                val routing = policy(RoutingStrategy.ADAPTIVE, mode, topK)
-                repeat(100) { index ->
-                    val seed = kotlin.random.Random(index).nextLong()
-                    fun order(routes: List<RouteCandidate>) = scheduler.order(
-                        "model", routes, routing, stats, emptyMap(), false, seed,
-                    )
-                    val expected = order(listOf(first, other)).flatMap { if (it == first) listOf(first, alias) else listOf(it) }
-                    assertEquals(expected, order(listOf(alias, other, first)), "mode=$mode topK=$topK seed=$seed")
-                }
-            }
-        }
-    }
-
-    @Test
-    fun `adaptive prefers the healthier candidate`() {
-        val unhealthy = candidate("a", "a-key", 0)
-        val healthy = candidate("b", "b-key", 1)
-        val stats = RouteCandidateStatsProvider { candidate ->
-            if (candidate === healthy) RouteCandidateStats(samples = 100, successRate = 1.0, p95FirstTokenMs = 100.0)
-            else RouteCandidateStats(samples = 100, successRate = 0.0, p95FirstTokenMs = 10_000.0)
-        }
-        assertEquals(
-            healthy,
-            scheduler.order("model", listOf(unhealthy, healthy), policy(RoutingStrategy.ADAPTIVE, topK = 1), stats, emptyMap(), false).first(),
-        )
-    }
-
-    @Test
-    fun `soft priority can outrank a worse priority bucket`() {
-        val lowPriority = candidate("a", "a-key", 0, channelPriority = 10, keyPriority = 10)
-        val highPriority = candidate("b", "b-key", 1, channelPriority = 1, keyPriority = 1)
-        val stats = RouteCandidateStatsProvider { candidate ->
-            if (candidate === lowPriority) RouteCandidateStats(samples = 100, successRate = 1.0, p95FirstTokenMs = 100.0)
-            else RouteCandidateStats(samples = 100, successRate = 0.0, p95FirstTokenMs = 10_000.0)
-        }
-        val p = policy(RoutingStrategy.ADAPTIVE, RoutingPriorityMode.SOFT, topK = 1)
-        val order = scheduler.order("model", listOf(highPriority, lowPriority), p, stats, emptyMap(), false)
-        assertEquals(listOf(lowPriority, highPriority), order)
-    }
-
-    @Test
-    fun `manual strategy retains saved order when priority is ignored`() {
-        val savedFirst = candidate("saved", "saved-key", 0, channelPriority = 10, keyPriority = 10)
-        val priorityFirst = candidate("priority", "priority-key", 1, channelPriority = 1, keyPriority = 1)
-        val stats = RouteCandidateStatsProvider {
-            RouteCandidateStats(samples = 100, successRate = 0.5, totalP95Ms = 30_000.0)
-        }
-
-        for (priorityMode in listOf(RoutingPriorityMode.HARD, RoutingPriorityMode.SOFT)) {
-            assertEquals(
-                listOf(savedFirst, priorityFirst),
-                scheduler.order(
-                    "model", listOf(savedFirst, priorityFirst),
-                    policy(RoutingStrategy.ADAPTIVE, priorityMode, topK = 1), stats, emptyMap(), false,
-                    respectPriority = false,
-                ),
-            )
-        }
-    }
-
-    @Test
-    fun `adaptive cold start preserves route order despite different weights`() {
-        val first = candidate("a", "a-key", 0, weight = 1)
-        val second = candidate("b", "b-key", 1, weight = 10)
-        val stats = RouteCandidateStatsProvider {
-            RouteCandidateStats(samples = 19, successRate = 0.0, totalP95Ms = 60_000.0, liveSamples = 4, liveSuccessRate = 0.0)
-        }
-
-        assertEquals(
-            listOf(first, second),
-            scheduler.order("model", listOf(second, first), policy(RoutingStrategy.ADAPTIVE), stats, emptyMap(), false),
-        )
-    }
-
-    @Test
-    fun `adaptive topK zero and all-candidate topK randomize the full scored set`() {
-        val best = candidate("best", "best-key", 0)
-        val middle = candidate("middle", "middle-key", 1)
-        val worst = candidate("worst", "worst-key", 2)
-        val stats = RouteCandidateStatsProvider { candidate ->
-            when (candidate) {
-                best -> RouteCandidateStats(samples = 100, successRate = 1.0, totalP95Ms = 0.0)
-                middle -> RouteCandidateStats(samples = 100, successRate = 0.5, totalP95Ms = 30_000.0)
-                else -> RouteCandidateStats(samples = 100, successRate = 0.0, totalP95Ms = 60_000.0)
-            }
-        }
-
-        for (topK in listOf(0, 3, 100)) {
-            assertEquals(
-                middle,
-                scheduler.order(
-                    "model", listOf(best, middle, worst), policy(RoutingStrategy.ADAPTIVE, topK = topK),
-                    stats, emptyMap(), false, seed = 0L,
-                ).first(),
-                "topK=$topK must randomize the full scored set",
-            )
-        }
-    }
-
-    @Test
-    fun `partial weighted order keeps the remaining scored order`() {
-        val light = candidate("light", "light-key", 0, weight = 1)
-        val medium = candidate("medium", "medium-key", 1, weight = 2)
-        val heavy = candidate("heavy", "heavy-key", 2, weight = 3)
-
-        assertEquals(
-            listOf(heavy, medium, light),
-            scheduler.order(
-                "model", listOf(light, medium, heavy),
-                policy(RoutingStrategy.WEIGHTED, RoutingPriorityMode.SOFT, topK = 1), emptyStats, emptyMap(), false,
-                seed = 4096L,
-            ),
-        )
-    }
-
-    @Test
-    fun `soft priority scoring does not overflow integer priorities`() {
-        val numericallyHigher = candidate("high", "high-key", 0, Int.MAX_VALUE, Int.MAX_VALUE)
-        val numericallyLower = candidate("low", "low-key", 1, Int.MIN_VALUE, Int.MIN_VALUE)
-        val stats = RouteCandidateStatsProvider {
-            RouteCandidateStats(samples = 100, successRate = 0.5, totalP95Ms = 30_000.0)
-        }
-
-        assertEquals(
-            numericallyLower,
-            scheduler.order(
-                "model", listOf(numericallyHigher, numericallyLower),
-                policy(RoutingStrategy.ADAPTIVE, RoutingPriorityMode.SOFT, topK = 1), stats, emptyMap(), false,
-            ).first(),
-        )
-    }
-
-    @Test
-    fun `weighted still schedules by weight when priority is ignored`() {
-        val light = candidate("light", "light-key", 0, channelPriority = 1, weight = 1)
-        val heavy = candidate("heavy", "heavy-key", 1, channelPriority = 10, weight = 3)
-        for (priorityMode in listOf(RoutingPriorityMode.HARD, RoutingPriorityMode.SOFT)) {
-            val picks = (0 until 4).map {
-                scheduler.order(
-                    "model", listOf(light, heavy), policy(RoutingStrategy.WEIGHTED, priorityMode),
-                    emptyStats, emptyMap(), false, respectPriority = false,
-                ).first()
-            }
-            assertEquals(3, picks.count { it === heavy })
-            assertEquals(1, picks.count { it === light })
-        }
-    }
-
-    @Test
-    fun `round robin still rotates when priority is ignored`() {
-        val first = candidate("first", "first-key", 0, channelPriority = 1)
-        val second = candidate("second", "second-key", 1, channelPriority = 10)
-        val picks = (0 until 2).map {
-            scheduler.order(
-                "model", listOf(first, second), policy(RoutingStrategy.ROUND_ROBIN),
-                emptyStats, emptyMap(), false, respectPriority = false,
-            ).first()
-        }
-        assertEquals(listOf(first, second), picks)
-    }
-
-    @Test
-    fun `least busy still uses load when priority is ignored`() {
-        val busy = candidate("busy", "busy-key", 0, channelPriority = 1)
-        val idle = candidate("idle", "idle-key", 1, channelPriority = 10)
-        val occupancy = mapOf(CandidateLoadKey("busy", "busy-key") to 4)
-        assertEquals(
-            listOf(idle, busy),
-            scheduler.order(
-                "model", listOf(busy, idle), policy(RoutingStrategy.LEAST_BUSY),
-                emptyStats, occupancy, false, respectPriority = false,
-            ),
-        )
-    }
-
-    @Test
-    fun `adaptive still scores at historical and live thresholds when priority is ignored`() {
-        val unhealthy = candidate("unhealthy", "unhealthy-key", 0, channelPriority = 1)
-        val healthy = candidate("healthy", "healthy-key", 1, channelPriority = 10)
-        for (useLive in listOf(false, true)) {
-            val stats = RouteCandidateStatsProvider { candidate ->
-                val success = if (candidate === healthy) 1.0 else 0.0
-                if (useLive) {
-                    RouteCandidateStats(liveSamples = 5, liveSuccessRate = success, liveTotalMs = 30_000.0)
-                } else {
-                    RouteCandidateStats(samples = 20, successRate = success, totalP95Ms = 30_000.0)
-                }
-            }
-            assertEquals(
-                listOf(healthy, unhealthy),
-                scheduler.order(
-                    "model", listOf(unhealthy, healthy), policy(RoutingStrategy.ADAPTIVE, topK = 1),
-                    stats, emptyMap(), false, respectPriority = false,
-                ),
-            )
-        }
-    }
-
-    @Test
-    fun adaptiveUsesMatchingHistoricalLatencyWhenLiveRequestsUseTheOtherMode() {
-        val slow = candidate("slow", "slow-key", 0)
-        val fast = candidate("fast", "fast-key", 1)
-        for (stream in listOf(false, true)) {
-            val stats = RouteCandidateStatsProvider { candidate ->
-                val latency = if (candidate === slow) 29_000.0 else 100.0
-                RouteCandidateStats(
-                    samples = 20, p95FirstTokenMs = latency, totalP95Ms = latency, liveSamples = 5,
-                    liveFirstTokenMs = if (stream) null else 500.0, liveTotalMs = if (stream) 500.0 else null,
-                )
-            }
-            val ordered = scheduler.order(
-                "model", listOf(slow, fast), policy(RoutingStrategy.ADAPTIVE, topK = 1), stats, emptyMap(), stream,
-            )
-            assertEquals(fast, ordered.first())
-        }
-    }
-
-    @Test
-    fun `hard priority buckets remain enabled by default`() {
-        val priorityFirst = candidate("priority", "priority-key", 1, channelPriority = 1, keyPriority = 1)
-        val savedFirst = candidate("saved", "saved-key", 0, channelPriority = 10, keyPriority = 1)
-        val stats = RouteCandidateStatsProvider {
-            RouteCandidateStats(samples = 100, successRate = 0.5, totalP95Ms = 30_000.0)
-        }
-        for (strategy in listOf(RoutingStrategy.WEIGHTED, RoutingStrategy.ADAPTIVE, RoutingStrategy.ROUND_ROBIN, RoutingStrategy.LEAST_BUSY)) {
-            assertEquals(
-                listOf(priorityFirst, savedFirst),
-                scheduler.order("model", listOf(savedFirst, priorityFirst), policy(strategy, topK = 1), stats, emptyMap(), false),
-            )
-        }
-    }
-
-    @Test
-    fun `adaptive cold start preserves route position across priority modes`() {
-        val first = candidate("first", "first-key", 0, channelPriority = 10, weight = 1)
-        val second = candidate("second", "second-key", 1, channelPriority = 1, weight = 10)
-        for (priorityMode in listOf(RoutingPriorityMode.HARD, RoutingPriorityMode.SOFT)) {
-            assertEquals(
-                listOf(first, second),
-                scheduler.order(
-                    "model", listOf(second, first), policy(RoutingStrategy.ADAPTIVE, priorityMode, topK = 1),
-                    emptyStats, emptyMap(), false,
-                ),
-            )
-        }
-    }
-
-    @Test
-    fun `adaptive cold candidates still respond to in-flight load`() {
-        val busy = candidate("busy", "busy-key", 0)
-        val idle = candidate("idle", "idle-key", 1)
-        val occupancy = mapOf(CandidateLoadKey("busy", "busy-key") to 1)
-        assertEquals(
-            listOf(idle, busy),
-            scheduler.order(
-                "model", listOf(busy, idle), policy(RoutingStrategy.ADAPTIVE, topK = 1), emptyStats, occupancy, false,
-            ),
-        )
-    }
-
-    @Test
-    fun `adaptive randomizes only the top K and keeps score-ordered fallback`() {
-        val worst = candidate("worst", "worst-key", 0)
-        val third = candidate("third", "third-key", 1)
-        val second = candidate("second", "second-key", 2)
-        val best = candidate("best", "best-key", 3)
-        val stats = RouteCandidateStatsProvider { candidate ->
-            val success = when (candidate) {
-                best -> 1.0
-                second -> 0.6
-                third -> 0.3
-                else -> 0.0
-            }
-            RouteCandidateStats(samples = 100, successRate = success, totalP95Ms = 1_000.0)
-        }
-        assertEquals(
-            listOf(second, best, third, worst),
-            scheduler.order(
-                "model", listOf(worst, third, second, best), policy(RoutingStrategy.ADAPTIVE, topK = 2),
-                stats, emptyMap(), false, seed = 0L,
-            ),
-        )
+        return RouteCandidate(channel, key, "upstream", position)
     }
 }

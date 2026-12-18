@@ -46,8 +46,8 @@ class RoutingLiveTraceStoreTest {
         val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 1)
 
         val handle = store.start("req-1", "caller-a", "Cindy", "live-model", "chat_completions", true)
-        handle.route("manual", 7L)
-        handle.configureCandidates("adaptive", "hard", true, listOf(primary, backup))
+        handle.route(7L)
+        handle.configureCandidates(listOf(primary, backup))
         handle.attemptStarted(primary, "chat_completions", Usage(10, 0, null, null, null, 0))
         handle.firstToken(150)
         handle.streamProgress(1024)
@@ -115,7 +115,7 @@ class RoutingLiveTraceStoreTest {
         val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 0)
         val unused = candidate("channel-c", "渠道 C", "key-c", "未用密钥", "upstream-c", 2)
         val handle = store.start("decision-order", null, null, "ordered-model", "chat_completions", false)
-        handle.configureCandidates("adaptive", "soft", true, listOf(primary, backup, unused))
+        handle.configureCandidates(listOf(primary, backup, unused))
         handle.attemptStarted(primary, "chat_completions", null)
         handle.attemptFinished(attemptRecord(1, primary, 500, "upstream_error", 10, null), null)
         handle.attemptStarted(backup, "chat_completions", null)
@@ -135,7 +135,7 @@ class RoutingLiveTraceStoreTest {
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val unused = candidate("channel-b", "渠道 B", "key-b", "未用密钥", "upstream-b", 1)
         val attempted = store.start("attempted", null, null, "skip-model", "chat_completions", false)
-        attempted.configureCandidates("ordered", "hard", false, listOf(primary, unused))
+        attempted.configureCandidates(listOf(primary, unused))
         attempted.attemptStarted(primary, "chat_completions", null)
         val active = store.snapshot().routes.single()
         assertEquals("active", active.candidates.single().state)
@@ -147,7 +147,7 @@ class RoutingLiveTraceStoreTest {
 
         now = 3_000L
         val skipped = store.start("skip-only", null, null, "skip-model", "chat_completions", false)
-        skipped.configureCandidates("ordered", "hard", false, listOf(primary, unused))
+        skipped.configureCandidates(listOf(primary, unused))
         skipped.skip(primary, "key_rate_limit_rpm")
         skipped.skip(unused, "key_rate_limit_rpm")
         assertTrue(store.snapshot().routes.isEmpty())
@@ -164,7 +164,7 @@ class RoutingLiveTraceStoreTest {
         initialSkip.skip(primary, "key_rate_limit_rpm")
         initialSkip.finish(429, "rate_limited", "admission", 0, null, false)
         val attempted = store.start("attempted", null, null, "same-ms-model", "chat_completions", false)
-        attempted.configureCandidates("ordered", "hard", false, listOf(primary))
+        attempted.configureCandidates(listOf(primary))
         attempted.attemptStarted(primary, "chat_completions", null)
         assertEquals("active", store.snapshot().routes.single().candidates.single().state)
 
@@ -185,8 +185,8 @@ class RoutingLiveTraceStoreTest {
         val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 1)
 
         val handle = store.start("req-skip", null, null, "skip-model", "chat_completions", false)
-        handle.route("manual", 2L)
-        handle.configureCandidates("ordered", "hard", false, listOf(primary, backup))
+        handle.route(2L)
+        handle.configureCandidates(listOf(primary, backup))
         handle.skip(primary, "cooldown")
         handle.attemptStarted(backup, "chat_completions", null)
         val active = store.snapshot()
@@ -217,7 +217,7 @@ class RoutingLiveTraceStoreTest {
         val used = candidate("channel-used", "已调用渠道", "key-used", "已调用密钥", "upstream-used", 0)
         val unused = candidate("channel-unused", "未调用渠道", "key-unused", "未调用密钥", "upstream-unused", 1)
         val handle = store.start("active-route", null, null, "active-model", "chat_completions", false)
-        handle.configureCandidates("ordered", "hard", false, listOf(used, unused))
+        handle.configureCandidates(listOf(used, unused))
         handle.attemptStarted(used, "chat_completions", null)
 
         val activeRoute = store.snapshot().routes.single()
@@ -242,7 +242,7 @@ class RoutingLiveTraceStoreTest {
         val store = RoutingLiveTraceStore(clock = { now })
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val handle = store.start("long-active", null, null, "active-model", "chat_completions", false)
-        handle.configureCandidates("ordered", "hard", false, listOf(primary))
+        handle.configureCandidates(listOf(primary))
         handle.attemptStarted(primary, "chat_completions", null)
 
         now += ROUTING_LIVE_ACTIVITY_WINDOW_MS + 1
@@ -257,7 +257,7 @@ class RoutingLiveTraceStoreTest {
         var now = 1_000L
         val store = RoutingLiveTraceStore(maxCompleted = 2, clock = { now })
         val active = store.start("active", "caller", "Cindy", "active-model", "responses", true)
-        active.route("manual", 1L)
+        active.route(1L)
         repeat(4) { index ->
             now += 100
             val handle = store.start("done-$index", "caller", "Cindy", "done-model", "responses", false)
@@ -298,8 +298,8 @@ class RoutingLiveTraceStoreTest {
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 1)
         val handle = store.start("race", "caller", "Cindy", "race-model", "chat_completions", true)
-        handle.route("manual", 1L)
-        handle.configureCandidates("adaptive", "hard", true, listOf(primary, backup))
+        handle.route(1L)
+        handle.configureCandidates(listOf(primary, backup))
 
         val failures = Collections.synchronizedList(mutableListOf<Throwable>())
         val start = CountDownLatch(1)
@@ -351,11 +351,11 @@ class RoutingLiveTraceStoreTest {
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val backup = candidate("channel-b", "渠道 B", "key-b", "备用密钥", "upstream-b", 1)
         val first = store.start("same-request-id", "caller", "Cindy", "model-a", "chat_completions", true)
-        first.route("manual", 1L)
-        first.configureCandidates("ordered", "hard", false, listOf(primary))
+        first.route(1L)
+        first.configureCandidates(listOf(primary))
         val second = store.start("same-request-id", "caller", "Cindy", "model-b", "chat_completions", true)
-        second.route("manual", 1L)
-        second.configureCandidates("ordered", "hard", false, listOf(backup))
+        second.route(1L)
+        second.configureCandidates(listOf(backup))
 
         first.attemptStarted(primary, "chat_completions", null)
         second.attemptStarted(backup, "chat_completions", null)
@@ -385,14 +385,14 @@ class RoutingLiveTraceStoreTest {
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
 
         val older = store.start("rate-older", "caller", "Cindy", "rate-model", "chat_completions", false)
-        older.route("manual", 1L)
-        older.configureCandidates("ordered", "hard", false, listOf(primary))
+        older.route(1L)
+        older.configureCandidates(listOf(primary))
         older.attemptStarted(primary, "chat_completions", null)
 
         now = 1_500L
         val newer = store.start("rate-newer", "caller", "Cindy", "rate-model", "chat_completions", false)
-        newer.route("manual", 1L)
-        newer.configureCandidates("ordered", "hard", false, listOf(primary))
+        newer.route(1L)
+        newer.configureCandidates(listOf(primary))
         newer.attemptStarted(primary, "chat_completions", null)
 
         now = 2_000L
@@ -422,8 +422,8 @@ class RoutingLiveTraceStoreTest {
         val store = RoutingLiveTraceStore(clock = { now })
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val handle = store.start("usage-total", "caller", "Cindy", "usage-model", "chat_completions", true)
-        handle.route("manual", 1L)
-        handle.configureCandidates("ordered", "hard", false, listOf(primary))
+        handle.route(1L)
+        handle.configureCandidates(listOf(primary))
         handle.attemptStarted(primary, "chat_completions", null)
 
         handle.updateUsage(Usage(10, 1, null, null, null, null))
@@ -443,15 +443,15 @@ class RoutingLiveTraceStoreTest {
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
 
         val longRunning = store.start("speed-long", "caller", "Cindy", "speed-model", "chat_completions", true)
-        longRunning.route("manual", 1L)
-        longRunning.configureCandidates("ordered", "hard", false, listOf(primary))
+        longRunning.route(1L)
+        longRunning.configureCandidates(listOf(primary))
         longRunning.attemptStarted(primary, "chat_completions", null)
         longRunning.updateUsage(Usage(0, 100, null, null, null, 100))
 
         now = 2_000L
         val short = store.start("speed-short", "caller", "Cindy", "speed-model", "chat_completions", false)
-        short.route("manual", 1L)
-        short.configureCandidates("ordered", "hard", false, listOf(primary))
+        short.route(1L)
+        short.configureCandidates(listOf(primary))
         short.attemptStarted(primary, "chat_completions", null)
         now = 3_000L
         short.attemptFinished(
@@ -480,12 +480,11 @@ class RoutingLiveTraceStoreTest {
     fun `keeps route metadata when a request fails before candidate selection`() {
         val store = RoutingLiveTraceStore()
         val handle = store.start("no-candidate", null, null, "missing-model", "chat_completions", false)
-        handle.route("manual", 7L)
+        handle.route(7L)
         handle.finish(403, "model_access_denied", null, 10, null, false)
 
         val snapshot = store.snapshot()
         assertTrue(snapshot.routes.isEmpty())
-        assertEquals("manual", snapshot.traces.single().routeMode)
         assertEquals(7L, snapshot.traces.single().routeFingerprint)
     }
 
@@ -494,16 +493,15 @@ class RoutingLiveTraceStoreTest {
         val store = RoutingLiveTraceStore()
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val older = store.start("older-route", null, null, "shared-model", "chat_completions", false)
-        older.route("manual", 7L)
-        older.configureCandidates("ordered", "hard", false, listOf(primary))
+        older.route(7L)
+        older.configureCandidates(listOf(primary))
         older.attemptStarted(primary, "chat_completions", null)
         val newer = store.start("newer-route", null, null, "shared-model", "chat_completions", false)
-        newer.route("auto", 9L)
-        newer.configureCandidates("ordered", "hard", false, listOf(primary))
+        newer.route(9L)
+        newer.configureCandidates(listOf(primary))
         newer.attemptStarted(primary, "chat_completions", null)
 
         val route = store.snapshot().routes.single()
-        assertEquals("auto", route.mode)
         assertEquals(9L, route.routeFingerprint)
     }
 
@@ -512,19 +510,17 @@ class RoutingLiveTraceStoreTest {
         val store = RoutingLiveTraceStore()
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val older = store.start("older-route", null, null, "shared-model", "chat_completions", false)
-        older.route("manual", 7L)
-        older.configureCandidates("ordered", "hard", false, listOf(primary))
+        older.route(7L)
+        older.configureCandidates(listOf(primary))
         older.attemptStarted(primary, "chat_completions", null)
         val newer = store.start("newer-no-route", null, null, "shared-model", "chat_completions", false)
-        newer.route(null, null)
+        newer.route(null)
         newer.finish(403, "model_access_denied", null, 10, null, false)
 
         val snapshot = store.snapshot()
         val route = snapshot.routes.single()
-        assertEquals("manual", route.mode)
         assertEquals(7L, route.routeFingerprint)
         val deniedTrace = snapshot.traces.single { it.requestId == "newer-no-route" }
-        assertNull(deniedTrace.routeMode)
         assertNull(deniedTrace.routeFingerprint)
     }
 
@@ -533,9 +529,9 @@ class RoutingLiveTraceStoreTest {
         val store = RoutingLiveTraceStore()
         repeat(40) { index ->
             val handle = store.start("multi-$index", null, null, "multi-model-$index", "chat_completions", true)
-            handle.route("manual", index.toLong())
+            handle.route(index.toLong())
             val candidate = candidate("channel-$index", "渠道 $index", "key-$index", "密钥 $index", "upstream-$index", 0)
-            handle.configureCandidates("ordered", "hard", false, listOf(candidate))
+            handle.configureCandidates(listOf(candidate))
             handle.attemptStarted(candidate, "chat_completions", null)
         }
 
@@ -553,7 +549,7 @@ class RoutingLiveTraceStoreTest {
             repeat(activeCount) { index ->
                 val handle = store.start("req-$modelId-$index", null, null, modelId, "chat_completions", false)
                 val candidate = candidate("channel-$modelId-$index", "渠道 $modelId", "key-$modelId-$index", "密钥 $modelId", "upstream-$modelId", 0)
-                handle.configureCandidates("ordered", "hard", false, listOf(candidate))
+                handle.configureCandidates(listOf(candidate))
                 handle.attemptStarted(candidate, "chat_completions", null)
             }
         }
@@ -576,8 +572,8 @@ class RoutingLiveTraceStoreTest {
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val older = store.start("older-result", null, null, "same-ms-model", "chat_completions", false)
         val newer = store.start("newer-result", null, null, "same-ms-model", "chat_completions", false)
-        older.configureCandidates("ordered", "hard", false, listOf(primary))
-        newer.configureCandidates("ordered", "hard", false, listOf(primary))
+        older.configureCandidates(listOf(primary))
+        newer.configureCandidates(listOf(primary))
         older.attemptStarted(primary, "chat_completions", null)
         newer.attemptStarted(primary, "chat_completions", null)
 
@@ -606,8 +602,8 @@ class RoutingLiveTraceStoreTest {
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val first = store.start("evict-first", null, null, "evict-model", "chat_completions", false)
         val second = store.start("evict-second", null, null, "evict-model", "chat_completions", false)
-        first.configureCandidates("ordered", "hard", false, listOf(primary))
-        second.configureCandidates("ordered", "hard", false, listOf(primary))
+        first.configureCandidates(listOf(primary))
+        second.configureCandidates(listOf(primary))
         first.attemptStarted(primary, "chat_completions", null)
         second.attemptStarted(primary, "chat_completions", null)
 
@@ -631,7 +627,7 @@ class RoutingLiveTraceStoreTest {
         val store = RoutingLiveTraceStore()
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
         val handle = store.start("search-progress", null, null, "search-model", "responses", true)
-        handle.configureCandidates("ordered", "hard", false, listOf(primary))
+        handle.configureCandidates(listOf(primary))
         handle.attemptStarted(primary, "chat_completions", null)
 
         handle.streamProgress(128, markStreaming = false)
@@ -650,7 +646,7 @@ class RoutingLiveTraceStoreTest {
         val protocols = listOf(GatewayProtocol.RESPONSES, GatewayProtocol.CHAT_COMPLETIONS)
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0, protocols)
         val handle = store.start("protocols", "caller", "Cindy", "protocol-model", "responses", false)
-        handle.configureCandidates("ordered", "hard", false, listOf(primary))
+        handle.configureCandidates(listOf(primary))
         handle.attemptStarted(primary, GatewayProtocol.RESPONSES.value, null)
 
         val active = store.snapshot()

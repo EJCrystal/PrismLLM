@@ -34,7 +34,7 @@ private data class ConfiguredRouteCredential(
 )
 
 /**
- * 按持久化模型路由解析可直连渠道模型。列表顺序是唯一的候选顺序来源。
+ * 从渠道模型映射及密钥授权解析自动池和可直连模型。
  *
  * @author 文杰
  * @since 2026-10-22
@@ -100,9 +100,7 @@ class UpstreamModelCatalog(
     }
 
     /**
-     * 解析模型在当前协议下的授权与可用性；候选严格按已保存的路由列表展开。
-     *
-     * 未配置路由不回退到渠道目录。空路由仍表示模型已配置，但没有可用凭据。
+     * 解析模型在当前协议下的授权与可用性；候选来自匹配模型映射的全部密钥。
      */
     suspend fun resolve(
         model: String,
@@ -111,35 +109,22 @@ class UpstreamModelCatalog(
         scope: RoutingAccessScope = RoutingAccessScope(),
     ): CandidateSet {
         val snapshot = configuration.read(model)
-        val channels = snapshot.channels
         val route = snapshot.routes.firstOrNull { it.modelId == model && it.configured }
-        val routeChannelIds = route?.entries.orEmpty().map { it.channelId }.toSet()
-        val knownChannels = if (scope.isUnrestricted) channels.filter { it.enabled || it.id in routeChannelIds } else channels
-        val globallyConfigured = configuredModels(model, knownChannels)
-        val modelAllowed = scope.allowsModel(model)
+        val configuredModels = configuredModels(model, snapshot.channels)
+        val modelsWithGrants = configuredModels.filter { (channel, mapping) ->
+            (channel.enabled || scope.allowsChannel(channel.id)) && channel.keys.any { it.supports(mapping.upstreamModel) }
+        }
+        val diagnosticModels = when {
+            modelsWithGrants.isNotEmpty() -> modelsWithGrants.filter { (channel, mapping) ->
+                channel.keys.any { it.supports(mapping.upstreamModel) && scope.allowsCredential(channel.id, it) }
+            }
+            scope.allowedChannelKeys == null -> configuredModels.filter { scope.allowsChannel(it.channel.id) }
+            else -> emptyList()
+        }
+        val modelAccessDenied = configuredModels.isNotEmpty() && !scope.allowsModel(model)
+        val accessDenied = modelAccessDenied || (configuredModels.isNotEmpty() && diagnosticModels.isEmpty())
+        val protocolReachable = !accessDenied && diagnosticModels.any { supportsProtocol(protocol, it.channel.protocols) }
         val routeCredentials = route?.let { configuredRouteCredentials(model, it, snapshot) }.orEmpty()
-        val modelAccessDenied = globallyConfigured.isNotEmpty() && !modelAllowed
-        val scopedEntries = globallyConfigured.filter { entry ->
-            modelAllowed && scope.allowsChannel(entry.channel.id)
-        }
-        val channelAccessDenied = globallyConfigured.isNotEmpty() && scopedEntries.isEmpty()
-        val routeAccessDenied = globallyConfigured.isNotEmpty() && route?.entries?.takeIf { it.isNotEmpty() }?.none { identity ->
-            scope.allowsCredential(identity.channelId, identity.credentialId)
-        } == true
-        val accessDenied = modelAccessDenied || channelAccessDenied || routeAccessDenied
-
-        val selectedRouteCredentials = routeCredentials.filter { entry ->
-            scope.allowsChannel(entry.channel.id) && scope.allowsCredential(entry.channel.id, entry.credential)
-        }
-        val protocolReachable = when {
-            route?.entries.isNullOrEmpty() -> scopedEntries.any { entry ->
-                supportsProtocol(protocol, entry.channel.protocols)
-            }
-            selectedRouteCredentials.isNotEmpty() -> selectedRouteCredentials.any { entry ->
-                supportsProtocol(protocol, entry.protocols)
-            }
-            else -> scopedEntries.isNotEmpty() && !accessDenied
-        }
         val candidates = if (route == null || accessDenied) emptyList() else routeCandidates(
             model = model,
             routeCredentials = routeCredentials,
@@ -150,7 +135,7 @@ class UpstreamModelCatalog(
 
         // 只用本模型列表中的静态密钥计算自动恢复提示。
         val retryAt = routeCredentials.asSequence()
-            .filter { !accessDenied && modelAllowed && it.channel.enabled }
+            .filter { !accessDenied && it.channel.enabled }
             .filter { supportsProtocol(protocol, it.protocols) }
             .filter { scope.allowsCredential(it.channel.id, it.credential) }
             .mapNotNull { it.credential as? ChannelKeyRecord }
@@ -160,13 +145,13 @@ class UpstreamModelCatalog(
 
         return CandidateSet(
             candidates = candidates,
-            configured = scopedEntries.isNotEmpty() && !accessDenied,
+            configured = diagnosticModels.isNotEmpty() && !accessDenied,
             protocolReachable = protocolReachable,
             retryAt = retryAt,
             accessDenied = accessDenied,
             modelAccessDenied = modelAccessDenied,
             routeFingerprint = route?.routeFingerprint,
-            routeMode = route?.mode,
+            pinnedChannelId = route?.pinnedChannelId,
         )
     }
 

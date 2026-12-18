@@ -567,7 +567,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("98", result.getString(1))
+                        assertEquals("99", result.getString(1))
                     }
                     statement.executeQuery("select count(*) from channels where egress_proxies <> '[]'").use { result ->
                         assertTrue(result.next())
@@ -1279,7 +1279,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("98", result.getString(1))
+                        assertEquals("99", result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1336,7 +1336,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
     @Timeout(300)
-    fun `v74 initializes active public models once using eligible legacy credential order`() = runBlocking {
+    fun `automatic model pools are derived from migrated mappings and key authorizations`() = runBlocking {
         val databaseName = createMigrationDatabase("migration_v74_routes")
         val migrationUrl = migrationDatabaseUrl(databaseName)
         try {
@@ -1440,21 +1440,26 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 }
             }
             migrateTo(migrationUrl)
-            val expected = expectedRows.filter { it.second == "static" }.map { (channelId, _, keyId) ->
-                dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity(
-                    channelId, dev.soven.prismllm.routing.readmodel.CredentialRouteType.STATIC, keyId,
-                )
-            }
             TestDatabase(migrationUrl, postgres.username, postgres.password).use { database ->
-                val repository = dev.soven.prismllm.repo.ModelCredentialRouteRepository(database.database)
-                val route = assertNotNull(repository.find("public/family"))
-                assertEquals(0L, route.revision)
-                assertEquals(dev.soven.prismllm.routing.domain.candidate.ModelRouteMode.MANUAL, route.mode)
-                assertTrue(route.configured)
-                assertEquals(expected, route.entries, "aliases collapse within channel/type/ID; legacy priority is preserved only at migration")
-                assertEquals(setOf("public/family", "public/empty", "protocol/empty"), repository.list().map { it.modelId }.toSet())
-                assertTrue(assertNotNull(repository.find("public/empty")).entries.isEmpty())
-                assertTrue(assertNotNull(repository.find("protocol/empty")).entries.isEmpty())
+                val channels = ChannelRepository(database.database, app.credentialCipher)
+                val resolver = dev.soven.prismllm.routing.readmodel.ModelRouteResolver()
+                val channelRecords = channels.list()
+                val expected = setOf("key-first", "shared-id", "key-last", "key-disabled", "key-temporary", "key-b")
+                assertEquals(expected, assertNotNull(resolver.resolve("public/family", channelRecords)).entries.map { it.credentialId }.toSet())
+                assertTrue(assertNotNull(resolver.resolve("public/empty", channelRecords)).entries.isEmpty())
+                assertEquals(listOf("key-no-protocol"), assertNotNull(resolver.resolve("protocol/empty", channelRecords)).entries.map { it.credentialId })
+                assertNull(resolver.resolve("public/disabled", channelRecords))
+                val pins = dev.soven.prismllm.repo.ModelRoutePinRepository(database.database)
+                assertTrue(pins.list().isEmpty())
+                DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
+                    connection.createStatement().use { statement ->
+                        statement.executeQuery("select to_regclass('model_credential_routes'), to_regclass('model_credential_route_entries'), to_regclass('model_route_rules'), to_regclass('model_route_profile_entries'), to_regclass('model_route_profiles'), to_regclass('model_routing_policies'), to_regclass('model_routing_settings'), to_regclass('model_route_pins')").use { result ->
+                            assertTrue(result.next())
+                            repeat(7) { assertNull(result.getString(it + 1)) }
+                            assertNotNull(result.getString(8))
+                        }
+                    }
+                }
                 DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
                     connection.createStatement().use { statement ->
                         statement.execute(
@@ -1471,11 +1476,10 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                 }
                 migrateTo(migrationUrl)
-                assertNull(repository.find("post/model"), "migration reruns and reads never populate later models")
-                assertEquals(expected, assertNotNull(repository.find("public/family")).entries, "new credentials require an explicit save")
-                val empty = repository.save("public/family", 0, emptyList())
-                assertEquals(1L, empty.revision, "migration revision zero is the first editable revision")
-                assertTrue(assertNotNull(repository.find("public/family")).entries.isEmpty())
+                val refreshed = channels.list()
+                assertEquals(listOf("post-key"), assertNotNull(resolver.resolve("post/model", refreshed)).entries.map { it.credentialId })
+                assertEquals(expected + "post-key", assertNotNull(resolver.resolve("public/family", refreshed)).entries.map { it.credentialId }.toSet())
+                assertTrue(pins.list().isEmpty())
             }
         } finally {
             dropDatabaseQuietly(databaseName)
@@ -1786,7 +1790,8 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
     fun `database factory applies pending migrations out of order`() {
         val databaseName = createMigrationDatabase("migration_out_of_order")
         val url = migrationDatabaseUrl(databaseName)
-        val migrations = copyMigrationsExcluding("90", "91", "92", "94", "95", "96", "97", "98")
+        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99")
+        val migrations = copyMigrationsExcluding(*versionsPending.toTypedArray())
         try {
             Flyway.configure()
                 .dataSource(url, postgres.username, postgres.password)
@@ -1795,13 +1800,13 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 .load()
                 .migrate()
             val applied = DatabaseFactory(config().copy(databaseUrl = url)).use { it.migrate() }
-            assertEquals(setOf("90", "91", "92", "94", "95", "96", "97", "98"), applied)
+            assertEquals(versionsPending.toSet(), applied)
             DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where version::int >= 90 order by installed_rank").use { result ->
                         val versions = mutableListOf<String>()
                         while (result.next()) versions += result.getString(1)
-                        assertEquals(listOf("93", "90", "91", "92", "94", "95", "96", "97", "98"), versions)
+                        assertEquals(listOf("93") + versionsPending, versions)
                     }
                 }
             }

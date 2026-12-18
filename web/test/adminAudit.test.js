@@ -14,6 +14,8 @@ describe('adminAudit: 管理操作审计展示', () => {
     assert.equal(auditActionLabel('client_key.rotate'), '轮换调用方密钥')
     assert.equal(auditActionLabel('client_key.revoke'), '撤销调用方密钥')
     assert.equal(auditActionLabel('model_price.batch'), '批量套用模型单价')
+    assert.equal(auditActionLabel('model_route.pin.update'), '更新模型首选渠道')
+    assert.equal(auditActionLabel('model_route.update'), '更新模型路由')
     assert.equal(auditActionLabel('model_default_price.create'), '创建模型默认价')
     assert.equal(auditActionLabel('request_log.retention.update'), '更新请求日志保留策略')
     assert.equal(auditActionLabel('oauth_account.import'), '导入订阅账号')
@@ -22,6 +24,12 @@ describe('adminAudit: 管理操作审计展示', () => {
     assert.equal(auditActionLabel('antigravity.agy.profile.delete'), '清理孤儿 agy 档案')
     assert.equal(auditActionLabel('iq_test.run'), '运行智商检测')
     assert.equal(auditActionLabel('future.action'), 'future.action')
+  })
+
+  it('可按首选渠道变更筛选审计记录', () => {
+    assert.deepEqual(auditActionOptions.find(option => option.value === 'model_route.pin.update'), {
+      value: 'model_route.pin.update', label: '更新模型首选渠道',
+    })
   })
 
   it('展示智商检测操作的关键参数', () => {

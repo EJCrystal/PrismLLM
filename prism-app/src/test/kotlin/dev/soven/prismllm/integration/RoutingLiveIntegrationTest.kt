@@ -10,9 +10,6 @@ import dev.soven.prismllm.resilience.CooldownKey
 import dev.soven.prismllm.resilience.CooldownStateSnapshot
 import dev.soven.prismllm.resilience.FailureKind
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
-import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingPolicy
-import dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode
-import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import io.ktor.client.request.get
@@ -47,118 +44,6 @@ import kotlin.test.assertTrue
 
 @Tag("shard-2")
 class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
-    @Test
-    fun currentScoresFollowLatestContextPoliciesAndCooldownWithoutChangingDecisionScores() = runBlocking {
-        val first = createChannel("score-context-first", "ok")
-        val second = createChannel("score-context-second", "ok")
-        exposeAsModel("score-context", first to "m1", second to "m1")
-        val candidates = listOf(first, second).mapIndexed { index, channel ->
-            RouteCandidate(channel, channel.keys.single(), "m1", index)
-        }
-        for (candidate in candidates) repeat(5) {
-            val attempt = UpstreamAttemptRecord(index = 1, channelId = candidate.channel.id,
-                channelKeyId = candidate.credential.id, upstreamModel = "m1", statusCode = 200, elapsedMs = 6_000)
-            app.routeCandidateStats.record(attempt)
-            app.routeCandidateStats.record(attempt.copy(firstTokenMs = 15_000), stream = true)
-        }
-        testApplication {
-            application { app.install(this) }
-            val (cookie, csrf) = client.loginAdmin()
-            suspend fun live() = Json.parseToJsonElement(client.get("/admin/api/routing/live") {
-                header(HttpHeaders.Cookie, cookie)
-            }.bodyAsText()).jsonObject
-            fun current(payload: kotlinx.serialization.json.JsonObject) =
-                payload.getValue("routes").jsonArray.single().jsonObject.getValue("candidates").jsonArray
-            fun decisionCandidates(payload: kotlinx.serialization.json.JsonObject) = payload.getValue("traces").jsonArray
-                .single { it.jsonObject.getValue("requestId").jsonPrimitive.content == "score-original" }
-                .jsonObject.getValue("candidates")
-            val policy = ModelRoutingPolicy("score-context", RoutingStrategy.ADAPTIVE, RoutingPriorityMode.HARD, 0, 0)
-            val scheduled = app.candidateScheduler.schedule("score-context", candidates, policy,
-                app.routeCandidateStats, emptyMap(), false, respectPriority = false)
-            val earlierStream = app.routingLiveTraces.start("score-earlier-stream", "caller", "Caller", "score-context",
-                GatewayProtocol.CHAT_COMPLETIONS.value, true)
-            earlierStream.route("manual", 1)
-            earlierStream.configureCandidates("adaptive", "hard", true, candidates)
-            earlierStream.attemptStarted(candidates.first(), GatewayProtocol.CHAT_COMPLETIONS.value, null)
-            val original = app.routingLiveTraces.start("score-original", "caller", "Caller", "score-context",
-                GatewayProtocol.CHAT_COMPLETIONS.value, false)
-            original.route("manual", 1)
-            original.configureCandidates("adaptive", "hard", true, scheduled.candidates, scheduled.scores)
-            original.attemptStarted(candidates.first(), GatewayProtocol.CHAT_COMPLETIONS.value, null)
-            original.finish(200, null, null, 20, null, false)
-            assertEquals(
-                listOf(candidates.first().credential.id),
-                app.routingLiveTraces.snapshot().routes.single().candidates.map { it.credentialId },
-            )
-            earlierStream.streamProgress(512)
-            val before = live()
-            assertEquals("false", current(before).first().jsonObject.getValue("score").jsonObject.getValue("stream").jsonPrimitive.content)
-            assertEquals(scheduled.scores.getValue(candidates.first()).total,
-                current(before).first().jsonObject.getValue("score").jsonObject.getValue("total").jsonPrimitive.double, 0.000001)
-            val frozen = decisionCandidates(before)
-            val revision = app.adminEvents.providers
-            val changed = client.put("/admin/api/model-routing-policies/score-context") {
-                header(HttpHeaders.Cookie, cookie)
-                header("X-CSRF-Token", csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"strategy":"adaptive","priorityMode":"soft","topK":1,"expectedRevision":0}""")
-            }
-            assertEquals(HttpStatusCode.OK, changed.status, changed.bodyAsText())
-            assertTrue(app.adminEvents.providers > revision)
-            val latest = app.routingLiveTraces.start("score-latest", "caller", "Caller", "score-context",
-                GatewayProtocol.RESPONSES.value, true)
-            latest.route("manual", 1)
-            latest.configureCandidates("adaptive", "soft", true, candidates)
-            for (candidate in candidates) latest.attemptStarted(candidate, GatewayProtocol.RESPONSES.value, null)
-            latest.finish(200, null, null, 20, null, false)
-            earlierStream.streamProgress(512)
-            val expected = app.candidateScheduler.scores(candidates, policy.copy(priorityMode = RoutingPriorityMode.SOFT, topK = 1),
-                app.routeCandidateStats, emptyMap(), true, respectPriority = false)
-            val after = live()
-            for (candidate in current(after)) {
-                val score = candidate.jsonObject.getValue("score").jsonObject
-                val identity = candidates.single { it.credential.id == candidate.jsonObject.getValue("credentialId").jsonPrimitive.content }
-                assertEquals(expected.getValue(identity).total, score.getValue("total").jsonPrimitive.double, 0.000001)
-                assertEquals("responses", score.getValue("protocol").jsonPrimitive.content)
-                assertEquals("true", score.getValue("stream").jsonPrimitive.content)
-                assertEquals("soft", score.getValue("priorityMode").jsonPrimitive.content)
-                assertTrue(score["priority"].let { it == null || it == JsonNull })
-            }
-            assertEquals(frozen, decisionCandidates(after))
-            val permit = assertNotNull(app.candidateCooldown.forceAcquire(first.id, first.keys.single().id, "m1"))
-            app.candidateCooldown.recordFailure(permit, FailureKind.RATE_LIMITED, retryAfterMs = 60_000)
-            val cooling = live()
-            val coolingCandidate = current(cooling).single { it.jsonObject.getValue("channelId").jsonPrimitive.content == first.id }.jsonObject
-            assertTrue(coolingCandidate["score"].let { it == null || it == JsonNull })
-            val available = current(cooling).single { it.jsonObject.getValue("channelId").jsonPrimitive.content == second.id }.jsonObject
-            assertEquals("single_candidate", available.getValue("score").jsonObject.getValue("reason").jsonPrimitive.content)
-            app.candidateCooldown.restore(listOf(CooldownStateSnapshot(
-                CooldownKey.KeyCandidate(first.id, first.keys.single().id, "m1").id,
-                1,
-                System.currentTimeMillis() - 1,
-            )))
-            assertTrue(current(live()).all { it.jsonObject["score"].let { score -> score != null && score != JsonNull } })
-            val probe = assertNotNull(app.candidateCooldown.acquire(first.id, first.keys.single().id, "m1"))
-            assertNull(app.candidateCooldown.cooldownState(first.id, first.keys.single().id, "m1"))
-            val probing = current(live()).associate { it.jsonObject.getValue("channelId").jsonPrimitive.content to it.jsonObject }
-            assertTrue(probing.getValue(first.id)["score"].let { it == null || it == JsonNull })
-            assertEquals("single_candidate", probing.getValue(second.id).getValue("score").jsonObject.getValue("reason").jsonPrimitive.content)
-            assertNull(app.candidateCooldown.acquire(first.id, first.keys.single().id, "m1"))
-            app.candidateCooldown.recordSuccess(probe)
-            assertTrue(current(live()).all { it.jsonObject["score"].let { score -> score != null && score != JsonNull } })
-            val disabled = client.put("/admin/api/model-routing-settings") {
-                header(HttpHeaders.Cookie, cookie)
-                header("X-CSRF-Token", csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"schedulerEnabled":false}""")
-            }
-            assertEquals(HttpStatusCode.OK, disabled.status, disabled.bodyAsText())
-            val stopped = live()
-            assertTrue(current(stopped).all { it.jsonObject["score"].let { score -> score == null || score == JsonNull } })
-            assertEquals(frozen, decisionCandidates(stopped))
-        }
-    }
-
     @Test
     fun deniedAndPendingRequestsCannotReplaceAuthorizedScoringContext() = runBlocking {
         val first = createChannel("score-authorized-first", "ok")
@@ -203,8 +88,8 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val activeCandidate = RouteCandidate(first, first.keys.single(), "m1", 0)
             val active = app.routingLiveTraces.start("score-authorized-active", "caller", "Caller", "score-authorized",
                 GatewayProtocol.CHAT_COMPLETIONS.value, false)
-            active.route("manual", 1L)
-            active.configureCandidates("ordered", "hard", false, listOf(activeCandidate))
+            active.route(1L)
+            active.configureCandidates(listOf(activeCandidate))
             active.attemptStarted(activeCandidate, GatewayProtocol.CHAT_COMPLETIONS.value, null)
             val pending = app.routingLiveTraces.start("score-pending", "caller", "Caller", "score-authorized",
                 GatewayProtocol.RESPONSES.value, true)
@@ -249,7 +134,6 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
         testApplication {
             application { app.install(this) }
             val (cookie, _) = client.loginAdmin()
-            app.modelRoutingPolicyRepository.save("score-model", RoutingStrategy.ADAPTIVE, RoutingPriorityMode.HARD, 1, 0)
             val candidates = listOf(first, second).mapIndexed { index, channel ->
                 RouteCandidate(channel, channel.keys.single(), "m1", index)
             }
@@ -274,8 +158,8 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val activeCandidate = candidates.single { it.credential.id == invokedCredentialId }
             val active = app.routingLiveTraces.start("score-active", "caller", "Caller", "score-model",
                 GatewayProtocol.CHAT_COMPLETIONS.value, false)
-            active.route("manual", 1L)
-            active.configureCandidates("ordered", "hard", false, listOf(activeCandidate))
+            active.route(1L)
+            active.configureCandidates(listOf(activeCandidate))
             active.attemptStarted(activeCandidate, GatewayProtocol.CHAT_COMPLETIONS.value, null)
 
             suspend fun live() = Json.parseToJsonElement(client.get("/admin/api/routing/live") {
@@ -286,17 +170,16 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             fun current(payload: kotlinx.serialization.json.JsonObject, credential: String) =
                 currentCandidates(payload)
                     .single { it.jsonObject.getValue("credentialId").jsonPrimitive.content == credential }.jsonObject
+            val before = live()
+            val firstCandidate = activeCandidate
+            val currentBefore = current(before, firstCandidate.credential.id).getValue("score").jsonObject
+            val expected = app.candidateScheduler.scores(candidates, app.routeCandidateStats, emptyMap(), false)
+                .getValue(firstCandidate.key)
+            assertEquals(expected.total, currentBefore.getValue("total").jsonPrimitive.double, 0.000001)
+            assertEquals(false.toString(), currentBefore.getValue("stream").jsonPrimitive.content)
             fun frozenCandidates(payload: kotlinx.serialization.json.JsonObject) = payload.getValue("traces").jsonArray
                 .single { it.jsonObject.getValue("requestId").jsonPrimitive.content == "score-request" }
                 .jsonObject.getValue("candidates")
-            val before = live()
-            val firstCandidate = candidates.single { it.credential.id == invokedCredentialId }
-            val currentBefore = current(before, firstCandidate.credential.id).getValue("score").jsonObject
-            val expected = app.candidateScheduler.scores(candidates,
-                ModelRoutingPolicy("score-model", RoutingStrategy.ADAPTIVE, RoutingPriorityMode.HARD, 1, 1),
-                app.routeCandidateStats, emptyMap(), false, respectPriority = false).getValue(firstCandidate)
-            assertEquals(expected.total, currentBefore.getValue("total").jsonPrimitive.double, 0.000001)
-            assertEquals(false.toString(), currentBefore.getValue("stream").jsonPrimitive.content)
             val frozen = frozenCandidates(before)
             val slot = app.upstreamOccupancy.begin(firstCandidate.channel.id, firstCandidate.credential.id, "m1")
             try {
@@ -305,18 +188,18 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals(0.2, currentBefore.getValue("load").jsonPrimitive.double - updated.getValue("load").jsonPrimitive.double, 0.000001)
                 assertTrue(updated.getValue("sampledAt").jsonPrimitive.long >= currentBefore.getValue("sampledAt").jsonPrimitive.long)
                 assertEquals(frozen, frozenCandidates(after))
-                assertEquals(original, app.routingLiveTraces.snapshot().traces.single { it.requestId == "score-request" }.candidates)
+                assertEquals(
+                    original,
+                    app.routingLiveTraces.snapshot().traces
+                        .single { it.requestId == "score-request" }
+                        .candidates,
+                )
             } finally {
                 app.upstreamOccupancy.end(slot)
             }
-            app.modelRoutingSettingsRepository.update { it.copy(schedulerEnabled = false) }
-            app.adminEvents.providersChanged()
-            val disabled = live()
-            assertTrue(current(disabled, firstCandidate.credential.id)["score"].let { it == null || it == JsonNull })
-            assertEquals(frozen, frozenCandidates(disabled))
-            app.modelRoutingSettingsRepository.update { it.copy(schedulerEnabled = true) }
             val remainingCandidate = candidates.single { it != firstCandidate }
             exposeAsModel("score-model", remainingCandidate.channel to "m1")
+            authorizeModelKeysFor("score-model", remainingCandidate.channel to remainingCandidate.credential)
             app.adminEvents.providersChanged()
             val removed = live()
             assertTrue(current(removed, firstCandidate.credential.id)["score"].let { it == null || it == JsonNull })
@@ -329,13 +212,69 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun activeModelsIncludeAllSupportingChannelsWithoutRoutingRequestsToThem() = runBlocking {
+    fun admissionTimeCooldownUsesFrozenFullPoolOrderAndScores() = runBlocking {
+        val model = "late-cooldown-model"
+        val pinned = createChannel("late-cooldown-pin", "model-route-500")
+        val cooled = createChannelWithBaseUrl("initially-cooled", "${fake.baseUrl}/ok/v1", keyWeight = 10)
+        exposeAsModel(model, pinned to "m1", pinned to "m2", cooled to "deepseek-chat")
+        pinModelChannel(model, pinned)
+        fake.failingModels.add("m1")
+        val permit = assertNotNull(app.candidateCooldown.acquire(cooled.id, cooled.keys.single().id, "deepseek-chat"))
+        app.candidateCooldown.recordFailure(permit, FailureKind.RATE_LIMITED, retryAfterMs = 60_000)
+        val pool = app.modelCatalog.resolve(model, GatewayProtocol.CHAT_COMPLETIONS).candidates
+        val fullScores = app.candidateScheduler.scores(pool, app.routeCandidateStats, emptyMap(), false)
+        val regularScores = app.candidateScheduler.scores(
+            pool.filter { it.channel.id != cooled.id }, app.routeCandidateStats, emptyMap(), false,
+        )
+        val lateCandidate = pool.single { it.upstreamModel == "m2" }
+        val fullLateScore = fullScores.getValue(lateCandidate.key)
+        val regularLateScore = regularScores.getValue(lateCandidate.key)
+        assertTrue(fullLateScore.total < regularLateScore.total)
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Request-Id", "late-cooldown-request")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"$model","messages":[{"role":"user","content":"hello"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val live = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, live.status)
+            val trace = Json.parseToJsonElement(live.bodyAsText()).jsonObject.getValue("traces").jsonArray
+                .map { it.jsonObject }.single { it.getValue("requestId").jsonPrimitive.content == "late-cooldown-request" }
+            fun entries(name: String) = trace.getValue(name).jsonArray.map { it.jsonObject }
+            fun models(name: String) = entries(name).map { it.getValue("upstreamModel").jsonPrimitive.content }
+            fun score(list: String, index: Int) = entries(list)[index].getValue("score").jsonObject
+
+            assertEquals(listOf("m1", "m2"), models("candidates"))
+            assertEquals(listOf("m1", "m2"), models("attempts"))
+            assertEquals(listOf("deepseek-chat", "m2"), models("skipped"))
+            assertEquals(listOf("m2", "deepseek-chat"), models("fallbackCandidates"))
+            assertEquals(listOf(0, 1), entries("fallbackCandidates").map { it.getValue("order").jsonPrimitive.int })
+            val regular = score("candidates", 1)
+            val fallback = score("fallbackCandidates", 0)
+            assertEquals("regular", regular.getValue("phase").jsonPrimitive.content)
+            assertEquals("cooldown_fallback", fallback.getValue("phase").jsonPrimitive.content)
+            assertEquals(regularLateScore.total, regular.getValue("total").jsonPrimitive.double, 1e-9)
+            assertEquals(fullLateScore.total, fallback.getValue("total").jsonPrimitive.double, 1e-9)
+            assertEquals(2, fallback.getValue("groupSize").jsonPrimitive.int)
+            assertEquals(regular.getValue("sampledAt"), fallback.getValue("sampledAt"))
+        }
+    }
+
+    @Test
+    fun activeModelShowsEligibleChannelsWithoutTryingTheBackup() = runBlocking {
         val primary = createChannel("visible-primary", "concurrency-hold")
         val alternate = createChannel("visible-alternate", "ok")
         val otherModel = createChannel("hidden-other-model", "ok")
         exposeAsModel("gpt-6.1-sol", primary to "m1", alternate to "m1")
         exposeAsModel("gpt-6.2-sol", otherModel to "m1")
-        configureModelRoute("gpt-6.1-sol", primary to primary.keys.single())
+        authorizeModelKeysFor("gpt-6.1-sol", primary to primary.keys.single(), alternate to alternate.keys.single())
+        pinModelChannel("gpt-6.1-sol", primary)
         data class CatalogCase(val name: String, val enabled: Boolean, val active: Boolean, val supported: Boolean)
         for (entry in listOf(
             CatalogCase("disabled-channel", false, true, true),
@@ -385,16 +324,27 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
                     val candidates = route.getValue("candidates").jsonArray.map { it.jsonObject }
                     assertEquals(setOf(primary.id, alternate.id), candidates.map { it.getValue("channelId").jsonPrimitive.content }.toSet())
                     val unused = candidates.single { it.getValue("channelId").jsonPrimitive.content == alternate.id }
-                    assertEquals("unrouted", unused.getValue("state").jsonPrimitive.content)
+                    assertEquals("idle", unused.getValue("state").jsonPrimitive.content)
                     assertEquals(0, unused.getValue("attempts").jsonPrimitive.int)
                     assertEquals(0, unused.getValue("activeRequests").jsonPrimitive.int)
                     assertTrue(unused["lastUsedAt"].let { it == null || it == JsonNull })
-                    assertTrue(unused["score"].let { it == null || it == JsonNull })
+                    val unusedScore = unused.getValue("score").jsonObject
+                    assertEquals(0L, unusedScore.getValue("liveSamples").jsonPrimitive.long)
                     val trace = payload.getValue("traces").jsonArray
                         .single { it.jsonObject.getValue("requestId").jsonPrimitive.content == "visible-model-request" }
                         .jsonObject
                     assertEquals(listOf(primary.id), trace.getValue("attempts").jsonArray.map { it.jsonObject.getValue("channelId").jsonPrimitive.content })
-                    assertEquals(listOf(primary.id), trace.getValue("candidates").jsonArray.map { it.jsonObject.getValue("channelId").jsonPrimitive.content })
+                    assertEquals(listOf(primary.id, alternate.id), trace.getValue("candidates").jsonArray.map {
+                        it.jsonObject.getValue("channelId").jsonPrimitive.content
+                    })
+                    val permit = assertNotNull(app.candidateCooldown.acquire(alternate.id, alternate.keys.single().id, "m1"))
+                    app.candidateCooldown.recordFailure(permit, FailureKind.RATE_LIMITED, retryAfterMs = 60_000)
+                    val refreshed = live().getValue("routes").jsonArray.single().jsonObject.getValue("candidates").jsonArray
+                        .map { it.jsonObject }.associateBy { it.getValue("channelId").jsonPrimitive.content }
+                    val cooledScore = refreshed.getValue(alternate.id).getValue("score").jsonObject
+                    assertEquals("cooldown_fallback", cooledScore.getValue("phase").jsonPrimitive.content)
+                    val regularScore = refreshed.getValue(primary.id).getValue("score").jsonObject
+                    assertEquals("regular", regularScore.getValue("phase").jsonPrimitive.content)
                 } finally {
                     release.complete(Unit)
                     val response = pending.await()
@@ -411,20 +361,17 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun activeModelChannelsRefreshWhenCatalogChangesEvenWithSchedulerDisabled() = runBlocking {
+    fun activeModelChannelsRefreshWhenCatalogChanges() = runBlocking {
         val primary = createChannel("refresh-primary", "concurrency-hold")
         val alternate = createChannel("refresh-alternate", "ok")
         exposeAsModel("gpt-6.1-sol", primary to "m1")
-        app.modelRoutingSettingsRepository.update { it.copy(schedulerEnabled = false) }
         val clientKey = createClientKey()
         testApplication {
             application { app.install(this) }
             val (cookie, _) = client.loginAdmin()
             suspend fun live() = Json.parseToJsonElement(client.get("/admin/api/routing/live") {
                 header(HttpHeaders.Cookie, cookie)
-            }.bodyAsText()).jsonObject
-            fun activeRoute(payload: kotlinx.serialization.json.JsonObject) =
-                payload.getValue("routes").jsonArray.single().jsonObject
+            }.bodyAsText()).jsonObject.getValue("routes").jsonArray.single().jsonObject
             coroutineScope {
                 val release = fake.holdChatRequests()
                 val pending = async {
@@ -440,15 +387,15 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
                             trace.modelId == "gpt-6.1-sol" && trace.attempts.any { it.state == "active" }
                         }
                     }
-                    assertEquals(1, activeRoute(live()).getValue("candidates").jsonArray.size)
+                    assertEquals(1, live().getValue("candidates").jsonArray.size)
                     exposeAsModel("gpt-6.1-sol", primary to "m1", alternate to "m1")
                     app.adminEvents.providersChanged()
-                    val updated = activeRoute(live()).getValue("candidates").jsonArray
+                    val updated = live().getValue("candidates").jsonArray
                     assertEquals(setOf(primary.id, alternate.id), updated.map { it.jsonObject.getValue("channelId").jsonPrimitive.content }.toSet())
-                    assertTrue(updated.all { it.jsonObject["score"].let { score -> score == null || score == JsonNull } })
+                    assertTrue(updated.all { it.jsonObject["score"].let { score -> score != null && score != JsonNull } })
                     app.channelRepository.replaceModels(alternate.id, listOf(ChannelModelRecord("m1", "gpt-6.2-sol")))
                     app.adminEvents.providersChanged()
-                    val remapped = activeRoute(live())
+                    val remapped = live()
                     assertEquals("gpt-6.1-sol", remapped.getValue("modelId").jsonPrimitive.content)
                     assertEquals(listOf(primary.id), remapped.getValue("candidates").jsonArray.map { it.jsonObject.getValue("channelId").jsonPrimitive.content })
                 } finally {
@@ -460,7 +407,8 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
                 awaitCondition("completed refresh-model") {
                     app.routingLiveTraces.snapshot().traces.any { it.finishedAt != null }
                 }
-                assertTrue(live().getValue("routes").jsonArray.isEmpty())
+                assertTrue(Json.parseToJsonElement(client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }.bodyAsText())
+                    .jsonObject.getValue("routes").jsonArray.isEmpty())
                 assertEquals(1, app.routingLiveTraces.snapshot().traces.size)
             }
         }
@@ -489,7 +437,7 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
         val channel = createChannel("live-hold", "concurrency-hold")
         val alternate = createChannel("live-alternate", "ok")
         exposeAsModel("live-model", channel to "m1", alternate to "m1")
-        configureModelRoute("live-model", channel to channel.keys.single())
+        authorizeModelKeysFor("live-model", channel to channel.keys.single())
         val key = createClientKey()
 
         testApplication {
@@ -511,7 +459,7 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
                             it.requestId == "live-request-1" && it.state == "attempting" && it.attempts.singleOrNull()?.state == "active"
                         }
                     }
-                    configureModelRoute("live-model", alternate to alternate.keys.single())
+                    authorizeModelKeysFor("live-model", alternate to alternate.keys.single())
                     app.adminEvents.providersChanged()
                     val active = app.routingLiveTraces.snapshot()
                     val route = active.routes.single { it.modelId == "live-model" }
@@ -631,8 +579,8 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val handle = app.routingLiveTraces.start(
                 "order-request", "client", "Cindy", "order-model", "chat_completions", false,
             )
-            handle.route("manual", 1L)
-            handle.configureCandidates("ordered", "hard", false, listOf(candidateA, candidateB))
+            handle.route(1L)
+            handle.configureCandidates(listOf(candidateA, candidateB))
 
             val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
             assertEquals(HttpStatusCode.OK, response.status)
@@ -663,8 +611,8 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
                 val handle = app.routingLiveTraces.start(
                     "fingerprint-request-$index", "client", "Cindy", "fingerprint-model-$index", "responses", false,
                 )
-                handle.route("auto", revision)
-                handle.configureCandidates("ordered", "hard", false, listOf(candidate))
+                handle.route(revision)
+                handle.configureCandidates(listOf(candidate))
                 handle.attemptStarted(candidate, GatewayProtocol.RESPONSES.value, null)
             }
 
@@ -700,7 +648,7 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val handle = app.routingLiveTraces.start(
                 "protocol-request", "client", "Cindy", "protocol-model", "responses", false,
             )
-            handle.configureCandidates("ordered", "hard", false, listOf(candidate, unusedCandidate))
+            handle.configureCandidates(listOf(candidate, unusedCandidate))
             handle.attemptStarted(candidate, GatewayProtocol.RESPONSES.value, null)
 
             val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
@@ -730,7 +678,7 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val handle = app.routingLiveTraces.start(
                 "no-candidate-request", "client", "Cindy", "missing-model", "chat_completions", false,
             )
-            handle.route("manual", 12L)
+            handle.route(12L)
             handle.finish(403, "model_access_denied", null, 5, null, false)
 
             val response = client.get("/admin/api/routing/live") { header(HttpHeaders.Cookie, cookie) }
@@ -738,7 +686,6 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val payload = Json.parseToJsonElement(response.bodyAsText()).jsonObject
             assertTrue(payload.getValue("routes").jsonArray.isEmpty())
             val trace = payload.getValue("traces").jsonArray.single().jsonObject
-            assertEquals("manual", trace.getValue("routeMode").jsonPrimitive.content)
             assertEquals("000000000000000c", trace.getValue("routeFingerprint").jsonPrimitive.content)
         }
     }
@@ -777,15 +724,15 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             val active = app.routingLiveTraces.start(
                 "shared-active", "client", "Cindy", "model-a", "chat_completions", true,
             )
-            active.route("manual", 1L)
-            active.configureCandidates("ordered", "hard", false, listOf(candidate))
+            active.route(1L)
+            active.configureCandidates(listOf(candidate))
             active.attemptStarted(candidate, "chat_completions", null)
 
             val history = app.routingLiveTraces.start(
                 "shared-history", "client", "Cindy", "model-b", "chat_completions", false,
             )
-            history.route("manual", 1L)
-            history.configureCandidates("ordered", "hard", false, listOf(candidate))
+            history.route(1L)
+            history.configureCandidates(listOf(candidate))
             history.attemptStarted(candidate, "chat_completions", null)
             history.attemptFinished(
                 UpstreamAttemptRecord(

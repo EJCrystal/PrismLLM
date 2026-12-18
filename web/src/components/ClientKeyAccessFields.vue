@@ -8,6 +8,7 @@ import {
   effectiveStaticKeyCount,
   keyRoutable,
   mergedAccessMode,
+  modelAllowedByPolicy,
   modelAvailabilityMap,
   selectAllChannels,
   sameAccessKey,
@@ -41,7 +42,7 @@ const loading = ref(false)
 const loaded = ref(false)
 const error = ref('')
 
-/** 按需读取管理目录与已保存模型路由；失败保留已有目录及名单，不自动改变授权。 */
+/** 按需读取管理目录与自动生成的模型候选；失败保留已有目录及名单，不自动改变授权。 */
 async function loadCatalog(): Promise<void> {
   if (loading.value) return
   loading.value = true
@@ -90,7 +91,8 @@ const missingModels = computed(() => props.modelValue.models.mode !== 'unrestric
 const availability = computed(() => loaded.value ? modelAvailabilityMap(props.modelValue, channels.value, routeOptions.value) : new Map())
 const effectiveKeys = computed(() => loaded.value ? effectiveStaticKeyCount(props.modelValue, channels.value) : 0)
 const totalKeys = computed(() => channels.value.filter(channel => channel.enabled).reduce((count, channel) => count + channel.keys.length, 0))
-const availableModelCount = computed(() => [...availability.value.values()].filter(item => item.supported).length)
+const availableModelCount = computed(() => [...availability.value].filter(([id, item]) =>
+  item.supported && modelAllowedByPolicy(props.modelValue, id)).length)
 /** 模型 → 模型路由中的渠道名列表，用于模型行的来源标注。 */
 const modelChannelNames = computed(() => {
   const channelsById = new Map(channels.value.map(channel => [channel.id, channel]))
@@ -115,16 +117,16 @@ const conflictingModels = computed(() => props.modelValue.models.mode === 'allow
 
 const modelSearch = ref('')
 const supportedModels = computed(() => catalogModelIds.value.filter(id => availability.value.get(id)?.supported ?? false))
-const unsupportedCheckedModels = computed(() => props.modelValue.models.ids
-  .filter(id => catalogModelIds.value.includes(id) && !(availability.value.get(id)?.supported ?? false))
-  .sort())
+const unsupportedModels = computed(() => catalogModelIds.value.filter(id =>
+  !availability.value.get(id)?.supported &&
+  (props.modelValue.models.mode === 'denylist' || props.modelValue.models.ids.includes(id))))
 const conflictStaleModels = computed(() => missingModels.value)
 function matchesModelSearch(id: string): boolean {
   const query = modelSearch.value.trim().toLowerCase()
   return query === '' || id.toLowerCase().includes(query)
 }
 const visibleSupportedModels = computed(() => supportedModels.value.filter(matchesModelSearch))
-const visibleUnsupportedModels = computed(() => unsupportedCheckedModels.value.filter(matchesModelSearch))
+const visibleUnsupportedModels = computed(() => unsupportedModels.value.filter(matchesModelSearch))
 const visibleStaleModels = computed(() => conflictStaleModels.value.filter(matchesModelSearch))
 
 const routeReasonLabels: Record<string, string> = {
@@ -171,12 +173,12 @@ async function toggleModelPreview(modelId: string): Promise<void> {
   }
 }
 
-/** 已保存顺序的路由身份，叠加当前调用方范围的过滤结果。 */
+/** 自动生成的路由候选，叠加当前调用方范围的过滤结果。 */
 function routePreview(modelId: string): RoutePreviewItem[] {
   const detail = routeDetails.value[modelId]
   if (!detail) return []
   const channelsById = new Map(channels.value.map(channel => [channel.id, channel]))
-  return detail.entries.map((entry, index) => {
+  return detail.availableCredentials.map((entry, index) => {
     const channel = channelsById.get(entry.channelId)
     let available = false
     let reason = entry.reason ? (routeReasonLabels[entry.reason] ?? entry.reason) : ''
@@ -186,6 +188,8 @@ function routePreview(modelId: string): RoutePreviewItem[] {
       reason = reason || '渠道已停用'
     } else if (!entry.selectable) {
       reason = reason || '路由当前不可用'
+    } else if (!modelAllowedByPolicy(props.modelValue, modelId)) {
+      reason = '调用方范围排除了模型'
     } else if (!channelAllowedByPolicy(props.modelValue, channel.id)) {
       reason = '调用方范围排除了渠道'
     } else if (entry.credentialType === 'static') {
@@ -279,7 +283,7 @@ const missingScopes = computed(() => loaded.value ? [
         @update:model-value="onCardModeChange"
       />
       <p v-if="cardMode === 'unrestricted'" class="muted small unrestricted-hint">
-        默认允许所有可用渠道，并沿用各渠道下静态密钥的候选规则。
+        默认允许所有可用渠道；模型候选由渠道映射与静态密钥授权自动生成。
       </p>
       <template v-else>
         <ClientKeyAccessTree
@@ -318,7 +322,7 @@ const missingScopes = computed(() => loaded.value ? [
         <strong>{{ availableModelCount }}</strong> 个已配置路由的模型。
       </p>
       <p v-if="loaded && !routeOptions.length" class="access-warning" role="status">
-        还没有有效模型路由；调用方目前不能授权任何模型，请先在「模型路由」中配置。
+        自动模型池中还没有可授权模型；请先配置渠道模型映射和密钥模型授权。
       </p>
       <p v-if="modelValue.models.mode === 'unrestricted'" class="muted small">
         按调用请求中的对外模型 ID 精确匹配，区分大小写，不支持通配符。
@@ -347,7 +351,7 @@ const missingScopes = computed(() => loaded.value ? [
                 <span class="access-model-main">
                   <span class="access-model-id"><code>{{ id }}</code></span>
                   <span class="access-model-stat">
-                    <template v-if="(modelChannelNames.get(id) ?? []).length">{{ (modelChannelNames.get(id) ?? []).join('、') }} · </template>路由 {{ availability.get(id)?.routeEntryCount ?? 0 }} 条<template v-if="(availability.get(id)?.availableCredentialCount ?? 0) > 0"> · 当前范围可用 {{ availability.get(id)?.availableCredentialCount }} 个凭据</template>
+                    <template v-if="(modelChannelNames.get(id) ?? []).length">{{ (modelChannelNames.get(id) ?? []).join('、') }} · </template>路由 {{ availability.get(id)?.routeEntryCount ?? 0 }} 条<template v-if="(availability.get(id)?.availableCredentialCount ?? 0) > 0"> · 渠道与密钥放行 {{ availability.get(id)?.availableCredentialCount }} 个凭据</template>
                   </span>
                 </span>
               </label>
@@ -379,7 +383,7 @@ const missingScopes = computed(() => loaded.value ? [
           <div v-for="id in visibleUnsupportedModels" :key="id" class="access-model-item">
             <div class="access-option is-model is-conflict access-model-row">
               <label class="access-model-label">
-                <input type="checkbox" checked @change="changeModelId(id, $event)" />
+                <input type="checkbox" :checked="modelValue.models.ids.includes(id)" @change="changeModelId(id, $event)" />
                 <span class="access-model-main">
                   <span class="access-model-head">
                     <span class="access-model-id"><code>{{ id }}</code></span>
@@ -419,10 +423,10 @@ const missingScopes = computed(() => loaded.value ? [
           </label>
         </div>
         <p v-if="loaded && visibleSupportedModels.length === 0 && visibleUnsupportedModels.length === 0 && visibleStaleModels.length === 0" class="muted small">
-          {{ modelSearch ? '没有匹配搜索条件的模型。' : routeOptions.length ? '当前所选渠道/密钥与模型路由下暂无可调用模型。' : '还没有已保存的模型路由，请先在「模型路由」中配置。' }}
+          {{ modelSearch ? '没有匹配搜索条件的模型。' : routeOptions.length ? '当前所选渠道/密钥范围下暂无可调用的自动候选。' : '当前没有自动生成的模型候选，请先配置渠道模型映射和密钥模型授权。' }}
         </p>
         <p v-if="conflictingModels.length" class="access-notice" role="status">
-          检测到 {{ conflictingModels.length }} 个已勾选模型（{{ conflictingModels.join('、') }}）在当前渠道/密钥范围或模型路由下没有可用凭据，保存后实际调用时无法路由到这些模型。
+          检测到 {{ conflictingModels.length }} 个已勾选模型（{{ conflictingModels.join('、') }}）在当前渠道/密钥范围内没有可用的自动候选，保存后实际调用时无法路由到这些模型。
         </p>
         <p v-if="modelEmpty" class="access-error" role="alert">
           模型{{ modelValue.models.mode === 'allowlist' ? '白' : '黑' }}名单不能为空：请至少勾选 1 个模型，或切换为「不限制」。

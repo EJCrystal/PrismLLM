@@ -1,4 +1,4 @@
-"""pr_agent_gate.py 的 code_tokens / code_like 单元测试。
+"""pr_agent_gate.py 的审查覆盖与代码锚点单元测试。
 
 背景：PR #220 的三条 finding 正文 token（cost_amount 等下划线标识符）
 不含点号连接的 a.b 形式，旧版 code_tokens 全部过滤为空，stale 检测
@@ -12,7 +12,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from pr_agent_gate import code_like, code_tokens
+from pr_agent_gate import code_like, code_tokens, recent_review_coverage
+
+REVIEW_SINCE = "2026-12-18T10:07:00Z"
+OLD_REVIEW_TIME = "2026-12-18T08:41:56Z"
+REVIEW_HEAD = "38a784a4883bbddcef33d0ef731c58da28a3cc34"
 
 
 def test_snake_case_identifier_is_code():
@@ -65,6 +69,44 @@ def test_code_like_direct():
     assert code_like("x = y[1]")
     assert not code_like("reason")
     assert not code_like("状态")
+
+
+def review_comment(body, created_at, updated_at=None, author="github-actions[bot]"):
+    return {"body": body, "created_at": created_at, "updated_at": updated_at, "user": {"login": author}}
+
+
+def test_persistent_review_uses_edited_body_for_coverage():
+    report = review_comment(
+        "## PR Reviewer Guide\n\n⚠️ **Review coverage:** Some files were not included.",
+        OLD_REVIEW_TIME,
+        REVIEW_SINCE,
+    )
+    notice = review_comment("**[Persistent review](https://github.com/example)** updated", REVIEW_SINCE)
+    assert recent_review_coverage([report, notice], REVIEW_SINCE, REVIEW_HEAD) == "incomplete"
+    assert recent_review_coverage([notice], REVIEW_SINCE, REVIEW_HEAD) == "missing"
+
+
+def test_review_coverage_accepts_only_recent_reports_from_known_bots():
+    body = "## PR Reviewer Guide\n\n<!-- pr-agent:review:full -->"
+    stale = review_comment(body, OLD_REVIEW_TIME)
+    unauthorized = review_comment(body, REVIEW_SINCE, author="unrelated-bot[bot]")
+    fresh = review_comment(body, REVIEW_SINCE)
+    assert recent_review_coverage([stale, unauthorized], REVIEW_SINCE, REVIEW_HEAD) == "missing"
+    assert recent_review_coverage([stale, fresh], REVIEW_SINCE, REVIEW_HEAD) == "complete"
+
+
+def test_persistent_review_must_match_the_current_head():
+    def report(head):
+        body = f"## PR Reviewer Guide\n\n#### (Review updated until commit https://github.com/example/project/commit/{head})"
+        return review_comment(body, OLD_REVIEW_TIME, REVIEW_SINCE)
+
+    assert recent_review_coverage([report("0" * 40)], REVIEW_SINCE, REVIEW_HEAD) == "missing"
+    assert recent_review_coverage([report(REVIEW_HEAD)], REVIEW_SINCE, REVIEW_HEAD) == "complete"
+
+
+def test_review_coverage_detects_failed_chunks():
+    report = review_comment("## PR Reviewer Guide\n\n1 chunk(s) failed", REVIEW_SINCE)
+    assert recent_review_coverage([report], REVIEW_SINCE, REVIEW_HEAD) == "failed_chunks"
 
 
 def run_all() -> int:

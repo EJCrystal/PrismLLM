@@ -324,6 +324,12 @@ export function channelAllowedByPolicy(policy: ClientKeyAccessPolicy, channelId:
   return channelInScope(policy, channelId)
 }
 
+export function modelAllowedByPolicy(policy: ClientKeyAccessPolicy, modelId: string): boolean {
+  if (policy.models.mode === 'unrestricted') return true
+  const listed = policy.models.ids.includes(modelId)
+  return policy.models.mode === 'allowlist' ? listed : !listed
+}
+
 /** 渠道维度放行的渠道集合；未限制时为 null。 */
 export function effectiveChannelIds(policy: ClientKeyAccessPolicy): Set<string> | null {
   if (policy.channels.mode === 'unrestricted') return null
@@ -362,7 +368,7 @@ export function effectiveStaticKeyCount(policy: ClientKeyAccessPolicy, channels:
 }
 
 export interface ModelAvailability {
-  /** 在当前生效的渠道/密钥与已保存模型路由下是否可调用。 */
+  /** 当前渠道与密钥范围内是否有该模型的自动池候选。 */
   supported: boolean
   /** 支撑该模型的生效静态密钥数量。 */
   staticKeyCount: number
@@ -373,8 +379,7 @@ export interface ModelAvailability {
 }
 
 /**
- * 计算对外模型 ID 的可用性：模型必须已有保存的模型路由，且路由中的身份
- * 在当前渠道/密钥范围内仍可选。未配置路由的模型不会出现在结果中。
+ * 计算哪些自动模型池有密钥落在当前渠道/密钥范围内，供选择模型名单时参考。
  */
 export function modelAvailabilityMap(
   policy: ClientKeyAccessPolicy,

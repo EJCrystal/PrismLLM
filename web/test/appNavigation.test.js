@@ -29,11 +29,13 @@ const modelId = 'vendor/model'
 const entryA = { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-a', channelName: '渠道 A', credentialName: '主密钥', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null }
 const entryB = { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-b', channelName: '渠道 B', credentialName: '备用密钥 B', upstreamModels: ['upstream-b'], protocols: ['responses'], selectable: true, reason: null }
 const clone = value => structuredClone(value)
-const entryKey = entry => JSON.stringify([entry.channelId, entry.credentialType, entry.credentialId])
 const makeFixture = () => ({
-  detail: { modelId, revision: 5, configured: true, entries: [clone(entryA), clone(entryB)], availableCredentials: [clone(entryA), clone(entryB)] },
+  list: [{ modelId, pinnedChannelId: null, availableCount: 2, totalCount: 2, revision: 0 }],
+  detail: { modelId, revision: 0, effectiveRevision: 17, pinnedChannelId: null, availableCredentials: [clone(entryA), clone(entryB)] },
   logoutCalls: 0,
+  pendingLogout: null,
   pendingPut: null,
+  puts: [],
 })
 function createFetch(fixture) {
   return async (input, init = {}) => {
@@ -42,21 +44,24 @@ function createFetch(fixture) {
     if (url.pathname === '/admin/api/me' && method === 'GET') return new Response(JSON.stringify({ username: 'admin', avatarDataUrl: null }))
     if (url.pathname === '/admin/api/logout' && method === 'POST') {
       fixture.logoutCalls++
+      if (fixture.pendingLogout) return new Promise(resolve => { fixture.pendingLogout.resolve = () => resolve(new Response('null')) })
       return new Response('null')
     }
-    if (url.pathname === '/admin/api/model-routes' && method === 'GET') return new Response(JSON.stringify({ items: [{ modelId, configured: true, entryCount: 2, availableCount: 2, revision: fixture.detail.revision }], total: 1, offset: 0, limit: 100 }))
-    if (url.pathname === '/admin/api/client-keys' && method === 'GET') return new Response(JSON.stringify([]))
+    if (url.pathname === '/admin/api/model-routes' && method === 'GET') return new Response(JSON.stringify({ items: clone(fixture.list), total: 1, offset: 0, limit: 100 }))
     if (url.pathname === '/admin/api/model-routes/detail' && method === 'GET') return new Response(JSON.stringify(clone(fixture.detail)))
     if (url.pathname === '/admin/api/model-routes' && method === 'PUT') {
       const body = JSON.parse(init.body)
+      fixture.puts.push(body)
       const complete = () => {
-        fixture.detail = { ...fixture.detail, entries: body.entries.map(identity => clone([entryA, entryB].find(entry => entryKey(entry) === entryKey(identity)))), revision: fixture.detail.revision + 1, configured: true }
+        fixture.detail = { ...fixture.detail, pinnedChannelId: body.pinnedChannelId, revision: fixture.detail.revision + 1 }
+        fixture.list[0] = { ...fixture.list[0], pinnedChannelId: body.pinnedChannelId, revision: fixture.detail.revision }
         return new Response(JSON.stringify(clone(fixture.detail)))
       }
       if (fixture.pendingPut) return new Promise(resolve => { fixture.pendingPut.resolve = () => resolve(complete()) })
       return complete()
     }
-    throw new Error(`Unexpected synthetic request ${method} ${url.pathname}`)
+    if (url.pathname === '/admin/api/client-keys' && method === 'GET') return new Response(JSON.stringify([]))
+    throw new Error('Unexpected synthetic request ' + method + ' ' + url.pathname)
   }
 }
 async function loadClientComponent(server, name, components = {}) {
@@ -70,7 +75,7 @@ async function loadClientComponent(server, name, components = {}) {
 async function settle() { await nextTick(); await delay(35); await nextTick() }
 const text = node => node?.textContent.replace(/\s+/g, ' ').trim()
 
-describe('App navigation protects model route drafts', () => {
+describe('App navigation protects model route pin drafts', () => {
   let server
   let appComponent
   let routeComponent
@@ -79,11 +84,10 @@ describe('App navigation protects model route drafts', () => {
   let fixture
   let confirmResult
   let confirmCalls
-  let fetchMock
   let channelsCanLeave = true
   const button = (scope, label) => {
     const found = [...scope.querySelectorAll('button')].find(node => text(node) === label)
-    assert.ok(found, `Expected button ${label}`)
+    assert.ok(found, 'Expected button ' + label)
     return found
   }
   async function mount() {
@@ -92,8 +96,7 @@ describe('App navigation protects model route drafts', () => {
     confirmCalls = []
     channelsCanLeave = true
     window.confirm = message => { confirmCalls.push(message); return confirmResult }
-    fetchMock = createFetch(fixture)
-    globalThis.fetch = window.fetch = fetchMock
+    globalThis.fetch = window.fetch = createFetch(fixture)
     host = document.createElement('div')
     document.body.append(host)
     app = createApp(appComponent)
@@ -104,28 +107,21 @@ describe('App navigation protects model route drafts', () => {
     button(host.querySelector('nav'), '模型路由').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '模型路由')
-    assert.equal(host.querySelectorAll('[data-route-entry]').length, 2)
+    assert.ok(host.querySelector('.route-pin-section'))
   }
   function makeDraft() {
-    const row = [...host.querySelectorAll('[data-route-entry]')].find(node => node.dataset.routeEntry === entryKey(entryA))
-    row.querySelector('button[data-action="down"]').click()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-a'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
   }
   before(async () => {
     server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, envFile: false, cacheDir: join(tmpdir(), 'prism-app-navigation-tests'), plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, proxy: {} }, appType: 'custom' })
     const icon = await loadClientComponent(server, 'Icon')
-    const errorState = await loadClientComponent(server, 'ErrorState', { Icon: icon })
     const inert = { render: () => h('div') }
-    routeComponent = await loadClientComponent(server, 'ModelRoutesView', {
-      Icon: icon,
-      ErrorState: errorState,
-      InfoPopover: inert,
-      ModelRouteRulesModal: inert,
-    })
+    routeComponent = await loadClientComponent(server, 'ModelRoutesView', { Icon: icon })
     const channelsStub = {
       render: () => h('div'),
-      setup(_, { expose }) {
-        expose({ canLeave: () => channelsCanLeave })
-      },
+      setup(_, { expose }) { expose({ canLeave: () => channelsCanLeave }) },
     }
     const liveRoutingStub = { render: () => h('div', { class: 'test-live-routing' }) }
     const components = {
@@ -156,15 +152,12 @@ describe('App navigation protects model route drafts', () => {
   })
   after(async () => { await server?.close(); dom.window.close() })
 
-  it('keeps the dirty route view when sidebar navigation is canceled and leaves only after confirmation', async () => {
+  it('keeps a dirty pin draft when navigation is canceled and leaves after confirmation', async () => {
     await mount()
     makeDraft()
-    await nextTick()
-    assert.match(text(host.querySelector('.route-save-bar')), /有未保存修改/)
     button(host.querySelector('nav'), '提供商').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '模型路由')
-    assert.equal(host.querySelector('.route-editor') !== null, true)
     assert.equal(confirmCalls.length, 1)
     assert.match(confirmCalls[0], /未保存.*离开页面将丢弃修改/)
 
@@ -172,11 +165,10 @@ describe('App navigation protects model route drafts', () => {
     button(host.querySelector('nav'), '提供商').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '提供商')
-    assert.equal(host.querySelector('.route-editor'), null)
     assert.equal(confirmCalls.length, 2)
   })
 
-  it('keeps the providers view while its mapping drafts refuse to leave', async () => {
+  it('keeps the providers view while its model drafts refuse to leave', async () => {
     await mount()
     button(host.querySelector('nav'), '提供商').click()
     await settle()
@@ -204,14 +196,12 @@ describe('App navigation protects model route drafts', () => {
     assert.ok(host.querySelector('.test-live-routing'))
   })
 
-  it('protects dirty drafts on explicit logout with the same confirmation', async () => {
+  it('protects dirty pin drafts on explicit logout', async () => {
     await mount()
     makeDraft()
-    await nextTick()
     button(host, '退出登录').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '模型路由')
-    assert.ok(host.querySelector('.route-editor'))
     assert.equal(fixture.logoutCalls, 0)
     assert.equal(confirmCalls.length, 1)
 
@@ -223,29 +213,42 @@ describe('App navigation protects model route drafts', () => {
     assert.equal(confirmCalls.length, 2)
   })
 
-  it('blocks sidebar switching and logout while a route save is pending', async () => {
+  it('blocks navigation while a pin is saving', async () => {
     await mount()
     makeDraft()
-    await nextTick()
+    await settle()
     fixture.pendingPut = {}
-    button(host, '保存路由').click()
+    button(host, '保存首选渠道').click()
     await nextTick()
-    assert.match(text(host.querySelector('.route-save-bar')), /保存中/)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').disabled, true)
 
     button(host.querySelector('nav'), '提供商').click()
     button(host, '退出登录').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '模型路由')
-    assert.ok(host.querySelector('.route-editor'))
     assert.equal(fixture.logoutCalls, 0)
-    assert.equal(confirmCalls.length, 0, 'Busy navigation is blocked without asking to discard')
+    assert.equal(confirmCalls.length, 0)
 
     fixture.pendingPut.resolve()
     fixture.pendingPut = null
     await settle()
-    assert.match(text(host.querySelector('.route-save-bar')), /模型路由已保存/)
+    assert.match(text(host.querySelector('[role="status"]')), /首选渠道已保存/)
     button(host.querySelector('nav'), '提供商').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '提供商')
+  })
+
+  it('locks pin editing while logout is waiting for the server', async () => {
+    await mount()
+    fixture.pendingLogout = {}
+    button(host, '退出登录').click()
+    await settle()
+    assert.equal(fixture.logoutCalls, 1)
+    assert.equal(confirmCalls.length, 0)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').disabled, true)
+    assert.equal(button(host, '保存首选渠道').disabled, true)
+    fixture.pendingLogout.resolve()
+    await settle()
+    assert.equal(host.querySelector('.app-shell'), null)
   })
 })

@@ -7,11 +7,9 @@ import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
-import dev.soven.prismllm.shared.domain.UpstreamCredential
-import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
-import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.fake.FakeUpstream
+import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
@@ -394,11 +392,11 @@ abstract class GatewayIntegrationTestBase {
     protected suspend fun createAutoDisablePool(withBackup: Boolean = true): ChannelRecord = app.channelRepository.create(
         name = "auto-disable-pool",
         baseUrl = "${fake.baseUrl}/key-health/v1",
-        keys = listOf(NewChannelKey("primary", app.credentialCipher.encrypt("key-primary"), models = listOf("m1", "m2"))) +
+        keys = listOf(NewChannelKey("primary", app.credentialCipher.encrypt("key-primary"), weight = 100, models = listOf("m1", "m2"))) +
             if (withBackup) listOf(NewChannelKey("backup", app.credentialCipher.encrypt("key-backup"), priority = 2, models = listOf("m1", "m2")))
             else emptyList(),
         authType = "bearer", protocols = GatewayProtocol.entries.toList(), enabled = true, modelMappings = mappingsOf("m1", "m2"),
-    ).also { appendToModelRoutes(it, it.keys) }
+    )
 
     protected suspend fun HttpClient.sendAutoDisableRequest(
         key: String,
@@ -424,6 +422,7 @@ abstract class GatewayIntegrationTestBase {
         priority: Int = 0,
         authType: String = "bearer",
         requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
+        keyWeight: Int = 1,
         protocolAuthTypes: Map<String, String> = emptyMap(),
         protocolBaseUrls: Map<String, String> = emptyMap(),
     ): ChannelRecord {
@@ -435,6 +434,7 @@ abstract class GatewayIntegrationTestBase {
                 dev.soven.prismllm.channel.persistence.NewChannelKey(
                     name = "默认密钥",
                     credential = encrypted,
+                    weight = keyWeight,
                     models = modelMappings.map { it.upstreamModel },
                 ),
             ),
@@ -446,7 +446,7 @@ abstract class GatewayIntegrationTestBase {
             modelMappings = modelMappings,
             priority = priority,
             requestOverrides = requestOverrides,
-        ).also { appendToModelRoutes(it, it.keys) }
+        )
     }
 
     protected fun mappingsOf(vararg models: String): List<ChannelModelRecord> =
@@ -458,61 +458,37 @@ abstract class GatewayIntegrationTestBase {
         protocols: List<GatewayProtocol>,
     ): ChannelRecord = createChannelWithBaseUrl(name, "${fake.baseUrl}/$scenario/v1", protocols)
 
-    /** 显式保存本用例的模型凭据顺序，包含不可用身份时用于验证停用后的保留行为。 */
-    protected suspend fun configureModelRoute(
+    /** Restrict a model's automatic pool by narrowing the participating keys' model grants. */
+    protected suspend fun authorizeModelKeysFor(
         modelId: String,
-        vararg credentials: Pair<ChannelRecord, UpstreamCredential>,
+        vararg credentials: Pair<ChannelRecord, dev.soven.prismllm.shared.domain.UpstreamCredential>,
     ) {
-        saveModelRoute(modelId, credentials.map { (channel, credential) -> routeIdentity(channel, credential) }.distinct())
-    }
-
-    /** 测试显式初始化已有目录；生产代码不会自动配置新增模型或凭据。 */
-    protected suspend fun configureModelRoutes() {
-        val channels = app.channelRepository.list().sortedWith(compareBy({ it.createdAt }, { it.name }, { it.id }))
-        val models = channels.flatMap { channel ->
-            channel.modelMappings.filter { it.catalogActive }.map { it.publicModelId }
-        }.distinct()
-        models.forEach { modelId ->
-            val entries = channels.flatMap { channel ->
-                val upstreamModels = channel.modelMappings.filter { it.catalogActive && it.publicModelId == modelId }
-                    .map { it.upstreamModel }
-                channel.keys
-                    .filter { credential -> upstreamModels.any(credential::supports) }
-                    .map { credential -> routeIdentity(channel, credential) }
-            }.distinct()
-            saveModelRoute(modelId, entries)
+        val selectedIds = credentials.map { (channel, key) -> channel.id to key.id }.toSet()
+        for (channel in app.channelRepository.list()) {
+            val mappedModels = channel.modelMappings
+                .filter { it.catalogActive && it.publicModelId == modelId }
+                .map { it.upstreamModel }
+                .toSet()
+            if (mappedModels.isEmpty()) continue
+            val updates = channel.keys.map { key ->
+                val models = if (channel.id to key.id in selectedIds) key.models else key.models.filterNot(mappedModels::contains)
+                ChannelKeyUpdate(id = key.id, name = key.name, priority = key.priority, weight = key.weight, models = models)
+            }
+            app.channelRepository.update(
+                id = channel.id,
+                name = channel.name,
+                baseUrl = channel.baseUrl,
+                authType = channel.authType,
+                enabled = channel.enabled,
+                modelMappings = channel.modelMappings,
+                keys = updates,
+            )
         }
     }
 
-    private suspend fun appendToModelRoutes(channel: ChannelRecord, credentials: List<UpstreamCredential>) {
-        val currentChannel = assertNotNull(app.channelRepository.find(channel.id))
-        currentChannel.modelMappings.filter { it.catalogActive }.groupBy { it.publicModelId }.forEach { (modelId, mappings) ->
-            val selected = credentials.filter { credential -> mappings.any { credential.supports(it.upstreamModel) } }
-                .map { routeIdentity(currentChannel, it) }
-            val current = app.modelCredentialRouteRepository.find(modelId)
-            app.modelCredentialRouteRepository.save(modelId, current?.revision ?: 0, (current?.entries.orEmpty() + selected).distinct())
-        }
-    }
-
-    private fun routeIdentity(channel: ChannelRecord, credential: UpstreamCredential) = CredentialRouteIdentity(
-        channelId = channel.id,
-        credentialType = CredentialRouteType.STATIC,
-        credentialId = credential.id,
-    )
-
-    private suspend fun saveModelRoute(modelId: String, entries: List<CredentialRouteIdentity>) {
-        val current = app.modelCredentialRouteRepository.find(modelId)
-        app.modelCredentialRouteRepository.save(modelId, current?.revision ?: 0, entries)
-    }
-
-    /** 把上游模型映射到同一个公开 ID，并按传入渠道顺序保存该模型路由。 */
+    /** 把上游模型映射到同一个公开 ID；可路由密钥由各自的模型授权自动生成。 */
     protected suspend fun exposeAsModel(publicId: String, vararg candidates: Pair<ChannelRecord, String>) {
         exposeUnderCanonicalId(publicId, candidates.map { it.first.id to it.second })
-    }
-
-    /** 按用例给定的位置生成明确的模型路由顺序。 */
-    protected suspend fun exposeUnderCanonicalIdInOrder(publicId: String, vararg candidates: Triple<ChannelRecord, String, Int>) {
-        exposeUnderCanonicalId(publicId, candidates.sortedBy { it.third }.map { it.first.id to it.second })
     }
 
     protected suspend fun exposeUnderCanonicalId(publicId: String, mappings: List<Pair<String, String>>) {
@@ -534,13 +510,10 @@ abstract class GatewayIntegrationTestBase {
                 priority = channel.priority,
             )
         }
-        val entries = byChannel.flatMap { (channelId, upstreamModels) ->
-            val channel = assertNotNull(app.channelRepository.find(channelId))
-            channel.keys
-                .filter { credential -> upstreamModels.any(credential::supports) }
-                .map { credential -> routeIdentity(channel, credential) }
-        }.distinct()
-        saveModelRoute(publicId, entries)
+    }
+
+    protected suspend fun pinModelChannel(modelId: String, channel: ChannelRecord) {
+        app.modelRoutePinRepository.save(modelId, channel.id, expectedRevision = 0)
     }
 
     protected suspend fun createClientKey(

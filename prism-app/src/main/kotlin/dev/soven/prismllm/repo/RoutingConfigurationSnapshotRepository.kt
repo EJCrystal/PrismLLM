@@ -8,13 +8,11 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.transactions.inTopLevelSuspendTransaction
 import java.sql.Connection
 
-/** Reads all routing credentials and routes from one PostgreSQL repeatable-read snapshot. */
+/** Reads channels and per-model pins from one PostgreSQL repeatable-read snapshot. */
 class RoutingConfigurationSnapshotRepository(
     private val database: Database,
     private val channels: ChannelRepository,
-    private val modelRoutes: ModelCredentialRouteRepository,
-    private val settings: ModelRoutingSettingsRepository,
-    private val rules: ModelRouteRuleRepository,
+    private val pins: ModelRoutePinRepository,
     private val resolver: ModelRouteResolver = ModelRouteResolver(),
 ) : RoutingConfigurationReader {
     override suspend fun read(modelId: String?): RoutingConfigurationSnapshot =
@@ -24,30 +22,20 @@ class RoutingConfigurationSnapshotRepository(
             readOnly = true,
         ) {
             val channelRecords = channels.listInTransaction()
-            val routingSettings = settings.loadInTransaction()
-            val profiles = rules.listProfilesInTransaction().associateBy { it.id }
-            val routeRules = rules.listRulesInTransaction()
-            val manualRoutes = if (modelId == null) {
-                modelRoutes.listInTransaction()
+            val pinRecords = if (modelId == null) {
+                pins.listInTransaction()
             } else {
-                listOfNotNull(modelRoutes.findInTransaction(modelId))
-            }
+                listOfNotNull(pins.findInTransaction(modelId))
+            }.associateBy { it.modelId }
             val modelIds = if (modelId == null) {
                 (channelRecords.asSequence()
                     .flatMap { channel -> channel.modelMappings.asSequence().filter { it.catalogActive }.map { it.publicModelId } }
-                    .toSet() + manualRoutes.map { it.modelId }).toSet()
+                    .toSet() + pinRecords.keys).toSet()
             } else {
                 setOf(modelId)
             }
             val routes = modelIds.mapNotNull { id ->
-                resolver.resolve(
-                    model = id,
-                    channels = channelRecords,
-                    manual = manualRoutes.firstOrNull { it.modelId == id },
-                    settings = routingSettings,
-                    rules = routeRules,
-                    profiles = profiles,
-                )
+                resolver.resolve(id, channelRecords, pinRecords[id])
             }
             RoutingConfigurationSnapshot(channelRecords, routes)
         }

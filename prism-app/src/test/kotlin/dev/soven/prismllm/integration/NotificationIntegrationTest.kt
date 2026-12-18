@@ -72,7 +72,7 @@ class NotificationIntegrationTest : GatewayIntegrationTestBase() {
             authType = "bearer", protocols = GatewayProtocol.default, enabled = true,
             modelMappings = listOf(ChannelModelRecord("m1")),
         )
-        configureModelRoute("m1", created to created.keys.single())
+        authorizeModelKeysFor("m1", created to created.keys.single())
         return created
     }
 

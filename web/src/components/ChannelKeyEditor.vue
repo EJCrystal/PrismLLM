@@ -111,14 +111,14 @@ function addManualModels(): void {
         <input v-model="channelKey.name" placeholder="例如 primary" autocomplete="off" />
       </label>
       <label class="field channel-key-priority-field">
-        <span>自动路由顺序</span>
+        <span>密钥优先级</span>
         <input v-model.number="channelKey.priority" type="number" min="1" max="1000" />
-        <small>数值小的优先；仅自动路由使用。</small>
+        <small>不参与模型路由。</small>
       </label>
       <label class="field channel-key-priority-field">
         <span>调度权重</span>
         <input v-model.number="channelKey.weight" type="number" min="1" max="1000" />
-        <small>weighted 策略使用。</small>
+        <small>参与模型池评分；其他条件相同，权重高的密钥得分更高。</small>
       </label>
       <div class="channel-key-editor-status">
         <span>状态</span>

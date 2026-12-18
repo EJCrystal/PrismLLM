@@ -1,13 +1,18 @@
 package dev.soven.prismllm.proxy.routing
 
 import com.google.common.base.Ticker
+import dev.soven.prismllm.channel.domain.ChannelKeyRecord
+import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.ChannelRecord
+import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.config.RoutingAffinityConfig
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.scheduling.CandidateScore
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.UpstreamCredential
 import org.junit.jupiter.api.Tag
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -17,208 +22,138 @@ import kotlin.test.assertNull
 @Tag("unit")
 class CacheAffinityRouterTest {
     @Test
-    fun `affinity key requires an explicit cache key or session`() {
+    fun affinityRequiresExplicitStableKeyAndChangesWithModelRouteOrCaller() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-
-        assertNull(router.affinityKey("client", "m", 1, promptCacheKey = null, sessionId = null))
-        assertNotNull(router.affinityKey("client", "m", 1, promptCacheKey = "cache", sessionId = null))
-        assertNotNull(router.affinityKey("client", "m", 1, promptCacheKey = null, sessionId = "session"))
-    }
-
-    @Test
-    fun `affinity key changes with route fingerprint and caller`() {
-        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val original = router.affinityKey("client-a", "m", 1, "cache", null)
-
-        assertEquals(original, router.affinityKey("client-a", "m", 1, "cache", null))
+        assertNull(router.affinityKey("client", "m", 1, null, null))
+        val original = assertNotNull(router.affinityKey("client-a", "m", 1, "cache", null))
         assertNotEquals(original, router.affinityKey("client-a", "m", 2, "cache", null))
-        assertNotEquals(original, router.affinityKey("client-a", "m", 1, "cache", null, policyRevision = 1))
+        assertNotEquals(original, router.affinityKey("client-a", "other", 1, "cache", null))
         assertNotEquals(original, router.affinityKey("client-b", "m", 1, "cache", null))
     }
 
     @Test
-    fun schedulerChoosesFirstCandidateAndObservedSuccessKeepsAffinity() {
+    fun scoredWinnerBecomesStickyUntilFailureAndThenUsesNextScoredCandidate() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val first = candidate("channel-a", "key-a")
-        val second = candidate("channel-b", "key-b")
+        val best = candidate("channel-a", "key-a")
+        val next = candidate("channel-b", "key-b")
         val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
-        val initial = router.order(key, listOf(second, first), chooseHome = false) { error("unexpected load selection") }
-        assertEquals(listOf(second, first), initial.candidates)
-        router.recordSuccess(key, initial.version, second)
-        val next = router.order(key, listOf(first, second), chooseHome = false) { error("unexpected load selection") }
-        assertEquals(listOf(second, first), next.candidates)
-        router.recordFailure(key, second)
-        assertEquals(listOf(first, second), router.order(key, listOf(first, second), chooseHome = false) { 0L }.candidates)
+
+        val initial = router.order(key, listOf(best, next))
+        assertEquals(best, initial.candidates.first())
+        router.recordSuccess(key, initial.version, best)
+        router.recordFailure(key, best)
+        assertEquals(next, router.order(key, listOf(next, best)).candidates.first())
     }
 
     @Test
-    fun `first key keeps saved order when loads tie`() {
+    fun cachedAffinityCannotPromoteACandidateBelowTheCurrentScoreWinner() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val first = candidate("channel-a", "key-a")
-        val second = candidate("channel-b", "key-b")
+        val previousWinner = candidate("channel-a", "key-a")
+        val currentWinner = candidate("channel-b", "key-b")
         val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        fun score(total: Double) = CandidateScore(
+            total = total, success = 0.0, latency = 0.0, load = 0.0, weight = 0.0,
+            samples = 0, liveSamples = 0, successSource = "neutral", latencySource = "neutral",
+            groupSize = 1, applied = true, reason = null,
+        )
+        val initialScores = mapOf(previousWinner.key to score(0.9), currentWinner.key to score(0.8))
+        val initial = router.order(key, listOf(previousWinner, currentWinner), scores = initialScores)
+        router.recordSuccess(key, initial.version, previousWinner)
 
-        assertEquals(listOf(first, second), router.order(key, listOf(first, second)) { 0L }.candidates)
-    }
-
-    @Test
-    fun `existing home stays even when another candidate becomes less loaded`() {
-        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val first = candidate("channel-a", "key-a")
-        val second = candidate("channel-b", "key-b")
-        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
-
-        assertEquals(first, router.order(key, listOf(first, second)) { 0L }.candidates.first())
-        assertEquals(first, router.order(key, listOf(first, second)) { c -> if (c === first) 10 else 0 }.candidates.first())
-    }
-
-    @Test
-    fun `fallback success becomes sticky until ttl and then rebalances`() {
-        val ticker = ManualTicker()
-        val router = CacheAffinityRouter(RoutingAffinityConfig(ttlMs = 10_000), ticker)
-        val first = candidate("channel-a", "key-a")
-        val second = candidate("channel-b", "key-b")
-        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
-
-        val initial = router.order(key, listOf(first, second)) { c -> if (c === first) 10 else 0 }
-        val fallback = initial.candidates.first()
-        assertEquals(second, fallback)
-        router.recordSuccess(key, initial.version, fallback)
-
-        assertEquals(second, router.order(key, listOf(first, second)) { c -> if (c === first) 0 else 10 }.candidates.first())
-
-        ticker.advance(11, TimeUnit.SECONDS)
-        assertEquals(first, router.order(key, listOf(first, second)) { c -> if (c === first) 0 else 10 }.candidates.first())
-    }
-
-    @Test
-    fun `failure invalidates the current home`() {
-        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val first = candidate("channel-a", "key-a")
-        val second = candidate("channel-b", "key-b")
-        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
-
-        assertEquals(first, router.order(key, listOf(first, second)) { 0L }.candidates.first())
-        router.recordFailure(key, first)
-        assertEquals(second, router.order(key, listOf(first, second)) { c -> if (c === first) 10 else 0 }.candidates.first())
-    }
-
-    @Test
-    fun `missing home is not silently replaced while ordering`() {
-        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val first = candidate("channel-a", "key-a")
-        val second = candidate("channel-b", "key-b")
-        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
-
-        assertEquals(first, router.order(key, listOf(first, second)) { 0L }.candidates.first())
-        assertEquals(listOf(second), router.order(key, listOf(second)) { 10L }.candidates)
-        // 选路本身不会在 home 缺席时改选新 home；home 恢复后仍排在最前。
-        assertEquals(first, router.order(key, listOf(first, second)) { c -> if (c === first) 10 else 0 }.candidates.first())
-    }
-
-    @Test
-    fun `new affinity home promotes all aliases of the chosen credential`() {
-        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val backup = candidate("channel-b", "key-b", "m1")
-        val primaryA = candidate("channel-a", "key-a", "m1")
-        val primaryB = candidate("channel-a", "key-a", "m2")
-        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
-
-        val routed = router.order(key, listOf(backup, primaryA, primaryB)) { c -> if (c.credential.id == "key-a") 0 else 10 }
-        assertEquals(listOf(primaryA, primaryB, backup), routed.candidates)
-    }
-
-    @Test
-    fun `home aliases are promoted together and stay adjacent`() {
-        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val backup = candidate("channel-b", "key-b", "m1")
-        val primaryA = candidate("channel-a", "key-a", "m1")
-        val primaryB = candidate("channel-a", "key-a", "m2")
-        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
-
-        val initial = router.order(key, listOf(backup, primaryA, primaryB)) { 0L }
-        assertEquals(backup, initial.candidates.first())
-        router.recordSuccess(key, initial.version, primaryA)
-
+        val updatedScores = mapOf(previousWinner.key to score(0.7), currentWinner.key to score(1.0))
         assertEquals(
-            listOf(primaryA, primaryB, backup),
-            router.order(key, listOf(backup, primaryA, primaryB)) { 0L }.candidates,
+            listOf(currentWinner, previousWinner),
+            router.order(key, listOf(currentWinner, previousWinner), scores = updatedScores).candidates,
         )
     }
 
     @Test
-    fun `late success of the old home does not replace the fallback home`() {
+    fun pinnedChannelAlwaysPrecedesCachedAffinityHome() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val first = candidate("channel-a", "key-a")
-        val second = candidate("channel-b", "key-b")
+        val pinned = candidate("channel-pinned", "key-pinned")
+        val best = candidate("channel-best", "key-best")
+        val backup = candidate("channel-backup", "key-backup")
         val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        val initial = router.order(key, listOf(pinned, best, backup), pinnedChannelId = pinned.channel.id)
+        assertEquals(pinned, initial.candidates.first())
+        router.recordSuccess(key, initial.version, best)
 
-        val initial = router.order(key, listOf(first, second)) { 0L }
-        assertEquals(first, initial.candidates.first())
-        router.recordFailure(key, first)
-        router.recordSuccess(key, initial.version, second)
-        // 旧请求较晚在 first 上成功，此时 home 已是 second，不能回切到刚失败的凭据。
-        router.recordSuccess(key, initial.version, first)
-
-        assertEquals(second, router.order(key, listOf(first, second)) { 0L }.candidates.first())
+        assertEquals(
+            listOf(pinned, best, backup),
+            router.order(key, listOf(best, backup, pinned), pinnedChannelId = pinned.channel.id).candidates,
+        )
     }
 
     @Test
-    fun `stale failure does not delete a newer home`() {
+    fun affinityPromotesEveryAliasOfTheSelectedCredentialAsOneGroup() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
-        val first = candidate("channel-a", "key-a")
-        val second = candidate("channel-b", "key-b")
+        val backup = candidate("channel-b", "key-b", "m1")
+        val primaryA = candidate("channel-a", "key-a", "m1")
+        val primaryB = candidate("channel-a", "key-a", "m2")
         val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
 
-        val initial = router.order(key, listOf(first, second)) { 0L }
-        router.recordFailure(key, first)
-        router.recordSuccess(key, initial.version, second)
-        // 另一个请求迟到的 first 失败记录不得删除并发写入的 second home。
-        router.recordFailure(key, first)
-
-        assertEquals(second, router.order(key, listOf(first, second)) { 0L }.candidates.first())
+        val initial = router.order(key, listOf(primaryA, primaryB, backup))
+        router.recordSuccess(key, initial.version, primaryA)
+        assertEquals(
+            listOf(primaryA, primaryB, backup),
+            router.order(key, listOf(backup, primaryA, primaryB)).candidates,
+        )
     }
 
     @Test
-    fun `single candidate fallback can replace an unavailable home`() {
+    fun concurrentFirstOrdersUseTheSameHomeAndVersion() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
         val first = candidate("channel-a", "key-a")
         val second = candidate("channel-b", "key-b")
-        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        val bothChoosing = CountDownLatch(2)
+        fun synchronizedFirstRead(candidates: List<RouteCandidate>) = object : List<RouteCandidate> by candidates {
+            override fun get(index: Int): RouteCandidate {
+                if (index == 0) {
+                    bothChoosing.countDown()
+                    check(bothChoosing.await(5, SECONDS))
+                }
+                return candidates[index]
+            }
+        }
 
-        router.recordSuccess(key, null, first)
-        // 原 home 本地不可用、只剩 second：排序仍要带上观察到的 home 版本，成功后才能接管。
-        val single = router.order(key, listOf(second)) { 0L }
-        assertNotNull(single.version)
-        router.recordSuccess(key, single.version, second)
-
-        assertEquals(second, router.order(key, listOf(first, second)) { 0L }.candidates.first())
+        Executors.newFixedThreadPool(2).use { workers ->
+            val left = workers.submit<CacheAffinityRouter.Order> {
+                router.order("key", synchronizedFirstRead(listOf(first, second)))
+            }
+            val right = workers.submit<CacheAffinityRouter.Order> {
+                router.order("key", synchronizedFirstRead(listOf(second, first)))
+            }
+            val winningOrder = left.get(10, SECONDS)
+            assertNotNull(winningOrder.version)
+            assertEquals(winningOrder, right.get(10, SECONDS))
+            assertEquals(winningOrder, router.order("key", listOf(first, second)))
+        }
     }
 
     @Test
-    fun `versionless success cannot overwrite a home written concurrently`() {
+    fun emptyAndSingleCandidateOrdersObserveButDoNotCreateHome() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
         val first = candidate("channel-a", "key-a")
         val second = candidate("channel-b", "key-b")
-        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        assertNull(router.order("key", listOf(first)).version)
+        assertNull(router.order("key", emptyList()).version)
 
-        // 排序时没有 home（单候选），不产生可校验版本；期间另一个请求已把 second 立为 home。
-        val single = router.order(key, listOf(first)) { 0L }
-        assertNull(single.version)
-        router.recordSuccess(key, null, second)
-        router.recordSuccess(key, single.version, first)
-
-        assertEquals(second, router.order(key, listOf(first, second)) { 0L }.candidates.first())
+        val ordered = router.order("key", listOf(second, first))
+        assertEquals(second, ordered.candidates.first())
+        val version = assertNotNull(ordered.version)
+        assertEquals(CacheAffinityRouter.Order(emptyList(), version), router.order("key", emptyList()))
+        assertEquals(CacheAffinityRouter.Order(listOf(first), version), router.order("key", listOf(first)))
+        assertEquals(ordered, router.order("key", listOf(first, second)))
     }
 
     @Test
-    fun `disabled affinity leaves candidates untouched`() {
+    fun disabledAffinityLeavesScoredOrderUntouched() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(enabled = false), ManualTicker())
         val first = candidate("channel-a", "key-a")
         val second = candidate("channel-b", "key-b")
 
         assertNull(router.affinityKey("client", "m", 1, "cache", null))
-        assertEquals(listOf(first, second), router.order("key", listOf(first, second)) { 0L }.candidates)
+        assertEquals(listOf(first, second), router.order("key", listOf(first, second)).candidates)
     }
 
     private fun candidate(channelId: String, credentialId: String, model: String = "m"): RouteCandidate {
@@ -231,25 +166,30 @@ class CacheAffinityRouterTest {
             enabled = true,
             createdAt = 0,
             updatedAt = 0,
+            priority = 0,
+            modelMappings = listOf(ChannelModelRecord(model)),
+            keys = listOf(
+                ChannelKeyRecord(
+                    id = credentialId,
+                    channelId = channelId,
+                    name = credentialId,
+                    credentialCiphertext = "ciphertext",
+                    credentialNonce = "nonce",
+                    credentialKeyVersion = 1,
+                    state = ChannelKeyState.ACTIVE,
+                    priority = 1,
+                    weight = 1,
+                    models = listOf(model),
+                    createdAt = 0,
+                    updatedAt = 0,
+                ),
+            ),
         )
-        val credential = object : UpstreamCredential {
-            override val id: String = credentialId
-            override val name: String = credentialId
-            override val priority: Int = 1
-            override val models: List<String> = listOf(model)
-            override val enabled: Boolean = true
-            override fun supports(upstreamModel: String): Boolean = upstreamModel == model
-            override fun isRoutable(now: Long): Boolean = true
-        }
-        return RouteCandidate(channel, credential, model, 0)
+        return RouteCandidate(channel, channel.keys.single(), model, 0)
     }
 
     private class ManualTicker : Ticker() {
-        private var nanos: Long = 0
+        private var nanos = 0L
         override fun read(): Long = nanos
-
-        fun advance(amount: Long, unit: TimeUnit) {
-            nanos += unit.toNanos(amount)
-        }
     }
 }

@@ -44,10 +44,10 @@ import kotlin.test.assertTrue
 class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
-    fun `configured key order wins when canonical id maps to a different upstream model name`() = runBlocking {
+    fun `higher scored key wins when canonical id maps to a different upstream model name`() = runBlocking {
         val welfareCredential = java.util.UUID.randomUUID().toString()
         val ordinaryCredential = java.util.UUID.randomUUID().toString()
-        val channel = app.channelRepository.create(
+        app.channelRepository.create(
             name = "canonical-priority",
             baseUrl = "${fake.baseUrl}/ok/v1",
             keys = listOf(
@@ -55,6 +55,7 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
                     name = "welfare",
                     credential = app.credentialCipher.encrypt(welfareCredential),
                     priority = 100,
+                    weight = 100,
                     models = listOf("deepseek-v4.1-flash"),
                 ),
                 NewChannelKey(
@@ -72,11 +73,6 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
                 ChannelModelRecord(upstreamModel = "deepseek-flash"),
             ),
             priority = 1,
-        )
-        configureModelRoute(
-            "deepseek-flash",
-            channel to channel.keys.single { it.name == "welfare" },
-            channel to channel.keys.single { it.name == "guomo" },
         )
         val key = createClientKey()
 
@@ -235,7 +231,7 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(duplicateBody.contains("gpt-4o-mini"), "BODY=[$duplicateBody]")
             assertTrue(duplicateBody.contains("deepseek-chat"), "BODY=[$duplicateBody]")
             val mappedChannel = app.channelRepository.find(channel.id)!!
-            configureModelRoute("same-id", mappedChannel to mappedChannel.keys.single())
+            authorizeModelKeysFor("same-id", mappedChannel to mappedChannel.keys.single())
             val sharedCandidates = app.modelCatalog.findCandidates("same-id", GatewayProtocol.CHAT_COMPLETIONS)
             assertEquals(
                 listOf("deepseek-chat", "gpt-4o-mini"),
@@ -962,11 +958,7 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(HttpStatusCode.Created, createdChannel.status)
             val channelId = Json.parseToJsonElement(createdChannel.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
-
-            assertFalse(app.modelCatalog.listEnabledModels().contains("gpt-4o-mini"))
-            val selectedChannel = app.channelRepository.find(channelId)!!
-            configureModelRoute("gpt-4o-mini", selectedChannel to selectedChannel.keys.single())
-            assertTrue(app.modelCatalog.listEnabledModels().contains("gpt-4o-mini"))
+            assertEquals(channelId, app.modelCatalog.findCandidates("gpt-4o-mini", GatewayProtocol.CHAT_COMPLETIONS).single().channel.id)
 
             val createdKey = client.post("/admin/api/client-keys") {
                 header(HttpHeaders.Cookie, sessionCookie)
@@ -982,6 +974,14 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(HttpStatusCode.OK, models.status)
             assertTrue(models.bodyAsText().contains("gpt-4o-mini"))
+
+            val completion = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"gpt-4o-mini","messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.OK, completion.status, completion.bodyAsText())
+            assertEquals(channelId, awaitRequestLog().channelId)
         }
     }
 
