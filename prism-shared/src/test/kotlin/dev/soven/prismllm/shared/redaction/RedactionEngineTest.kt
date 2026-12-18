@@ -321,6 +321,57 @@ class RedactionEngineTest {
     }
 
     @Test
+    fun `chinese password labels ignore following chinese prose`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = false)
+        val text = "首次使用前请在插件详情页输入 163 邮箱地址和客户端授权密码并完成连接测试。"
+
+        val preview = RedactionSession(settings, key).preview(text)
+
+        assertEquals(text, preview.maskedText)
+        assertEquals(text, preview.restoredText)
+        assertTrue(preview.hits.isEmpty())
+    }
+
+    @Test
+    fun `chinese password labels mask non chinese values with optional separators`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = false)
+        val password = "S3cret!pass"
+        val cases = listOf(
+            "密码：$password",
+            "密码 $password",
+            "密码$password",
+            "密码为$password",
+        )
+
+        for (input in cases) {
+            val preview = RedactionSession(settings, key).preview(input)
+            assertEquals(input, preview.restoredText)
+            assertFalse(preview.maskedText.contains(password))
+            assertEquals(listOf("PASSWORD"), preview.hits.map { it.kind })
+        }
+
+        val chinesePassword = "密码：中文密码"
+        val preview = RedactionSession(settings, key).preview(chinesePassword)
+        assertEquals(chinesePassword, preview.maskedText)
+        assertTrue(preview.hits.isEmpty())
+    }
+
+    @Test
+    fun `chinese password labels skip mixed values containing chinese`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = false)
+        val cases = listOf(
+            "密码：abcd中文efgh",
+            "密码：abcd中文",
+        )
+
+        for (input in cases) {
+            val preview = RedactionSession(settings, key).preview(input)
+            assertEquals(input, preview.maskedText)
+            assertTrue(preview.hits.isEmpty())
+        }
+    }
+
+    @Test
     fun `field name detection respects secrets switch`() {
         val request = buildJsonObject {
             putJsonArray("messages") { add(buildJsonObject { put("role", "user"); put("content", "hi") }) }

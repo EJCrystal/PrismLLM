@@ -596,7 +596,13 @@ class RedactionSession(
             add("API_KEY", API_KEY_REGEX, group = 0, validate = { _, value, _, _ -> notASlug(value) })
             add("PASSWORD", PASSWORD_FIELD_REGEX, group = 1, validate = { _, value, _, _ -> passwordValue(value) }, trim = true)
             result += Detector("PASSWORD", priority++, { text, limit -> passwordUrlRanges(text, limit) })
-            add("PASSWORD", CJK_PASSWORD_REGEX, group = 1, validate = { _, value, _, _ -> notAVariable(value) }, trim = true)
+            add(
+                "PASSWORD",
+                CJK_PASSWORD_REGEX,
+                group = 1,
+                validate = { _, value, _, _ -> notAVariable(value) && !HAN_CHAR_REGEX.containsMatchIn(value) },
+                trim = true,
+            )
             add("SECRET", SECRET_FIELD_REGEX, group = 1, validate = { _, value, _, _ -> secretValue(value) }, trim = true)
             add("SECRET", AUTH_HEADER_REGEX, group = 1, validate = { _, value, _, _ -> notAVariable(value.trim()) }, trim = true)
             add("SECRET", JSON_KEY_REGEX, group = 1, validate = { _, value, _, _ -> secretValue(value) })
@@ -781,6 +787,7 @@ class RedactionSession(
                 """(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?([^\s"'`,;\\]{4,})""",
         )
         val CJK_PASSWORD_REGEX = Regex("""(?:密码|密碼|口令|PIN码|PIN碼|安全码|安全碼|パスワード|暗証番号|비밀번호|비번)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*)?["'“「]?([^\s"'”」，。;；]{4,})""")
+        val HAN_CHAR_REGEX = Regex("""\p{IsHan}""")
         val SECRET_FIELD_REGEX = Regex(
             """(?i)(?:^|[^A-Za-z0-9_.-])(?!(?:max|total|prompt|completion|cached|reasoning|input|output)_tokens?\b|token_count\b|tokenizer\b)""" +
                 """(?:(?:[A-Za-z0-9_.-]*[_.-])?(?:secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential)(?:[_.-][A-Za-z0-9_.-]*)?|""" +
