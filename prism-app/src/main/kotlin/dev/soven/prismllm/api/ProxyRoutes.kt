@@ -1752,11 +1752,8 @@ private suspend fun searchChatCaller(
     val credential = decryptCredential(app, candidate)
     val egressProxy = channelEgressProxy(app, candidate.channel, candidate.credential)
     val authType = candidate.channel.authTypeFor(upstreamProtocol)
-    val policy = UpstreamRequestPolicy(
-        globalOverrides, candidate.channel.requestOverrides, upstreamProtocol, authType, headerProfiles,
-        candidate.channel.baseUrl,
-        systemPrompt = state.systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol),
-        conversation = call.attributes[UPSTREAM_CONVERSATION],
+    val policy = outboundRequestPolicy(
+        call, candidate, upstreamProtocol, authType, globalOverrides, headerProfiles, state.systemPromptSettings,
     )
     return ChatCaller { messages ->
         withUpstreamClient(app, egressProxy) { egressClient ->
@@ -1852,11 +1849,8 @@ private suspend fun prepareUpstreamRequest(
     )
     val credential = decryptCredential(app, candidate)
     val authType = candidate.channel.authTypeFor(upstreamProtocol)
-    val policy = UpstreamRequestPolicy(
-        globalOverrides, candidate.channel.requestOverrides, upstreamProtocol, authType,
-        headerProfiles, candidate.channel.baseUrl,
-        systemPrompt = state.systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol),
-        conversation = call.attributes[UPSTREAM_CONVERSATION],
+    val policy = outboundRequestPolicy(
+        call, candidate, upstreamProtocol, authType, globalOverrides, headerProfiles, state.systemPromptSettings,
     )
     val convertedRequest = if (protocol == upstreamProtocol) {
         requestJson
@@ -1888,6 +1882,26 @@ private suspend fun prepareUpstreamRequest(
         egressProxy = egressProxy,
     )
 }
+
+/** 构造已应用全局覆盖、渠道覆盖与系统提示词策略的出站请求策略。 */
+private fun outboundRequestPolicy(
+    call: ApplicationCall,
+    candidate: RouteCandidate,
+    upstreamProtocol: GatewayProtocol,
+    authType: String,
+    globalOverrides: UpstreamRequestOverrides,
+    headerProfiles: List<UpstreamHeaderProfile>,
+    systemPromptSettings: SystemPromptSettingsRecord,
+): UpstreamRequestPolicy = UpstreamRequestPolicy(
+    global = globalOverrides,
+    channel = candidate.channel.requestOverrides,
+    protocol = upstreamProtocol,
+    authType = authType,
+    profiles = headerProfiles,
+    baseUrl = candidate.channel.baseUrl,
+    systemPrompt = systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol),
+    conversation = call.attributes[UPSTREAM_CONVERSATION],
+)
 
 private suspend fun proxyStream(
     app: GatewayApplication,

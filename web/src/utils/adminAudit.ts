@@ -1,7 +1,7 @@
 import type { KeyAutoDisableSettingsResponse, JsonObject } from '../types/api'
 import { keyAutoDisableRuleLabel } from './keyAutoDisable'
 
-const actionLabels: Record<string, string> = {
+const activeActionLabels: Record<string, string> = {
   'admin.login': '管理员登录',
   'admin.logout': '管理员退出',
   'admin.model_suggestions': '匹配参考模型',
@@ -13,6 +13,14 @@ const actionLabels: Record<string, string> = {
   'account.avatar.update': '更新管理员头像',
   'account.password.update': '修改管理员密码',
   'model_route.update': '更新模型路由',
+  'model_routing_settings.update': '更新模型调度设置',
+  'model_routing_policy.update': '更新模型调度策略',
+  'model_route_profile.create': '创建路由规则组',
+  'model_route_profile.update': '更新路由规则组',
+  'model_route_profile.delete': '删除路由规则组',
+  'model_route_rule.create': '创建路由规则',
+  'model_route_rule.update': '更新路由规则',
+  'model_route_rule.delete': '删除路由规则',
   'channel.discover_models': '发现渠道模型',
   'channel.probe_protocols': '探测渠道协议',
   'channel.model_test': '测试渠道模型',
@@ -30,19 +38,6 @@ const actionLabels: Record<string, string> = {
   'channel_key.auto_disable': '自动禁用上游密钥',
   'channel_key.auto_recover': '自动恢复上游密钥',
   'channel_key.models.refresh': '立即同步密钥模型',
-  'oauth_provider.enabled.update': '切换订阅提供商启停',
-  'oauth_provider.model_mappings.update': '更新订阅提供商共享模型映射',
-  'oauth_account.login.start': '发起订阅账号 OAuth 授权',
-  'oauth_account.login': '完成订阅账号 OAuth 授权',
-  'oauth_account.import': '导入订阅账号',
-  'oauth_account.delete': '删除订阅账号',
-  'antigravity.agy.profile.delete': '清理孤儿 agy 档案',
-  'oauth_account.settings.update': '更新订阅账号设置',
-  'oauth_account.policy.update': '更新订阅账号调度策略',
-  'oauth_account.refresh': '刷新订阅账号 Token',
-  'oauth_account.models.refresh': '同步订阅账号模型',
-  'oauth_account.quota.refresh': '读取订阅账号上游额度',
-  'oauth_account.cooldown.clear': '解除订阅账号冷却',
   'key_auto_disable_settings.update': '更新密钥自动禁用规则',
   'client_key.create': '创建调用方密钥',
   'client_key.update': '更新调用方密钥',
@@ -58,6 +53,9 @@ const actionLabels: Record<string, string> = {
   'model_default_price.delete': '删除模型默认价',
   'model_test_settings.update': '更新模型测试设置',
   'upstream_request_settings.update': '更新上游请求配置',
+  'system_prompt_settings.update': '更新系统提示词配置',
+  'channel_egress_settings.update': '更新渠道出口白名单',
+  'redaction.settings.update': '更新请求脱敏设置',
   'notification.settings.update': '更新通知全局设置',
   'notification.target.create': '创建通知目标',
   'notification.target.update': '更新通知目标',
@@ -67,7 +65,29 @@ const actionLabels: Record<string, string> = {
   'request_log.cleanup': '清理请求日志',
 }
 
-export const auditActionOptions = Object.entries(actionLabels)
+/** 历史 OAuth / Antigravity 审计动作文案（仅用于回显旧日志，不再出现在筛选下拉中）。 */
+const legacyActionLabels: Record<string, string> = {
+  'oauth_provider.enabled.update': '切换订阅提供商启停',
+  'oauth_provider.model_mappings.update': '更新订阅提供商共享模型映射',
+  'oauth_account.login.start': '发起订阅账号 OAuth 授权',
+  'oauth_account.login': '完成订阅账号 OAuth 授权',
+  'oauth_account.import': '导入订阅账号',
+  'oauth_account.delete': '删除订阅账号',
+  'antigravity.agy.profile.delete': '清理孤儿 agy 档案',
+  'oauth_account.settings.update': '更新订阅账号设置',
+  'oauth_account.policy.update': '更新订阅账号调度策略',
+  'oauth_account.refresh': '刷新订阅账号 Token',
+  'oauth_account.models.refresh': '同步订阅账号模型',
+  'oauth_account.quota.refresh': '读取订阅账号上游额度',
+  'oauth_account.cooldown.clear': '解除订阅账号冷却',
+}
+
+const actionLabels: Record<string, string> = {
+  ...activeActionLabels,
+  ...legacyActionLabels,
+}
+
+export const auditActionOptions = Object.entries(activeActionLabels)
   .map(([value, label]) => ({ value, label }))
   .sort((left, right) => left.label.localeCompare(right.label, 'zh-CN'))
 

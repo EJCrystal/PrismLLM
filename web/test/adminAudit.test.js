@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   auditActionLabel,
+  auditActionOptions,
   auditResultClass,
   auditResultLabel,
   auditDetailsRows,
@@ -162,5 +163,15 @@ describe('adminAudit: 管理操作审计展示', () => {
     assert.equal(auditDetailsSummary(probe), 'openai / primary：探测成功恢复')
     assert.equal(auditDetailsSummary(expired), 'openai / primary：到期自动恢复')
     assert.deepEqual(auditDetailsRows(expired).find(([label]) => label === '恢复原因'), ['恢复原因', '到期自动恢复'])
+  })
+
+  it('审计动作筛选下拉剔除已下线 OAuth 动作并保留当前活跃配置项', () => {
+    const values = new Set(auditActionOptions.map((option) => option.value))
+    assert.equal(values.has('oauth_account.import'), false)
+    assert.equal(values.has('oauth_provider.enabled.update'), false)
+    assert.equal(values.has('antigravity.agy.profile.delete'), false)
+    assert.equal(values.has('system_prompt_settings.update'), true)
+    assert.equal(values.has('redaction.settings.update'), true)
+    assert.equal(values.has('model_routing_settings.update'), true)
   })
 })

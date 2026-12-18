@@ -26,7 +26,6 @@ import ModelSyncSettingsModal from './ModelSyncSettingsModal.vue'
 import NotificationSettingsModal from './NotificationSettingsModal.vue'
 import RetentionSettingsModal from './RetentionSettingsModal.vue'
 import UpstreamRequestSettingsModal from './UpstreamRequestSettingsModal.vue'
-import SystemPromptSettingsModal from './SystemPromptSettingsModal.vue'
 import WebSearchSettingsModal from './WebSearchSettingsModal.vue'
 
 const emit = defineEmits<{ (event: 'edit-binding', binding: ProxyBinding): void }>()
@@ -47,7 +46,6 @@ const cards = reactive({
 const showModelTest = ref(false)
 const showModelSync = ref(false)
 const showUpstream = ref(false)
-const showSystemPrompt = ref(false)
 const showWebSearch = ref(false)
 const showChannelEgress = ref(false)
 const showProxyPool = ref(false)
@@ -264,42 +262,33 @@ const settingRows = computed<SettingRow[]>(() => {
       onRetry: loadModelSync,
     },
     {
-      id: 'system-prompt',
-      title: '系统提示词',
-      description: '按出口协议或渠道覆盖系统提示词',
-      icon: 'edit',
-      group: 'request',
-      loading: systemPrompt.loading,
-      error: systemPrompt.error,
-      value: systemPrompt.data
-        ? (systemPrompt.data.enabled ? '已启用' : '已关闭') + ' · ' + systemPrompt.data.rules.length + ' 条规则'
-        : '',
-      valueTitle: '',
-      meta: systemPrompt.data ? updatedLabel(systemPrompt.data.updatedAt) : '',
-      alert: '',
-      tone: systemPrompt.data ? (systemPrompt.data.enabled ? 'success' : 'muted') : undefined,
-      onAction: () => { showSystemPrompt.value = true },
-      onRetry: loadSystemPrompt,
-    },
-    {
       id: 'upstream',
-      title: '上游请求',
-      description: '请求头预设与全局覆盖',
+      title: '上游请求与系统提示词',
+      description: '请求头预设、全局覆盖与系统提示词规则',
       icon: 'channels',
       group: 'request',
-      loading: upstream.loading,
-      error: upstream.error,
-      value: upstream.data
-        ? `${upstream.data.profiles.length} 个请求头模板 · 覆盖 ${countUpstreamOverrides(upstream.data.overrides)} 项`
+      loading: upstream.loading || systemPrompt.loading,
+      error: upstream.error || systemPrompt.error,
+      value: upstream.data && systemPrompt.data
+        ? `${upstream.data.profiles.length} 个模板 · 覆盖 ${countUpstreamOverrides(upstream.data.overrides)} 项 · 提示词${systemPrompt.data.enabled ? '已启用' : '已关闭'}（${systemPrompt.data.rules.length} 条）`
         : '',
       valueTitle: '',
-      meta: upstream.data ? updatedLabel(upstream.data.updatedAt) : '',
+      meta: upstream.data && systemPrompt.data
+        ? updatedLabel(Math.max(upstream.data.updatedAt, systemPrompt.data.updatedAt))
+        : '',
       alert: upstream.data?.headerCatalog.lastError
         ? `最近刷新失败：${upstream.data.headerCatalog.lastError}`
         : '',
-      tone: upstream.data ? (countUpstreamOverrides(upstream.data.overrides) > 0 || upstream.data.profiles.length > 0 ? 'info' : 'muted') : undefined,
+      tone: systemPrompt.data?.enabled
+        ? 'success'
+        : (upstream.data && (countUpstreamOverrides(upstream.data.overrides) > 0 || upstream.data.profiles.length > 0 || (systemPrompt.data?.rules.length ?? 0) > 0)
+            ? 'info'
+            : (upstream.data ? 'muted' : undefined)),
       onAction: () => { showUpstream.value = true },
-      onRetry: loadUpstream,
+      onRetry: () => {
+        if (upstream.error) void loadUpstream()
+        if (systemPrompt.error) void loadSystemPrompt()
+      },
     },
     {
       id: 'web-search',
@@ -445,7 +434,7 @@ function openRow(row: SettingRow) {
 
 function onUpstreamSaved() {
   clearAllUpstreamModelCache()
-  void loadUpstream()
+  void Promise.allSettled([loadUpstream(), loadSystemPrompt()])
 }
 
 onMounted(() => { void loadAll() })
@@ -522,7 +511,6 @@ onMounted(() => { void loadAll() })
     <ModelTestSettingsModal v-if="showModelTest" @close="showModelTest = false" @saved="loadModelTest" />
     <ModelSyncSettingsModal v-if="showModelSync" @close="showModelSync = false" @saved="loadModelSync" />
     <UpstreamRequestSettingsModal v-if="showUpstream" @close="showUpstream = false" @saved="onUpstreamSaved" />
-    <SystemPromptSettingsModal v-if="showSystemPrompt" @close="showSystemPrompt = false" @saved="loadSystemPrompt" />
     <WebSearchSettingsModal v-if="showWebSearch" @close="showWebSearch = false" @saved="loadWebSearch" />
     <EgressProxyPoolModal
       v-if="showProxyPool"

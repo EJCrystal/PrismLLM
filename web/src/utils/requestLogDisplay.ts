@@ -234,6 +234,7 @@ const SKIP_REASON_LABELS: Record<string, string> = {
   key_pending_outcome: '密钥停用结果待同步',
   key_probe_busy: '密钥探测进行中',
   protocol_conversion_unsupported: '协议转换不支持',
+  // 历史 OAuth 订阅跳过原因（仅兼容旧请求日志回显）
   oauth_window: '订阅账号窗口已用尽',
   oauth_concurrency: '订阅账号并发已满',
   oauth_cooldown: '订阅账号限流冷却中',
@@ -247,6 +248,7 @@ const SKIP_REASON_RESULT_LABELS: Record<string, string> = {
   key_pending_outcome: '密钥停用待同步',
   key_probe_busy: '密钥探测中',
   protocol_conversion_unsupported: '协议转换不支持',
+  // 历史 OAuth 订阅跳过原因（仅兼容旧请求日志回显）
   oauth_window: '订阅账号窗口已用尽',
   oauth_concurrency: '订阅账号并发已满',
   oauth_cooldown: '订阅账号限流冷却中',

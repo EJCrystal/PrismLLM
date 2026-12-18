@@ -38,7 +38,7 @@ async function submit() {
 }
 
 describe('系统提示词配置弹窗', () => {
-  let server, modal, systemView, app, configuration, emitted, calls, failLoad, failSave
+  let server, modal, systemView, app, configuration, upstreamWrites, emitted, calls, failLoad, failSave
 
   async function component(name, children = {}) {
     const loaded = (await server.ssrLoadModule('/src/components/' + name + '.vue')).default
@@ -53,12 +53,24 @@ describe('系统提示词配置弹窗', () => {
     server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' })
     const icon = await component('Icon')
     const modalBase = await component('Modal', { Icon: icon })
-    modal = await component('SystemPromptSettingsModal', { Modal: modalBase })
+    const promptPanel = await component('SystemPromptSettingsPanel')
+    const requestOverridesEditor = await component('RequestOverridesEditor')
+    const headerProfileCatalog = await component('HeaderProfileCatalog')
+    const upstreamModal = await component('UpstreamRequestSettingsModal', {
+      Modal: modalBase,
+      RequestOverridesEditor: requestOverridesEditor,
+      HeaderProfileCatalog: headerProfileCatalog,
+      SystemPromptSettingsPanel: promptPanel,
+    })
+    modal = await component('SystemPromptSettingsModal', {
+      Modal: modalBase,
+      SystemPromptSettingsPanel: promptPanel,
+    })
     systemView = await component('SystemSettingsView', {
-      Icon: icon, SystemPromptSettingsModal: modal,
+      Icon: icon,
       ModelTestSettingsModal: { render: () => null },
       ModelSyncSettingsModal: { render: () => null },
-      UpstreamRequestSettingsModal: { render: () => null },
+      UpstreamRequestSettingsModal: upstreamModal,
       WebSearchSettingsModal: { render: () => null },
       KeyAutoDisableSettingsModal: { render: () => null },
       NotificationSettingsModal: { render: () => null },
@@ -68,6 +80,7 @@ describe('系统提示词配置弹窗', () => {
 
   beforeEach(() => {
     configuration = { enabled: false, rules: [], updatedAt: 0 }
+    upstreamWrites = []
     calls = []; emitted = []; failLoad = false; failSave = false
     window.confirm = () => true
     globalThis.fetch = async (url, init = {}) => {
@@ -75,10 +88,18 @@ describe('系统提示词配置弹窗', () => {
       assert.ok(String(url).startsWith('/admin/api/'))
       if (String(url).endsWith('/channels')) return response([{ id: 'channel-one', name: '渠道一' }, { id: 'channel-two', name: '渠道二' }])
       const path = String(url).replace('/admin/api', '')
+      if (path === '/upstream-request-settings') {
+        const current = { overrides: { headers: {}, body: {}, protocols: {} }, profiles: [], updatedAt: 0, headerCatalog: { lastError: null, profiles: [], checkedAt: 0, refreshing: false, autoRefreshEnabled: false, pins: {} } }
+        if (method === 'PUT') {
+          const payload = JSON.parse(init.body)
+          upstreamWrites.push(payload)
+          return response({ ...current, overrides: payload.overrides, updatedAt: 3 })
+        }
+        return response(current)
+      }
       const fixtures = {
         '/model-test-settings': { defaultPrompt: 'test', updatedAt: 0 },
         '/upstream-model-sync-settings': { cronExpression: '*/5 * * * *', timeZone: 'Asia/Shanghai', updatedAt: 0 },
-        '/upstream-request-settings': { overrides: { headers: {}, body: {}, protocols: {} }, profiles: [], updatedAt: 0, headerCatalog: { lastError: null, profiles: [], checkedAt: 0, refreshing: false, autoRefreshEnabled: false, pins: {} } },
         '/web-search-settings': { enabled: false, provider: 'tavily', apiKeySource: 'none', source: 'settings', maxResults: 3, maxRounds: 2, updatedAt: 0 },
         '/key-auto-disable-settings': { enabled: false, rules: [], updatedAt: 0 },
         '/notification-settings': { enabled: false, consecutiveFailureThreshold: 5, updatedAt: 0 },
@@ -174,21 +195,27 @@ describe('系统提示词配置弹窗', () => {
     assert.equal(configuration.rules.length, 1)
   })
 
-  it('系统配置集中展示状态，保存后刷新摘要且不暴露提示词正文', async () => {
+  it('系统配置合并卡片集中展示状态，切换到系统提示词页签保存且不暴露提示词正文', async () => {
     configuration = { enabled: false, rules: [rule({ prompt: 'PRIVATE_PROMPT_SHOULD_NOT_APPEAR_IN_OVERVIEW' })], updatedAt: 1 }
     await mount(systemView)
     for (let attempt = 0; attempt < 30 && document.body.textContent.includes('加载中…'); attempt++) await settle()
-    const row = [...document.querySelectorAll('.system-config-setting')].find(element => element.querySelector('h3')?.textContent === '系统提示词')
+    const row = [...document.querySelectorAll('.system-config-setting')].find(element => element.querySelector('h3')?.textContent === '上游请求与系统提示词')
     assert.ok(row)
-    assert.match(row.textContent, /已关闭 · 1 条规则/)
+    assert.equal([...document.querySelectorAll('.system-config-setting')].some(element => element.querySelector('h3')?.textContent === '系统提示词'), false)
+    assert.match(row.textContent, /提示词已关闭（1 条）/)
     assert.ok(!document.body.textContent.includes('PRIVATE_PROMPT_SHOULD_NOT_APPEAR_IN_OVERVIEW'))
     row.querySelector('button').click(); await settle()
-    await check(document.querySelector('form > label input'))
+    const promptTab = [...document.querySelectorAll('[role="tab"]')].find(element => element.textContent.includes('系统提示词规则'))
+    assert.ok(promptTab)
+    promptTab.click(); await settle()
+    await check(document.querySelector('#system-prompt-settings-form > label input'))
     await submit()
-    for (let attempt = 0; attempt < 30 && document.querySelector('form'); attempt++) await settle()
+    for (let attempt = 0; attempt < 30 && document.querySelector('#system-prompt-settings-form'); attempt++) await settle()
     await settle()
-    assert.match(row.textContent, /已启用 · 1 条规则/)
-    assert.equal(document.querySelector('form'), null)
+    assert.equal(calls.length, 1)
+    assert.equal(upstreamWrites.length, 0)
+    assert.match(row.textContent, /提示词已启用（1 条）/)
+    assert.equal(document.querySelector('#system-prompt-settings-form'), null)
     assert.ok(!document.body.textContent.includes('PRIVATE_PROMPT_SHOULD_NOT_APPEAR_IN_OVERVIEW'))
   })
 })
