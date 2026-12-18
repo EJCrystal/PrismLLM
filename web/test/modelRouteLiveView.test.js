@@ -998,6 +998,10 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     fakeSources[0].dispatchEvent(new MessageEvent('routing', { data: '{}' }))
     await delay(200)
     await settle()
+    const activeZeta = host.querySelector('[data-route-key="zeta-model"]')
+    assert.ok(activeZeta)
+    assert.ok(activeZeta.classList.contains('is-active'))
+    assert.match(text(activeZeta), /1 在途/)
     assert.deepEqual(cardOrder(), ['alpha-model', 'beta-model', 'zeta-model'])
   })
 
