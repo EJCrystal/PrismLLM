@@ -776,7 +776,7 @@ jobs:
             Do not repeat a finding that the current code has already fixed. If the code quoted in a previous finding no longer exists, mark that finding resolved instead of reporting it again.
             Do not report pure style, refactoring, or micro-performance suggestions unless they can cause incorrect behavior or a test failure. Avoid duplicate findings for the same root cause.
           PR_REVIEWER.ENABLE_LARGE_PR_CHUNKING: "true"
-          PR_REVIEWER.MAX_NUMBER_OF_CALLS: "3"
+          PR_REVIEWER.MAX_NUMBER_OF_CALLS: ${{ github.event_name == 'workflow_dispatch' && '6' || '3' }}
           # 默认 3 条；命中上限时 PR-Agent 会把该轮判为 partial，不再把已修复的意见转为
           # RESOLVED（判定条件是 len(findings) < num_max_findings）。大 PR（如测试拆分）
           # 一轮可能报 30+ 条，10 条会稳定判 partial 并让门禁死锁，这里留足余量。

@@ -46,6 +46,6 @@ Actions → **AI Review Gatekeeper** → Run workflow：
 
 - `pr_number`：目标 PR 编号。
 - `tier=auto`：沿用 PR 当前档位继续（默认）；CodeRabbit 已审完则直接放行，没审则先邀请它。
-- `tier=pr-agent`：跳过 CodeRabbit，直接发 `/review` 使用 PR-Agent 兜底。
+- `tier=pr-agent`：使用 PR-Agent 直接全量复审。默认自动审查最多分 3 批；若报告有文件未覆盖，手动复审最多分 6 批。未覆盖文件或存在未解决意见时，门禁仍不放行。
 
 人工在 PR 里评论 `/review` 会由 `pr_agent_review` job 直接跑 PR-Agent，并把该 commit 视为 PR-Agent 档位。
