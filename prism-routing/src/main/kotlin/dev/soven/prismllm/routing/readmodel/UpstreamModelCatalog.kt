@@ -114,16 +114,16 @@ class UpstreamModelCatalog(
         val modelsWithGrants = configuredModels.filter { (channel, mapping) ->
             (channel.enabled || scope.allowsChannel(channel.id)) && channel.keys.any { it.supports(mapping.upstreamModel) }
         }
-        val authorizedModels = if (modelsWithGrants.isEmpty()) {
-            configuredModels.filter { scope.allowsChannel(it.channel.id) }
-        } else {
-            modelsWithGrants.filter { (channel, mapping) ->
+        val diagnosticModels = when {
+            modelsWithGrants.isNotEmpty() -> modelsWithGrants.filter { (channel, mapping) ->
                 channel.keys.any { it.supports(mapping.upstreamModel) && scope.allowsCredential(channel.id, it) }
             }
+            scope.allowedChannelKeys == null -> configuredModels.filter { scope.allowsChannel(it.channel.id) }
+            else -> emptyList()
         }
         val modelAccessDenied = configuredModels.isNotEmpty() && !scope.allowsModel(model)
-        val accessDenied = modelAccessDenied || (configuredModels.isNotEmpty() && authorizedModels.isEmpty())
-        val protocolReachable = !accessDenied && authorizedModels.any { supportsProtocol(protocol, it.channel.protocols) }
+        val accessDenied = modelAccessDenied || (configuredModels.isNotEmpty() && diagnosticModels.isEmpty())
+        val protocolReachable = !accessDenied && diagnosticModels.any { supportsProtocol(protocol, it.channel.protocols) }
         val routeCredentials = route?.let { configuredRouteCredentials(model, it, snapshot) }.orEmpty()
         val candidates = if (route == null || accessDenied) emptyList() else routeCandidates(
             model = model,
@@ -145,7 +145,7 @@ class UpstreamModelCatalog(
 
         return CandidateSet(
             candidates = candidates,
-            configured = authorizedModels.isNotEmpty() && !accessDenied,
+            configured = diagnosticModels.isNotEmpty() && !accessDenied,
             protocolReachable = protocolReachable,
             retryAt = retryAt,
             accessDenied = accessDenied,

@@ -379,6 +379,27 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `credential allowlists deny a mapped model without supporting key grants`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "grant-for-other-model", baseUrl = "${fake.baseUrl}/ok/v1", authType = "bearer",
+            keys = listOf(NewChannelKey("other", app.credentialCipher.encrypt("other-test-key"), models = listOf("m2"))),
+            protocols = GatewayProtocol.default, enabled = true, modelMappings = mappingsOf("m1", "m2"),
+        )
+        val otherModelKey = ClientKeyAllowedChannelKey(channel.id, channel.keys.single().id)
+        testApplication {
+            application { app.install(this) }
+            for (allowedKeys in listOf(emptySet(), setOf(otherModelKey))) {
+                val key = scopedKey(ClientKeyAccessPolicy(allowedChannelKeys = allowedKeys))
+                assertRejected(client.chat(key), "route_access_denied")
+                assertFalse("m1" in client.publicModels(key))
+                assertEquals(HttpStatusCode.NotFound, client.chat(key, "missing").status)
+            }
+            assertEquals(0, fake.requests.size)
+            assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
+        }
+    }
+
+    @Test
     fun `denied recovered key never acquires upstream concurrency or probe leases`() = runBlocking {
         val channel = app.channelRepository.create(
             name = "probe-denied", baseUrl = "${fake.baseUrl}/ok/v1", authType = "bearer",
