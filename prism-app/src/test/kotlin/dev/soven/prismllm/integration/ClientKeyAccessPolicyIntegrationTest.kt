@@ -534,7 +534,7 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
             authType = "bearer",
             protocols = GatewayProtocol.default,
             enabled = true,
-            modelMappings = listOf(ChannelModelRecord("auto-routed-model")),
+            modelMappings = listOf(ChannelModelRecord("auto-routed-model"), ChannelModelRecord("mapped-but-ungranted")),
         )
         val keyId = autoRouted.keys.single().id
         testApplication {
@@ -543,14 +543,17 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
             val created = client.create(auth, scoped(autoRouted.id, keyId, "auto-routed-model"))
             assertEquals(Json.parseToJsonElement(scoped(autoRouted.id, keyId, "auto-routed-model")), created["accessPolicy"])
 
-            val rejected = client.post("/admin/api/client-keys") {
-                authenticate(auth)
-                contentType(ContentType.Application.Json)
-                setBody("""{"name":"unmapped","accessPolicy":${scoped(autoRouted.id, keyId, "unmapped-model")}}""")
+            for (unroutableModel in listOf("unmapped-model", "mapped-but-ungranted")) {
+                val rejected = client.post("/admin/api/client-keys") {
+                    authenticate(auth)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"name":"unroutable","accessPolicy":${scoped(autoRouted.id, keyId, unroutableModel)}}""")
+                }
+                assertEquals(HttpStatusCode.BadRequest, rejected.status, rejected.bodyAsText())
+                assertTrue(rejected.bodyAsText().contains("没有自动生成的模型候选"))
             }
-            assertEquals(HttpStatusCode.BadRequest, rejected.status, rejected.bodyAsText())
-            assertTrue(rejected.bodyAsText().contains("没有自动生成的模型候选"))
 
+            app.channelRepository.replaceModels(autoRouted.id, listOf(ChannelModelRecord("mapped-but-ungranted")))
             val updated = client.put("/admin/api/client-keys/${created.id()}") {
                 authenticate(auth)
                 contentType(ContentType.Application.Json)

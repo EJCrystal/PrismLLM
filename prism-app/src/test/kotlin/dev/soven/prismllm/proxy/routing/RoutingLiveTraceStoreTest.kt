@@ -485,7 +485,6 @@ class RoutingLiveTraceStoreTest {
 
         val snapshot = store.snapshot()
         assertTrue(snapshot.routes.isEmpty())
-        assertEquals("manual", snapshot.traces.single().routeMode)
         assertEquals(7L, snapshot.traces.single().routeFingerprint)
     }
 
@@ -503,7 +502,6 @@ class RoutingLiveTraceStoreTest {
         newer.attemptStarted(primary, "chat_completions", null)
 
         val route = store.snapshot().routes.single()
-        assertEquals("auto", route.mode)
         assertEquals(9L, route.routeFingerprint)
     }
 
@@ -521,10 +519,8 @@ class RoutingLiveTraceStoreTest {
 
         val snapshot = store.snapshot()
         val route = snapshot.routes.single()
-        assertEquals("manual", route.mode)
         assertEquals(7L, route.routeFingerprint)
         val deniedTrace = snapshot.traces.single { it.requestId == "newer-no-route" }
-        assertNull(deniedTrace.routeMode)
         assertNull(deniedTrace.routeFingerprint)
     }
 

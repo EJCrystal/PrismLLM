@@ -244,12 +244,12 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 | 方法与路径 | 参数与响应 |
 | --- | --- |
-| GET /admin/api/model-routes?q=&offset=&limit= | 搜索与分页当前可用的对外模型。q 为模型 ID 子串，最长 200 字符；offset 默认 0，limit 默认 100、范围 1..500。返回 {items,total,offset,limit}；每项含 modelId、pinnedChannelId、availableCount、totalCount、revision。 |
+| GET /admin/api/model-routes?q=&offset=&limit= | 搜索与分页有模型映射或仍设有首选渠道的对外模型，包括当前离线的模型。q 为模型 ID 子串，最长 200 字符；offset 默认 0，limit 默认 100、范围 1..500。返回 {items,total,offset,limit}；每项含 modelId、pinnedChannelId、availableCount、totalCount、revision。 |
 | GET /admin/api/model-routes/options | 调用方访问范围编辑器使用的自动池目录。返回 models[]，每项含 modelId、revision 与 entries[]，候选项仅含 channelId、credentialType、credentialId、selectable 和 reason。 |
 | GET /admin/api/model-routes/detail?modelId= | 精确读取模型自动池。返回 modelId、revision、effectiveRevision、pinnedChannelId、availableCredentials；凭据项包含只读渠道/密钥名称、upstreamModels、protocols、selectable 与不可用原因。 |
 | PUT /admin/api/model-routes | 设置或清除首选渠道。管理员会话与 CSRF 必需；请求为 {modelId,pinnedChannelId,expectedRevision}，清除首选时 pinnedChannelId 为 null。成功返回最新详情并递增 revision。 |
 
-模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。模型不存在返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin。成功池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选密钥，totalCount 包含池中不可用密钥。
+模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。删除首选渠道时自动清除 pin 并递增 revision；模型离线或失去映射时仍可清除已有 pin，没有可用渠道映射时 effectiveRevision 为空。模型既无映射也未设首选时返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin。池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选密钥，totalCount 包含池中不可用密钥。
 
 示例：{ "modelId": "team/chat", "pinnedChannelId": "channel-a", "expectedRevision": 0 }。清除首选渠道时将 pinnedChannelId 改为 null。
 

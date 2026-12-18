@@ -311,7 +311,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(text(first.querySelector('summary')), /86.0/)
   })
 
-  it('配置变更事件及时刷新参考分，关闭调度不会改变历史决策分', async () => {
+  it('配置变更事件及时刷新参考分，不会改变历史决策分', async () => {
     snapshot.routes[0].candidates[0].score = makeScore()
     snapshot.traces[0].candidates[0].score = makeScore({ total: 0.71 })
     await mount()

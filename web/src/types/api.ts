@@ -42,7 +42,7 @@ export interface ModelRoutePage {
 export interface ModelRouteDetail {
   modelId: string
   revision: number
-  effectiveRevision: number
+  effectiveRevision: number | null
   pinnedChannelId: string | null
   availableCredentials: ModelRouteCredential[]
 }

@@ -8,6 +8,7 @@ import {
   effectiveStaticKeyCount,
   keyRoutable,
   mergedAccessMode,
+  modelAllowedByPolicy,
   modelAvailabilityMap,
   selectAllChannels,
   sameAccessKey,
@@ -90,7 +91,8 @@ const missingModels = computed(() => props.modelValue.models.mode !== 'unrestric
 const availability = computed(() => loaded.value ? modelAvailabilityMap(props.modelValue, channels.value, routeOptions.value) : new Map())
 const effectiveKeys = computed(() => loaded.value ? effectiveStaticKeyCount(props.modelValue, channels.value) : 0)
 const totalKeys = computed(() => channels.value.filter(channel => channel.enabled).reduce((count, channel) => count + channel.keys.length, 0))
-const availableModelCount = computed(() => [...availability.value.values()].filter(item => item.supported).length)
+const availableModelCount = computed(() => [...availability.value].filter(([id, item]) =>
+  item.supported && modelAllowedByPolicy(props.modelValue, id)).length)
 /** 模型 → 模型路由中的渠道名列表，用于模型行的来源标注。 */
 const modelChannelNames = computed(() => {
   const channelsById = new Map(channels.value.map(channel => [channel.id, channel]))
@@ -186,6 +188,8 @@ function routePreview(modelId: string): RoutePreviewItem[] {
       reason = reason || '渠道已停用'
     } else if (!entry.selectable) {
       reason = reason || '路由当前不可用'
+    } else if (!modelAllowedByPolicy(props.modelValue, modelId)) {
+      reason = '调用方范围排除了模型'
     } else if (!channelAllowedByPolicy(props.modelValue, channel.id)) {
       reason = '调用方范围排除了渠道'
     } else if (entry.credentialType === 'static') {
@@ -347,7 +351,7 @@ const missingScopes = computed(() => loaded.value ? [
                 <span class="access-model-main">
                   <span class="access-model-id"><code>{{ id }}</code></span>
                   <span class="access-model-stat">
-                    <template v-if="(modelChannelNames.get(id) ?? []).length">{{ (modelChannelNames.get(id) ?? []).join('、') }} · </template>路由 {{ availability.get(id)?.routeEntryCount ?? 0 }} 条<template v-if="(availability.get(id)?.availableCredentialCount ?? 0) > 0"> · 当前范围可用 {{ availability.get(id)?.availableCredentialCount }} 个凭据</template>
+                    <template v-if="(modelChannelNames.get(id) ?? []).length">{{ (modelChannelNames.get(id) ?? []).join('、') }} · </template>路由 {{ availability.get(id)?.routeEntryCount ?? 0 }} 条<template v-if="(availability.get(id)?.availableCredentialCount ?? 0) > 0"> · 渠道与密钥放行 {{ availability.get(id)?.availableCredentialCount }} 个凭据</template>
                   </span>
                 </span>
               </label>

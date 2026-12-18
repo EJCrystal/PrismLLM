@@ -708,8 +708,15 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
 
         testApplication {
             application { app.install(this) }
+            startApplication()
             DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { lock ->
                 lock.autoCommit = false
+                val lockPid = lock.createStatement().use { statement ->
+                    statement.executeQuery("select pg_backend_pid()").use { result ->
+                        assertTrue(result.next())
+                        result.getInt(1)
+                    }
+                }
                 lock.prepareStatement("select id from channel_keys where id = ? for update").use { statement ->
                     statement.setString(1, primary.id)
                     statement.executeQuery().use { result ->
@@ -722,11 +729,14 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                     awaitCondition("claimProbe update waits on the locked key row") {
                         DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { probe ->
                             probe.prepareStatement(
-                                "select count(*) from pg_stat_activity where datname = current_database() and state = 'active' and wait_event_type = 'Lock'",
+                                "select exists (select 1 from pg_stat_activity where datname = current_database() " +
+                                    "and wait_event_type = 'Lock' and ? = any(pg_blocking_pids(pid)) " +
+                                    "and query ilike 'update%channel_keys%probe_until%')",
                             ).use { statement ->
+                                statement.setInt(1, lockPid)
                                 statement.executeQuery().use { result ->
-                                    result.next()
-                                    result.getInt(1) > 0
+                                    assertTrue(result.next())
+                                    result.getBoolean(1)
                                 }
                             }
                         }

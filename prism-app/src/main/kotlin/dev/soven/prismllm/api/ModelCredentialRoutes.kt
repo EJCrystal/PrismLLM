@@ -32,7 +32,7 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         }
         val current = directory.load()
         val pins = app.modelRoutePinRepository.list().associateBy { it.modelId }
-        val items = current.modelIds.asSequence()
+        val items = (current.modelIds + pins.values.filter { it.pinnedChannelId != null }.map { it.modelId }).asSequence()
             .filter { it.contains(query, ignoreCase = true) }
             .sorted()
             .map { modelId ->
@@ -74,7 +74,9 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         val pin = app.modelRoutePinRepository.find(modelId)
         val current = directory.load()
         val resolved = app.modelRouteResolver.resolve(modelId, channels, pin)
-        if (resolved == null) throw notFound("model_route_not_found", "对外模型不存在")
+        if (modelId !in current.modelIds && pin?.pinnedChannelId == null) {
+            throw notFound("model_route_not_found", "对外模型不存在")
+        }
         call.response.headers.append("Cache-Control", "no-store")
         call.respond(modelRouteDetail(modelId, pin, resolved, current))
     }
@@ -83,17 +85,24 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         call.requireAdmin(app)
         val request = call.receive<SaveModelRoutePinRequest>()
         val modelId = validateModelRouteModelId(request.modelId)
+        val pinnedChannelId = request.pinnedChannelId?.trim()?.takeIf { it.isNotEmpty() }
         if (request.expectedRevision < 0) throw badRequest("invalid_model_route_revision", "路由版本无效")
+        if (pinnedChannelId != null && (pinnedChannelId.length > 36 || pinnedChannelId.any(Char::isISOControl))) {
+            throw badRequest("invalid_model_route_pin", "首选渠道 ID 无效")
+        }
         val saved = try {
             app.modelRoutePinRepository.save(
                 modelId = modelId,
-                pinnedChannelId = request.pinnedChannelId?.trim()?.takeIf { it.isNotEmpty() },
+                pinnedChannelId = pinnedChannelId,
                 expectedRevision = request.expectedRevision,
-                validate = {
+                validate = { existing ->
                     val current = directory.loadInTransaction()
-                    if (modelId !in current.modelIds) throw notFound("model_route_not_found", "对外模型不存在")
-                    val pin = request.pinnedChannelId?.trim()?.takeIf { it.isNotEmpty() }
-                    if (pin != null && current.available(modelId).none { it.selectable && it.identity.channelId == pin }) {
+                    if (modelId !in current.modelIds && existing.pinnedChannelId == null) {
+                        throw notFound("model_route_not_found", "对外模型不存在")
+                    }
+                    if (pinnedChannelId != null && current.available(modelId).none {
+                            it.selectable && it.identity.channelId == pinnedChannelId
+                        }) {
                         throw badRequest("invalid_model_route_pin", "所选渠道没有当前可用的模型密钥")
                     }
                 },
@@ -114,7 +123,6 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         val channels = app.channelRepository.list()
         val current = directory.load()
         val resolved = app.modelRouteResolver.resolve(modelId, channels, saved)
-            ?: throw notFound("model_route_not_found", "对外模型不存在")
         call.response.headers.append("Cache-Control", "no-store")
         call.respond(modelRouteDetail(modelId, saved, resolved, current))
     }
@@ -123,13 +131,13 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
 private fun modelRouteDetail(
     modelId: String,
     pin: ModelRoutePinSnapshot?,
-    resolved: ResolvedModelRouteSnapshot,
+    resolved: ResolvedModelRouteSnapshot?,
     directory: ModelCredentialRouteDirectorySnapshot,
 ) = ModelRouteDetailResponse(
     modelId = modelId,
     revision = pin?.revision ?: 0,
-    effectiveRevision = resolved.routeFingerprint,
-    pinnedChannelId = resolved.pinnedChannelId,
+    effectiveRevision = resolved?.routeFingerprint,
+    pinnedChannelId = pin?.pinnedChannelId,
     availableCredentials = directory.available(modelId).map { it.toResponse() },
 )
 

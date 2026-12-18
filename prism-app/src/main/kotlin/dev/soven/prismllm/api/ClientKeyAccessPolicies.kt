@@ -59,11 +59,14 @@ suspend fun validateClientKeyAccessPolicy(
             throw badRequest("invalid_client_key_access_policy", "渠道凭据必须属于允许的渠道")
         }
     }
-    val routedModels = app.routingConfiguration.read(null).routes.mapTo(mutableSetOf()) { it.modelId }
     val newModelIds = (policy.allowedModelIds.orEmpty() - existing?.allowedModelIds.orEmpty()) +
         (policy.deniedModelIds.orEmpty() - existing?.deniedModelIds.orEmpty())
-    if (newModelIds.any { it !in routedModels }) {
-        throw badRequest("invalid_client_key_access_policy", "访问范围新增的对外模型 ID 没有自动生成的模型候选")
+    if (newModelIds.isNotEmpty()) {
+        val routedModels = app.routingConfiguration.read(null).routes.asSequence()
+            .filter { it.entries.isNotEmpty() }.map { it.modelId }.toSet()
+        if (newModelIds.any { it !in routedModels }) {
+            throw badRequest("invalid_client_key_access_policy", "访问范围新增的对外模型 ID 没有自动生成的模型候选")
+        }
     }
     return policy
 }

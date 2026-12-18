@@ -22,6 +22,7 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
@@ -125,11 +126,62 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
             val detail = response.payload()
-            assertTrue(detail["pinnedChannelId"].let { it == null || it is kotlinx.serialization.json.JsonNull })
+            assertTrue(detail["pinnedChannelId"].let { it == null || it == JsonNull })
+            assertEquals("2", detail["revision"]!!.jsonPrimitive.content)
             assertEquals(listOf(remaining.id), detail["availableCredentials"]!!.jsonArray.map {
                 it.jsonObject["channelId"]!!.jsonPrimitive.content
             })
             assertEquals(remaining.id, app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).single().channel.id)
+            val stale = client.savePin(model, remaining.id, 1, cookie, csrf)
+            assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
+            val fresh = client.savePin(model, remaining.id, 2, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, fresh.status, fresh.bodyAsText())
+            assertEquals("3", fresh.payload()["revision"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun offlineModelPinCanBeClearedAfterItsLastMappingIsRemoved() = runBlocking {
+        val model = "pool/offline"
+        val channel = routeChannel("offline-pin", model)
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val pinned = client.savePin(model, channel.id, 0, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, pinned.status, pinned.bodyAsText())
+            app.channelRepository.update(
+                id = channel.id, name = channel.name, baseUrl = channel.baseUrl, authType = channel.authType, enabled = false,
+            )
+
+            suspend fun routes() = client.get("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("q", model)
+            }.payload()["items"]!!.jsonArray
+            suspend fun detail() = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }
+
+            assertEquals("0", routes().single().jsonObject["availableCount"]!!.jsonPrimitive.content)
+            val disabledPool = detail().payload()
+            assertEquals(channel.id, disabledPool["pinnedChannelId"]!!.jsonPrimitive.content)
+            assertEquals("channel_disabled", disabledPool["availableCredentials"]!!.jsonArray.single().jsonObject["reason"]!!.jsonPrimitive.content)
+            assertTrue(app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).isEmpty())
+            assertEquals(HttpStatusCode.BadRequest, client.savePin(model, channel.id, 1, cookie, csrf).status)
+
+            app.channelRepository.replaceModels(channel.id, emptyList())
+            assertEquals(channel.id, routes().single().jsonObject["pinnedChannelId"]!!.jsonPrimitive.content)
+            val missingMapping = detail()
+            assertEquals(HttpStatusCode.OK, missingMapping.status, missingMapping.bodyAsText())
+            assertTrue(missingMapping.payload()["availableCredentials"]!!.jsonArray.isEmpty())
+
+            val cleared = client.savePin(model, null, 1, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, cleared.status, cleared.bodyAsText())
+            val saved = cleared.payload()
+            assertEquals("2", saved["revision"]!!.jsonPrimitive.content)
+            assertTrue(saved["pinnedChannelId"].let { it == null || it == JsonNull })
+            assertTrue(routes().isEmpty())
+            assertEquals(HttpStatusCode.NotFound, detail().status)
         }
     }
 

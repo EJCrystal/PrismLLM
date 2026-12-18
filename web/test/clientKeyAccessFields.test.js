@@ -259,7 +259,7 @@ describe('真实调用方访问范围配置组件', () => {
     await modelMode('allowlist')
     await chooseModel('Model-A')
     assert.deepEqual(state.value.models.ids, ['Model-A'])
-    assert.match(document.body.textContent, /渠道 A\s*·\s*路由 3 条\s*·\s*当前范围可用 3 个凭据/)
+    assert.match(document.body.textContent, /渠道 A\s*·\s*路由 3 条\s*·\s*渠道与密钥放行 3 个凭据/)
     await chooseChannel('渠道 A')
     assert.deepEqual(state.value.models.ids, ['Model-A'])
     const conflictRow = [...document.querySelectorAll('.access-option')].find(node => node.textContent.includes('Model-A'))
@@ -337,6 +337,22 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(rows.length, 2)
     assert.match(rows[0].textContent, /调用方范围排除了渠道/)
     assert.match(rows[1].textContent, /调用方范围排除了渠道/)
+  })
+
+  it('模型黑名单会更新实际可调用模型数，也在凭据预览指出模型被排除', async () => {
+    await mount({ ...unrestricted(), models: { mode: 'denylist', ids: ['Model-A'] } })
+    assert.match(document.body.textContent, /可调用模型池：0 个/)
+    const item = [...document.querySelectorAll('.access-model-item')].find(node => node.textContent.includes('Model-A'))
+    assert.ok(item)
+    const toggle = [...item.querySelectorAll('button')].find(node => node.textContent.includes('查看路由'))
+    assert.ok(toggle)
+    toggle.click(); await settle()
+    const rows = [...item.querySelectorAll('.route-preview-list li')]
+    assert.equal(rows.length, 2)
+    for (const row of rows) assert.match(row.textContent, /调用方范围排除了模型/)
+    await chooseModel('Model-A')
+    assert.match(document.body.textContent, /可调用模型池：1 个/)
+    for (const row of rows) assert.match(row.textContent, /当前范围可用/)
   })
 
   it('模型黑名单失效 ID 保留展示，清空后触发空名单拦截', async () => {
@@ -438,7 +454,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(main.querySelector('.access-model-id code')?.textContent, 'deepseek-r1')
     const statText = main.querySelector('.access-model-stat')?.textContent || ''
     assert.match(statText, /AgentRouter、Grok、cssm、鱼鱼API、Bizdecipher、维云、A6API、哈基米、Unseeyou/)
-    assert.match(statText, /路由 9 条 · 当前范围可用 9 个凭据/)
+    assert.match(statText, /路由 9 条 · 渠道与密钥放行 9 个凭据/)
 
     const sfcSource = readFileSync(new URL('../src/components/ClientKeyAccessFields.vue', import.meta.url), 'utf8')
     assert.match(sfcSource, /\.access-options\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)[^}]*overflow-x:\s*hidden/s)

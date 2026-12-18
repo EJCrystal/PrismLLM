@@ -64,6 +64,7 @@ function createFetch(fixture) {
     }
     if (url.pathname === '/admin/api/model-routes' && method === 'PUT') {
       fixture.pinWrites.push(request.body)
+      if (fixture.pinSaveWait) await fixture.pinSaveWait
       const detail = fixture.details.get(request.body.modelId)
       const updated = { ...detail, pinnedChannelId: request.body.pinnedChannelId, revision: detail.revision + 1 }
       fixture.details.set(request.body.modelId, updated)
@@ -97,8 +98,8 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.ok(found, 'Expected button ' + label)
     return found
   }
-  async function mount() {
-    fixture = makeFixture()
+  async function mount(initialFixture = makeFixture()) {
+    fixture = initialFixture
     globalThis.fetch = window.fetch = createFetch(fixture)
     host = document.createElement('div')
     document.body.append(host)
@@ -164,5 +165,40 @@ describe('ModelRoutesView automatically generated pools', () => {
     await settle()
     assert.equal(host.querySelectorAll('.route-credential').length, 0)
     assert.match(text(host.querySelector('.route-empty')), /启用模型映射并授权密钥/)
+  })
+
+  it('keeps the newly selected model visible while another model finishes saving its pin', async () => {
+    await mount()
+    let finishSave
+    fixture.pinSaveWait = new Promise(resolve => { finishSave = resolve })
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-a'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    button('保存首选渠道').click()
+    try {
+      await settle()
+      assert.equal(viewRef.value.canLeave(), false)
+      host.querySelectorAll('.route-model-item')[1].click()
+      await settle()
+      assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
+    } finally {
+      finishSave()
+    }
+    await settle()
+    assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, '')
+    assert.match(text(host.querySelector('.route-model-item')), /已设首选渠道/)
+  })
+
+  it('does not hide a disabled key reason when its channel is pinned', async () => {
+    const pinned = makeFixture()
+    pinned.details.get(modelA).pinnedChannelId = 'channel-a'
+    pinned.details.get(modelA).availableCredentials[1] = credential('channel-a', 'disabled', '渠道 A', false, 'credential_disabled')
+    pinned.list[0].pinnedChannelId = 'channel-a'
+    await mount(pinned)
+    const key = host.querySelector('.route-credential.pinned.unavailable')
+    assert.match(text(key), /首选渠道/)
+    assert.match(text(key), /密钥已停用/)
   })
 })

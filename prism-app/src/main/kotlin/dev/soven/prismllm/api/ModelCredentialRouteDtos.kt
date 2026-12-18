@@ -29,7 +29,7 @@ data class ModelRouteCredentialResponse(
 data class ModelRouteDetailResponse(
     val modelId: String,
     val revision: Long,
-    val effectiveRevision: Long,
+    val effectiveRevision: Long?,
     val pinnedChannelId: String? = null,
     val availableCredentials: List<ModelRouteCredentialResponse>,
 )

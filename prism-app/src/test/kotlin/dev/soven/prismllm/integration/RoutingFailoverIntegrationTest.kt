@@ -678,7 +678,7 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `omitted credentials are never attempted during retries or fail open`() = runBlocking {
+    fun `keys without model grants are never attempted during retries or fail open`() = runBlocking {
         val selectedCredential = UUID.randomUUID().toString()
         val omittedKeyCredential = UUID.randomUUID().toString()
         val selected = app.channelRepository.create(
@@ -722,7 +722,7 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `mapped models with absent or empty routes never forward to available credentials`() = runBlocking {
+    fun `mapped models route automatically only when a key grants the model`() = runBlocking {
         val models = listOf("unconfigured-route", "empty-route")
         app.channelRepository.create(
             name = "available-but-unselected", baseUrl = "${fake.baseUrl}/ok/v1",

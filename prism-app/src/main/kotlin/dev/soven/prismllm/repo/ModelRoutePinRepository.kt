@@ -9,6 +9,7 @@ import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
@@ -58,6 +59,9 @@ class ModelRoutePinRepository(private val database: Database) : ModelRoutePinRea
         require(modelId.length in 1..200)
         require(pinnedChannelId == null || pinnedChannelId.length in 1..36)
         require(expectedRevision >= 0)
+        if (pinnedChannelId != null) {
+            Channels.select(Channels.id).where { Channels.id eq pinnedChannelId }.forUpdate().singleOrNull()
+        }
         val now = System.currentTimeMillis()
         ModelRoutePins.insertIgnore {
             it[ModelRoutePins.modelId] = modelId

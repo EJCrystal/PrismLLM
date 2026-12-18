@@ -58,12 +58,15 @@ function showError(cause: unknown): string {
 }
 
 async function loadDetail(modelId: string): Promise<void> {
-  if (!modelId) {
+  const requestId = ++detailRequest
+  if (detail.value?.modelId !== modelId) {
     detail.value = null
     pinDraft.value = ''
+  }
+  if (!modelId) {
+    loadingDetail.value = false
     return
   }
-  const requestId = ++detailRequest
   loadingDetail.value = true
   error.value = ''
   try {
@@ -109,22 +112,28 @@ function selectModel(modelId: string): void {
 }
 
 async function savePin(): Promise<void> {
-  if (!detail.value || !pinChanged.value) return
+  const current = detail.value
+  if (!current || current.modelId !== selectedModelId.value || loadingDetail.value || savingPin.value || !pinChanged.value) return
   savingPin.value = true
   error.value = ''
   notice.value = ''
   try {
-    detail.value = await api.updateModelRoutePin({
-      modelId: detail.value.modelId,
+    const saved = await api.updateModelRoutePin({
+      modelId: current.modelId,
       pinnedChannelId: pinDraft.value || null,
-      expectedRevision: detail.value.revision,
+      expectedRevision: current.revision,
     })
-    pinDraft.value = detail.value.pinnedChannelId ?? ''
-    notice.value = '首选渠道已保存。'
-    const index = models.value.findIndex(model => model.modelId === detail.value?.modelId)
-    if (index >= 0) models.value[index] = { ...models.value[index], pinnedChannelId: detail.value.pinnedChannelId, revision: detail.value.revision }
+    const index = models.value.findIndex(model => model.modelId === saved.modelId)
+    if (index >= 0) models.value[index] = { ...models.value[index], pinnedChannelId: saved.pinnedChannelId, revision: saved.revision }
+    if (selectedModelId.value === saved.modelId) {
+      detailRequest++
+      loadingDetail.value = false
+      detail.value = saved
+      pinDraft.value = saved.pinnedChannelId ?? ''
+      notice.value = '首选渠道已保存。'
+    }
   } catch (cause) {
-    error.value = showError(cause)
+    if (selectedModelId.value === current.modelId) error.value = showError(cause)
   } finally {
     savingPin.value = false
   }
@@ -244,8 +253,10 @@ onMounted(() => { void loadModels() })
                     <strong>{{ credential.channelName }}</strong>
                     <span class="route-key-name">{{ credential.credentialName }}</span>
                   </div>
-                  <span v-if="credential.channelId === detail.pinnedChannelId" class="badge info">首选渠道</span>
-                  <span v-else class="route-state" :class="credential.selectable ? 'available' : 'unavailable'">{{ reasonLabel(credential) }}</span>
+                  <div class="route-credential-status">
+                    <span v-if="credential.channelId === detail.pinnedChannelId" class="badge info">首选渠道</span>
+                    <span v-if="!credential.selectable || credential.channelId !== detail.pinnedChannelId" class="route-state" :class="credential.selectable ? 'available' : 'unavailable'">{{ reasonLabel(credential) }}</span>
+                  </div>
                 </div>
                 <p><span>上游模型</span>{{ credential.upstreamModels.join('、') || '未授权' }}</p>
                 <p><span>协议</span>{{ credential.protocols.join('、') || '无' }}</p>
@@ -295,6 +306,7 @@ onMounted(() => { void loadModels() })
 .route-credential.unavailable { opacity: 0.72; }
 .route-credential-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .route-credential-title > div { display: grid; min-width: 0; gap: 3px; }
+.route-credential-status { justify-items: end; text-align: right; }
 .route-credential-title strong { color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
 .route-key-name { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .route-state { flex: 0 0 auto; font-size: 10px; }

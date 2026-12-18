@@ -8,10 +8,7 @@ import dev.soven.prismllm.channel.persistence.Channels
 import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
 import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.core.inList
-import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -49,18 +46,15 @@ internal data class ModelRouteCredential(
 internal class ModelCredentialRouteDirectorySnapshot(
     private val channels: Map<String, ModelRouteChannel>,
     private val credentials: Map<CredentialRouteIdentity, ModelRouteCredential>,
-    private val excludedChannelIds: Set<String>,
 ) {
-    val modelIds: Set<String> = channels.values.filter { it.enabled }.flatMap { it.mappings.keys }.toSet()
-
-    fun isExcludedChannel(channelId: String): Boolean = channelId in excludedChannelIds
+    val modelIds: Set<String> = channels.values.flatMap { it.mappings.keys }.toSet()
 
     fun available(modelId: String): List<ModelRouteCredentialMetadata> = credentials.keys
         .map { metadata(modelId, it) }
         .filter { it.upstreamModels.isNotEmpty() }
         .sortedWith(compareBy({ it.channelName }, { it.credentialName }, { it.identity.credentialType.value }, { it.identity.credentialId }))
 
-    fun metadata(modelId: String, identity: CredentialRouteIdentity): ModelRouteCredentialMetadata {
+    private fun metadata(modelId: String, identity: CredentialRouteIdentity): ModelRouteCredentialMetadata {
         val channel = channels[identity.channelId]
         val credential = credentials[identity]
         val upstreamModels = channel?.mappings?.get(modelId).orEmpty()
@@ -90,20 +84,10 @@ internal class ModelCredentialRouteDirectorySnapshot(
 
 /** Cross-context metadata projection owned by the application, not the routing module. */
 internal class ModelCredentialRouteDirectory(private val database: Database) {
-    private val json = Json { ignoreUnknownKeys = true }
-
     suspend fun load(): ModelCredentialRouteDirectorySnapshot = suspendTransaction(database) { loadInTransaction() }
 
-    /** Called by save validation in the route transaction; lock parent channels before credential rows. */
-    fun loadInTransaction(lock: Collection<CredentialRouteIdentity> = emptyList()): ModelCredentialRouteDirectorySnapshot {
+    fun loadInTransaction(): ModelCredentialRouteDirectorySnapshot {
         check(TransactionManager.current().db === database) { "model route directory transaction database mismatch" }
-        if (lock.isNotEmpty()) {
-            Channels.select(Channels.id).where { Channels.id inList lock.map { it.channelId }.distinct().sorted() }
-                .orderBy(Channels.id).forUpdate().toList()
-            ChannelKeys.select(ChannelKeys.id).where {
-                ChannelKeys.id inList lock.filter { it.credentialType == CredentialRouteType.STATIC }.map { it.credentialId }.sorted()
-            }.orderBy(ChannelKeys.id).forUpdate().toList()
-        }
         val mappings = ChannelModels.select(
             ChannelModels.channelId, ChannelModels.upstreamModel, ChannelModels.canonicalModelId, ChannelModels.catalogActive,
         ).filter { it[ChannelModels.catalogActive] }.groupBy { it[ChannelModels.channelId] }
@@ -137,8 +121,7 @@ internal class ModelCredentialRouteDirectory(private val database: Database) {
                     routable = state.isRoutableAt(row[ChannelKeys.autoDisableUntil], row[ChannelKeys.probeUntil], now),
                     models = keyModels[id].orEmpty().map { it[ChannelKeyModels.upstreamModel] }.toSet(),
                 )
-            }.toMutableList()
-        val excludedChannelIds = Channels.select(Channels.id).where { Channels.kind neq "custom" }.map { it[Channels.id] }.toSet()
-        return ModelCredentialRouteDirectorySnapshot(channels, credentials.associateBy { it.identity }, excludedChannelIds)
+            }
+        return ModelCredentialRouteDirectorySnapshot(channels, credentials.associateBy { it.identity })
     }
 }

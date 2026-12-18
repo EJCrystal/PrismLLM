@@ -12,3 +12,17 @@ create table model_route_pins (
     revision bigint not null default 0 check (revision >= 0),
     updated_at bigint not null
 );
+
+create function bump_model_route_pin_revision_on_clear() returns trigger language plpgsql as $$
+begin
+    new.revision := old.revision + 1;
+    new.updated_at := (extract(epoch from clock_timestamp()) * 1000)::bigint;
+    return new;
+end;
+$$;
+
+create trigger model_route_pin_revision_on_clear
+    before update of pinned_channel_id on model_route_pins
+    for each row
+    when (old.pinned_channel_id is not null and new.pinned_channel_id is null and old.revision = new.revision)
+    execute function bump_model_route_pin_revision_on_clear();
