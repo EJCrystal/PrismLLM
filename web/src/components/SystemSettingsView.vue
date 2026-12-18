@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import type {
   ChannelEgressSettings,
@@ -18,15 +18,16 @@ import { formatTime } from '../utils/format'
 import { countUpstreamOverrides } from '../utils/systemConfig'
 import { clearAllUpstreamModelCache } from '../upstreamModelCache'
 import Icon from './Icon.vue'
-import ChannelEgressSettingsModal from './ChannelEgressSettingsModal.vue'
-import EgressProxyPoolModal from './EgressProxyPoolModal.vue'
-import KeyAutoDisableSettingsModal from './KeyAutoDisableSettingsModal.vue'
-import ModelTestSettingsModal from './ModelTestSettingsModal.vue'
-import ModelSyncSettingsModal from './ModelSyncSettingsModal.vue'
-import NotificationSettingsModal from './NotificationSettingsModal.vue'
-import RetentionSettingsModal from './RetentionSettingsModal.vue'
-import UpstreamRequestSettingsModal from './UpstreamRequestSettingsModal.vue'
-import WebSearchSettingsModal from './WebSearchSettingsModal.vue'
+
+const ChannelEgressSettingsModal = defineAsyncComponent(() => import('./ChannelEgressSettingsModal.vue'))
+const EgressProxyPoolModal = defineAsyncComponent(() => import('./EgressProxyPoolModal.vue'))
+const KeyAutoDisableSettingsModal = defineAsyncComponent(() => import('./KeyAutoDisableSettingsModal.vue'))
+const ModelTestSettingsModal = defineAsyncComponent(() => import('./ModelTestSettingsModal.vue'))
+const ModelSyncSettingsModal = defineAsyncComponent(() => import('./ModelSyncSettingsModal.vue'))
+const NotificationSettingsModal = defineAsyncComponent(() => import('./NotificationSettingsModal.vue'))
+const RetentionSettingsModal = defineAsyncComponent(() => import('./RetentionSettingsModal.vue'))
+const UpstreamRequestSettingsModal = defineAsyncComponent(() => import('./UpstreamRequestSettingsModal.vue'))
+const WebSearchSettingsModal = defineAsyncComponent(() => import('./WebSearchSettingsModal.vue'))
 
 const emit = defineEmits<{ (event: 'edit-binding', binding: ProxyBinding): void }>()
 const refreshing = ref(false)
