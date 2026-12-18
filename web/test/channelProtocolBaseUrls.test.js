@@ -135,6 +135,7 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
     assert.deepEqual(state.form.protocolBaseUrls, { gemini: 'https://anyrouter.top/v2beta' })
     assert.equal(state.isFormDirty.value, true)
     assert.equal(state.canProbeProtocols.value, false, '协议基础地址未保存前不能探测')
+    assert.deepEqual(state.channelKeys.value[0].models, ['gemini-4-neon'], '修改协议基础地址不应清空已有模型')
 
     const requests = []
     const updated = savedChannel({
@@ -149,6 +150,8 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
     assert.equal(requests.length, 1)
     assert.equal(requests[0].id, 'anyrouter')
     assert.deepEqual(requests[0].body.protocolBaseUrls, { gemini: 'https://anyrouter.top/v2beta' })
+    assert.deepEqual(requests[0].body.keys[0].models, ['gemini-4-neon'])
+    assert.ok(requests[0].body.modelMappings.some((mapping) => mapping.upstreamModel === 'gemini-4-neon'))
     assert.equal(state.showForm.value, false)
   })
 

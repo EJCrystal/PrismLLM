@@ -555,6 +555,72 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `model sync and discovery fall back to channel base URL protocol for AgentRouter style channels`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "agentrouter-like-sync",
+            baseUrl = "${fake.baseUrl}/agentrouter-like/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "agentrouter-key",
+                    credential = app.credentialCipher.encrypt("upstream-secret"),
+                    models = listOf("gpt-4o-mini"),
+                    autoSyncModels = true,
+                ),
+            ),
+            authType = "bearer",
+            protocols = listOf(
+                GatewayProtocol.CHAT_COMPLETIONS,
+                GatewayProtocol.RESPONSES,
+                GatewayProtocol.GEMINI,
+            ),
+            protocolAuthTypes = mapOf(
+                GatewayProtocol.CHAT_COMPLETIONS.value to "bearer",
+                GatewayProtocol.RESPONSES.value to "anthropic",
+                GatewayProtocol.GEMINI.value to "google",
+            ),
+            protocolBaseUrls = mapOf(
+                GatewayProtocol.GEMINI.value to "${fake.baseUrl}/agentrouter-like/v1beta",
+            ),
+            enabled = true,
+            modelMappings = mappingsOf("gpt-4o-mini"),
+        )
+        val keyId = channel.keys.single().id
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+
+            val synced = client.post("/admin/api/channels/${channel.id}/keys/$keyId/models/refresh") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.OK, synced.status, synced.bodyAsText())
+            val syncedChannel = Json.parseToJsonElement(synced.bodyAsText()).jsonObject
+            val syncedModels = syncedChannel["keys"]!!.jsonArray.single().jsonObject["models"]!!
+                .jsonArray.map { it.jsonPrimitive.content }.toSet()
+            assertEquals(setOf("gpt-4o-mini", "deepseek-chat"), syncedModels)
+            assertEquals(listOf("/agentrouter-like/v1/models"), fake.modelRequests.map { it.path })
+            val listRequest = fake.modelRequests.single()
+            assertEquals("Bearer upstream-secret", listRequest.authorization)
+            assertTrue(listRequest.requestHeaders["user-agent"]?.any { it.contains("codex_cli_rs") } == true)
+
+            fake.modelRequests.clear()
+            val discovered = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"$keyId"}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, discovered.status, discovered.bodyAsText())
+            assertTrue(discovered.bodyAsText().contains("gpt-4o-mini"))
+            assertEquals(listOf("/agentrouter-like/v1/models"), fake.modelRequests.map { it.path })
+        }
+    }
+
+    @Test
     fun `admin model discovery reuses saved credential after switching to another configured protocol`() = runBlocking {
         val channel = createChannelWithBaseUrl(
             name = "discovery-switch-protocol",

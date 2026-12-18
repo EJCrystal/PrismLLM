@@ -49,10 +49,11 @@ import dev.soven.prismllm.spi.iq.IqJudgeResult
 import dev.soven.prismllm.spi.iq.IqJudgeVerdict
 import dev.soven.prismllm.spi.iq.IqJudge
 import dev.soven.prismllm.proxy.fetchUpstreamModels
+import dev.soven.prismllm.proxy.allowsModelListProtocolFallback
 import dev.soven.prismllm.proxy.fingerprint.FingerprintChallengeGenerator
 import dev.soven.prismllm.proxy.fingerprint.FingerprintOutput
 import dev.soven.prismllm.proxy.fingerprint.FingerprintSamplePayload
-import dev.soven.prismllm.proxy.modelListProtocol
+import dev.soven.prismllm.proxy.modelListProtocolCandidates
 import dev.soven.prismllm.proxy.probeUpstreamProtocols
 import dev.soven.prismllm.proxy.resolveSavedCredential
 import dev.soven.prismllm.proxy.ModelConnectivityTestResult
@@ -685,9 +686,10 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 ?: saved?.protocols.orEmpty()
             val protocolAuthTypes = request.protocolAuthTypes ?: saved?.protocolAuthTypes.orEmpty()
             val protocolBaseUrls = request.protocolBaseUrls ?: saved?.protocolBaseUrls.orEmpty()
-            val discoveryProtocol = modelListProtocol(discoveryProtocols, authType, protocolAuthTypes, protocolBaseUrls)
-            val discoveryAuthType = effectiveAuthType(authType, protocolAuthTypes, discoveryProtocol)
+            val discoveryCandidates = modelListProtocolCandidates(discoveryProtocols, authType, protocolAuthTypes, protocolBaseUrls)
+            val discoveryProtocol = discoveryCandidates.first()
             val discoveryBaseUrl = effectiveBaseUrl(baseUrl, protocolBaseUrls, discoveryProtocol)
+            val usingSavedCredential = request.credential.isNullOrBlank()
             val credential = request.credential
                 ?.takeIf { it.isNotBlank() }
                 ?: saved?.let { channel ->
@@ -715,12 +717,37 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 channelEgressProxy(app, saved, savedCredential)
             } else null
             val models = withUpstreamClient(app, egressProxy) { egressClient ->
-                fetchUpstreamModels(
-                    discoveryBaseUrl, credential, egressClient, discoveryAuthType,
-                    protocol = discoveryProtocol,
-                    globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
-                    channelOverrides = request.requestOverrides ?: saved?.requestOverrides ?: UpstreamRequestOverrides(),
-                    headerProfiles = app.upstreamHeaderCatalogService.profiles(),
+                val candidates = if (usingSavedCredential && saved != null) {
+                    discoveryCandidates.filter { candidate ->
+                        effectiveBaseUrl(baseUrl, protocolBaseUrls, candidate).trimEnd('/') ==
+                            effectiveBaseUrl(saved.baseUrl, saved.protocolBaseUrls, candidate).trimEnd('/')
+                    }
+                } else {
+                    discoveryCandidates
+                }
+                var lastError: GatewayError? = null
+                for (candidate in candidates) {
+                    try {
+                        return@withUpstreamClient fetchUpstreamModels(
+                            effectiveBaseUrl(baseUrl, protocolBaseUrls, candidate),
+                            credential,
+                            egressClient,
+                            effectiveAuthType(authType, protocolAuthTypes, candidate),
+                            protocol = candidate,
+                            globalOverrides = app.upstreamRequestSettingsRepository.load().overrides,
+                            channelOverrides = request.requestOverrides ?: saved?.requestOverrides ?: UpstreamRequestOverrides(),
+                            headerProfiles = app.upstreamHeaderCatalogService.profiles(),
+                        )
+                    } catch (cause: GatewayError) {
+                        if (!cause.allowsModelListProtocolFallback()) throw cause
+                        lastError = cause
+                    }
+                }
+                throw lastError ?: GatewayError(
+                    HttpStatusCode.BadGateway,
+                    "upstream_models_invalid",
+                    "上游返回的模型列表格式无法识别",
+                    "api_error",
                 )
             }
                 .map {

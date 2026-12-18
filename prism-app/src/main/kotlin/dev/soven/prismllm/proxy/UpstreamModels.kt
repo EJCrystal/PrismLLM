@@ -51,15 +51,25 @@ suspend fun fetchUpstreamModels(
     if (authorizedOnly && credentialRef.models.isEmpty()) return emptyList()
     val credential = resolveSavedCredential(credentials, credentialRef)
 
-    val protocol = channel.modelListProtocol()
-    val baseUrl = channel.baseUrlFor(protocol)
-    val models = fetchUpstreamModels(
-        baseUrl, credential, httpClient, channel.authTypeFor(protocol),
-        protocol = protocol, globalOverrides = globalOverrides, channelOverrides = channel.requestOverrides,
-        headerProfiles = headerProfiles, strictCatalog = strictCatalog,
-    )
-    return if (authorizedOnly) models.filter { credentialRef.supports(it.id) } else models
+    var lastError: GatewayError? = null
+    for (protocol in channel.modelListProtocolCandidates()) {
+        try {
+            val models = fetchUpstreamModels(
+                channel.baseUrlFor(protocol), credential, httpClient, channel.authTypeFor(protocol),
+                protocol = protocol, globalOverrides = globalOverrides, channelOverrides = channel.requestOverrides,
+                headerProfiles = headerProfiles, strictCatalog = strictCatalog,
+            )
+            return if (authorizedOnly) models.filter { credentialRef.supports(it.id) } else models
+        } catch (cause: GatewayError) {
+            if (!cause.allowsModelListProtocolFallback()) throw cause
+            lastError = cause
+        }
+    }
+    throw lastError ?: invalidModelList()
 }
+
+internal fun GatewayError.allowsModelListProtocolFallback(): Boolean =
+    code == "upstream_models_error" || code == "upstream_models_invalid"
 
 /**
  * 使用尚未保存的渠道地址和凭据发现上游模型，供新增渠道时预选授权模型。
