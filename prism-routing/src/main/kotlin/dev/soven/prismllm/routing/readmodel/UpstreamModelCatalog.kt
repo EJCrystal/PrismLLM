@@ -52,18 +52,18 @@ class UpstreamModelCatalog(
         return channels.flatMap { channel ->
             channel.modelMappings.mapNotNull { mapping ->
                 if (!mapping.catalogActive || !scope.allowsModel(mapping.publicModelId)) return@mapNotNull null
-                val protocols = routes[mapping.publicModelId]?.entries.orEmpty().asSequence()
+                val effectiveProtocols = channel.protocolsFor(mapping)
+                if (effectiveProtocols.isEmpty()) return@mapNotNull null
+                val hasRoutableCredential = routes[mapping.publicModelId]?.entries.orEmpty().asSequence()
                     .filter { it.channelId == channel.id }
                     .mapNotNull { credentials[it] }
-                    .filter { it.isRoutable(now) && it.supports(mapping.upstreamModel) && scope.allowsCredential(channel.id, it) }
-                    .flatMap { channel.protocols.asSequence() }
-                    .toSet()
-                if (protocols.isEmpty()) return@mapNotNull null
+                    .any { it.isRoutable(now) && it.supports(mapping.upstreamModel) && scope.allowsCredential(channel.id, it) }
+                if (!hasRoutableCredential) return@mapNotNull null
                 DirectModel(
                     publicId = mapping.publicModelId,
                     upstreamModel = mapping.upstreamModel,
                     canonicalModelId = mapping.canonicalModelId,
-                    channel = channel.copy(protocols = channel.protocols.filter { it in protocols }),
+                    channel = channel.copy(protocols = effectiveProtocols),
                 )
             }
         }
@@ -123,7 +123,7 @@ class UpstreamModelCatalog(
         }
         val modelAccessDenied = configuredModels.isNotEmpty() && !scope.allowsModel(model)
         val accessDenied = modelAccessDenied || (configuredModels.isNotEmpty() && diagnosticModels.isEmpty())
-        val protocolReachable = !accessDenied && diagnosticModels.any { supportsProtocol(protocol, it.channel.protocols) }
+        val protocolReachable = !accessDenied && diagnosticModels.any { supportsProtocol(protocol, it.channel.protocolsFor(it.mapping)) }
         val routeCredentials = route?.let { configuredRouteCredentials(model, it, snapshot) }.orEmpty()
         val candidates = if (route == null || accessDenied) emptyList() else routeCandidates(
             model = model,
@@ -185,11 +185,12 @@ class UpstreamModelCatalog(
         return route.entries.flatMapIndexed { position, identity ->
             val channel = channelsById[identity.channelId] ?: return@flatMapIndexed emptyList()
             val credential = credentials[identity] ?: return@flatMapIndexed emptyList()
-            val protocols = channel.protocols
             channel.modelMappings.asSequence()
                 .filter { it.catalogActive && it.publicModelId == model && credential.supports(it.upstreamModel) }
                 .sortedBy { it.upstreamModel }
-                .map { mapping -> ConfiguredRouteCredential(position, channel, credential, mapping, protocols) }
+                .map { mapping ->
+                    ConfiguredRouteCredential(position, channel, credential, mapping, channel.protocolsFor(mapping))
+                }
                 .toList()
         }
     }

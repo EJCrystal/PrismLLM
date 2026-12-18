@@ -119,6 +119,7 @@ data class ChannelModelMappingRequest(
     val upstreamModel: String,
     val canonicalModelId: String? = null,
     val mappingSource: String? = null,
+    val protocols: List<String>? = null,
 )
 
 /**
@@ -386,6 +387,7 @@ data class ChannelModelMappingResponse(
     val upstreamModel: String,
     val canonicalModelId: String? = null,
     val mappingSource: String? = null,
+    val protocols: List<String>? = null,
 )
 
 fun ChannelRecord.toResponse() = ChannelResponse(
@@ -406,6 +408,7 @@ fun ChannelRecord.toResponse() = ChannelResponse(
             upstreamModel = it.upstreamModel,
             canonicalModelId = it.canonicalModelId,
             mappingSource = it.mappingSource,
+            protocols = it.protocols?.map { protocol -> protocol.value },
         )
     },
     priority = priority,
@@ -1211,6 +1214,7 @@ data class ChannelModelResponse(
     val authorized: Boolean = false,
     val canonicalModelId: String? = null,
     val mappingSource: String? = null,
+    val protocols: List<String>? = null,
 )
 
 /**

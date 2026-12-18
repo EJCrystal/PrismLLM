@@ -268,10 +268,21 @@ class ChannelRepository(
         if (updated == 0) {
             null
         } else {
+            val effectiveProtocols = protocols?.distinct() ?: GatewayProtocol.parse(existingChannel[Channels.protocols])
             if (modelMappings != null) {
                 val submitted = modelMappings.map { it.upstreamModel }.toSet()
-                val dormant = modelsForInTransaction(id).filter { !it.catalogActive && it.upstreamModel !in submitted }
+                val dormant = modelsForInTransaction(id)
+                    .filter { !it.catalogActive && it.upstreamModel !in submitted }
+                    .map { pruneDormantProtocols(it, effectiveProtocols) }
                 saveModels(id, modelMappings + dormant, now)
+            } else if (protocols != null) {
+                val currentMappings = modelsForInTransaction(id)
+                val pruned = currentMappings.map { mapping ->
+                    if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
+                }
+                if (pruned != currentMappings) {
+                    saveModels(id, pruned, now)
+                }
             }
             if (keys != null) saveKeys(id, keys.map { key ->
                 imported[key.egressProxyId]?.let { key.copy(egressProxyId = it) } ?: key
@@ -311,7 +322,7 @@ class ChannelRepository(
                 when {
                     mapping.upstreamModel in fetchedModels -> mapping.copy(catalogActive = true)
                     mapping.upstreamModel !in removed -> mapping
-                    mapping.canonicalModelId != null || mapping.mappingSource != null -> mapping.copy(catalogActive = false)
+                    mapping.canonicalModelId != null || mapping.mappingSource != null || mapping.protocols != null -> mapping.copy(catalogActive = false)
                     else -> null
                 }
             } + (fetchedModels - previous.keys).map { ChannelModelRecord(it) }
@@ -421,6 +432,10 @@ class ChannelRepository(
                 this[ChannelModels.canonicalModelId] = mapping.canonicalModelId
                 this[ChannelModels.mappingSource] = mapping.mappingSource
                 this[ChannelModels.catalogActive] = mapping.catalogActive
+                this[ChannelModels.protocols] = mapping.protocols
+                    ?.distinct()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.joinToString(",") { it.value }
             }
             if (mapping.upstreamModel in previous) {
                 ChannelModels.update({
@@ -655,6 +670,7 @@ internal fun loadChannelModelMappingsInTransaction(
                     canonicalModelId = it[ChannelModels.canonicalModelId],
                     mappingSource = it[ChannelModels.mappingSource],
                     catalogActive = it[ChannelModels.catalogActive],
+                    protocols = GatewayProtocol.parseOrNull(it[ChannelModels.protocols]),
                 )
             }.sortedBy { it.upstreamModel }
         }
@@ -724,4 +740,14 @@ internal fun loadChannelKeysInTransaction(
             )
         }
     }
+}
+
+private fun pruneDormantProtocols(
+    mapping: ChannelModelRecord,
+    allowedProtocols: List<GatewayProtocol>,
+): ChannelModelRecord {
+    val override = mapping.protocols ?: return mapping
+    val allowed = allowedProtocols.toSet()
+    val kept = override.filter { it in allowed }.distinct().takeIf { it.isNotEmpty() }
+    return mapping.copy(protocols = kept)
 }

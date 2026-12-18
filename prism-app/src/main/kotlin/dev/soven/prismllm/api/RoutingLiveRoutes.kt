@@ -169,6 +169,8 @@ private suspend fun GatewayApplication.availableLiveCandidates(
         if (!channel.enabled || channel.protocols.isEmpty()) continue
         val mappings = channel.modelMappings.filter { it.catalogActive && it.publicModelId == modelId }.sortedBy { it.upstreamModel }
         for (mapping in mappings) {
+            val effectiveProtocols = channel.protocolsFor(mapping)
+            if (effectiveProtocols.isEmpty()) continue
             for (credential in channel.keysFor(mapping.upstreamModel, sampledAt)) {
                 val identity = key(channel.id, credential.id, mapping.upstreamModel)
                 if (identity in candidates) continue
@@ -182,7 +184,7 @@ private suspend fun GatewayApplication.availableLiveCandidates(
                     credentialId = credential.id,
                     credentialName = credential.name,
                     upstreamModel = mapping.upstreamModel,
-                    protocols = channel.protocols.map { it.value },
+                    protocols = effectiveProtocols.map { it.value },
                     position = definition?.position ?: order,
                     order = order,
                     state = when {

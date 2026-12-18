@@ -20,7 +20,14 @@ data class ChannelModelRecord(
     val mappingSource: String? = null,
     /** 休眠的人工映射保留在目录中，但不能参与路由。 */
     val catalogActive: Boolean = true,
+    /** 可选的模型级出站协议覆盖；为 null 时继承渠道协议。 */
+    val protocols: List<GatewayProtocol>? = null,
 ) {
+    init {
+        require(protocols == null || protocols.isNotEmpty()) {
+            "channel model protocols override must be null or non-empty"
+        }
+    }
     /**
      * 对外暴露、也是数据面请求匹配的模型 ID。
      *
@@ -145,6 +152,17 @@ data class ChannelRecord(
     val keyDisablePolicySet: Boolean get() = keyDisableMode != ChannelKeyDisableMode.INHERIT
 
     fun baseUrlFor(protocol: GatewayProtocol?): String = effectiveBaseUrl(baseUrl, protocolBaseUrls, protocol)
+
+    /** 解析该渠道下指定模型映射的有效协议列表；未配置覆盖时继承渠道协议。 */
+    fun protocolsFor(mapping: ChannelModelRecord?): List<GatewayProtocol> {
+        val override = mapping?.protocols ?: return protocols
+        val allowed = protocols.toSet()
+        return override.filter { it in allowed }.distinct()
+    }
+
+    /** 解析该渠道下指定上游模型的有效协议列表；未配置覆盖时继承渠道协议。 */
+    fun protocolsFor(upstreamModel: String): List<GatewayProtocol> =
+        protocolsFor(modelMappings.firstOrNull { it.upstreamModel == upstreamModel })
 
     val models: List<String> get() = modelMappings.filter { it.catalogActive }.map { it.upstreamModel }
 

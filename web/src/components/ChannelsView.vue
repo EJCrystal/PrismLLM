@@ -51,7 +51,7 @@ import {
   type ProviderListItem,
 } from '../utils/providerDisplay'
 import type { ChannelFormDraft, OriginalModelMapping } from '../utils/channelForm'
-import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, isKeyRoutable, mergeProbedProtocols, normalizeProtocolBaseUrls, removeProbeAddedProtocols } from '../utils/channelForm'
+import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, isKeyRoutable, mergeProbedProtocols, modelProtocolSnapshot, normalizeModelProtocolList, normalizeProtocolBaseUrls, pruneModelProtocolsToChannel, removeProbeAddedProtocols, toggleModelProtocolOverride } from '../utils/channelForm'
 import { channelKeyRateLimitSummary, normalizeChannelKeyRateLimit, validateChannelKeyRateLimit } from '../utils/channelKeyRateLimit'
 import {
   canProbeSavedChannel,
@@ -417,6 +417,7 @@ function channelFormSnapshot(useEditor = true): string {
     },
     keys: channelKeys.value.map(keyDirtySnapshot),
     canonicalModels: canonicalModelSnapshot(canonicalModels),
+    modelProtocols: modelProtocolSnapshot(modelProtocols, authorizedModels.value, form.protocols),
   })
 }
 
@@ -482,7 +483,10 @@ const mappingSearch = ref('')
 const showAllMappings = ref(false)
 let keyDraftSeq = 0
 const canonicalModels = reactive<Record<string, string>>({})
+const modelProtocols = reactive<Record<string, string[]>>({})
 const originalMappings = reactive<Record<string, OriginalModelMapping>>({})
+const selectedMappingModels = ref<string[]>([])
+const batchProtocols = ref<string[]>([])
 const probeRequests = createRequestTracker(() => {
   probing.value = false
 })
@@ -502,11 +506,11 @@ const form = reactive<ChannelFormState>({
   requestOverrides: normalizeRequestOverrides(),
 })
 
-const protocolOptions: Array<{ value: string; label: string }> = [
-  { value: 'chat_completions', label: 'Chat Completions' },
-  { value: 'responses', label: 'Responses' },
-  { value: 'messages', label: 'Anthropic Messages' },
-  { value: 'gemini', label: 'Gemini' },
+const protocolOptions: Array<{ value: string; label: string; shortLabel: string }> = [
+  { value: 'chat_completions', label: 'Chat Completions', shortLabel: 'Chat' },
+  { value: 'responses', label: 'Responses', shortLabel: 'Responses' },
+  { value: 'messages', label: 'Anthropic Messages', shortLabel: 'Messages' },
+  { value: 'gemini', label: 'Gemini', shortLabel: 'Gemini' },
 ]
 
 function authTypeLabel(value: string): string {
@@ -539,11 +543,33 @@ function keepProtocolAsManual(protocol: string): void {
   probeAddedProtocols = probeAddedProtocols.filter((added) => added !== protocol)
 }
 
+function syncModelProtocolsWithChannel(protocols: readonly string[] = form.protocols): void {
+  if (hydratingChannelForm) return
+  if (batchProtocols.value.some((protocol) => !protocols.includes(protocol))) {
+    batchProtocols.value = batchProtocols.value.filter((protocol) => protocols.includes(protocol))
+  }
+  const { prunedCount, resetCount } = pruneModelProtocolsToChannel(modelProtocols, protocols)
+  if (prunedCount > 0 || resetCount > 0) {
+    const total = prunedCount + resetCount
+    const detail = resetCount > 0 ? `（其中 ${resetCount} 个已恢复继承渠道协议）` : ''
+    notify(`已同步调整 ${total} 个模型的协议覆盖${detail}`, 'warning')
+  }
+}
+
+function toggleChannelProtocol(protocol: string): void {
+  const index = form.protocols.indexOf(protocol)
+  if (index >= 0) form.protocols.splice(index, 1)
+  else form.protocols.push(protocol)
+  keepProtocolAsManual(protocol)
+  syncModelProtocolsWithChannel()
+}
+
 function moveProtocol(index: number, delta: number): void {
   const next = index + delta
   if (next < 0 || next >= form.protocols.length) return
   const [item] = form.protocols.splice(index, 1)
   form.protocols.splice(next, 0, item)
+  syncModelProtocolsWithChannel()
 }
 
 // 打开或切换渠道时会批量回填 Base URL、认证方式、协议与密钥，
@@ -649,7 +675,16 @@ const authorizedModels = computed(() => {
   channelKeys.value.forEach((key) => key.models.forEach((model) => models.add(model)))
   return [...models].sort()
 })
-const mappingCount = computed(() => authorizedModels.value.filter((modelId) => canonicalModels[modelId]?.trim()).length)
+const enabledProtocolOptions = computed(() =>
+  form.protocols
+    .map((protocol) => protocolOptions.find((option) => option.value === protocol))
+    .filter((option): option is { value: string; label: string; shortLabel: string } => Boolean(option)),
+)
+const canonicalMappingCount = computed(() => authorizedModels.value.filter((modelId) => canonicalModels[modelId]?.trim()).length)
+const protocolOverrideCount = computed(() => authorizedModels.value.filter((modelId) => Boolean(modelProtocols[modelId]?.length)).length)
+const mappingCount = computed(() =>
+  authorizedModels.value.filter((modelId) => Boolean(canonicalModels[modelId]?.trim() || modelProtocols[modelId]?.length)).length,
+)
 const formSectionTabs = computed<Array<{ id: ChannelFormSectionId; label: string; count: string }>>(() => [
   { id: 'basic', label: '基础', count: '' },
   { id: 'protocols', label: '协议', count: String(form.protocols.length) },
@@ -662,7 +697,7 @@ const protocolRows = computed(() => {
   const resultByProtocol = new Map(probeResults.value.map((result) => [result.protocol, result]))
   const enabled = form.protocols
     .map((protocol) => protocolOptions.find((option) => option.value === protocol))
-    .filter((option): option is { value: string; label: string } => Boolean(option))
+    .filter((option): option is { value: string; label: string; shortLabel: string } => Boolean(option))
   const disabled = protocolOptions.filter((option) => !form.protocols.includes(option.value))
   return [...enabled, ...disabled].map((option) => {
     const result = resultByProtocol.get(option.value)
@@ -694,15 +729,41 @@ const visibleMappingModels = computed(() => {
   const query = mappingSearch.value.trim().toLowerCase()
   const source = query || showAllMappings.value
     ? authorizedModels.value
-    : authorizedModels.value.filter((modelId) => canonicalModels[modelId]?.trim())
+    : authorizedModels.value.filter((modelId) => Boolean(canonicalModels[modelId]?.trim() || modelProtocols[modelId]?.length))
   return query
-    ? source.filter((modelId) => modelId.toLowerCase().includes(query))
+    ? source.filter((modelId) =>
+        modelId.toLowerCase().includes(query)
+        || (canonicalModels[modelId] || '').toLowerCase().includes(query),
+      )
     : source
 })
+
+const selectedMappingSet = computed(() => new Set(selectedMappingModels.value))
+const selectedMappingCount = computed(() => selectedMappingModels.value.length)
+const allVisibleMappingsSelected = computed(() =>
+  visibleMappingModels.value.length > 0
+  && visibleMappingModels.value.every((modelId) => selectedMappingSet.value.has(modelId)),
+)
+const someVisibleMappingsSelected = computed(() =>
+  !allVisibleMappingsSelected.value
+  && visibleMappingModels.value.some((modelId) => selectedMappingSet.value.has(modelId)),
+)
 
 watch(mappingCount, (count) => {
   if (count === 0) showAllMappings.value = true
 })
+
+watch(authorizedModels, (models) => {
+  const allowed = new Set(models)
+  if (selectedMappingModels.value.some((modelId) => !allowed.has(modelId))) {
+    selectedMappingModels.value = selectedMappingModels.value.filter((modelId) => allowed.has(modelId))
+  }
+})
+
+watch(
+  () => [...form.protocols],
+  (nextProtocols) => syncModelProtocolsWithChannel(nextProtocols),
+)
 
 const canProbeProtocols = computed(() => {
   const savedChannel = channels.value.find((channel) => channel.id === editingId.value)
@@ -1241,6 +1302,7 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       ?? (isMobile.value ? defaultChannelKey.value : channelKeys.value[0])
     selectedChannelKeyId.value = initialKey?.localId || null
     expandedChannelKeyId.value = isMobile.value ? initialKey?.localId || null : null
+    const channelProtocols = channel.protocols?.length ? [...channel.protocols] : ['chat_completions']
     clearMappings()
     ;(channel.modelMappings || []).forEach((mapping) => {
       originalMappings[mapping.upstreamModel] = {
@@ -1250,6 +1312,10 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       if (mapping.canonicalModelId) {
         canonicalModels[mapping.upstreamModel] = mapping.canonicalModelId
       }
+      const overrideProtocols = normalizeModelProtocolList(mapping.protocols, channelProtocols)
+      if (overrideProtocols) {
+        modelProtocols[mapping.upstreamModel] = overrideProtocols
+      }
     })
     showAllMappings.value = mappingCount.value === 0
     Object.assign(form, {
@@ -1258,7 +1324,7 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       authType: channel.authType || 'bearer',
       protocolAuthTypes: { ...(channel.protocolAuthTypes || {}) },
       protocolBaseUrls: { ...(channel.protocolBaseUrls || {}) },
-      protocols: channel.protocols?.length ? [...channel.protocols] : ['chat_completions'],
+      protocols: channelProtocols,
       enabled: channel.enabled,
       priority: channel.priority ?? 1,
       tags: [...(channel.tags || [])],
@@ -1297,7 +1363,80 @@ function copyUpstreamToCanonical(modelId: string): void {
 
 function clearMappings() {
   Object.keys(canonicalModels).forEach((key) => delete canonicalModels[key])
+  Object.keys(modelProtocols).forEach((key) => delete modelProtocols[key])
   Object.keys(originalMappings).forEach((key) => delete originalMappings[key])
+  selectedMappingModels.value = []
+  batchProtocols.value = []
+}
+
+function isModelProtocolSelected(modelId: string, protocol: string): boolean {
+  return Boolean(modelProtocols[modelId]?.includes(protocol))
+}
+
+function toggleModelProtocol(modelId: string, protocol: string): void {
+  const next = toggleModelProtocolOverride(modelProtocols[modelId], protocol, form.protocols)
+  if (next) modelProtocols[modelId] = next
+  else delete modelProtocols[modelId]
+}
+
+function resetModelProtocols(modelId: string): void {
+  delete modelProtocols[modelId]
+}
+
+function toggleMappingSelection(modelId: string): void {
+  if (selectedMappingSet.value.has(modelId)) {
+    selectedMappingModels.value = selectedMappingModels.value.filter((item) => item !== modelId)
+  } else {
+    selectedMappingModels.value = [...selectedMappingModels.value, modelId]
+  }
+}
+
+function toggleSelectAllVisibleMappings(): void {
+  const visible = visibleMappingModels.value
+  if (!visible.length) return
+  if (allVisibleMappingsSelected.value) {
+    const visibleSet = new Set(visible)
+    selectedMappingModels.value = selectedMappingModels.value.filter((item) => !visibleSet.has(item))
+  } else {
+    const merged = new Set(selectedMappingModels.value)
+    visible.forEach((item) => merged.add(item))
+    selectedMappingModels.value = [...merged]
+  }
+}
+
+function clearSelectedMappings(): void {
+  selectedMappingModels.value = []
+}
+
+function toggleBatchProtocol(protocol: string): void {
+  if (!form.protocols.includes(protocol)) return
+  const exists = batchProtocols.value.includes(protocol)
+  const next = exists
+    ? batchProtocols.value.filter((item) => item !== protocol)
+    : [...batchProtocols.value, protocol]
+  batchProtocols.value = normalizeModelProtocolList(next, form.protocols) ?? []
+}
+
+function applyBatchProtocols(): void {
+  const targets = selectedMappingModels.value
+  const normalized = normalizeModelProtocolList(batchProtocols.value, form.protocols)
+  if (!targets.length || !normalized) return
+  targets.forEach((modelId) => {
+    modelProtocols[modelId] = [...normalized]
+  })
+  const labels = normalized
+    .map((protocol) => protocolOptions.find((option) => option.value === protocol)?.shortLabel || protocol)
+    .join(' / ')
+  notify(`已为 ${targets.length} 个模型设置协议覆盖：${labels}`)
+}
+
+function resetBatchProtocols(): void {
+  const targets = selectedMappingModels.value
+  if (!targets.length) return
+  targets.forEach((modelId) => {
+    delete modelProtocols[modelId]
+  })
+  notify(`已将 ${targets.length} 个模型恢复继承渠道协议`)
 }
 
 function probeState(result: ProtocolProbeResult): { label: string; className: string } {
@@ -1458,6 +1597,7 @@ async function save(): Promise<void> {
       canonicalModels,
       originalMappings,
       channelKeys.value,
+      modelProtocols,
     )
     const currentEditingId = editingId.value
     const wasEditing = currentEditingId !== null
@@ -2030,11 +2170,10 @@ onMounted(() => {
               >
                 <label class="protocol-check">
                   <input
-                    v-model="form.protocols"
                     type="checkbox"
-                    :value="row.value"
+                    :checked="row.enabled"
                     :aria-label="'启用 ' + row.label"
-                    @change="keepProtocolAsManual(row.value)"
+                    @change="toggleChannelProtocol(row.value)"
                   />
                 </label>
                 <div class="protocol-name">
@@ -2243,10 +2382,11 @@ onMounted(() => {
             aria-labelledby="channel-form-tab-models"
           >
             <div class="channel-form-section-head">
-              <div><h3>模型映射</h3><p>设置对外模型 ID；留空沿用上游名。</p></div>
+              <div><h3>模型映射</h3><p>设置对外模型 ID 和单模型协议覆盖；未设置时沿用上游名并继承渠道协议。</p></div>
               <div class="channel-form-section-actions">
                 <span class="badge neutral">{{ authorizedModels.length }} 个模型</span>
-                <span v-if="mappingCount" class="badge info">{{ mappingCount }} 个自定义</span>
+                <span v-if="canonicalMappingCount" class="badge info">{{ canonicalMappingCount }} 个映射</span>
+                <span v-if="protocolOverrideCount" class="badge info">{{ protocolOverrideCount }} 个协议覆盖</span>
               </div>
             </div>
 
@@ -2261,7 +2401,7 @@ onMounted(() => {
               <div class="channel-mapping-toolbar">
                 <label class="search-box channel-mapping-search">
                   <Icon name="search" :size="15" />
-                  <input v-model="mappingSearch" type="search" placeholder="搜索上游模型" />
+                  <input v-model="mappingSearch" type="search" placeholder="搜索上游模型或对外 ID" />
                 </label>
                 <button
                   v-if="mappingCount"
@@ -2273,61 +2413,153 @@ onMounted(() => {
                 </button>
               </div>
 
+              <div class="channel-mapping-batch-bar">
+                <div class="channel-mapping-batch-selection">
+                  <label class="channel-mapping-select-all">
+                    <input
+                      type="checkbox"
+                      :checked="allVisibleMappingsSelected"
+                      :indeterminate="someVisibleMappingsSelected"
+                      :disabled="!visibleMappingModels.length"
+                      @change="toggleSelectAllVisibleMappings"
+                    />
+                    <span>全选当前 ({{ visibleMappingModels.length }})</span>
+                  </label>
+                  <span v-if="selectedMappingCount" class="badge info">已选 {{ selectedMappingCount }} 个</span>
+                  <button
+                    v-if="selectedMappingCount"
+                    type="button"
+                    class="link-button small"
+                    @click="clearSelectedMappings"
+                  >清空选择</button>
+                </div>
+                <div class="channel-mapping-batch-protocols">
+                  <span class="channel-mapping-batch-label">批量协议</span>
+                  <div class="model-protocol-pills" role="group" aria-label="批量协议选择">
+                    <button
+                      v-for="option in enabledProtocolOptions"
+                      :key="option.value"
+                      type="button"
+                      class="model-protocol-pill"
+                      :class="{ 'is-active': batchProtocols.includes(option.value) }"
+                      :aria-pressed="batchProtocols.includes(option.value)"
+                      :title="option.label"
+                      @click="toggleBatchProtocol(option.value)"
+                    >{{ option.shortLabel }}</button>
+                  </div>
+                  <button
+                    type="button"
+                    class="button subtle mini"
+                    :disabled="!selectedMappingCount || !batchProtocols.length"
+                    @click="applyBatchProtocols"
+                  >应用到已选</button>
+                  <button
+                    type="button"
+                    class="button ghost mini"
+                    :disabled="!selectedMappingCount"
+                    @click="resetBatchProtocols"
+                  >恢复继承</button>
+                </div>
+              </div>
+
               <div class="channel-canonical-section">
                 <div class="channel-canonical-header">
+                  <span></span>
                   <span>上游模型</span>
                   <span></span>
                   <span>对外模型 ID（留空沿用上游名；多个上游可映射为同一个 ID）</span>
                 </div>
-                <div v-for="modelId in visibleMappingModels" :key="modelId" class="channel-canonical-row">
-                  <div class="channel-canonical-model">
+                <div
+                  v-for="modelId in visibleMappingModels"
+                  :key="modelId"
+                  class="channel-canonical-row"
+                  :class="{
+                    'is-selected': selectedMappingSet.has(modelId),
+                    'has-protocol-override': Boolean(modelProtocols[modelId]?.length),
+                  }"
+                >
+                  <div class="channel-canonical-main">
+                    <label class="channel-mapping-row-check">
+                      <input
+                        type="checkbox"
+                        :checked="selectedMappingSet.has(modelId)"
+                        :aria-label="'选择模型 ' + modelId"
+                        @change="toggleMappingSelection(modelId)"
+                      />
+                    </label>
+                    <div class="channel-canonical-model">
+                      <button
+                        type="button"
+                        class="channel-canonical-upstream"
+                        :title="'点击将「' + modelId + '」填入右侧'"
+                        @click="copyUpstreamToCanonical(modelId)"
+                      >
+                        <code>{{ modelId }}</code>
+                      </button>
+                      <button
+                        type="button"
+                        class="button ghost mini channel-mapping-fill-btn"
+                        @click="copyUpstreamToCanonical(modelId)"
+                      >填入</button>
+                    </div>
                     <button
                       type="button"
-                      class="channel-canonical-upstream"
-                      :title="'点击将「' + modelId + '」填入右侧'"
+                      class="channel-canonical-arrow-btn"
+                      :title="'点击将「' + modelId + '」填入右侧输入框'"
+                      :aria-label="'填入 ' + modelId"
                       @click="copyUpstreamToCanonical(modelId)"
                     >
-                      <code>{{ modelId }}</code>
+                      <Icon name="arrow" :size="13" />
                     </button>
-                    <button
-                      type="button"
-                      class="button ghost mini channel-mapping-fill-btn"
-                      @click="copyUpstreamToCanonical(modelId)"
-                    >填入</button>
+                    <div class="channel-canonical-input-wrap">
+                      <span class="channel-canonical-input-prefix">
+                        <Icon name="models" :size="13" />
+                      </span>
+                      <input
+                        :id="`canonical-input-${modelId}`"
+                        v-model="canonicalModels[modelId]"
+                        placeholder="留空沿用上游名"
+                        autocomplete="off"
+                        spellcheck="false"
+                      />
+                      <button
+                        v-if="canonicalModels[modelId]"
+                        type="button"
+                        class="channel-canonical-clear"
+                        title="恢复默认（沿用上游名）"
+                        @click="clearMapping(modelId)"
+                      >
+                        <Icon name="close" :size="12" />
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    class="channel-canonical-arrow-btn"
-                    :title="'点击将「' + modelId + '」填入右侧输入框'"
-                    :aria-label="'填入 ' + modelId"
-                    @click="copyUpstreamToCanonical(modelId)"
-                  >
-                    <Icon name="arrow" :size="13" />
-                  </button>
-                  <div class="channel-canonical-input-wrap">
-                    <span class="channel-canonical-input-prefix">
-                      <Icon name="models" :size="13" />
-                    </span>
-                    <input
-                      :id="`canonical-input-${modelId}`"
-                      v-model="canonicalModels[modelId]"
-                      placeholder="留空沿用上游名"
-                      autocomplete="off"
-                      spellcheck="false"
-                    />
-                    <button
-                      v-if="canonicalModels[modelId]"
-                      type="button"
-                      class="channel-canonical-clear"
-                      title="恢复默认（沿用上游名）"
-                      @click="clearMapping(modelId)"
-                    >
-                      <Icon name="close" :size="12" />
-                    </button>
+                  <div class="channel-canonical-protocols" role="group" :aria-label="modelId + ' 协议覆盖'">
+                    <span class="channel-canonical-protocols-label">协议</span>
+                    <div class="model-protocol-pills">
+                      <button
+                        type="button"
+                        class="model-protocol-pill is-inherit"
+                        :class="{ 'is-active': !modelProtocols[modelId]?.length }"
+                        :aria-pressed="!modelProtocols[modelId]?.length"
+                        title="继承渠道启用的全部协议"
+                        @click="resetModelProtocols(modelId)"
+                      >继承渠道</button>
+                      <button
+                        v-for="option in enabledProtocolOptions"
+                        :key="option.value"
+                        type="button"
+                        class="model-protocol-pill"
+                        :class="{ 'is-active': isModelProtocolSelected(modelId, option.value) }"
+                        :aria-pressed="isModelProtocolSelected(modelId, option.value)"
+                        :title="option.label"
+                        @click="toggleModelProtocol(modelId, option.value)"
+                      >{{ option.shortLabel }}</button>
+                    </div>
                   </div>
                 </div>
                 <p v-if="!visibleMappingModels.length" class="channel-form-empty-inline">没有匹配的模型。</p>
               </div>
+              <p class="channel-form-note">默认继承渠道协议；点击具体协议即可限制该模型仅使用选中的出站协议（多选时遵循渠道协议顺序）。</p>
             </template>
           </section>
 
@@ -2512,10 +2744,29 @@ onMounted(() => {
 
 .channel-mapping-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .channel-mapping-search { flex: 1 1 220px; max-width: 320px; }
+.channel-mapping-batch-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); }
+.channel-mapping-batch-selection { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.channel-mapping-select-all { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; color: var(--ink); cursor: pointer; }
+.channel-mapping-select-all input,
+.channel-mapping-row-check input { width: 15px; height: 15px; accent-color: var(--brand); cursor: pointer; }
+.channel-mapping-batch-protocols { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.channel-mapping-batch-label { color: var(--form-muted); font-size: 11px; font-weight: 600; }
 .channel-canonical-section { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--glass-line); border-radius: 12px; background: var(--glass-field); }
-.channel-canonical-header { display: grid; grid-template-columns: minmax(200px, 1.2fr) 24px minmax(220px, 1.8fr); align-items: center; gap: 10px; padding: 0 10px; color: var(--form-muted); font-size: 10px; font-weight: 650; letter-spacing: .02em; }
-.channel-canonical-row { display: grid; grid-template-columns: minmax(200px, 1.2fr) 28px minmax(220px, 1.8fr); align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--glass-line); border-radius: 9px; background: var(--glass-field); transition: border-color .14s ease; }
+.channel-canonical-header { display: grid; grid-template-columns: 20px minmax(200px, 1.2fr) 24px minmax(220px, 1.8fr); align-items: center; gap: 10px; padding: 0 10px; color: var(--form-muted); font-size: 10px; font-weight: 650; letter-spacing: .02em; }
+.channel-canonical-row { display: grid; gap: 7px; padding: 8px 10px; border: 1px solid var(--glass-line); border-radius: 9px; background: var(--glass-field); transition: border-color .14s ease, background-color .14s ease; }
 .channel-canonical-row:hover { border-color: var(--glass-highlight); }
+.channel-canonical-row.is-selected { border-color: color-mix(in srgb, var(--brand) 55%, var(--glass-line)); }
+.channel-canonical-row.has-protocol-override { border-left: 2px solid var(--brand); }
+.channel-canonical-main { display: grid; grid-template-columns: 20px minmax(200px, 1.2fr) 28px minmax(220px, 1.8fr); align-items: center; gap: 10px; }
+.channel-mapping-row-check { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.channel-canonical-protocols { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-left: 30px; }
+.channel-canonical-protocols-label { color: var(--form-muted); font-size: 10.5px; font-weight: 600; flex: 0 0 auto; }
+.model-protocol-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.model-protocol-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; padding: 2px 8px; border: 1px solid var(--glass-line); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; font-weight: 550; line-height: 1.2; cursor: pointer; transition: border-color .14s ease, background-color .14s ease, color .14s ease; }
+.model-protocol-pill:hover { border-color: var(--glass-highlight); color: var(--ink); }
+.model-protocol-pill:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.model-protocol-pill.is-active { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 14%, transparent); color: var(--brand); font-weight: 650; }
+.model-protocol-pill.is-inherit.is-active { border-color: var(--line-strong); background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); }
 .channel-canonical-model { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .channel-canonical-model .channel-canonical-upstream { min-width: 0; flex: 1 1 auto; }
 .channel-canonical-input-wrap input { min-height: 34px; height: 34px; background: var(--glass-field); font-size: 12px; }
@@ -2663,11 +2914,17 @@ onMounted(() => {
   .channel-mapping-search { width: 100%; max-width: none; min-height: 44px; }
   .channel-mapping-search input { height: 44px; min-height: 44px; font-size: 16px; }
   .channel-canonical-section { padding: 10px; }
+  .channel-mapping-batch-bar { flex-direction: column; align-items: stretch; gap: 8px; }
+  .channel-mapping-batch-protocols { gap: 6px; }
   .channel-canonical-header { display: none; }
-  .channel-canonical-row { grid-template-columns: 1fr; gap: 7px; padding: 9px 10px; }
+  .channel-canonical-row { gap: 8px; padding: 9px 10px; }
+  .channel-canonical-main { grid-template-columns: 24px minmax(0, 1fr); gap: 7px 8px; }
+  .channel-canonical-main .channel-canonical-input-wrap { grid-column: 1 / -1; }
   .channel-canonical-model { flex-wrap: wrap; }
   .channel-canonical-upstream { min-height: 40px; }
   .channel-canonical-arrow-btn { display: none; }
+  .channel-canonical-protocols { padding-left: 0; gap: 6px; }
+  .model-protocol-pill { min-height: 32px; padding: 4px 10px; font-size: 12px; }
   .channel-mapping-fill-btn { display: inline-flex; }
   .channel-canonical-input-wrap input { min-height: 44px; height: 44px; padding-right: 46px !important; font-size: 16px; }
   .channel-canonical-input-wrap input::placeholder { font-size: 12px; }
@@ -2679,6 +2936,7 @@ onMounted(() => {
   .channel-key-nav-item.is-active,
   .channel-key-detail,
   .channel-key-accordion-item,
+  .channel-mapping-batch-bar,
   .channel-canonical-section,
   .channel-canonical-row,
   .channel-mobile-card,
