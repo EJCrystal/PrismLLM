@@ -2,6 +2,7 @@ package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
+import dev.soven.prismllm.channel.persistence.ChannelModelProtocolsInvalidException
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import io.ktor.client.request.header
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -1156,7 +1158,7 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.BadRequest, rejectedTest.status, rejectedTest.bodyAsText())
             assertTrue(rejectedTest.bodyAsText().contains("model_test_protocol_unsupported"))
 
-            val emptyOverride = client.put("/admin/api/channels/$channelId") {
+            val legacyOmitted = client.put("/admin/api/channels/$channelId") {
                 header(HttpHeaders.Cookie, "gw_session=${session.token}")
                 header("X-CSRF-Token", session.session.csrf)
                 contentType(ContentType.Application.Json)
@@ -1167,13 +1169,19 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
                         "protocols":["chat_completions","gemini"],
                         "enabled":true,
                         "modelMappings":[
-                            {"upstreamModel":"gemini-4-neon","protocols":[]},
+                            {"upstreamModel":"gemini-4-neon"},
                             {"upstreamModel":"gpt-5"}
                         ]
                     }""",
                 )
             }
-            assertEquals(HttpStatusCode.BadRequest, emptyOverride.status, emptyOverride.bodyAsText())
+            assertEquals(HttpStatusCode.OK, legacyOmitted.status, legacyOmitted.bodyAsText())
+            val legacyMappings = Json.parseToJsonElement(legacyOmitted.bodyAsText()).jsonObject["modelMappings"]!!.jsonArray
+                .associate { it.jsonObject["upstreamModel"]!!.jsonPrimitive.content to it.jsonObject["protocols"] }
+            assertEquals(
+                listOf("gemini"),
+                legacyMappings["gemini-4-neon"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
 
             val unsupportedOverride = client.put("/admin/api/channels/$channelId") {
                 header(HttpHeaders.Cookie, "gw_session=${session.token}")
@@ -1220,7 +1228,7 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
                         "protocols":["chat_completions","gemini"],
                         "enabled":true,
                         "modelMappings":[
-                            {"upstreamModel":"gemini-4-neon","protocols":null},
+                            {"upstreamModel":"gemini-4-neon","protocols":[]},
                             {"upstreamModel":"gpt-5"}
                         ]
                     }""",
@@ -1229,7 +1237,53 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, cleared.status, cleared.bodyAsText())
             val clearedMappings = Json.parseToJsonElement(cleared.bodyAsText()).jsonObject["modelMappings"]!!.jsonArray
                 .associate { it.jsonObject["upstreamModel"]!!.jsonPrimitive.content to it.jsonObject["protocols"] }
-            assertTrue(clearedMappings["gemini-4-neon"] == null || clearedMappings["gemini-4-neon"] == kotlinx.serialization.json.JsonNull)
+            assertTrue(clearedMappings["gemini-4-neon"] == null || clearedMappings["gemini-4-neon"] == JsonNull)
+
+            app.channelRepository.update(
+                id = channelId,
+                name = "model-protocol-channel",
+                baseUrl = "${fake.baseUrl}/ok/v1",
+                authType = "bearer",
+                protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+                enabled = true,
+                modelMappings = listOf(
+                    ChannelModelRecord("gemini-4-neon", protocols = listOf(GatewayProtocol.GEMINI)),
+                    ChannelModelRecord("gpt-5"),
+                ),
+            )
+            assertFailsWith<ChannelModelProtocolsInvalidException> {
+                app.channelRepository.update(
+                    id = channelId,
+                    name = "model-protocol-channel",
+                    baseUrl = "${fake.baseUrl}/ok/v1",
+                    authType = "bearer",
+                    protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS),
+                    enabled = true,
+                )
+            }
+            assertFailsWith<ChannelModelProtocolsInvalidException> {
+                app.channelRepository.update(
+                    id = channelId,
+                    name = "model-protocol-channel",
+                    baseUrl = "${fake.baseUrl}/ok/v1",
+                    authType = "bearer",
+                    protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS),
+                    enabled = true,
+                    modelMappings = listOf(
+                        ChannelModelRecord("gemini-4-neon", protocols = listOf(GatewayProtocol.GEMINI)),
+                        ChannelModelRecord("gpt-5"),
+                    ),
+                )
+            }
+            val preservedChannel = app.channelRepository.find(channelId)!!
+            assertEquals(
+                listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+                preservedChannel.protocols,
+            )
+            assertEquals(
+                listOf(GatewayProtocol.GEMINI),
+                preservedChannel.modelMappings.first { it.upstreamModel == "gemini-4-neon" }.protocols,
+            )
         }
     }
 }

@@ -238,7 +238,7 @@ export function buildChannelPayload(
           ? (original.mappingSource || 'manual')
           : 'manual'
         : null
-      const protocols = normalizeModelProtocolList(modelProtocols[upstreamModel], form.protocols)
+      const protocols = normalizeModelProtocolList(modelProtocols[upstreamModel], form.protocols) ?? []
       return {
         upstreamModel,
         canonicalModelId,

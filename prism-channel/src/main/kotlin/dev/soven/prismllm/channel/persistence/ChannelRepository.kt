@@ -78,6 +78,7 @@ data class ChannelKeyUpdate(
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
 class ChannelModelsChangedException : RuntimeException("渠道模型已变化，请重新打开渠道编辑页面后再保存")
+class ChannelModelProtocolsInvalidException(message: String) : RuntimeException(message)
 
 /**
  * 渠道持久化。渠道密钥只以密文写入，读取时不自动解密。
@@ -236,6 +237,19 @@ class ChannelRepository(
         if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
             throw ChannelModelsChangedException()
         }
+        val storedProtocols = protocols?.distinct()
+        if (storedProtocols != null) require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
+        val effectiveProtocols = storedProtocols ?: GatewayProtocol.parse(existingChannel[Channels.protocols])
+        val currentMappingsForProtocols = if (modelMappings == null && storedProtocols != null) {
+            modelsForInTransaction(id)
+        } else {
+            emptyList()
+        }
+        if (modelMappings != null) {
+            validateModelProtocols(modelMappings.filter { it.catalogActive }, effectiveProtocols)
+        } else if (storedProtocols != null) {
+            validateModelProtocols(currentMappingsForProtocols.filter { it.catalogActive }, effectiveProtocols)
+        }
         val imported = if (egressProxies == null) emptyMap() else {
             val existingBindings = ChannelKeys.select(ChannelKeys.id, ChannelKeys.egressProxyId)
                 .where { ChannelKeys.channelId eq id }
@@ -252,10 +266,8 @@ class ChannelRepository(
             if (authType != null) it[Channels.authType] = authType
             protocolAuthTypes?.let { value -> it[Channels.protocolAuthTypes] = Json.encodeToString(value) }
             protocolBaseUrls?.let { value -> it[Channels.protocolBaseUrls] = Json.encodeToString(value) }
-            protocols?.let { values ->
-                val storedProtocols = values.distinct()
-                require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
-                it[Channels.protocols] = storedProtocols.joinToString(",") { protocol -> protocol.value }
+            storedProtocols?.let { values ->
+                it[Channels.protocols] = values.joinToString(",") { protocol -> protocol.value }
             }
             it[Channels.enabled] = enabled
             if (priority != null) it[Channels.priority] = priority
@@ -268,19 +280,20 @@ class ChannelRepository(
         if (updated == 0) {
             null
         } else {
-            val effectiveProtocols = protocols?.distinct() ?: GatewayProtocol.parse(existingChannel[Channels.protocols])
             if (modelMappings != null) {
-                val submitted = modelMappings.map { it.upstreamModel }.toSet()
+                val preparedMappings = modelMappings.map { mapping ->
+                    if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
+                }
+                val submitted = preparedMappings.map { it.upstreamModel }.toSet()
                 val dormant = modelsForInTransaction(id)
                     .filter { !it.catalogActive && it.upstreamModel !in submitted }
                     .map { pruneDormantProtocols(it, effectiveProtocols) }
-                saveModels(id, modelMappings + dormant, now)
-            } else if (protocols != null) {
-                val currentMappings = modelsForInTransaction(id)
-                val pruned = currentMappings.map { mapping ->
+                saveModels(id, preparedMappings + dormant, now)
+            } else if (storedProtocols != null) {
+                val pruned = currentMappingsForProtocols.map { mapping ->
                     if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
                 }
-                if (pruned != currentMappings) {
+                if (pruned != currentMappingsForProtocols) {
                     saveModels(id, pruned, now)
                 }
             }
@@ -739,6 +752,22 @@ internal fun loadChannelKeysInTransaction(
                         EncryptedCredential(ciphertext, entry[ChannelKeyQuotaSettings.credentialNonce], entry[ChannelKeyQuotaSettings.credentialKeyVersion])
                     }
                 },
+            )
+        }
+    }
+}
+
+private fun validateModelProtocols(
+    mappings: List<ChannelModelRecord>,
+    allowedProtocols: List<GatewayProtocol>,
+) {
+    val allowed = allowedProtocols.toSet()
+    for (mapping in mappings) {
+        val override = mapping.protocols ?: continue
+        val unsupported = override.filterNot { it in allowed }
+        if (unsupported.isNotEmpty()) {
+            throw ChannelModelProtocolsInvalidException(
+                "模型「${mapping.upstreamModel}」的协议覆盖包含渠道未启用的协议: ${unsupported.joinToString(", ") { it.value }}",
             )
         }
     }

@@ -1182,7 +1182,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 if (sameName != null && sameName.id != id) throw conflict("channel_name_exists", "渠道名称已存在")
                 val encrypted = request.credential?.takeIf { it.isNotBlank() }?.let(app.credentialCipher::encrypt)
                 val effectiveProtocols = protocols ?: existing.protocols
-                val requestedMappings = normalizeModelMappings(request, effectiveProtocols)
+                val requestedMappings = normalizeModelMappings(request, effectiveProtocols, existing.modelMappings)
                 val modelMappings =
                     if (request.modelMappings == null && request.models != null && requestedMappings != null) {
                         val existingByUpstream = existing.modelMappings.associateBy { it.upstreamModel }
@@ -2400,6 +2400,7 @@ private const val DEFAULT_CHANNEL_KEY_NAME = "默认密钥"
 private fun normalizeModelMappings(
     request: ChannelRequest,
     channelProtocols: List<GatewayProtocol>,
+    existingMappings: List<ChannelModelRecord> = emptyList(),
 ): List<ChannelModelRecord>? {
     val raw = when {
         request.modelMappings != null -> request.modelMappings
@@ -2407,6 +2408,7 @@ private fun normalizeModelMappings(
         else -> return null
     }
     val allowedProtocols = channelProtocols.toSet()
+    val existingByUpstream = existingMappings.associateBy { it.upstreamModel }
     val normalized = raw.map { mapping ->
         val upstreamModel = mapping.upstreamModel.trim()
         if (upstreamModel.isEmpty() || upstreamModel.length > 200) {
@@ -2424,7 +2426,12 @@ private fun normalizeModelMappings(
         if (mappingSource != null && mappingSource !in MAPPING_SOURCES) {
             throw badRequest("invalid_channel", "未知的映射来源: $mappingSource")
         }
-        val protocols = normalizeModelMappingProtocols(upstreamModel, mapping.protocols, allowedProtocols)
+        val submittedProtocols = mapping.protocols
+        val protocols = when {
+            submittedProtocols == null -> existingByUpstream[upstreamModel]?.protocols
+            submittedProtocols.isEmpty() -> null
+            else -> normalizeModelMappingProtocols(upstreamModel, submittedProtocols, allowedProtocols)
+        }
         ChannelModelRecord(upstreamModel, canonicalModelId, mappingSource, protocols = protocols)
     }.distinctBy { it.upstreamModel }
 
@@ -2433,13 +2440,9 @@ private fun normalizeModelMappings(
 
 private fun normalizeModelMappingProtocols(
     upstreamModel: String,
-    rawProtocols: List<String>?,
+    rawProtocols: List<String>,
     allowedChannelProtocols: Set<GatewayProtocol>,
-): List<GatewayProtocol>? {
-    if (rawProtocols == null) return null
-    if (rawProtocols.isEmpty()) {
-        throw badRequest("invalid_channel", "模型「$upstreamModel」的协议覆盖不能为空；请至少选择一个协议或省略以继承渠道协议")
-    }
+): List<GatewayProtocol> {
     val parsed = rawProtocols.map { raw ->
         val value = raw.trim()
         GatewayProtocol.fromValue(value)

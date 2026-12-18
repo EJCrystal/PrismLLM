@@ -121,8 +121,8 @@ describe('渠道编辑：模型映射弹窗单个与批量协议覆盖', () => {
     await state.save()
     assert.ok(submitted)
     assert.deepEqual(submitted.modelMappings, [
-      { upstreamModel: 'gemini-2.5-pro', canonicalModelId: null, mappingSource: null, protocols: null },
-      { upstreamModel: 'gemini-4-neon', canonicalModelId: null, mappingSource: null, protocols: null },
+      { upstreamModel: 'gemini-2.5-pro', canonicalModelId: null, mappingSource: null, protocols: [] },
+      { upstreamModel: 'gemini-4-neon', canonicalModelId: null, mappingSource: null, protocols: [] },
       { upstreamModel: 'gpt-5', canonicalModelId: null, mappingSource: null, protocols: ['responses'] },
     ])
   })

@@ -136,8 +136,8 @@ describe('channelForm: 手动添加上游模型', () => {
 
     assert.deepEqual(payload.keys[0].models, ['vendor/model-1', 'model-2'])
     assert.deepEqual(payload.modelMappings, [
-      { upstreamModel: 'vendor/model-1', canonicalModelId: 'public-model', mappingSource: 'manual', protocols: null },
-      { upstreamModel: 'model-2', canonicalModelId: null, mappingSource: null, protocols: null },
+      { upstreamModel: 'vendor/model-1', canonicalModelId: 'public-model', mappingSource: 'manual', protocols: [] },
+      { upstreamModel: 'model-2', canonicalModelId: null, mappingSource: null, protocols: [] },
     ])
   })
 })
@@ -198,13 +198,13 @@ describe('channelForm: 渠道保存请求体', () => {
         upstreamModel: 'deepseek-v4.1-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
-        protocols: null,
+        protocols: [],
       },
       {
         upstreamModel: 'qwen3.8-flash',
         canonicalModelId: null,
         mappingSource: null,
-        protocols: null,
+        protocols: [],
       },
     ])
   })
@@ -224,13 +224,13 @@ describe('channelForm: 渠道保存请求体', () => {
         upstreamModel: 'deepseek-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
-        protocols: null,
+        protocols: [],
       },
       {
         upstreamModel: 'deepseek-v4.1-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
-        protocols: null,
+        protocols: [],
       },
     ])
   })
@@ -512,7 +512,7 @@ describe('channelForm: 渠道保存请求体', () => {
     )
   })
 
-  it('buildChannelPayload 提交每个模型的协议覆盖，继承模型提交 null', () => {
+  it('buildChannelPayload 提交每个模型的协议覆盖，继承模型提交空数组', () => {
     const payload = buildChannelPayload(
       {
         name: 'AnyRouter',
@@ -529,7 +529,7 @@ describe('channelForm: 渠道保存请求体', () => {
     )
     assert.deepEqual(payload.modelMappings, [
       { upstreamModel: 'gemini-4-neon', canonicalModelId: null, mappingSource: null, protocols: ['gemini'] },
-      { upstreamModel: 'gpt-5', canonicalModelId: null, mappingSource: null, protocols: null },
+      { upstreamModel: 'gpt-5', canonicalModelId: null, mappingSource: null, protocols: [] },
     ])
   })
 })

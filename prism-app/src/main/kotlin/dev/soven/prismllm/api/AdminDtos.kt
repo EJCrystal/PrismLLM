@@ -119,6 +119,7 @@ data class ChannelModelMappingRequest(
     val upstreamModel: String,
     val canonicalModelId: String? = null,
     val mappingSource: String? = null,
+    /** 省略或 null：创建时继承、更新时保留原覆盖；空数组恢复继承；非空数组为覆盖。 */
     val protocols: List<String>? = null,
 )
 
