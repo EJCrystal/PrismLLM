@@ -424,6 +424,7 @@ abstract class GatewayIntegrationTestBase {
         priority: Int = 0,
         authType: String = "bearer",
         requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
+        protocolAuthTypes: Map<String, String> = emptyMap(),
         protocolBaseUrls: Map<String, String> = emptyMap(),
     ): ChannelRecord {
         val encrypted = app.credentialCipher.encrypt("upstream-secret")
@@ -439,6 +440,7 @@ abstract class GatewayIntegrationTestBase {
             ),
             authType = authType,
             protocols = protocols,
+            protocolAuthTypes = protocolAuthTypes,
             protocolBaseUrls = protocolBaseUrls,
             enabled = true,
             modelMappings = modelMappings,

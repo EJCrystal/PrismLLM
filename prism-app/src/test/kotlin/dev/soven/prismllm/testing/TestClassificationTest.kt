@@ -133,6 +133,7 @@ class TestClassificationTest {
             "ModelCredentialRoutesIntegrationTest" to setOf("shard-4", "channel"),
             "NotificationIntegrationTest" to setOf("shard-4", "channel"),
             "PricingIntegrationTest" to setOf("shard-4"),
+            "ProtocolBaseUrlForwardingIntegrationTest" to setOf("shard-2", "channel", "protocol"),
             "ProtocolConversionIntegrationTest" to setOf("shard-2", "protocol"),
             "RateLimitIntegrationTest" to setOf("shard-1", "channel"),
             "ReasoningEffortValidationIntegrationTest" to setOf("shard-2", "protocol"),

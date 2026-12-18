@@ -685,14 +685,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 ?: saved?.protocols.orEmpty()
             val protocolAuthTypes = request.protocolAuthTypes ?: saved?.protocolAuthTypes.orEmpty()
             val protocolBaseUrls = request.protocolBaseUrls ?: saved?.protocolBaseUrls.orEmpty()
-            val discoveryProtocol = modelListProtocol(discoveryProtocols, authType, protocolAuthTypes)
+            val discoveryProtocol = modelListProtocol(discoveryProtocols, authType, protocolAuthTypes, protocolBaseUrls)
             val discoveryAuthType = effectiveAuthType(authType, protocolAuthTypes, discoveryProtocol)
             val discoveryBaseUrl = effectiveBaseUrl(baseUrl, protocolBaseUrls, discoveryProtocol)
             val credential = request.credential
                 ?.takeIf { it.isNotBlank() }
                 ?: saved?.let { channel ->
-                    val savedProtocol = modelListProtocol(channel.protocols, channel.authType, channel.protocolAuthTypes)
-                    val savedBaseUrl = effectiveBaseUrl(channel.baseUrl, channel.protocolBaseUrls, savedProtocol)
+                    val savedBaseUrl = effectiveBaseUrl(channel.baseUrl, channel.protocolBaseUrls, discoveryProtocol)
                     if (discoveryBaseUrl.trimEnd('/') != savedBaseUrl.trimEnd('/')) {
                         throw badRequest("invalid_channel", "基础地址已变更，请重新输入上游凭据")
                     }

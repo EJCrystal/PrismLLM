@@ -184,4 +184,49 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
     assert.ok(request)
     assert.deepEqual(request.protocolBaseUrls, { gemini: 'https://anyrouter.top/v2beta' })
   })
+
+  it('编辑探测自动加入协议的基础地址后仍保留该协议', async () => {
+    await setup()
+    const saved = savedChannel({ protocols: ['chat_completions'], protocolBaseUrls: {} })
+    state.channels.value = [saved]
+    state.openEdit(saved)
+    await nextTick()
+    api.probeChannelProtocols = async () => ({
+      model: 'gemini-4-neon',
+      keyId: 'key-1',
+      keyName: '默认密钥',
+      results: [
+        { protocol: 'chat_completions', supported: true, statusCode: 200, message: '端点可用' },
+        { protocol: 'gemini', supported: true, statusCode: 200, message: '端点可用' },
+      ],
+    })
+    await state.probeProtocols()
+    assert.deepEqual(state.form.protocols, ['chat_completions', 'gemini'])
+
+    editProtocolBaseUrl('gemini', 'https://anyrouter.top/v1beta')
+
+    assert.ok(state.form.protocols.includes('gemini'))
+    assert.equal(state.form.protocolBaseUrls.gemini, 'https://anyrouter.top/v1beta')
+  })
+
+  it('行内启停不提交协议基础地址，避免旧列表覆盖服务端配置', async () => {
+    await setup()
+    const saved = savedChannel({ enabled: true })
+    state.channels.value = [saved]
+    state.openEdit(saved)
+    await nextTick()
+    let request = null
+    api.updateChannel = async (id, body) => {
+      request = { id, body }
+      return { ...saved, enabled: false }
+    }
+    api.getChannelHealth = async () => ({ channels: [] })
+
+    await state.toggleChannelEnabled(saved)
+
+    assert.ok(request)
+    assert.equal(request.id, 'anyrouter')
+    assert.equal(request.body.enabled, false)
+    assert.equal('protocolBaseUrls' in request.body, false)
+  })
 })

@@ -258,7 +258,7 @@ describe('channelForm: 渠道保存请求体', () => {
     })
   })
 
-  it('行内修改优先级或启停时保留按协议基础地址', () => {
+  it('行内修改优先级或启停时不重写按协议基础地址，避免旧列表覆盖服务端配置', () => {
     const channel = {
       name: 'anyrouter',
       baseUrl: 'https://anyrouter.top/v1',
@@ -268,13 +268,7 @@ describe('channelForm: 渠道保存请求体', () => {
       protocols: ['chat_completions', 'gemini'],
       enabled: true,
     }
-    assert.deepEqual(buildPriorityUpdatePayload(channel, 5).protocolBaseUrls, {
-      gemini: 'https://anyrouter.top/v1beta',
-    })
-    assert.equal('protocolBaseUrls' in buildPriorityUpdatePayload({
-      ...channel,
-      protocolBaseUrls: {},
-    }, 5), false)
+    assert.equal('protocolBaseUrls' in buildPriorityUpdatePayload(channel, 5), false)
   })
 
   it('探测协议时保留已有优先级并追加新协议', () => {

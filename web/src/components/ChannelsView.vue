@@ -525,6 +525,7 @@ function setProtocolAuthTypeFromEvent(protocol: string, event: Event): void {
 }
 
 function setProtocolBaseUrl(protocol: string, value: string): void {
+  keepProtocolAsManual(protocol)
   const trimmed = value.trim()
   if (trimmed) form.protocolBaseUrls[protocol] = trimmed
   else delete form.protocolBaseUrls[protocol]

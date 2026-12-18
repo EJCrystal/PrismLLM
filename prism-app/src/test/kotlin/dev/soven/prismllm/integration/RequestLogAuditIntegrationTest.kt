@@ -1612,6 +1612,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals(emptyList(), channel.egressProxies)
                 assertNull(channel.keys.single().egressProxyId)
                 assertEquals(emptyList(), channel.tags)
+                assertEquals(emptyMap(), channel.protocolBaseUrls)
                 assertEquals(1, channel.keys.single().weight)
                 assertEquals(channel, repository.find(channel.id))
                 assertEquals(channel, repository.findByName(channel.name))
@@ -1623,6 +1624,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals(emptyList(), current.egressProxies)
                 assertNull(current.keys.single().egressProxyId)
                 assertEquals(emptyList(), current.tags)
+                assertEquals(emptyMap(), current.protocolBaseUrls)
                 assertEquals(1, current.keys.single().weight)
             }
         } finally {

@@ -258,8 +258,7 @@ export function channelRoutingHint(channel: Pick<Channel, 'enabled' | 'keys'> | 
   return channel?.keys?.length ? '密钥全部停用' : '未配置密钥'
 }
 
-export function buildPriorityUpdatePayload(channel: Pick<Channel, 'name' | 'baseUrl' | 'authType' | 'protocolAuthTypes' | 'protocolBaseUrls' | 'protocols' | 'enabled'>, priority: number): ChannelRequest {
-  const protocolBaseUrls = normalizeProtocolBaseUrls(channel.protocolBaseUrls)
+export function buildPriorityUpdatePayload(channel: Pick<Channel, 'name' | 'baseUrl' | 'authType' | 'protocolAuthTypes' | 'protocols' | 'enabled'>, priority: number): ChannelRequest {
   return {
     name: channel.name,
     baseUrl: channel.baseUrl,
@@ -267,7 +266,6 @@ export function buildPriorityUpdatePayload(channel: Pick<Channel, 'name' | 'base
     ...(Object.keys(channel.protocolAuthTypes || {}).length
       ? { protocolAuthTypes: { ...(channel.protocolAuthTypes || {}) } }
       : {}),
-    ...(Object.keys(protocolBaseUrls).length ? { protocolBaseUrls } : {}),
     protocols: [...(channel.protocols || [])],
     enabled: channel.enabled,
     priority,

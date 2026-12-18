@@ -93,7 +93,7 @@ class ChannelRepository(
     private val validateEgressUrl: (String) -> Unit = {},
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns -
-        setOf(Channels.egressProxies, Channels.tags)
+        setOf(Channels.egressProxies, Channels.tags, Channels.protocolBaseUrls)
 
     private fun channelRows() = Channels.select(channelReadColumns).where { Channels.kind eq "custom" }
 
@@ -612,7 +612,9 @@ class ChannelRepository(
         baseUrl = row[Channels.baseUrl],
         authType = row[Channels.authType],
         protocolAuthTypes = Json.decodeFromString<Map<String, String>>(row[Channels.protocolAuthTypes]),
-        protocolBaseUrls = Json.decodeFromString<Map<String, String>>(row[Channels.protocolBaseUrls]),
+        protocolBaseUrls = row.getOrNull(Channels.protocolBaseUrls)
+            ?.let { Json.decodeFromString<Map<String, String>>(it) }
+            .orEmpty(),
         protocols = GatewayProtocol.parse(row[Channels.protocols]),
         enabled = row[Channels.enabled],
         priority = row[Channels.priority],

@@ -524,6 +524,66 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `admin model discovery uses protocol base URL override for multi protocol channels`() = runBlocking {
+        val channel = createChannelWithBaseUrl(
+            name = "multi-protocol-discovery-override",
+            baseUrl = "${fake.baseUrl}/legacy/v1",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES),
+            modelMappings = mappingsOf("m1"),
+            protocolBaseUrls = mapOf(
+                GatewayProtocol.CHAT_COMPLETIONS.value to "${fake.baseUrl}/chat/v1",
+                GatewayProtocol.RESPONSES.value to "${fake.baseUrl}/responses/v1",
+            ),
+        )
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val response = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"${channel.keys.single().id}"}""",
+                )
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            assertEquals("/chat/v1/models", fake.modelRequests.last().path)
+        }
+    }
+
+    @Test
+    fun `admin model discovery reuses saved credential after switching to another configured protocol`() = runBlocking {
+        val channel = createChannelWithBaseUrl(
+            name = "discovery-switch-protocol",
+            baseUrl = "${fake.baseUrl}/chat/v1",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+            modelMappings = mappingsOf("m1"),
+            protocolAuthTypes = mapOf(GatewayProtocol.GEMINI.value to "google"),
+            protocolBaseUrls = mapOf(GatewayProtocol.GEMINI.value to "${fake.baseUrl}/gemini/v1beta"),
+        )
+
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val response = client.post("/admin/api/channels/model-discovery") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"${channel.keys.single().id}","protocols":["chat_completions"]}""",
+                )
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            assertEquals("/chat/v1/models", fake.modelRequests.last().path)
+        }
+    }
+
+    @Test
     fun `admin rejects invalid protocol base URLs`() = runBlocking {
         val session = app.sessions.create("admin")
         testApplication {
