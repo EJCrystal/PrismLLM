@@ -158,7 +158,6 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
       "name": "primary-key",
       "credential": "sk-upstream-1",
       "state": "ACTIVE",
-      "priority": 1,
       "models": ["gpt-4o-mini"],
       "rateLimit": {
         "enabled": true,
@@ -170,7 +169,6 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
       "name": "backup-key",
       "credential": "sk-upstream-2",
       "state": "ACTIVE",
-      "priority": 2,
       "models": ["gpt-4o-mini"]
     }
   ]
@@ -257,7 +255,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 ### 2.2. 评分与运行状态
 
-每个模型的候选密钥池使用统一评分：成功率贡献 40%、延迟贡献 30%、空闲度贡献 20%、密钥权重贡献 10%。评分相同则按确定的候选顺序稳定排序。首选渠道的候选始终排在非首选渠道前面，其余候选依评分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。
+每个模型的候选密钥池使用统一评分：成功率、延迟和空闲度按 4:3:2 归一化，分别约占 44.4%、33.3% 和 22.2%。评分相同则按确定的候选顺序稳定排序。首选渠道的候选始终排在非首选渠道前面，其余候选依评分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。渠道优先级、渠道标签、密钥优先级和调度权重已移除，管理 API 不再接收或返回这些字段。
 
 已移除旧路由列表、路由模式/模板/规则、全局自动开关、按模型策略、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。部署前请查看 [V99 升级与回退](configuration.md#v99-自动模型池)。
 

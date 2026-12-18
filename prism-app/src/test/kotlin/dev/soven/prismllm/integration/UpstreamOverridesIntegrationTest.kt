@@ -130,14 +130,13 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `prompt cache headers and body fields do not override scores or a channel pin`() = runBlocking {
+    fun `prompt cache headers and body fields do not override candidate order or a channel pin`() = runBlocking {
         val channels = (1..4).map { index ->
             createChannelWithBaseUrl(
                 name = "header-affinity-ch$index",
                 baseUrl = fake.baseUrl + "/ok/v1",
                 protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS),
                 modelMappings = listOf(ChannelModelRecord("gpt-4o-mini")),
-                keyWeight = index,
             )
         }
         exposeAsModel("header-affinity-model", *channels.map { it to "gpt-4o-mini" }.toTypedArray())
@@ -160,12 +159,12 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
             }
 
             for (probe in (1..6).map { "affinity-key-$it" }) {
-                send(probe, null, channels.last().id)
-                send(probe, "\"   \"", channels.last().id)
-                send("different-header-$probe", "\"$probe\"", channels.last().id)
+                send(probe, null, channels.first().id)
+                send(probe, "\"   \"", channels.first().id)
+                send("different-header-$probe", "\"$probe\"", channels.first().id)
             }
-            pinModelChannel("header-affinity-model", channels.first())
-            send("affinity-key-1", "\"affinity-key-1\"", channels.first().id)
+            pinModelChannel("header-affinity-model", channels.last())
+            send("affinity-key-1", "\"affinity-key-1\"", channels.last().id)
             assertEquals(19, fake.requests.size)
         }
     }
@@ -227,11 +226,11 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
             headers = mapOf("X-Shared" to "yes"), body = Json.parseToJsonElement("""{"metadata":{"shared":true}}""").jsonObject,
         ))
         val bad = createChannelWithBaseUrl(
-            "a-bad", fake.baseUrl + "/500/v1", modelMappings = mappingsOf("m1"), priority = 0,
+            "a-bad", fake.baseUrl + "/500/v1", modelMappings = mappingsOf("m1"),
             requestOverrides = UpstreamRequestOverrides(userAgent = "bad-UA", body = Json.parseToJsonElement("""{"metadata":{"bad":true}}""").jsonObject),
         )
         val good = createChannelWithBaseUrl(
-            "b-good", fake.baseUrl + "/ok/v1", modelMappings = mappingsOf("m2"), priority = 10,
+            "b-good", fake.baseUrl + "/ok/v1", modelMappings = mappingsOf("m2"),
             requestOverrides = UpstreamRequestOverrides(userAgent = "good-UA", body = Json.parseToJsonElement("""{"metadata":{"good":true}}""").jsonObject),
         )
         exposeAsModel("retry-model", bad to "m1", good to "m2")
@@ -693,7 +692,7 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
                 header(HttpHeaders.Cookie, "gw_session=" + session.token)
                 header("X-CSRF-Token", session.session.csrf)
                 contentType(ContentType.Application.Json)
-                setBody("""{"name":"legacy","baseUrl":"$baseUrl","priority":2}""")
+                setBody("""{"name":"legacy","baseUrl":"$baseUrl"}""")
             }
             assertEquals(HttpStatusCode.OK, legacyUpdate.status)
             assertEquals("kept-UA", app.channelRepository.find(channel.id)!!.requestOverrides.userAgent)

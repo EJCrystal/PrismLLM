@@ -188,7 +188,6 @@ export interface RoutingLiveScore {
   success: number
   latency: number
   load: number
-  weight: number
   samples: number
   liveSamples: number
   successSource: string
@@ -291,8 +290,6 @@ export interface ChannelKey {
   egressProxyId?: string | null
   quota?: ChannelQuotaSettings | null
   state: ChannelKeyState
-  priority: number
-  weight: number
   credentialSet: boolean
   models: string[]
   autoSyncModels?: boolean
@@ -387,8 +384,6 @@ export interface Channel {
   models: string[]
   modelMappings: ChannelModelMapping[]
   modelMappingRevision?: number
-  priority: number
-  tags?: string[]
   keys: ChannelKey[]
   egressProxies?: ChannelEgressProxy[]
   requestOverrides: UpstreamRequestOverrides
@@ -455,8 +450,6 @@ export interface ChannelKeyRequest {
   name: string
   credential?: string | null
   state?: 'ACTIVE' | 'MANUAL_DISABLED'
-  priority?: number | null
-  weight?: number | null
   models?: string[]
   autoSyncModels?: boolean
   rateLimit?: ChannelKeyRateLimitRequest | null
@@ -484,8 +477,6 @@ export interface ChannelRequest {
   models?: string[]
   modelMappings?: ChannelModelMappingRequest[]
   expectedModelMappingRevision?: number
-  priority?: number | null
-  tags?: string[] | null
   keys?: ChannelKeyRequest[]
   requestOverrides?: UpstreamRequestOverrides
   quota?: ChannelQuotaSettingsRequest
@@ -1172,7 +1163,6 @@ export interface ChannelModelTestResult {
 export interface ModelTestTargetCredential {
   id: string
   name: string
-  priority: number
 }
 
 export interface ModelTestTarget {

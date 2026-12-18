@@ -8,7 +8,6 @@ data class CandidateScore(
     val success: Double,
     val latency: Double,
     val load: Double,
-    val weight: Double,
     val samples: Long,
     val liveSamples: Long,
     val successSource: String,
@@ -33,7 +32,6 @@ internal class CandidateScoring {
         if (candidates.isEmpty()) return emptyMap()
         val values = candidates.associate { it.key to stats.stats(it) }
         val groups = candidates.sortedBy { it.position }.groupBy { it.channel.id to it.credential.id }.values
-        val maxWeight = groups.maxOf { it.first().credential.weight.coerceAtLeast(1) }.toDouble()
         val maxLoad = groups.maxOf {
             occupancy[CandidateLoadKey(it.first().channel.id, it.first().credential.id)] ?: 0
         }.coerceAtLeast(1)
@@ -70,16 +68,14 @@ internal class CandidateScoring {
                         1.0 - (latencyMs / if (stream) 30_000.0 else 60_000.0).coerceIn(0.0, 1.0)
                     }
                     val active = occupancy[CandidateLoadKey(candidate.channel.id, candidate.credential.id)] ?: 0
-                    val success = successValue * 0.40
-                    val latency = latencyValue * 0.30
-                    val load = (1.0 - active.toDouble() / maxLoad).coerceIn(0.0, 1.0) * 0.20
-                    val weight = candidate.credential.weight.coerceAtLeast(1) / maxWeight * 0.10
+                    val success = successValue * (4.0 / 9.0)
+                    val latency = latencyValue * (3.0 / 9.0)
+                    val load = (1.0 - active.toDouble() / maxLoad).coerceIn(0.0, 1.0) * (2.0 / 9.0)
                     CandidateScore(
-                        total = success + latency + load + weight,
+                        total = success + latency + load,
                         success = success,
                         latency = latency,
                         load = load,
-                        weight = weight,
                         samples = value.samples,
                         liveSamples = value.liveSamples,
                         successSource = successSource,
@@ -96,7 +92,6 @@ internal class CandidateScoring {
                     success = components.map { it.success }.average(),
                     latency = components.map { it.latency }.average(),
                     load = components.map { it.load }.average(),
-                    weight = components.map { it.weight }.average(),
                     samples = components.minOf { it.samples },
                     liveSamples = components.minOf { it.liveSamples },
                     successSource = source { it.successSource },

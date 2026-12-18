@@ -8,7 +8,6 @@ import kotlin.test.assertEquals
 class ChannelRecordTest {
     private fun key(
         id: String,
-        priority: Int = 1,
         models: List<String> = listOf("m1"),
         state: ChannelKeyState = ChannelKeyState.ACTIVE,
     ) = ChannelKeyRecord(
@@ -19,7 +18,6 @@ class ChannelRecordTest {
         credentialNonce = "nonce",
         credentialKeyVersion = 1,
         state = state,
-        priority = priority,
         models = models,
         createdAt = 0,
         updatedAt = 0,
@@ -39,12 +37,12 @@ class ChannelRecordTest {
     )
 
     @Test
-    fun `credentialsFor filters by model and orders by priority name id`() {
+    fun `credentialsFor filters by model and orders by name and id`() {
         val channel = channel(listOf(
-            key("b"), key("a"), key("c", priority = 0),
+            key("b"), key("a"), key("c"),
             key("d", models = listOf("m2")), key("e", state = ChannelKeyState.MANUAL_DISABLED),
         ))
-        assertEquals(listOf("c", "a", "b"), channel.credentialsFor("m1", now = 0).map { it.id })
+        assertEquals(listOf("a", "b", "c"), channel.credentialsFor("m1", now = 0).map { it.id })
     }
 
     @Test

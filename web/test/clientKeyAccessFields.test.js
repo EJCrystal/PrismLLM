@@ -17,9 +17,9 @@ const catalog = [
   {id: 'channel-b',name: '渠道 B',enabled: false,keys: [{ id: 'key-1', name: '静态凭据 B', state: 'MANUAL_DISABLED', credentialSet: true, models: ['upstream-b', 'plain-model'] }],models: ['upstream-b', 'plain-model'],modelMappings: [{ upstreamModel: 'upstream-b', canonicalModelId: 'model-b' }, { upstreamModel: 'plain-model', canonicalModelId: null }]},
 ]
 for (const channel of catalog) {
-  Object.assign(channel, { baseUrl: 'https://fixture.invalid', authType: 'bearer', protocolAuthTypes: {}, protocols: ['chat_completions'], credentialSet: true, createdAt: 1, updatedAt: 1, priority: 0, requestOverrides: { inheritGlobal: true, headerProfile: null, userAgent: null, headers: {}, body: {}, protocols: {} }, quota: { providerId: '', config: {} } })
+  Object.assign(channel, { baseUrl: 'https://fixture.invalid', authType: 'bearer', protocolAuthTypes: {}, protocols: ['chat_completions'], credentialSet: true, createdAt: 1, updatedAt: 1, requestOverrides: { inheritGlobal: true, headerProfile: null, userAgent: null, headers: {}, body: {}, protocols: {} }, quota: { providerId: '', config: {} } })
   channel.modelMappings.forEach(mapping => { mapping.mappingSource = null })
-  channel.keys.forEach(key => Object.assign(key, { priority: 0, rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null }, stateVersion: 0, autoDisableUntil: null, probeUntil: null, autoDisableReason: null }))
+  channel.keys.forEach(key => Object.assign(key, { rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null }, stateVersion: 0, autoDisableUntil: null, probeUntil: null, autoDisableReason: null }))
 }
 
 const modelRoutes = {

@@ -124,7 +124,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                     assertEquals(HttpStatusCode.OK, client.sendAutoDisableRequest(key, requestId = "auto-auth-$index").status)
                     val current = assertNotNull(policyApp.channelRepository.find(channel.id))
                     assertEquals(index < 2, current.keys.first { it.name == "primary" }.state == ChannelKeyState.ACTIVE)
-                    assertTrue(current.keys.first { it.name == "backup" }.state == ChannelKeyState.ACTIVE)
+                    assertTrue(current.keys.first { it.name == "secondary" }.state == ChannelKeyState.ACTIVE)
                     delay(5)
                 }
                 assertEquals(HttpStatusCode.OK, client.sendAutoDisableRequest(key).status)
@@ -625,7 +625,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
         )
         val channel = createAutoDisablePool(withBackup = true)
         val primary = channel.keys.first { it.name == "primary" }
-        val backup = channel.keys.first { it.name == "backup" }
+        val backup = channel.keys.first { it.name == "secondary" }
         val clientKey = createClientKey()
         val outcomeBody = "pending-outcome-body-marker"
 
@@ -652,7 +652,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                 val response = client.sendAutoDisableRequest(clientKey, requestId = "pending-outcome-trace")
                 assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
                 val log = awaitRequestLog()
-                assertEquals("backup", log.channelKeyName)
+                assertEquals("secondary", log.channelKeyName)
                 assertEquals(1, log.upstreamAttempts)
                 assertEquals(2, log.attempts.size)
                 val skipped = log.attempts.first()
@@ -690,7 +690,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
     fun probeBusyRaceSkipsCandidateAndRecordsRuntimeTrace() = runBlocking {
         val channel = createAutoDisablePool(withBackup = true)
         val initialPrimary = channel.keys.first { it.name == "primary" }
-        val backup = channel.keys.first { it.name == "backup" }
+        val backup = channel.keys.first { it.name == "secondary" }
         val clientKey = createClientKey()
         val now = System.currentTimeMillis()
         DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
@@ -751,7 +751,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                     val response = pending.await()
                     assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
                     val log = awaitRequestLog()
-                    assertEquals("backup", log.channelKeyName)
+                    assertEquals("secondary", log.channelKeyName)
                     assertEquals(1, log.upstreamAttempts)
                     assertEquals(2, log.attempts.size)
                     val skipped = log.attempts.first()
@@ -979,7 +979,6 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                         id = existing.id,
                         name = existing.name,
                         state = ChannelKeyState.ACTIVE,
-                        priority = existing.priority,
                         models = existing.models,
                         stateVersion = existing.stateVersion,
                     )
@@ -1048,8 +1047,8 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
         val channel = app.channelRepository.create(
             name = "auto-disable-shared", baseUrl = "${fake.baseUrl}/key-health/v1", authType = "bearer", enabled = true,
             keys = listOf(
-                NewChannelKey("primary", app.credentialCipher.encrypt("key-primary"), weight = 100, models = listOf("m1", "m2")),
-                NewChannelKey("backup", app.credentialCipher.encrypt("key-backup"), priority = 2, models = listOf("m2")),
+                NewChannelKey("primary", app.credentialCipher.encrypt("key-primary"), models = listOf("m1", "m2")),
+                NewChannelKey("secondary", app.credentialCipher.encrypt("key-backup"), models = listOf("m2")),
             ),
             modelMappings = listOf(ChannelModelRecord("m1", "shared"), ChannelModelRecord("m2", "shared")),
         )
@@ -1151,13 +1150,13 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(1, outcomes.count { it != null })
         val current = assertNotNull(app.channelRepository.find(channel.id))
         assertFalse(current.keys.first { it.name == "primary" }.state == ChannelKeyState.ACTIVE)
-        assertTrue(current.keys.first { it.name == "backup" }.state == ChannelKeyState.ACTIVE)
+        assertTrue(current.keys.first { it.name == "secondary" }.state == ChannelKeyState.ACTIVE)
         assertEquals(1, app.adminAuditRepository.list(100).count { it.action == "channel_key.auto_disable" })
         val updated = assertNotNull(app.channelRepository.update(
             id = channel.id, name = channel.name, baseUrl = channel.baseUrl, authType = channel.authType, enabled = true,
             keys = current.keys.map { ChannelKeyUpdate(
                 id = it.id, name = it.name, credential = if (it.id == primary.id) app.credentialCipher.encrypt("repaired-key") else null,
-                state = ChannelKeyState.ACTIVE, priority = it.priority, models = it.models, stateVersion = it.stateVersion,
+                state = ChannelKeyState.ACTIVE, models = it.models, stateVersion = it.stateVersion,
             ) },
         )).keys.first { it.name == "primary" }
         assertFalse(app.keyAutoDisableRepository.isAvailable(primary))
@@ -1690,7 +1689,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                 contentType(ContentType.Application.Json)
                 val stateField = keyState?.let { ",\"state\":\"$it\"" }.orEmpty()
                 setBody("""{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[${
-                    source.keys.joinToString { """{"id":"${it.id}","name":"${it.name}"$stateField,"stateVersion":${it.stateVersion},"priority":${it.priority},"weight":${it.weight},"models":["m1","m2"]}""" }
+                    source.keys.joinToString { """{"id":"${it.id}","name":"${it.name}"$stateField,"stateVersion":${it.stateVersion},"models":["m1","m2"]}""" }
                 }]}""")
             }
             val stale = update(channel)

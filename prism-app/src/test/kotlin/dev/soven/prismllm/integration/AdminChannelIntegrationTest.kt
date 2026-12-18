@@ -44,25 +44,17 @@ import kotlin.test.assertTrue
 class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
-    fun `higher scored key wins when canonical id maps to a different upstream model name`() = runBlocking {
+    fun `pinned channel key wins when canonical id maps to a different upstream model name`() = runBlocking {
         val welfareCredential = java.util.UUID.randomUUID().toString()
         val ordinaryCredential = java.util.UUID.randomUUID().toString()
-        app.channelRepository.create(
-            name = "canonical-priority",
+        val welfareChannel = app.channelRepository.create(
+            name = "canonical-welfare",
             baseUrl = "${fake.baseUrl}/ok/v1",
             keys = listOf(
                 NewChannelKey(
                     name = "welfare",
                     credential = app.credentialCipher.encrypt(welfareCredential),
-                    priority = 100,
-                    weight = 100,
                     models = listOf("deepseek-v4.1-flash"),
-                ),
-                NewChannelKey(
-                    name = "guomo",
-                    credential = app.credentialCipher.encrypt(ordinaryCredential),
-                    priority = 1,
-                    models = listOf("deepseek-flash"),
                 ),
             ),
             authType = "bearer",
@@ -70,10 +62,26 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
             enabled = true,
             modelMappings = listOf(
                 ChannelModelRecord(upstreamModel = "deepseek-v4.1-flash", canonicalModelId = "deepseek-flash"),
+            ),
+        )
+        app.channelRepository.create(
+            name = "canonical-guomo",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "guomo",
+                    credential = app.credentialCipher.encrypt(ordinaryCredential),
+                    models = listOf("deepseek-flash"),
+                ),
+            ),
+            authType = "bearer",
+            protocols = GatewayProtocol.default,
+            enabled = true,
+            modelMappings = listOf(
                 ChannelModelRecord(upstreamModel = "deepseek-flash"),
             ),
-            priority = 1,
         )
+        pinModelChannel("deepseek-flash", welfareChannel)
         val key = createClientKey()
 
         testApplication {

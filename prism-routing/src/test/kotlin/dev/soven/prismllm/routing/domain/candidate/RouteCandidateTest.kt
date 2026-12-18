@@ -10,7 +10,6 @@ import kotlin.test.assertEquals
 class RouteCandidateTest {
     private class Credential(override val id: String = "key") : UpstreamCredential {
         override val name: String = id
-        override val priority: Int = 1
         override val models: List<String> = listOf("upstream-model")
         override val enabled: Boolean = true
 

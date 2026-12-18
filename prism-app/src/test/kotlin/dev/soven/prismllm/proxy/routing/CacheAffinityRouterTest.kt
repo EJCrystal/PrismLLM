@@ -52,7 +52,7 @@ class CacheAffinityRouterTest {
         val currentWinner = candidate("channel-b", "key-b")
         val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
         fun score(total: Double) = CandidateScore(
-            total = total, success = 0.0, latency = 0.0, load = 0.0, weight = 0.0,
+            total = total, success = 0.0, latency = 0.0, load = 0.0,
             samples = 0, liveSamples = 0, successSource = "neutral", latencySource = "neutral",
             groupSize = 1, applied = true, reason = null,
         )
@@ -166,7 +166,6 @@ class CacheAffinityRouterTest {
             enabled = true,
             createdAt = 0,
             updatedAt = 0,
-            priority = 0,
             modelMappings = listOf(ChannelModelRecord(model)),
             keys = listOf(
                 ChannelKeyRecord(
@@ -177,8 +176,6 @@ class CacheAffinityRouterTest {
                     credentialNonce = "nonce",
                     credentialKeyVersion = 1,
                     state = ChannelKeyState.ACTIVE,
-                    priority = 1,
-                    weight = 1,
                     models = listOf(model),
                     createdAt = 0,
                     updatedAt = 0,

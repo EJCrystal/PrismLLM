@@ -567,7 +567,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("99", result.getString(1))
+                        assertEquals("100", result.getString(1))
                     }
                     statement.executeQuery("select count(*) from channels where egress_proxies <> '[]'").use { result ->
                         assertTrue(result.next())
@@ -1279,7 +1279,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("99", result.getString(1))
+                        assertEquals("100", result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1467,8 +1467,8 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                             insert into channel_models (channel_id, upstream_model, canonical_model_id, catalog_active, created_at)
                             values ('route-a', 'post-upstream', 'post/model', true, 2);
                             insert into channel_keys (id, channel_id, name, credential_ciphertext, credential_nonce,
-                                credential_key_version, state, priority, created_at, updated_at)
-                            values ('post-key', 'route-a', 'post-key', 'fixture-cipher', 'fixture-nonce', 1, 'ACTIVE', 1, 2, 2);
+                                credential_key_version, state, created_at, updated_at)
+                            values ('post-key', 'route-a', 'post-key', 'fixture-cipher', 'fixture-nonce', 1, 'ACTIVE', 2, 2);
                             insert into channel_key_models (key_id, upstream_model, created_at)
                             values ('post-key', 'alias-a', 2), ('post-key', 'post-upstream', 2)
                             """.trimIndent(),
@@ -1615,9 +1615,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 val channel = repository.list().single()
                 assertEquals(emptyList(), channel.egressProxies)
                 assertNull(channel.keys.single().egressProxyId)
-                assertEquals(emptyList(), channel.tags)
                 assertEquals(emptyMap(), channel.protocolBaseUrls)
-                assertEquals(1, channel.keys.single().weight)
                 assertEquals(channel, repository.find(channel.id))
                 assertEquals(channel, repository.findByName(channel.name))
                 assertEquals(channel, repository.inTransaction { repository.findInTransaction(channel.id) })
@@ -1627,9 +1625,17 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 val current = ChannelRepository(database.database, app.credentialCipher).list().single()
                 assertEquals(emptyList(), current.egressProxies)
                 assertNull(current.keys.single().egressProxyId)
-                assertEquals(emptyList(), current.tags)
                 assertEquals(emptyMap(), current.protocolBaseUrls)
-                assertEquals(1, current.keys.single().weight)
+            }
+            DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery(
+                        "select count(*) from information_schema.columns where (table_name = 'channels' and column_name in ('priority', 'tags')) or (table_name = 'channel_keys' and column_name in ('priority', 'weight'))",
+                    ).use { result ->
+                        assertTrue(result.next())
+                        assertEquals(0, result.getInt(1))
+                    }
+                }
             }
         } finally {
             dropDatabaseQuietly(databaseName)
@@ -1790,7 +1796,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
     fun `database factory applies pending migrations out of order`() {
         val databaseName = createMigrationDatabase("migration_out_of_order")
         val url = migrationDatabaseUrl(databaseName)
-        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99")
+        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99", "100")
         val migrations = copyMigrationsExcluding(*versionsPending.toTypedArray())
         try {
             Flyway.configure()

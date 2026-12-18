@@ -114,8 +114,8 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
     fun `channel key and public model intersection filters routing and both listings`() = runBlocking {
-        val first = accessChannel("first", models = listOf("raw-first", "first-only"), priority = 0)
-        val second = accessChannel("second", models = listOf("raw-second", "second-only"), priority = 1,
+        val first = accessChannel("first", models = listOf("raw-first", "first-only"))
+        val second = accessChannel("second", models = listOf("raw-second", "second-only"),
             protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI))
         exposeAsModel("PublicModel", first to "raw-first", second to "raw-second")
         val key = scopedKey(ClientKeyAccessPolicy(
@@ -248,14 +248,14 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
         val channel = app.channelRepository.create(
             name = "pool", baseUrl = "${fake.baseUrl}/key-health/v1", authType = "bearer",
             protocols = GatewayProtocol.default, enabled = true, modelMappings = mappingsOf("m1"),
-            keys = listOf("bad" to 2, "backup" to 1, "outside" to 3).map { (name, weight) ->
-                NewChannelKey(name, app.credentialCipher.encrypt(name), weight = weight,
+            keys = listOf("a-bad", "b-backup", "c-outside").map { name ->
+                NewChannelKey(name, app.credentialCipher.encrypt(name),
                     models = listOf("m1"), rateLimit = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1))
             },
         )
-        fake.keyStatuses["Bearer bad"] = 500
-        val bad = channel.keys.first { it.name == "bad" }
-        val backup = channel.keys.first { it.name == "backup" }
+        fake.keyStatuses["Bearer a-bad"] = 500
+        val bad = channel.keys.first { it.name == "a-bad" }
+        val backup = channel.keys.first { it.name == "b-backup" }
         val onlyBad = scopedKey(ClientKeyAccessPolicy(allowedChannelKeys = setOf(ClientKeyAllowedChannelKey(channel.id, bad.id))))
         val withBackup = scopedKey(ClientKeyAccessPolicy(allowedChannelKeys = setOf(
             ClientKeyAllowedChannelKey(channel.id, bad.id), ClientKeyAllowedChannelKey(channel.id, backup.id))))
@@ -265,14 +265,14 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
                 val response = client.chat(onlyBad)
                 assertTrue(response.status.value >= 500, response.bodyAsText())
                 assertEquals(it + 1, fake.requests.size)
-                assertTrue(fake.requests.all { request -> request.authorization == "Bearer bad" })
+                assertTrue(fake.requests.all { request -> request.authorization == "Bearer a-bad" })
                 assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
                 val lease = assertIs<ChannelKeyRateLimitDecision.Allowed>(app.channelKeyRateLimiter.acquire(bad)).lease
                 app.channelKeyRateLimiter.release(lease)
             }
             app.candidateCooldown.clearKey(channel.id, bad.id)
             assertEquals(HttpStatusCode.OK, client.chat(withBackup).status)
-            assertEquals(listOf("Bearer bad", "Bearer bad", "Bearer bad", "Bearer backup"), fake.requests.map { it.authorization })
+            assertEquals(listOf("Bearer a-bad", "Bearer a-bad", "Bearer a-bad", "Bearer b-backup"), fake.requests.map { it.authorization })
             assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
         }
     }
@@ -321,9 +321,9 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
     fun `search internal model rounds reuse the selected authorized candidate`() = runBlocking {
-        val outside = accessChannel("outside-search", priority = 0)
+        val outside = accessChannel("outside-search")
         val allowed = createChannelWithBaseUrl("selected-search", "${fake.baseUrl}/web-search/v1",
-            modelMappings = mappingsOf("m1"), priority = 1)
+            modelMappings = mappingsOf("m1"))
         val keys = listOf(
             scopedKey(ClientKeyAccessPolicy(allowedChannelIds = setOf(allowed.id))),
             scopedKey(ClientKeyAccessPolicy(deniedChannelIds = setOf(outside.id))),
@@ -536,14 +536,14 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
     @Test
     fun `denylist normal retries and all cooling fallback never use excluded static keys`() = runBlocking {
         val channel = app.channelRepository.create("deny-pool", "${fake.baseUrl}/key-health/v1",
-            listOf("bad" to 2, "backup" to 1, "outside" to 3).map { (name, weight) ->
-                NewChannelKey(name, app.credentialCipher.encrypt(name), weight = weight, models = listOf("m1"))
+            listOf("a-bad", "b-backup", "c-outside").map { name ->
+                NewChannelKey(name, app.credentialCipher.encrypt(name), models = listOf("m1"))
             },
             "bearer", GatewayProtocol.default, true, modelMappings = mappingsOf("m1"))
-        fake.keyStatuses["Bearer bad"] = 500
-        val bad = channel.keys.first { it.name == "bad" }
-        val backup = channel.keys.first { it.name == "backup" }
-        val outside = channel.keys.first { it.name == "outside" }
+        fake.keyStatuses["Bearer a-bad"] = 500
+        val bad = channel.keys.first { it.name == "a-bad" }
+        val backup = channel.keys.first { it.name == "b-backup" }
+        val outside = channel.keys.first { it.name == "c-outside" }
         val onlyBad = scopedKey(ClientKeyAccessPolicy(deniedChannelKeys = setOf(
             ClientKeyAllowedChannelKey(channel.id, backup.id), ClientKeyAllowedChannelKey(channel.id, outside.id))))
         val withBackup = scopedKey(ClientKeyAccessPolicy(deniedChannelKeys = setOf(ClientKeyAllowedChannelKey(channel.id, outside.id))))
@@ -553,11 +553,11 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
                 val response = client.chat(onlyBad)
                 assertTrue(response.status.value >= 500, response.bodyAsText())
                 assertEquals(it + 1, fake.requests.size)
-                assertTrue(fake.requests.all { request -> request.authorization == "Bearer bad" })
+                assertTrue(fake.requests.all { request -> request.authorization == "Bearer a-bad" })
             }
             app.candidateCooldown.clearKey(channel.id, bad.id)
             assertEquals(HttpStatusCode.OK, client.chat(withBackup).status)
-            assertEquals(listOf("Bearer bad", "Bearer bad", "Bearer bad", "Bearer backup"), fake.requests.map { it.authorization })
+            assertEquals(listOf("Bearer a-bad", "Bearer a-bad", "Bearer a-bad", "Bearer b-backup"), fake.requests.map { it.authorization })
             assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
         }
     }
@@ -627,11 +627,10 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
         name: String,
         models: List<String> = listOf("m1"),
         protocols: List<GatewayProtocol> = GatewayProtocol.default,
-        priority: Int = 0,
         enabled: Boolean = true,
     ): ChannelRecord = app.channelRepository.create(
         name, "${fake.baseUrl}/ok/v1", listOf(NewChannelKey(name, app.credentialCipher.encrypt("$name-secret"), models = models)),
-        "bearer", protocols, enabled, modelMappings = models.map { ChannelModelRecord(it) }, priority = priority,
+        "bearer", protocols, enabled, modelMappings = models.map { ChannelModelRecord(it) },
         )
 
     /** 发送普通聊天请求，使用对外模型 ID。 */

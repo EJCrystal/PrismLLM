@@ -62,9 +62,7 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
       credentialSet: true,
       models: ['gemini-4-neon'],
       modelMappings: [{ upstreamModel: 'gemini-4-neon', canonicalModelId: null, mappingSource: null }],
-      priority: 1,
-      tags: [],
-      keys: [{ id: 'key-1', name: '默认密钥', state: 'ACTIVE', priority: 1, weight: 1, credentialSet: true, models: ['gemini-4-neon'] }],
+      keys: [{ id: 'key-1', name: '默认密钥', state: 'ACTIVE', credentialSet: true, models: ['gemini-4-neon'] }],
       requestOverrides: {},
       ...overrides,
     }

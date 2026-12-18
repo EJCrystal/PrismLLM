@@ -140,7 +140,7 @@ class ChannelQuotaService(
     private fun quotaKeys(channel: ChannelRecord, specificKey: Boolean): List<ChannelKeyRecord> =
         // 明确选中的密钥可查询停用账户的余额，且不得切换到另一个账户。
         channel.keys.filter { it.credentialSet && (specificKey || it.isRoutable(now())) }
-            .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
+            .sortedWith(compareBy({ it.name }, { it.id }))
             .take(if (specificKey) 1 else 2)
 
     private fun queryWithCredential(

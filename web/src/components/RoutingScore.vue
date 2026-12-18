@@ -30,11 +30,10 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
         <div><dt>成功率贡献</dt><dd>{{ points(score.success) }}</dd></div>
         <div><dt>延迟贡献</dt><dd>{{ points(score.latency) }}</dd></div>
         <div><dt>空闲度贡献</dt><dd>{{ points(score.load) }}</dd></div>
-        <div><dt>权重贡献</dt><dd>{{ points(score.weight) }}</dd></div>
       </dl>
       <p>成功率：{{ sourceLabel(score.successSource) }} · 延迟：{{ sourceLabel(score.latencySource) }}</p>
       <p>历史样本 {{ score.samples }} · 实时样本 {{ score.liveSamples }}<template v-if="score.groupSize > 1"> · {{ score.groupSize }} 个别名取均值，样本数为组内最小值</template></p>
-      <p v-if="score.reason === 'cold_start'">样本不足：成功率和延迟使用中性值，当前负载与密钥权重仍参与排序。</p>
+      <p v-if="score.reason === 'cold_start'">样本不足：成功率和延迟使用中性值，当前负载仍参与排序。</p>
       <p>综合评分决定候选尝试顺序；失败后继续尝试下一个可用密钥。已 pin 的渠道始终排在前面。</p>
       <time :datetime="new Date(score.sampledAt).toISOString()">{{ decision ? '决策采样' : '更新于' }} {{ sampledTime(score.sampledAt) }}</time>
     </div>

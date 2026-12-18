@@ -674,7 +674,6 @@ class RoutingLiveTraceStoreTest {
             credentialNonce = "nonce",
             credentialKeyVersion = 1,
             state = ChannelKeyState.ACTIVE,
-            priority = 0,
             models = listOf(upstreamModel),
             createdAt = 0,
             updatedAt = 0,

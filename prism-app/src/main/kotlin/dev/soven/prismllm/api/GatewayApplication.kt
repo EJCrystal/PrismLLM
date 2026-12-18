@@ -1022,7 +1022,7 @@ class GatewayApplication(
                 val key = ChannelKeyRecord(
                     id = requireNotNull(payload.keyId), channelId = requireNotNull(payload.channelId), name = "",
                     credentialCiphertext = "", credentialNonce = "", credentialKeyVersion = 1,
-                    state = ChannelKeyState.ACTIVE, priority = 0, createdAt = 0, updatedAt = 0,
+                    state = ChannelKeyState.ACTIVE, createdAt = 0, updatedAt = 0,
                     stateVersion = payload.expectedStateVersion,
                 )
                 val signal = when (payload.signalType) {

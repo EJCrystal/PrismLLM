@@ -243,7 +243,7 @@ class ProxyAttemptLoggingIntegrationTest {
             application { app.install(this) }
             val modelId = "responses-rate-limit-retry"
             createChannel(modelId, "${fake.baseUrl}/responses-rate-limit/v1", protocol = GatewayProtocol.RESPONSES)
-            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, priority = 2)
+            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, namePrefix = "2")
             val primary = app.channelRepository.list().single { it.name == "1-$modelId" }
             val requestId = UUID.randomUUID().toString()
             val requestCount = fake.requests.size
@@ -320,7 +320,7 @@ class ProxyAttemptLoggingIntegrationTest {
             application { app.install(this) }
             val modelId = "responses-rate-limit-after-output"
             createChannel(modelId, "${fake.baseUrl}/responses-rate-limit-after-output/v1", protocol = GatewayProtocol.RESPONSES)
-            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, priority = 2)
+            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, namePrefix = "2")
             val requestId = UUID.randomUUID().toString()
             val requestCount = fake.requests.size
 
@@ -370,7 +370,7 @@ class ProxyAttemptLoggingIntegrationTest {
             application { app.install(this) }
             val modelId = "custom-rule-200-stream"
             createChannel(modelId, "${fake.baseUrl}/responses-custom-failed/v1", protocol = GatewayProtocol.RESPONSES)
-            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, priority = 2)
+            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, namePrefix = "2")
             val primary = app.channelRepository.list().single { it.name == "1-$modelId" }
             val requestId = UUID.randomUUID().toString()
             val requestCount = fake.requests.size
@@ -395,7 +395,7 @@ class ProxyAttemptLoggingIntegrationTest {
             // 规则配置 FAIL_FAST 时，即使是原本默认会重试的 400/伪400 也不切换候选。
             val failFastModel = "custom-rule-fail-fast"
             createChannel(failFastModel, "${fake.baseUrl}/pseudo-400/v1", protocol = GatewayProtocol.RESPONSES)
-            createChannel(failFastModel, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, priority = 2)
+            createChannel(failFastModel, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, namePrefix = "2")
             val fastRequestId = UUID.randomUUID().toString()
             val beforeFastCount = fake.requests.size
             val fastResp = client.sendProtocolStreamRequest(failFastModel, GatewayProtocol.RESPONSES, fastRequestId)
@@ -477,7 +477,7 @@ class ProxyAttemptLoggingIntegrationTest {
             // 1. 传输故障命中 FAIL_FAST 后不应尝试备用候选。
             val fastModel = "transport-fail-fast"
             createChannel(fastModel, "${fake.baseUrl}/responses-empty-stream/v1", protocol = GatewayProtocol.RESPONSES)
-            createChannel(fastModel, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, priority = 2)
+            createChannel(fastModel, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, namePrefix = "2")
             val beforeCount = fake.requests.size
             val fastReqId = UUID.randomUUID().toString()
             val fastResp = client.sendProtocolStreamRequest(fastModel, GatewayProtocol.RESPONSES, fastReqId)
@@ -504,7 +504,7 @@ class ProxyAttemptLoggingIntegrationTest {
                 val modelId = "retry-error-${protocol.value}"
                 val version = if (protocol == GatewayProtocol.GEMINI) "v1beta" else "v1"
                 createChannel(modelId, "${fake.baseUrl}/sse-rate-limit/$version", protocol = protocol)
-                createChannel(modelId, "${fake.baseUrl}/ok/$version", protocol = protocol, priority = 2)
+                createChannel(modelId, "${fake.baseUrl}/ok/$version", protocol = protocol, namePrefix = "2")
                 val requestId = UUID.randomUUID().toString()
                 val response = client.sendStreamRequest(modelId, protocol, requestId)
                 assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
@@ -533,7 +533,7 @@ class ProxyAttemptLoggingIntegrationTest {
                 val modelId = "committed-error-${protocol.value}"
                 val version = if (protocol == GatewayProtocol.GEMINI) "v1beta" else "v1"
                 createChannel(modelId, "${fake.baseUrl}/sse-rate-limit-after-content/$version", protocol = protocol)
-                createChannel(modelId, "${fake.baseUrl}/ok/$version", protocol = protocol, priority = 2)
+                createChannel(modelId, "${fake.baseUrl}/ok/$version", protocol = protocol, namePrefix = "2")
                 val requestId = UUID.randomUUID().toString()
                 val requestCount = fake.requests.size
                 val response = client.sendStreamRequest(modelId, protocol, requestId)
@@ -652,8 +652,8 @@ class ProxyAttemptLoggingIntegrationTest {
     @Test
     fun `cooldown skipped candidates are logged without health attempts`() = runBlocking {
         val modelId = "cooldown-skip-log"
-        createChannel(modelId, "${fake.baseUrl}/ok/v1", priority = 1)
-        createChannel(modelId, "${fake.baseUrl}/ok/v1", priority = 2)
+        createChannel(modelId, "${fake.baseUrl}/ok/v1")
+        createChannel(modelId, "${fake.baseUrl}/ok/v1", namePrefix = "2")
         val cooling = app.channelRepository.list().single { it.name == "1-$modelId" }
         val key = cooling.keys.single()
         val permit = checkNotNull(app.candidateCooldown.acquire(cooling.id, key.id, modelId))
@@ -695,16 +695,15 @@ class ProxyAttemptLoggingIntegrationTest {
             name = "1-$modelId",
             baseUrl = "${fake.baseUrl}/500/v1",
             keys = listOf(
-                NewChannelKey("key-a", credential, priority = 1, models = listOf(modelId)),
-                NewChannelKey("key-b", credential, priority = 1, models = listOf(modelId)),
+                NewChannelKey("key-a", credential, models = listOf(modelId)),
+                NewChannelKey("key-b", credential, models = listOf(modelId)),
             ),
             authType = "bearer",
             protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS),
             enabled = true,
             modelMappings = listOf(ChannelModelRecord(modelId)),
-            priority = 1,
         )
-        createChannel(modelId, "${fake.baseUrl}/ok/v1", priority = 2)
+        createChannel(modelId, "${fake.baseUrl}/ok/v1", namePrefix = "2")
         testApplication {
             application { app.install(this) }
             val requestId = UUID.randomUUID().toString()
@@ -738,10 +737,10 @@ class ProxyAttemptLoggingIntegrationTest {
             val modelId = "protocol-conversion-skip"
             val upstreamSecret = "upstream-credential-marker-7f3a"
             createChannel(
-                modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.MESSAGES, priority = 1,
+                modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.MESSAGES,
                 credentialSecret = upstreamSecret,
             )
-            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.CHAT_COMPLETIONS, priority = 2)
+            createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.CHAT_COMPLETIONS, namePrefix = "2")
             val requestId = UUID.randomUUID().toString()
             val marker = "sensitive-prompt-marker-7f3a"
             val requestCount = fake.requests.size
@@ -807,7 +806,7 @@ class ProxyAttemptLoggingIntegrationTest {
                 val modelId = "oversized-before-" + inbound.value
                 val upstream = if (inbound == GatewayProtocol.CHAT_COMPLETIONS) GatewayProtocol.RESPONSES else GatewayProtocol.CHAT_COMPLETIONS
                 createChannel(modelId, fake.baseUrl + "/oversized-line-before-content/v1", protocol = upstream)
-                createChannel(modelId, fake.baseUrl + "/ok/v1", protocol = upstream, priority = 2)
+                createChannel(modelId, fake.baseUrl + "/ok/v1", protocol = upstream, namePrefix = "2")
                 val requestId = UUID.randomUUID().toString()
                 val count = fake.requests.size
                 val response = client.sendProtocolStreamRequest(modelId, inbound, requestId)
@@ -834,7 +833,7 @@ class ProxyAttemptLoggingIntegrationTest {
                 val modelId = "oversized-after-" + inbound.value
                 val upstream = if (inbound == GatewayProtocol.CHAT_COMPLETIONS) GatewayProtocol.RESPONSES else GatewayProtocol.CHAT_COMPLETIONS
                 createChannel(modelId, fake.baseUrl + "/oversized-line-after-content/v1", protocol = upstream)
-                createChannel(modelId, fake.baseUrl + "/ok/v1", protocol = upstream, priority = 2)
+                createChannel(modelId, fake.baseUrl + "/ok/v1", protocol = upstream, namePrefix = "2")
                 val requestId = UUID.randomUUID().toString()
                 val count = fake.requests.size
                 val response = client.sendProtocolStreamRequest(modelId, inbound, requestId)
@@ -871,7 +870,7 @@ class ProxyAttemptLoggingIntegrationTest {
                     val modelId = scenario + "-converted-" + inbound.value
                     val upstream = if (inbound == GatewayProtocol.CHAT_COMPLETIONS) GatewayProtocol.RESPONSES else GatewayProtocol.CHAT_COMPLETIONS
                     createChannel(modelId, fake.baseUrl + "/" + scenario + "/v1", protocol = upstream)
-                    createChannel(modelId, fake.baseUrl + "/ok/v1", protocol = upstream, priority = 2)
+                    createChannel(modelId, fake.baseUrl + "/ok/v1", protocol = upstream, namePrefix = "2")
                     val requestId = UUID.randomUUID().toString()
                     val count = fake.requests.size
                     val response = client.sendProtocolStreamRequest(modelId, inbound, requestId)
@@ -908,7 +907,7 @@ class ProxyAttemptLoggingIntegrationTest {
                     val modelId = "converted-messages-error-${inbound.value}-$scenario"
                     createChannel(modelId, "${fake.baseUrl}/$scenario/v1", protocol = GatewayProtocol.MESSAGES)
                     if (scenario == "sse-rate-limit-after-content") {
-                        createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.MESSAGES, priority = 2)
+                        createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.MESSAGES, namePrefix = "2")
                     }
                     val requestId = UUID.randomUUID().toString()
                     val requestCount = fake.requests.size
@@ -941,7 +940,7 @@ class ProxyAttemptLoggingIntegrationTest {
             for (inbound in listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.MESSAGES)) {
                 val modelId = "converted-responses-error-${inbound.value}"
                 createChannel(modelId, "${fake.baseUrl}/responses-failed/v1", protocol = GatewayProtocol.RESPONSES)
-                createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, priority = 2)
+                createChannel(modelId, "${fake.baseUrl}/ok/v1", protocol = GatewayProtocol.RESPONSES, namePrefix = "2")
                 val requestId = UUID.randomUUID().toString()
                 val requestCount = fake.requests.size
                 val response = client.sendProtocolStreamRequest(modelId, inbound, requestId)
@@ -980,13 +979,13 @@ class ProxyAttemptLoggingIntegrationTest {
         baseUrl: String,
         invalidCredential: Boolean = false,
         protocol: GatewayProtocol = GatewayProtocol.CHAT_COMPLETIONS,
-        priority: Int = 1,
+        namePrefix: String = "1",
         models: List<String> = listOf(modelId),
         credentialSecret: String = UUID.randomUUID().toString(),
     ) {
         val credential = app.credentialCipher.encrypt(credentialSecret)
         val channel = app.channelRepository.create(
-            name = "$priority-$modelId",
+            name = "$namePrefix-$modelId",
             baseUrl = baseUrl,
             keys = listOf(NewChannelKey(
                 "test-key",
@@ -997,7 +996,6 @@ class ProxyAttemptLoggingIntegrationTest {
             protocols = listOf(protocol),
             enabled = true,
             modelMappings = listOf(ChannelModelRecord(modelId)),
-            priority = priority,
         )
     }
 

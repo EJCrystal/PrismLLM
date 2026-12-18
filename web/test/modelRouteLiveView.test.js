@@ -218,7 +218,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
   }
 
   const makeScore = (overrides = {}) => ({
-    total: 0.86, success: 0.32, latency: 0.24, load: 0.20, weight: 0.10,
+    total: 0.76, success: 0.32, latency: 0.24, load: 0.20,
     samples: 120, liveSamples: 8, successSource: 'live', latencySource: 'historical', groupSize: 1,
     applied: true, reason: null, sampledAt: Date.now() - 100, stream: true, protocol: 'chat_completions',
     ...overrides,
@@ -229,7 +229,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     snapshot.traces[0].candidates[0].score = makeScore({ total: 0.71, sampledAt: Date.now() - 1200 })
     await mount()
     const score = host.querySelector('.routing-score[data-kind="current"]')
-    assert.match(text(score.querySelector('summary')), /当前参考分\s*86.0 \/ 100/)
+    assert.match(text(score.querySelector('summary')), /当前参考分\s*76.0 \/ 100/)
     assert.equal(score.querySelector('.routing-score-detail'), null, 'closed score details should not render hidden metric rows')
     score.open = true
     score.dispatchEvent(new Event('toggle'))
@@ -304,7 +304,8 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(text(scores[0]), /样本不足/)
     assert.match(text(scores[0]), /中性值/)
     assert.match(text(scores[0]), /非流式 · 总耗时/)
-    assert.match(text(scores[1]), /权重贡献10.0/)
+    assert.match(text(scores[1]), /空闲度贡献20.0/)
+    assert.doesNotMatch(text(scores[1]), /权重贡献/)
     assert.match(text(scores[1]), /2 个别名取均值/)
     assert.match(text(host.querySelector('.routing-score-unavailable')), /当前参考分 —/)
     host.querySelector('.live-trace-button').click()
@@ -331,7 +332,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     const candidate = [...host.querySelectorAll('.live-candidate')].find(node => text(node).includes('demo-user@example.com'))
     assert.equal(candidate.querySelector('.routing-score'), first)
-    assert.match(text(first.querySelector('summary')), /86.0/)
+    assert.match(text(first.querySelector('summary')), /76.0/)
   })
 
   it('配置变更事件及时刷新参考分，不会改变历史决策分', async () => {
@@ -356,7 +357,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     assert.match(text(score), /53.0/)
     assert.match(text(score), /非流式 · 总耗时/)
-    assert.match(text(score), /权重贡献10.0/)
+    assert.doesNotMatch(text(score), /权重贡献/)
     snapshot.sampledAt += 1000
     snapshot.routes[0].candidates[0].score = null
     for (let index = 0; index < 20; index++) {
@@ -1659,7 +1660,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       assert.equal(pendingSignal.aborted, true)
       assert.match(text(host), /实时路由刷新超时，正在显示上次结果/)
       assert.equal(refresh.disabled, false)
-      assert.match(text(host.querySelector('.routing-score[data-kind="current"] summary')), /86.0/)
+      assert.match(text(host.querySelector('.routing-score[data-kind="current"] summary')), /76.0/)
     } finally {
       mock.timers.reset()
     }

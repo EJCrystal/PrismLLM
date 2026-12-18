@@ -37,7 +37,6 @@ import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
 import { formatTime, formatDuration, formatRelativeTime } from '../utils/format'
 import { createLatestRequestGuard, refreshUntilCurrent } from '../utils/latestRequest'
-import { parseChannelTags } from '../utils/channelTags'
 import { useAdminEvents } from '../composables/useAdminEvents'
 import type { AdminEvent } from '../utils/adminEvents'
 import {
@@ -51,7 +50,7 @@ import {
   type ProviderListItem,
 } from '../utils/providerDisplay'
 import type { ChannelFormDraft, OriginalModelMapping } from '../utils/channelForm'
-import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, isKeyRoutable, mergeProbedProtocols, normalizeProtocolBaseUrls, removeProbeAddedProtocols } from '../utils/channelForm'
+import { buildChannelPayload, buildChannelTogglePayload, canonicalModelSnapshot, channelRoutingHint, isKeyRoutable, mergeProbedProtocols, normalizeProtocolBaseUrls, removeProbeAddedProtocols } from '../utils/channelForm'
 import { channelKeyRateLimitSummary, normalizeChannelKeyRateLimit, validateChannelKeyRateLimit } from '../utils/channelKeyRateLimit'
 import {
   canProbeSavedChannel,
@@ -79,7 +78,7 @@ interface RequestOverridesEditorExpose {
   getSnapshot: () => string
 }
 
-type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'priority' | 'weight' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt'>> & {
+type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt'>> & {
   enabled?: boolean
   rateLimit?: unknown
   quota?: ChannelQuotaSettings | null
@@ -406,8 +405,6 @@ function channelFormSnapshot(useEditor = true): string {
       protocolBaseUrls: normalizeProtocolBaseUrls(form.protocolBaseUrls),
       protocols: form.protocols,
       enabled: form.enabled,
-      priority: form.priority,
-      tags: form.tags,
       requestOverrides: useEditor && overrideEditor.value
         ? overrideEditor.value.getSnapshot()
         : requestOverrideDraftSnapshot(
@@ -420,23 +417,11 @@ function channelFormSnapshot(useEditor = true): string {
   })
 }
 
-// 输入框保留原始草稿（含末尾逗号与空格），避免按分隔符过滤后的数组回写导致无法继续输入下一个标签。
-const tagsDraft = ref('')
-function setTagsFromEvent(event: Event) {
-  const value = (event.target as HTMLInputElement).value
-  tagsDraft.value = value
-  syncTagsFromDraft()
-}
-
-function syncTagsFromDraft() {
-  form.tags = parseChannelTags(tagsDraft.value)
-}
-
 // 换过凭据后旧密钥的手动记录不再代表当前上游，不计入未保存修改；
 // 没换凭据的密钥保留该字段，修改手动记录仍会提示未保存。
 function keyDirtySnapshot(key: ChannelKeyEditorDraft) {
   return {
-    id: key.id, name: key.name, credential: key.credential, state: key.state, priority: key.priority, weight: key.weight,
+    id: key.id, name: key.name, credential: key.credential, state: key.state,
     stateVersion: key.stateVersion, models: key.models, rateLimit: key.rateLimit,
     autoSyncModels: key.autoSyncModels,
     egressProxyId: key.egressProxyId,
@@ -497,8 +482,6 @@ const form = reactive<ChannelFormState>({
   protocolBaseUrls: {},
   protocols: ['chat_completions'],
   enabled: true,
-  priority: 1,
-  tags: [],
   requestOverrides: normalizeRequestOverrides(),
 })
 
@@ -809,8 +792,6 @@ function newKeyDraft(overrides: NewKeyOverrides = {}): ChannelKeyEditorDraft {
     credential: '',
     state,
     originalState: overrides.state || state,
-    priority: overrides.priority ?? 1,
-    weight: overrides.weight ?? 1,
     stateVersion: overrides.stateVersion ?? null,
     egressProxyId: overrides.egressProxyId ?? null,
     autoDisableReason: overrides.autoDisableReason ?? null,
@@ -837,7 +818,7 @@ function addKey() {
   const names = new Set(channelKeys.value.map((key) => key.name.trim()))
   let index = channelKeys.value.length + 1
   while (names.has(`密钥 ${index}`)) index += 1
-  const key = newKeyDraft({ name: `密钥 ${index}`, priority: 1, weight: 1 })
+  const key = newKeyDraft({ name: `密钥 ${index}` })
   channelKeys.value.push(key)
   selectedChannelKeyId.value = key.localId
   expandedChannelKeyId.value = key.localId
@@ -1006,10 +987,7 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
   channelToggleSavingIds.value = [...channelToggleSavingIds.value, channel.id]
   const enabled = !channel.enabled
   try {
-    const updated = await api.updateChannel(channel.id, {
-      ...buildPriorityUpdatePayload(channel, channel.priority ?? 1),
-      enabled,
-    })
+    const updated = await api.updateChannel(channel.id, buildChannelTogglePayload(channel, enabled))
     listRevision++
     loading.value = false
     const index = channels.value.findIndex((item) => item.id === channel.id)
@@ -1192,7 +1170,7 @@ function openCreate() {
   modelRequests.invalidate()
   hydratingChannelForm = true
   try {
-    channelKeys.value = [newKeyDraft({ name: '默认密钥', priority: 1 })]
+    channelKeys.value = [newKeyDraft({ name: '默认密钥' })]
     selectedChannelKeyId.value = channelKeys.value[0].localId
     expandedChannelKeyId.value = channelKeys.value[0].localId
     clearMappings()
@@ -1204,11 +1182,8 @@ function openCreate() {
       protocolBaseUrls: {},
       protocols: ['chat_completions'],
       enabled: true,
-      priority: 1,
-      tags: [],
       requestOverrides: normalizeRequestOverrides(),
     })
-    tagsDraft.value = ''
   } finally {
     hydratingChannelForm = false
   }
@@ -1235,7 +1210,7 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
   try {
     const savedKeys = channel.keys?.length
       ? channel.keys
-      : [{ name: '默认密钥', state: 'ACTIVE' as const, priority: 1, models: channel.models || [] }]
+      : [{ name: '默认密钥', state: 'ACTIVE' as const, models: channel.models || [] }]
     channelKeys.value = savedKeys.map((key) => newKeyDraft(key))
     const initialKey = channelKeys.value.find(key => preferredKeyId != null && key.id === preferredKeyId)
       ?? (isMobile.value ? defaultChannelKey.value : channelKeys.value[0])
@@ -1260,11 +1235,8 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       protocolBaseUrls: { ...(channel.protocolBaseUrls || {}) },
       protocols: channel.protocols?.length ? [...channel.protocols] : ['chat_completions'],
       enabled: channel.enabled,
-      priority: channel.priority ?? 1,
-      tags: [...(channel.tags || [])],
       requestOverrides: channel.requestOverrides || {},
     })
-    tagsDraft.value = (channel.tags || []).join(', ')
   } finally {
     hydratingChannelForm = false
   }
@@ -1985,18 +1957,6 @@ onMounted(() => {
               <input v-model="form.baseUrl" placeholder="https://api.openai.com/v1" autocomplete="off" />
               <small>按协议自动追加端点；模型可读取或手动添加。如需按协议覆盖地址（例如 Gemini 使用 /v1beta），请到「协议」页签填写。</small>
             </label>
-            <div class="channel-form-row channel-form-row-two">
-              <label class="field">
-                <span>渠道优先级</span>
-                <input v-model.number="form.priority" type="number" min="1" max="1000" />
-                <small>不参与模型路由；尝试顺序由首选渠道和评分决定。</small>
-              </label>
-              <label class="field">
-                <span>渠道标签</span>
-                <input v-model="tagsDraft" placeholder="production, high-performance" @input="setTagsFromEvent" />
-                <small>逗号分隔；仅作渠道标记，不影响模型路由。</small>
-              </label>
-            </div>
           </section>
 
           <section

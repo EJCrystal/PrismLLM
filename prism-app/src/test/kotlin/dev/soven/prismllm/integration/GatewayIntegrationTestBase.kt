@@ -392,8 +392,8 @@ abstract class GatewayIntegrationTestBase {
     protected suspend fun createAutoDisablePool(withBackup: Boolean = true): ChannelRecord = app.channelRepository.create(
         name = "auto-disable-pool",
         baseUrl = "${fake.baseUrl}/key-health/v1",
-        keys = listOf(NewChannelKey("primary", app.credentialCipher.encrypt("key-primary"), weight = 100, models = listOf("m1", "m2"))) +
-            if (withBackup) listOf(NewChannelKey("backup", app.credentialCipher.encrypt("key-backup"), priority = 2, models = listOf("m1", "m2")))
+        keys = listOf(NewChannelKey("primary", app.credentialCipher.encrypt("key-primary"), models = listOf("m1", "m2"))) +
+            if (withBackup) listOf(NewChannelKey("secondary", app.credentialCipher.encrypt("key-backup"), models = listOf("m1", "m2")))
             else emptyList(),
         authType = "bearer", protocols = GatewayProtocol.entries.toList(), enabled = true, modelMappings = mappingsOf("m1", "m2"),
     )
@@ -419,10 +419,8 @@ abstract class GatewayIntegrationTestBase {
         baseUrl: String,
         protocols: List<GatewayProtocol> = GatewayProtocol.default,
         modelMappings: List<ChannelModelRecord> = mappingsOf("gpt-4o-mini", "deepseek-chat", "m1", "m2"),
-        priority: Int = 0,
         authType: String = "bearer",
         requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
-        keyWeight: Int = 1,
         protocolAuthTypes: Map<String, String> = emptyMap(),
         protocolBaseUrls: Map<String, String> = emptyMap(),
     ): ChannelRecord {
@@ -434,7 +432,6 @@ abstract class GatewayIntegrationTestBase {
                 dev.soven.prismllm.channel.persistence.NewChannelKey(
                     name = "默认密钥",
                     credential = encrypted,
-                    weight = keyWeight,
                     models = modelMappings.map { it.upstreamModel },
                 ),
             ),
@@ -444,7 +441,6 @@ abstract class GatewayIntegrationTestBase {
             protocolBaseUrls = protocolBaseUrls,
             enabled = true,
             modelMappings = modelMappings,
-            priority = priority,
             requestOverrides = requestOverrides,
         )
     }
@@ -472,7 +468,7 @@ abstract class GatewayIntegrationTestBase {
             if (mappedModels.isEmpty()) continue
             val updates = channel.keys.map { key ->
                 val models = if (channel.id to key.id in selectedIds) key.models else key.models.filterNot(mappedModels::contains)
-                ChannelKeyUpdate(id = key.id, name = key.name, priority = key.priority, weight = key.weight, models = models)
+                ChannelKeyUpdate(id = key.id, name = key.name, models = models)
             }
             app.channelRepository.update(
                 id = channel.id,
@@ -507,7 +503,6 @@ abstract class GatewayIntegrationTestBase {
                 protocols = channel.protocols,
                 enabled = channel.enabled,
                 modelMappings = updatedMappings,
-                priority = channel.priority,
             )
         }
     }
