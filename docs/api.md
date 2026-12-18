@@ -147,6 +147,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   "baseUrl": "https://api.openai.com/v1",
   "authType": "bearer",
   "protocolAuthTypes": { "responses": "anthropic" },
+  "protocolBaseUrls": { "gemini": "https://api.example.com/v1beta" },
   "protocols": ["chat_completions", "responses"],
   "enabled": true,
   "modelMappings": [
@@ -180,6 +181,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   - **客户端可提交状态**：`ACTIVE`（正常启用）、`MANUAL_DISABLED`（人工停用）。
   - **接口可返回的状态**：包含上述人工状态，以及由网关容灾规则自动触发的 `AUTO_TEMPORARY`（自动临时停用，到期后通过单探测抢占租约自愈）与 `AUTO_PERMANENT`（自动永久停用，需管理员人工重新启用）。客户端提交 `AUTO_*` 自动状态会被拒绝。
 - 凭据加密：网关入库前使用 `GATEWAY_MASTER_KEY` 进行 AES-256-GCM 加密，前端界面和读取接口永不回显明文。
+- `protocolBaseUrls`：可选的按协议基础地址覆盖，键为 `chat_completions`、`responses`、`messages` 或 `gemini`。未配置的协议继续使用渠道 `baseUrl`；模型发现、协议探测、连通性测试和数据面都使用解析后的地址。值必须以 `http://` 或 `https://` 开头，最长 500 个字符。更新时省略该字段保留原配置，传 `{}` 清除。
 
 #### 定时同步上游模型
 

@@ -522,6 +522,7 @@ export interface Channel {
   baseUrl: string
   authType: string
   protocolAuthTypes: Record<string, string>
+  protocolBaseUrls?: Record<string, string>
   protocols: string[]
   enabled: boolean
   credentialSet: boolean
@@ -621,6 +622,7 @@ export interface ChannelRequest {
   credential?: string | null
   authType?: string | null
   protocolAuthTypes?: Record<string, string> | null
+  protocolBaseUrls?: Record<string, string> | null
   protocols?: string[]
   enabled?: boolean
   models?: string[]
@@ -1100,6 +1102,7 @@ export interface ModelDiscoveryRequest {
   keyId?: string | null
   authType?: string | null
   protocolAuthTypes?: Record<string, string> | null
+  protocolBaseUrls?: Record<string, string> | null
   protocols?: string[]
   requestOverrides?: UpstreamRequestOverrides
   egressProxyId?: string | null

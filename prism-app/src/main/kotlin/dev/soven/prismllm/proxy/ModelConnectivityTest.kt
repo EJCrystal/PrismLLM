@@ -105,8 +105,9 @@ private suspend fun runModelConnectivityTest(
     return try {
         withTimeout(timeoutMs) {
             val authType = channel.authTypeFor(protocol)
+            val baseUrl = channel.baseUrlFor(protocol)
             val policy = UpstreamRequestPolicy(
-                globalOverrides, channel.requestOverrides, protocol, authType, headerProfiles, channel.baseUrl,
+                globalOverrides, channel.requestOverrides, protocol, authType, headerProfiles, baseUrl,
                 systemPrompt = if (isolatedIqRequest) null else systemPrompt,
                 conversation = UpstreamConversation.own("prismllm-test-"),
             )
@@ -116,7 +117,7 @@ private suspend fun runModelConnectivityTest(
             val limited = limitModelTestTokens(requestBody, protocol, maxOutputTokens)
             val body = limited.toString()
             val response = httpClient.post(
-                upstreamRequestUrl(channel.baseUrl, protocol, model),
+                upstreamRequestUrl(baseUrl, protocol, model),
             ) {
                 applyUpstreamAuthentication(credential, authType, protocol)
                 header(HttpHeaders.ContentType, ContentType.Application.Json.toString())

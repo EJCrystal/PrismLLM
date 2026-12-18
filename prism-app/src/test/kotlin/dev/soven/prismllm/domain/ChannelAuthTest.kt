@@ -10,6 +10,7 @@ import dev.soven.prismllm.proxy.modelListProtocol
 import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 @Tag("unit")
 class ChannelAuthTest {
@@ -80,5 +81,41 @@ class ChannelAuthTest {
             GatewayProtocol.MESSAGES,
             modelListProtocol(protocols, AUTH_TYPE_GOOGLE, mapOf(GatewayProtocol.MESSAGES.value to AUTH_TYPE_BEARER)),
         )
+    }
+
+    @Test
+    fun `protocol base URL overrides choose a model discovery protocol after auth overrides`() {
+        val protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES)
+
+        assertEquals(
+            GatewayProtocol.RESPONSES,
+            modelListProtocol(
+                protocols,
+                AUTH_TYPE_BEARER,
+                protocolBaseUrls = mapOf(GatewayProtocol.RESPONSES.value to "https://responses.example/v1"),
+            ),
+        )
+        assertEquals(
+            GatewayProtocol.CHAT_COMPLETIONS,
+            modelListProtocol(
+                protocols,
+                AUTH_TYPE_BEARER,
+                protocolBaseUrls = mapOf(
+                    GatewayProtocol.CHAT_COMPLETIONS.value to "https://chat.example/v1",
+                    GatewayProtocol.RESPONSES.value to "https://responses.example/v1",
+                ),
+            ),
+        )
+        assertEquals(
+            GatewayProtocol.RESPONSES,
+            modelListProtocol(
+                protocols,
+                AUTH_TYPE_BEARER,
+                mapOf(GatewayProtocol.RESPONSES.value to AUTH_TYPE_ANTHROPIC),
+                mapOf(GatewayProtocol.CHAT_COMPLETIONS.value to "https://chat.example/v1"),
+            ),
+            "explicit protocol auth still owns the model-list protocol and headers",
+        )
+        assertNull(modelListProtocol(protocols, AUTH_TYPE_BEARER), "legacy multi-protocol channels keep the channel base URL")
     }
 }

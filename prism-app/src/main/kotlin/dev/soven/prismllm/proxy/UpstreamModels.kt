@@ -52,8 +52,9 @@ suspend fun fetchUpstreamModels(
     val credential = resolveSavedCredential(credentials, credentialRef)
 
     val protocol = channel.modelListProtocol()
+    val baseUrl = channel.baseUrlFor(protocol)
     val models = fetchUpstreamModels(
-        channel.baseUrl, credential, httpClient, channel.authTypeFor(protocol),
+        baseUrl, credential, httpClient, channel.authTypeFor(protocol),
         protocol = protocol, globalOverrides = globalOverrides, channelOverrides = channel.requestOverrides,
         headerProfiles = headerProfiles, strictCatalog = strictCatalog,
     )

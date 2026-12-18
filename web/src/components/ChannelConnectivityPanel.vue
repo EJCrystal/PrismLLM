@@ -51,6 +51,13 @@ const models = computed(() => channelTargets.value.map((target) => target.model)
 const selectedTarget = computed(() => channelTargets.value.find((target) => target.model === selectedModel.value) ?? null)
 const credentials = computed(() => selectedTarget.value?.credentials ?? [])
 const protocols = computed(() => selectedTarget.value?.protocols ?? props.channel.protocols ?? [])
+const protocolBaseUrlHint = computed(() => {
+  const entries = Object.entries(props.channel.protocolBaseUrls || {})
+  if (!entries.length) return ''
+  return '已按协议覆盖基础地址：' + entries
+    .map(([protocol, url]) => `${modelTestProtocolLabel(protocol)} → ${url}`)
+    .join('；') + '。测试时请选择对应协议。'
+})
 const canRun = computed(() => {
   if (running.value || loading.value || !prompt.value.trim()) return false
   return batch.value ? models.value.length > 0 : !!selectedTarget.value && !!selectedProtocol.value
@@ -208,6 +215,10 @@ onMounted(load)
           <p class="test-form-note">
             <Icon name="info" :size="14" />
             检查模型能否正常响应，查看耗时与错误详情。
+          </p>
+          <p v-if="protocolBaseUrlHint" class="test-form-note">
+            <Icon name="info" :size="14" />
+            {{ protocolBaseUrlHint }}
           </p>
           <p v-if="!channel.enabled" class="test-form-note">渠道已停用，仍可用已保存的凭据发起测试。</p>
           <div class="test-form-section">

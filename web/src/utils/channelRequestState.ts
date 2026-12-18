@@ -1,5 +1,6 @@
 import { watch } from 'vue'
 import type { Channel, UpstreamRequestOverrides } from '../types/api'
+import { sameProtocolBaseUrls } from './channelForm'
 import { normalizeRequestOverrides } from './requestOverrides'
 
 export interface RequestTracker {
@@ -31,6 +32,7 @@ export interface ChannelRequestForm {
   credential?: string | null
   authType: string
   protocolAuthTypes?: Record<string, string> | null
+  protocolBaseUrls?: Record<string, string> | null
   requestOverrides?: UpstreamRequestOverrides | null
 }
 
@@ -59,13 +61,20 @@ export function watchChannelRequestInputs(
   },
 ) {
   return watch(
-    () => [form.baseUrl, credentialSource(), form.authType, JSON.stringify(form.protocolAuthTypes || {}), settingsSource()],
+    () => [
+      form.baseUrl,
+      credentialSource(),
+      form.authType,
+      JSON.stringify(form.protocolAuthTypes || {}),
+      settingsSource(),
+      JSON.stringify(form.protocolBaseUrls || {}),
+    ],
     (current, previous) => {
       if (!shouldInvalidate()) return
       modelRequests.invalidate()
       probeRequests.invalidate()
       onInputsChanged({
-        upstreamIdentityChanged: current[0] !== previous[0] || current[1] !== previous[1],
+        upstreamIdentityChanged: current[0] !== previous[0] || current[1] !== previous[1] || current[5] !== previous[5],
       })
     },
     { flush: 'sync' },
@@ -83,12 +92,14 @@ export function canProbeSavedChannel(
     credential,
     authType,
     protocolAuthTypes,
+    protocolBaseUrls,
     requestOverrides,
   }: {
     baseUrl: string | null | undefined
     credential: string | null | undefined
     authType: string | null | undefined
     protocolAuthTypes?: Record<string, string> | null
+    protocolBaseUrls?: Record<string, string> | null
     requestOverrides?: UpstreamRequestOverrides | null
   },
 ): boolean {
@@ -98,6 +109,7 @@ export function canProbeSavedChannel(
     && !String(credential ?? '').trim()
     && authType === (savedChannel.authType || 'bearer')
     && JSON.stringify(protocolAuthTypes || {}) === JSON.stringify(savedChannel.protocolAuthTypes || {})
+    && sameProtocolBaseUrls(protocolBaseUrls, savedChannel.protocolBaseUrls)
     && (requestOverrides === undefined || JSON.stringify(normalizeRequestOverrides(requestOverrides))
       === JSON.stringify(normalizeRequestOverrides(savedChannel.requestOverrides)))
 }
