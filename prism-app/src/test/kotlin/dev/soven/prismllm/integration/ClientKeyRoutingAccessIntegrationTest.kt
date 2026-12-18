@@ -10,8 +10,6 @@ import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyAllowedChannelKey
-import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
-import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.shared.domain.GatewayProtocol
@@ -214,7 +212,7 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey("active-outside", app.credentialCipher.encrypt("active-outside"), models = listOf("m1")),
             ),
         )
-        configureModelRoute("m1", *channel.keys.map { channel to it }.toTypedArray())
+        authorizeModelKeysFor("m1", *channel.keys.map { channel to it }.toTypedArray())
         setRecovery(channel.keys.first { it.name == "temporary" }.id, System.currentTimeMillis() + 120_000)
         setRecovery(channel.keys.first { it.name == "outside" }.id, System.currentTimeMillis() + 20_000)
         val inactive = channel.keys.first { it.name == "inactive" }
@@ -250,12 +248,11 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
         val channel = app.channelRepository.create(
             name = "pool", baseUrl = "${fake.baseUrl}/key-health/v1", authType = "bearer",
             protocols = GatewayProtocol.default, enabled = true, modelMappings = mappingsOf("m1"),
-            keys = listOf("bad", "backup", "outside").mapIndexed { index, name ->
-                NewChannelKey(name, app.credentialCipher.encrypt(name), priority = index,
+            keys = listOf("bad" to 2, "backup" to 1, "outside" to 3).map { (name, weight) ->
+                NewChannelKey(name, app.credentialCipher.encrypt(name), weight = weight,
                     models = listOf("m1"), rateLimit = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1))
             },
         )
-        configureModelRoute("m1", *listOf("bad", "backup", "outside").map { name -> channel to channel.keys.single { it.name == name } }.toTypedArray())
         fake.keyStatuses["Bearer bad"] = 500
         val bad = channel.keys.first { it.name == "bad" }
         val backup = channel.keys.first { it.name == "backup" }
@@ -389,7 +386,7 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
             keys = listOf(NewChannelKey("probe", app.credentialCipher.encrypt("probe"), state = ChannelKeyState.AUTO_TEMPORARY,
                 models = listOf("m1"), rateLimit = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1))),
         )
-        configureModelRoute("m1", channel to channel.keys.single())
+        authorizeModelKeysFor("m1", channel to channel.keys.single())
         val upstreamKey = channel.keys.single()
         setRecovery(upstreamKey.id, System.currentTimeMillis() - 60_000)
         val policies = listOf(
@@ -518,9 +515,10 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
     @Test
     fun `denylist normal retries and all cooling fallback never use excluded static keys`() = runBlocking {
         val channel = app.channelRepository.create("deny-pool", "${fake.baseUrl}/key-health/v1",
-            listOf("bad", "backup", "outside").mapIndexed { index, name -> NewChannelKey(name, app.credentialCipher.encrypt(name), priority = index, models = listOf("m1")) },
+            listOf("bad" to 2, "backup" to 1, "outside" to 3).map { (name, weight) ->
+                NewChannelKey(name, app.credentialCipher.encrypt(name), weight = weight, models = listOf("m1"))
+            },
             "bearer", GatewayProtocol.default, true, modelMappings = mappingsOf("m1"))
-        configureModelRoute("m1", *listOf("bad", "backup", "outside").map { name -> channel to channel.keys.single { it.name == name } }.toTypedArray())
         fake.keyStatuses["Bearer bad"] = 500
         val bad = channel.keys.first { it.name == "bad" }
         val backup = channel.keys.first { it.name == "backup" }
@@ -544,16 +542,16 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `denylist removes higher priority channels while allowing protocol conversion`() = runBlocking {
-        val outside = accessChannel("outside-deny", priority = 0)
-        val allowed = accessChannel("allowed-deny", protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS), priority = 1)
+    fun `denylist skips a pinned channel while allowing protocol conversion`() = runBlocking {
+        val outside = accessChannel("outside-deny")
+        accessChannel("allowed-deny", protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS))
+        pinModelChannel("m1", outside)
         val key = scopedKey(ClientKeyAccessPolicy(deniedChannelIds = setOf(outside.id), allowedModelIds = setOf("m1")))
         testApplication {
             application { app.install(this) }
             val converted = client.send(key, "/v1beta/models/m1:generateContent", """{"contents":[]}""")
             assertEquals(HttpStatusCode.OK, converted.status, converted.bodyAsText())
             assertEquals(listOf("Bearer allowed-deny-secret"), fake.requests.map { it.authorization })
-            assertTrue(allowed.enabled)
         }
     }
 
@@ -562,7 +560,7 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
         val channel = app.channelRepository.create("deny-recovery", "${fake.baseUrl}/ok/v1",
             listOf("allowed", "denied").map { name -> NewChannelKey(name, app.credentialCipher.encrypt(name), ChannelKeyState.AUTO_TEMPORARY, models = listOf("m1")) },
             "bearer", GatewayProtocol.default, true, modelMappings = mappingsOf("m1"))
-        configureModelRoute("m1", *channel.keys.map { channel to it }.toTypedArray())
+        authorizeModelKeysFor("m1", *channel.keys.map { channel to it }.toTypedArray())
         val allowed = channel.keys.first { it.name == "allowed" }
         val denied = channel.keys.first { it.name == "denied" }
         setRecovery(allowed.id, System.currentTimeMillis() + 120_000)
@@ -595,13 +593,7 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
     ): ChannelRecord = app.channelRepository.create(
         name, "${fake.baseUrl}/ok/v1", listOf(NewChannelKey(name, app.credentialCipher.encrypt("$name-secret"), models = models)),
         "bearer", protocols, enabled, modelMappings = models.map { ChannelModelRecord(it) }, priority = priority,
-    ).also { channel ->
-        for (modelId in models) {
-            val route = app.modelCredentialRouteRepository.find(modelId)
-            val identity = CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, channel.keys.single().id)
-            app.modelCredentialRouteRepository.save(modelId, route?.revision ?: 0, route?.entries.orEmpty() + identity)
-        }
-    }
+        )
 
     /** 发送普通聊天请求，使用对外模型 ID。 */
     private suspend fun HttpClient.chat(key: String, model: String = "m1"): HttpResponse =

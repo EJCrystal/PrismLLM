@@ -38,7 +38,7 @@ const meta = {
   },
   'model-routes': {
     title: '模型路由',
-    desc: '按对外模型配置凭据顺序、自动路由、规则模板与调度策略；支持调用方只读视角预览。',
+    desc: '模型候选池由渠道映射和密钥授权自动生成；可设置首选渠道并查看评分与实际路由过程。',
   },
   'live-routing': {
     title: '实时路由',
@@ -98,7 +98,12 @@ async function restoreSession() {
 }
 
 function canLeaveCurrentView(): boolean {
-  if (view.value === 'model-routes' && modelRoutesView.value?.canLeave() === false) return false
+  if (view.value === 'model-routes') {
+    if (modelRoutesView.value?.canLeave() === false) return false
+    if (modelRoutesView.value?.hasUnsavedChanges() === true) {
+      return window.confirm('首选渠道尚未保存，离开页面将丢弃修改。')
+    }
+  }
   if (view.value === 'channels' && channelsView.value?.canLeave() === false) return false
   return true
 }

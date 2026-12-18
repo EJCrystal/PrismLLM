@@ -40,7 +40,7 @@ internal data class ModelRouteChannel(
 internal data class ModelRouteCredential(
     val identity: CredentialRouteIdentity,
     val name: String,
-    val active: Boolean,
+    val routable: Boolean,
     val models: Set<String>,
 ) {
     fun supports(model: String): Boolean = model in models
@@ -71,7 +71,7 @@ internal class ModelCredentialRouteDirectorySnapshot(
             channel == null -> "channel_missing"
             credential == null -> "credential_missing"
             !channel.enabled -> "channel_disabled"
-            !credential.active -> "credential_disabled"
+            !credential.routable -> "credential_disabled"
             upstreamModels.isEmpty() -> "model_unsupported"
             protocols.isEmpty() -> "protocol_unsupported"
             else -> null
@@ -122,13 +122,19 @@ internal class ModelCredentialRouteDirectory(private val database: Database) {
             )
         }
         val keyModels = ChannelKeyModels.selectAll().groupBy { it[ChannelKeyModels.keyId] }
-        val credentials = ChannelKeys.select(ChannelKeys.id, ChannelKeys.channelId, ChannelKeys.name, ChannelKeys.state)
+        val now = System.currentTimeMillis()
+        val credentials = ChannelKeys.select(
+            ChannelKeys.id, ChannelKeys.channelId, ChannelKeys.name, ChannelKeys.state,
+            ChannelKeys.autoDisableUntil, ChannelKeys.probeUntil,
+        )
             .map { row ->
                 val id = row[ChannelKeys.id]
+                val state = ChannelKeyState.fromValue(row[ChannelKeys.state])
+                    ?: throw IllegalStateException("未知的渠道密钥状态")
                 ModelRouteCredential(
                     identity = CredentialRouteIdentity(row[ChannelKeys.channelId], CredentialRouteType.STATIC, id),
                     name = row[ChannelKeys.name],
-                    active = row[ChannelKeys.state] == ChannelKeyState.ACTIVE.value,
+                    routable = state.isRoutableAt(row[ChannelKeys.autoDisableUntil], row[ChannelKeys.probeUntil], now),
                     models = keyModels[id].orEmpty().map { it[ChannelKeyModels.upstreamModel] }.toSet(),
                 )
             }.toMutableList()

@@ -134,7 +134,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
+                    weight = 100,
                     models = listOf("m1", "m2"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1),
                 ),
@@ -189,7 +189,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
 
     @Tag("channel-key-rate-limit")
     @Test
-    fun `channel key concurrency fails over rejects immediately when full and resumes after release`() = runBlocking {
+    fun `channel key concurrency uses backup under load rejects when full and resumes after release`() = runBlocking {
         rebuildApp(config(totalTimeoutMs = 20_000, maxAttempts = 1))
         val channel = app.channelRepository.create(
             name = "concurrency-end-to-end",
@@ -198,7 +198,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
+                    weight = 100,
                     models = listOf("m1"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1),
                 ),
@@ -234,7 +234,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 }
                 val second = async { send() }
                 try {
-                    awaitCondition("second request to fail over to the backup key") {
+                    awaitCondition("second request to reach the backup key") {
                         fake.requests.any { it.authorization == "Bearer backup-secret" }
                     }
 
@@ -347,7 +347,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
+                    weight = 100,
                     models = listOf("m1"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1),
                 ),
@@ -403,7 +403,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
+                    weight = 100,
                     models = listOf("m1"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1),
                 ),
@@ -465,6 +465,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                             name = key.name,
                             state = if (key.id != backup.id) ChannelKeyState.ACTIVE else ChannelKeyState.MANUAL_DISABLED,
                             priority = key.priority,
+                            weight = key.weight,
                             models = key.models,
                             stateVersion = key.stateVersion,
                         )

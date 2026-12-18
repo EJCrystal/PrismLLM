@@ -149,7 +149,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
         RecordingProxy(username = "proxy-user", password = password).use { proxy ->
             val endpoint = normalizeChannelProxies(app, listOf(ChannelEgressProxyRequest("auth", "认证代理", proxy.url, "proxy-user", password))).single()
             val channel = channel(listOf(endpoint), listOf("auth"))
-            configureModelRoute("m1", channel to channel.keys.single())
+            authorizeModelKeysFor("m1", channel to channel.keys.single())
             val key = createClientKey()
             testApplication {
                 application { app.install(this) }
@@ -174,7 +174,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
             val endpoint = normalizeChannelProxies(app, listOf(ChannelEgressProxyRequest("auth", "认证代理", proxy.url, "住宅用户", password))).single()
             val port = URI(fake.baseUrl).port
             val channel = channel(listOf(endpoint), listOf("auth"), "http://socks-target.invalid:$port/ok/v1")
-            configureModelRoute("m1", channel to channel.keys.single())
+            authorizeModelKeysFor("m1", channel to channel.keys.single())
             val key = createClientKey()
             testApplication {
                 application { app.install(this) }
@@ -198,7 +198,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     private suspend fun assertProxyAuthenticationFailure(url: String, password: String? = "incorrect-password") {
         val endpoint = normalizeChannelProxies(app, listOf(ChannelEgressProxyRequest("auth", "认证代理", url, password?.let { "proxy-user" }, password))).single()
         val channel = channel(listOf(endpoint), listOf("auth"))
-        configureModelRoute("m1", channel to channel.keys.single())
+        authorizeModelKeysFor("m1", channel to channel.keys.single())
         val key = createClientKey()
         testApplication {
             application { app.install(this) }
@@ -364,7 +364,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
         RecordingSocks5Proxy().use { proxy ->
             val port = URI(fake.baseUrl).port
             val channel = channel(listOf(ChannelEgressProxy("socks", "SOCKS5", proxy.url)), listOf("socks"), "http://socks-target.invalid:$port/ok/v1")
-            configureModelRoute("m1", channel to channel.keys.single())
+            authorizeModelKeysFor("m1", channel to channel.keys.single())
             val clientKey = createClientKey()
             testApplication {
                 application { app.install(this) }
@@ -419,7 +419,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     fun `socks5 connection refusal never falls back to direct requests`() = runBlocking {
         RecordingSocks5Proxy(refusing = true).use { proxy ->
             val channel = channel(listOf(ChannelEgressProxy("socks", "SOCKS5", proxy.url)), listOf("socks"))
-            configureModelRoute("m1", channel to channel.keys.single())
+            authorizeModelKeysFor("m1", channel to channel.keys.single())
             val clientKey = createClientKey()
             testApplication {
                 application { app.install(this) }
@@ -452,7 +452,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
         RecordingProxy().use { first ->
             RecordingProxy().use { second ->
                 val channel = channel(listOf(ChannelEgressProxy("us", "美国", first.url), ChannelEgressProxy("jp", "日本", second.url)), listOf("us", "jp", null))
-                channel.keys.forEach { credential -> configureModelRoute(credential.models.single(), channel to credential) }
+                channel.keys.forEach { credential -> authorizeModelKeysFor(credential.models.single(), channel to credential) }
                 val clientKey = createClientKey()
                 testApplication {
                     application { app.install(this) }
@@ -512,7 +512,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     fun `proxy failure never falls back to direct requests`() = runBlocking {
         RecordingProxy(failing = true).use { proxy ->
             val channel = channel(listOf(ChannelEgressProxy("us", "美国", proxy.url)), listOf("us"))
-            configureModelRoute("m1", channel to channel.keys.single())
+            authorizeModelKeysFor("m1", channel to channel.keys.single())
             val clientKey = createClientKey()
             testApplication {
                 application { app.install(this) }
@@ -532,7 +532,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     fun `responses web search orchestration uses the assigned key proxy`() = runBlocking {
         RecordingProxy().use { proxy ->
             val channel = channel(listOf(ChannelEgressProxy("us", "美国", proxy.url)), listOf("us"))
-            configureModelRoute("m1", channel to channel.keys.single())
+            authorizeModelKeysFor("m1", channel to channel.keys.single())
             val clientKey = createClientKey()
             app.webSearchSettingsRepository.save(WebSearchSettingsRecord(
                 enabled = true, provider = "tavily", apiKey = "test-key", baseUrl = "http://127.0.0.1:1",

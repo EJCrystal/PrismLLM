@@ -272,13 +272,19 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
             application { app.install(this) }
             val auth = client.loginAdmin()
             val policy = scoped(channel.id, channel.keys.single().id, "Configured-Model")
-            assertEquals(Json.parseToJsonElement(policy), client.create(auth, policy)["accessPolicy"])
             val rejected = client.post("/admin/api/client-keys") {
                 authenticate(auth)
                 contentType(ContentType.Application.Json)
                 setBody("""{"name":"invalid-case","accessPolicy":${scoped(channel.id, channel.keys.single().id, "configured-model")}}""")
             }
             assertEquals(HttpStatusCode.BadRequest, rejected.status)
+            assertTrue(rejected.bodyAsText().contains("没有自动生成的模型候选"))
+            val disabledModel = client.post("/admin/api/client-keys") {
+                authenticate(auth)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"disabled-model","accessPolicy":$policy}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, disabledModel.status)
         }
     }
 
@@ -473,6 +479,12 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
             val original = unrestricted.replace("\"models\":{\"mode\":\"unrestricted\",\"ids\":[]}",
                 "\"models\":{\"mode\":\"denylist\",\"ids\":[\"m1\"]}")
             val created = client.create(auth, original)
+            val newKey = client.post("/admin/api/client-keys") {
+                authenticate(auth)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"new-key","accessPolicy":$original}""")
+            }
+            assertEquals(HttpStatusCode.Created, newKey.status, newKey.bodyAsText())
             assertTrue(app.channelRepository.delete(channel.id))
             val retained = original.replace("\"channels\":{\"mode\":\"unrestricted\",\"ids\":[]}",
                 "\"channels\":{\"mode\":\"denylist\",\"ids\":[]}")
@@ -494,12 +506,6 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals(HttpStatusCode.BadRequest, rejected.status, rejected.bodyAsText())
                 assertEquals(setOf("m1"), assertNotNull(app.clientKeyRepository.find(created.id())).accessPolicy.deniedModelIds)
             }
-            val newKey = client.post("/admin/api/client-keys") {
-                authenticate(auth)
-                contentType(ContentType.Application.Json)
-                setBody("""{"name":"new-key","accessPolicy":$original}""")
-            }
-            assertEquals(HttpStatusCode.Created, newKey.status, newKey.bodyAsText())
             val unknown = client.post("/admin/api/client-keys") {
                 authenticate(auth)
                 contentType(ContentType.Application.Json)
@@ -518,43 +524,39 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
-    /** 新增模型必须已有模型路由；已有选择在路由移除后仍允许保存其他修改。 */
+    /** 模型映射与密钥授权会自动建池；无候选时不能新增，已有选择仍可编辑。 */
     @Test
-    fun `new model access requires a saved route while existing route choices remain editable`() = runBlocking {
-        val routed = createChannel("route-required", "ok")
-        app.channelRepository.create(
-            name = "no-route",
+    fun `new model access follows automatically generated candidates`() = runBlocking {
+        val autoRouted = app.channelRepository.create(
+            name = "auto-routed",
             baseUrl = "${fake.baseUrl}/ok/v1",
-            keys = listOf(NewChannelKey("no-route-key", app.credentialCipher.encrypt("no-route-secret"), models = listOf("no-route-model"))),
+            keys = listOf(NewChannelKey("auto-routed-key", app.credentialCipher.encrypt("auto-routed-secret"), models = listOf("auto-routed-model"))),
             authType = "bearer",
             protocols = GatewayProtocol.default,
             enabled = true,
-            modelMappings = listOf(ChannelModelRecord("no-route-model")),
+            modelMappings = listOf(ChannelModelRecord("auto-routed-model")),
         )
-        val keyId = routed.keys.single().id
+        val keyId = autoRouted.keys.single().id
         testApplication {
             application { app.install(this) }
             val auth = client.loginAdmin()
+            val created = client.create(auth, scoped(autoRouted.id, keyId, "auto-routed-model"))
+            assertEquals(Json.parseToJsonElement(scoped(autoRouted.id, keyId, "auto-routed-model")), created["accessPolicy"])
+
             val rejected = client.post("/admin/api/client-keys") {
                 authenticate(auth)
                 contentType(ContentType.Application.Json)
-                setBody("""{"name":"no-route","accessPolicy":${scoped(routed.id, keyId, "no-route-model")}}""")
+                setBody("""{"name":"unmapped","accessPolicy":${scoped(autoRouted.id, keyId, "unmapped-model")}}""")
             }
             assertEquals(HttpStatusCode.BadRequest, rejected.status, rejected.bodyAsText())
-            assertTrue(rejected.bodyAsText().contains("没有已保存的模型路由"))
+            assertTrue(rejected.bodyAsText().contains("没有自动生成的模型候选"))
 
-            val created = client.create(auth, scoped(routed.id, keyId, "m1"))
-            java.sql.DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
-                connection.createStatement().use { statement ->
-                    assertEquals(1, statement.executeUpdate("delete from model_credential_routes where model_id = 'm1'"))
-                }
-            }
             val updated = client.put("/admin/api/client-keys/${created.id()}") {
                 authenticate(auth)
                 contentType(ContentType.Application.Json)
-                setBody("""{"name":"kept","accessPolicy":${scoped(routed.id, keyId, "m1")}}""")
+                setBody("""{"name":"kept","accessPolicy":${scoped(autoRouted.id, keyId, "auto-routed-model")}}""")
             }.objectBody(HttpStatusCode.OK)
-            assertEquals(Json.parseToJsonElement(scoped(routed.id, keyId, "m1")), updated["accessPolicy"])
+            assertEquals(Json.parseToJsonElement(scoped(autoRouted.id, keyId, "auto-routed-model")), updated["accessPolicy"])
         }
     }
 

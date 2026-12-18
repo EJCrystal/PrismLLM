@@ -2,7 +2,7 @@ export type ProtocolId = 'chat_completions' | 'responses' | 'messages' | 'gemini
 
 export type ModelRouteCredentialType = 'static'
 
-/** A credential is ordered once, even when it supports several upstream aliases. */
+/** A credential included in a model's automatically generated pool. */
 export interface ModelRouteIdentity {
   channelId: string
   credentialType: ModelRouteCredentialType
@@ -16,22 +16,17 @@ export interface ModelRouteCredential extends ModelRouteIdentity {
   protocols: string[]
   selectable: boolean
   reason: string | null
-  origin?: string
 }
 
 export interface ModelRouteSummary {
   modelId: string
-  configured: boolean
-  mode: string
-  source: string
-  status: string
-  entryCount: number
+  pinnedChannelId: string | null
   availableCount: number
+  totalCount: number
   revision: number
 }
 
 export interface ModelRouteListOptions {
-  status?: string
   q?: string
   offset?: number
   limit?: number
@@ -47,15 +42,9 @@ export interface ModelRoutePage {
 export interface ModelRouteDetail {
   modelId: string
   revision: number
-  configured: boolean
-  mode: string
-  source: string
-  entries: ModelRouteCredential[]
-  manualEntries: ModelRouteCredential[]
+  effectiveRevision: number
+  pinnedChannelId: string | null
   availableCredentials: ModelRouteCredential[]
-  matchingRules?: ModelRouteRule[]
-  policy?: ModelRoutingPolicy | null
-  decision?: ModelRouteDecision | null
 }
 
 /** 调用方访问范围使用的紧凑路由选项；不包含凭据名称或明文。 */
@@ -74,75 +63,10 @@ export interface ModelRouteAccessOptionsResponse {
   models: ModelRouteAccessOption[]
 }
 
-export interface ModelRouteUpdateRequest {
+export interface ModelRoutePinRequest {
   modelId: string
+  pinnedChannelId: string | null
   expectedRevision: number
-  entries: ModelRouteIdentity[]
-  mode?: string
-}
-
-export interface ModelRoutingSettings {
-  autoRouteEnabled: boolean
-  schedulerEnabled: boolean
-  defaultStrategy: string
-  defaultPriorityMode: string
-  updatedAt: number
-}
-
-export interface ModelRouteSelector {
-  type: 'channel' | 'channel_key' | 'channel_tag'
-  channelId?: string | null
-  keyId?: string | null
-  tag?: string | null
-}
-
-export interface ModelRouteProfile {
-  id: string
-  name: string
-  revision: number
-  selectors: ModelRouteSelector[]
-}
-
-export interface ModelRouteRule {
-  id: string
-  name: string
-  enabled: boolean
-  priority: number
-  matchType: string
-  modelPattern: string
-  profileId: string
-  stop: boolean
-  revision: number
-}
-
-export interface ModelRoutingPolicy {
-  modelId: string
-  strategy: string
-  priorityMode: string
-  topK: number
-  revision: number
-}
-
-export interface SimulatedRouteEntry {
-  channelId: string
-  channelName: string
-  credentialId: string
-  credentialName: string
-  upstreamModel: string
-  position: number
-  historicalSamples: number
-  liveSamples: number
-}
-
-export interface SimulateModelRouteResponse {
-  modelId: string
-  strategy: string
-  priorityMode: string
-  topK: number
-  schedulerEnabled: boolean
-  respectPriority: boolean
-  entries: SimulatedRouteEntry[]
-  decision?: ModelRouteDecision | null
 }
 
 /** 实时路由候选；只包含路由元数据，不包含请求/响应正文或凭据密文。 */
@@ -173,11 +97,7 @@ export interface RoutingLiveCandidate {
 
 export interface RoutingLiveRoute {
   modelId: string
-  mode: string | null
   routeFingerprint: string | null
-  strategy: string | null
-  priorityMode: string | null
-  schedulerEnabled: boolean | null
   activeRequests: number
   lastUsedAt: number | null
   candidates: RoutingLiveCandidate[]
@@ -230,11 +150,7 @@ export interface RoutingLiveTrace {
   statusCode: number | null
   errorCode: string | null
   failureStage: string | null
-  routeMode: string | null
   routeFingerprint: string | null
-  strategy: string | null
-  priorityMode: string | null
-  schedulerEnabled: boolean | null
   elapsedMs: number
   firstTokenMs: number | null
   inputTokens: number | null
@@ -272,7 +188,6 @@ export interface RoutingLiveScore {
   latency: number
   load: number
   weight: number
-  priority: number | null
   samples: number
   liveSamples: number
   successSource: string
@@ -283,67 +198,6 @@ export interface RoutingLiveScore {
   sampledAt: number
   stream: boolean
   protocol: string
-  strategy: string
-  priorityMode: string
-}
-
-export interface ModelRouteDecisionSelector {
-  type: string
-  channelId?: string | null
-  keyId?: string | null
-  tag?: string | null
-  expandedEntries: number
-}
-
-export interface ModelRouteDecisionRule {
-  id: string
-  name: string
-  priority: number
-  matchType: string
-  modelPattern: string
-  stop: boolean
-  stopped: boolean
-  profileId: string
-  profileName?: string | null
-  selectors: ModelRouteDecisionSelector[]
-  expandedEntries: number
-}
-
-export interface ModelRouteDecisionEntry {
-  channelId: string
-  credentialType: string
-  credentialId: string
-  origin: string
-  ruleId?: string | null
-  ruleName?: string | null
-  profileId?: string | null
-  profileName?: string | null
-  selectorType?: string | null
-  selectorChannelId?: string | null
-  selectorKeyId?: string | null
-  selectorTag?: string | null
-}
-
-export interface ModelRouteDecision {
-  modelId: string
-  mode: string
-  source: string
-  configured: boolean
-  explicitMode: boolean
-  modeSource: string
-  routeRevision: number
-  effectiveRevision: number
-  autoRouteEnabled: boolean
-  manualApplied: boolean
-  rulesApplied: boolean
-  autoApplied: boolean
-  manualEntryCount: number
-  ruleEntryCount: number
-  autoEntryCount: number
-  finalEntryCount: number
-  deduplicatedCount: number
-  matchedRules: ModelRouteDecisionRule[]
-  entries: ModelRouteDecisionEntry[]
 }
 
 export type HealthWindow = '24h' | '7d' | '15d' | '30d'

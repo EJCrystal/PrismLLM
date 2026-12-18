@@ -23,7 +23,6 @@ import {
   maskLiveName,
 } from '../utils/liveRouting'
 import { attemptFailoverLabel, skipReasonLabel } from '../utils/requestLogDisplay'
-import { priorityModeLabel, routeModeLabel, routingStrategyLabel } from '../utils/modelRouting'
 import ErrorState from './ErrorState.vue'
 import Icon from './Icon.vue'
 import RoutingScore from './RoutingScore.vue'
@@ -1230,10 +1229,6 @@ onBeforeUnmount(() => {
                   <div class="live-route-title">
                     <strong>{{ route.modelId }}</strong>
                     <div class="live-route-sub">
-                      <span>{{ routeModeLabel(route.mode) }}</span>
-                      <span v-if="route.strategy">· {{ routingStrategyLabel(route.strategy) }}</span>
-                      <span v-if="route.priorityMode">· {{ priorityModeLabel(route.priorityMode) }}</span>
-                      <span v-if="route.schedulerEnabled === false">· 调度关闭</span>
                     </div>
                   </div>
                   <span class="live-route-count" :class="{ 'is-active': route.activeRequests > 0 }">

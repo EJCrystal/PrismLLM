@@ -46,10 +46,7 @@ import dev.soven.prismllm.admin.persistence.AdminAuditRepository
 import dev.soven.prismllm.repo.ChannelHealthDirectoryRepository
 import dev.soven.prismllm.repo.PricingChannelNames
 import dev.soven.prismllm.repo.RequestLogCurrentNames
-import dev.soven.prismllm.repo.ModelCredentialRouteRepository
-import dev.soven.prismllm.repo.ModelRoutingSettingsRepository
-import dev.soven.prismllm.repo.ModelRouteRuleRepository
-import dev.soven.prismllm.repo.ModelRoutingPolicyRepository
+import dev.soven.prismllm.repo.ModelRoutePinRepository
 import dev.soven.prismllm.repo.RoutingConfigurationSnapshotRepository
 import dev.soven.prismllm.channel.persistence.ChannelRepository
 import dev.soven.prismllm.channel.persistence.KeyAutoDisablePendingException
@@ -350,10 +347,7 @@ class GatewayApplication(
         validateEgressUrl = { parseChannelProxy(this, it) },
     )
     val egressProxyPool = EgressProxyPool(databaseFactory.database)
-    val modelCredentialRouteRepository = ModelCredentialRouteRepository(databaseFactory.database)
-    val modelRouteRuleRepository = ModelRouteRuleRepository(databaseFactory.database)
-    val modelRoutingPolicyRepository = ModelRoutingPolicyRepository(databaseFactory.database)
-    val modelRoutingSettingsRepository = ModelRoutingSettingsRepository(databaseFactory.database)
+    val modelRoutePinRepository = ModelRoutePinRepository(databaseFactory.database)
     val modelRouteResolver = dev.soven.prismllm.routing.readmodel.ModelRouteResolver()
     val candidateScheduler = dev.soven.prismllm.routing.domain.scheduling.CandidateScheduler()
     val routeCandidateStats = dev.soven.prismllm.proxy.routing.RouteCandidateStatsCache(databaseFactory.database)
@@ -606,9 +600,7 @@ class GatewayApplication(
     val routingConfiguration = RoutingConfigurationSnapshotRepository(
         databaseFactory.database,
         channelRepository,
-        modelCredentialRouteRepository,
-        modelRoutingSettingsRepository,
-        modelRouteRuleRepository,
+        modelRoutePinRepository,
         modelRouteResolver,
     )
     val modelCatalog = UpstreamModelCatalog(routingConfiguration)

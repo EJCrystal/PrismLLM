@@ -5,6 +5,7 @@ import com.google.common.cache.Cache
 import com.google.common.cache.CacheBuilder
 import dev.soven.prismllm.config.RoutingAffinityConfig
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.scheduling.CandidateScore
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -59,7 +60,6 @@ class CacheAffinityRouter(
         routeFingerprint: Long,
         promptCacheKey: String?,
         sessionId: String?,
-        policyRevision: Long = 0,
     ): String? {
         if (!policy.enabled) return null
         val source = promptCacheKey?.trim()?.takeIf { it.isNotEmpty() }
@@ -70,42 +70,50 @@ class CacheAffinityRouter(
         digest.updatePart(clientKeyId)
         digest.updatePart(model)
         digest.updatePart(routeFingerprint.toString())
-        digest.updatePart(policyRevision.toString())
         digest.updatePart(source)
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     /**
-     * 把亲和 home 提前到候选首位，其余候选保持传入顺序。
+     * 同分候选中把亲和 home 提前；不同评分时始终保留评分顺序。
      *
-     * 没有 home 时选择当前负载最低的候选；负载相同时保留模型路由顺序，让低并发流量
-     * 集中在一个账号复用缓存，负载上升后再自然分流。
+     * 没有 home 时选择评分最高的候选，让同分的低并发请求集中在一个账号复用缓存。
      * 同一凭据的多个上游模型别名整体提前并保持相邻，不与其它凭据交错。
      */
     fun order(
         affinityKey: String?,
         candidates: List<RouteCandidate>,
+        pinnedChannelId: String? = null,
         chooseHome: Boolean = true,
-        loadScore: (RouteCandidate) -> Long,
+        scores: Map<RouteCandidate, CandidateScore> = emptyMap(),
     ): Order {
         if (!policy.enabled || affinityKey == null) return Order(candidates, null)
+        val pinned = candidates.filter { it.channel.id == pinnedChannelId }
+        val unpinned = candidates.filter { it.channel.id != pinnedChannelId }
+        val base = if (pinned.isNotEmpty()) pinned + unpinned else candidates
         val cached = homes.getIfPresent(affinityKey)
         // 单候选也要带上观察到的 home 版本：调用方仍会回写成功，不能绕过迟到结果保护。
-        if (candidates.size < 2) return Order(candidates, cached?.version)
+        if (base.size < 2) return Order(base, cached?.version)
         if (cached != null) {
-            val homeAvailable = candidates.any { it.credentialKey() == cached.credential }
-            // home 只是暂时不可用（冷却/窗口/额度）时保留原亲和，不把临时回退固化成新 home。
-            if (!homeAvailable) return Order(candidates, cached.version)
-            return Order(promote(cached.credential, candidates), cached.version)
+            val preferred = if (pinned.isNotEmpty()) pinned else base
+            val highestScore = preferred.maxOfOrNull { scores[it]?.total ?: 0.0 }
+            val tiedHighest = preferred.filter { (scores[it]?.total ?: 0.0) == highestScore }
+            if (tiedHighest.any { it.credentialKey() == cached.credential }) {
+                val preferredOrder = promote(cached.credential, preferred)
+                return Order(
+                    if (pinned.isNotEmpty()) preferredOrder + unpinned else preferredOrder,
+                    cached.version,
+                )
+            }
+            // Home 不再可用或评分更低时不改变当前评分顺序。
+            return Order(base, cached.version)
         }
 
-        if (!chooseHome) return Order(candidates, null)
-        val scores = candidates.map { it to loadScore(it) }
-        val minimum = scores.minOfOrNull { it.second } ?: return Order(candidates, null)
-        val chosen = scores.firstOrNull { it.second == minimum }?.first ?: return Order(candidates, null)
+        if (!chooseHome) return Order(base, null)
+        val chosen = base.firstOrNull() ?: return Order(base, null)
         val version = versions.incrementAndGet()
         homes.put(affinityKey, Home(chosen.credentialKey(), version))
-        return Order(promote(chosen.credentialKey(), candidates), version)
+        return Order(promote(chosen.credentialKey(), base), version)
     }
 
     /**

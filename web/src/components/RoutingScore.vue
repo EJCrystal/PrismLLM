@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { RoutingLiveScore } from '../types/api'
-import { priorityModeLabel, routingStrategyLabel } from '../utils/modelRouting'
 
 defineProps<{ score?: RoutingLiveScore | null; decision?: boolean }>()
 const emit = defineEmits<{ layout: [] }>()
@@ -23,11 +22,10 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
       <span v-if="!score.applied" class="routing-score-hint">未参与排序</span>
     </summary>
     <div v-if="expanded" class="routing-score-detail">
-      <p>{{ decision ? '固定为请求调度时的分数，不随刷新改变。' : '按当前配置、负载与指标重新采样；仅供比较，不是下一次命中的概率。' }}</p>
+      <p>{{ decision ? '固定为请求调度时的分数，不随刷新改变。' : '按当前负载与指标重新采样；仅供比较。' }}</p>
       <p v-if="!decision">采用管理员全局候选池、最近请求的协议与流式类型；具体调用方的授权范围可能更小。</p>
-      <p>{{ routingStrategyLabel(score.strategy) }} · {{ priorityModeLabel(score.priorityMode) }} · {{ score.stream ? '流式 · 首 token 延迟' : '非流式 · 总耗时' }} · {{ score.protocol }}</p>
+      <p>{{ score.stream ? '流式 · 首 token 延迟' : '非流式 · 总耗时' }} · {{ score.protocol }}</p>
       <dl class="routing-score-parts">
-        <div v-if="score.priority != null"><dt>优先级贡献</dt><dd>{{ points(score.priority) }}</dd></div>
         <div><dt>成功率贡献</dt><dd>{{ points(score.success) }}</dd></div>
         <div><dt>延迟贡献</dt><dd>{{ points(score.latency) }}</dd></div>
         <div><dt>空闲度贡献</dt><dd>{{ points(score.load) }}</dd></div>
@@ -35,15 +33,12 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
       </dl>
       <p>成功率：{{ sourceLabel(score.successSource) }} · 延迟：{{ sourceLabel(score.latencySource) }}</p>
       <p>历史样本 {{ score.samples }} · 实时样本 {{ score.liveSamples }}<template v-if="score.groupSize > 1"> · {{ score.groupSize }} 个别名取均值，样本数为组内最小值</template></p>
-      <p v-if="score.reason === 'cold_start'">冷启动：样本不足且无在途负载，实际按配置顺序调度。</p>
-      <p v-else-if="score.reason === 'single_candidate'">仅一个可用候选，无需评分排序。</p>
-      <p v-else-if="score.reason === 'single_group'">当前优先级桶只有一个凭据组，无需评分排序；同组的多个别名不会参与凭据间竞争。</p>
-      <p v-if="score.priority == null">硬优先级先分桶；手动/增补路由忽略优先级。分数仅在同一候选池内可比。</p>
-      <p>评分不等于实际候选顺序；Top-K、加权随机和回退规则仍生效。</p>
+      <p v-if="score.reason === 'cold_start'">样本不足：成功率和延迟使用中性值，当前负载与密钥权重仍参与排序。</p>
+      <p>综合评分决定候选尝试顺序；失败后继续尝试下一个可用密钥。已 pin 的渠道始终排在前面。</p>
       <time :datetime="new Date(score.sampledAt).toISOString()">{{ decision ? '决策采样' : '更新于' }} {{ sampledTime(score.sampledAt) }}</time>
     </div>
   </details>
-  <span v-else class="routing-score-unavailable" :title="decision ? '当次未使用评分策略，或未记录决策分。' : '当前策略不评分、候选已不可用或评分暂时读取失败；不会以历史分数替代。'">{{ decision ? '决策分未记录' : '当前参考分 —' }}</span>
+  <span v-else class="routing-score-unavailable" :title="decision ? '当次未记录决策分。' : '候选已不可用或评分暂时读取失败；不会以历史分数替代。'">{{ decision ? '决策分未记录' : '当前参考分 —' }}</span>
 </template>
 
 <style scoped>

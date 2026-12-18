@@ -168,7 +168,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
             enabled = true,
             modelMappings = mappingsOf("m1"),
         )
-        configureModelRoute("m1", channel to channel.keys.single())
+        authorizeModelKeysFor("m1", channel to channel.keys.single())
         val key = createClientKey()
         testApplication {
             application { app.install(this) }
@@ -482,7 +482,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                 rateLimit = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1))),
             authType = "bearer", protocols = GatewayProtocol.default, enabled = true, modelMappings = mappingsOf("m1"),
         )
-        configureModelRoute("m1", channel to channel.keys.single())
+        authorizeModelKeysFor("m1", channel to channel.keys.single())
         val expired = expireProbeKey(channel.keys.single(), System.currentTimeMillis())
         val key = createClientKey()
         val serverJob = CompletableDeferred<Job>()
@@ -942,7 +942,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
             enabled = true,
             modelMappings = mappingsOf("gpt-4o-mini"),
         )
-        configureModelRoute("gpt-4o-mini", channel to channel.keys.single())
+        authorizeModelKeysFor("gpt-4o-mini", channel to channel.keys.single())
         val key = createClientKey()
         testApplication {
             application { app.install(this) }
@@ -1015,7 +1015,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                 statement.executeUpdate()
             }
         }
-        configureModelRoute("gpt-4o-mini", channel to channel.keys.single())
+        authorizeModelKeysFor("gpt-4o-mini", channel to channel.keys.single())
         val key = createClientKey()
         testApplication {
             application { app.install(this) }
@@ -1038,12 +1038,11 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
         val channel = app.channelRepository.create(
             name = "auto-disable-shared", baseUrl = "${fake.baseUrl}/key-health/v1", authType = "bearer", enabled = true,
             keys = listOf(
-                NewChannelKey("primary", app.credentialCipher.encrypt("key-primary"), models = listOf("m1", "m2")),
+                NewChannelKey("primary", app.credentialCipher.encrypt("key-primary"), weight = 100, models = listOf("m1", "m2")),
                 NewChannelKey("backup", app.credentialCipher.encrypt("key-backup"), priority = 2, models = listOf("m2")),
             ),
             modelMappings = listOf(ChannelModelRecord("m1", "shared"), ChannelModelRecord("m2", "shared")),
         )
-        configureModelRoute("shared", *listOf("primary", "backup").map { name -> channel to channel.keys.single { it.name == name } }.toTypedArray())
         fake.keyStatuses["Bearer key-primary"] = 401
         val key = createClientKey()
         testApplication {
@@ -1681,7 +1680,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                 contentType(ContentType.Application.Json)
                 val stateField = keyState?.let { ",\"state\":\"$it\"" }.orEmpty()
                 setBody("""{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[${
-                    source.keys.joinToString { """{"id":"${it.id}","name":"${it.name}"$stateField,"stateVersion":${it.stateVersion},"priority":${it.priority},"models":["m1","m2"]}""" }
+                    source.keys.joinToString { """{"id":"${it.id}","name":"${it.name}"$stateField,"stateVersion":${it.stateVersion},"priority":${it.priority},"weight":${it.weight},"models":["m1","m2"]}""" }
                 }]}""")
             }
             val stale = update(channel)

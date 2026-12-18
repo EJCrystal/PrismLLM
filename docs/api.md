@@ -74,7 +74,7 @@ curl "http://localhost:8080/v1beta/models/gemini-2.5-flash:streamGenerateContent
 - `GET /v1/models`：以 OpenAI 标准格式返回符合路由、授权及目录规则的对外模型 ID，附带 `owned_by: "PrismLLM"`。
 - `GET /v1beta/models`：以 Gemini 格式返回模型列表。
 
-模型只有在**有效路由中至少一条可路由凭据**支持其活跃映射，且符合调用方访问范围及列表端点的原生协议要求时才会列出。未单独配置的模型优先匹配规则，未命中时可通过全局自动路由加入。禁用模型或显式保存空的手动路由时不会自动补入凭据。请求仍须通过额度、密钥 RPM 和并发等准入检查。
+模型只有在**自动候选池中至少一条可路由凭据**支持其活跃映射，且符合调用方访问范围及列表端点的原生协议要求时才会列出。候选池由启用渠道的活跃模型映射与密钥模型授权自动求交集；模型级首选渠道只调整顺序，不改变池成员。请求仍须通过额度、密钥 RPM 和并发等准入检查。
 
 请求一个未列出的模型时，按原因返回不同状态：
 
@@ -238,60 +238,26 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 渠道响应中的 `egressProxies` 仅包含该渠道引用或保留的旧代理。旧客户端仍可提交渠道内的 `egressProxies`，创建渠道时遇到重复 ID 会分配新 ID，并同步替换密钥引用。全局共享的代理请通过代理池接口修改。从渠道列表移除代理不会删除全局池中的记录。升级后请重新读取密钥绑定并按 ID 引用，详见 [V93 迁移与回退](configuration.md#v93-全局出口代理池)。
 
-### 2.1. 模型路由（公共模型凭据顺序）
+### 2.1. 模型路由与自动密钥池
 
-模型路由以对外模型 ID（Canonical / public ID）为键，保存显式、有序的凭据身份列表。它与渠道模型映射及调用方访问范围分别配置：映射决定真实上游模型名，访问范围及凭据资格决定可否调用，路由列表决定尝试顺序。
+模型池由启用渠道的有效模型映射与静态密钥的模型授权自动求交集。新增候选无需单独保存路由列表。首选渠道是唯一需要按模型单独配置的路由偏好；其密钥始终排在其他候选前，其他候选按评分顺序尝试。
 
 | 方法与路径 | 参数与响应 |
 | --- | --- |
-| `GET /admin/api/model-routes?q=&status=&offset=&limit=` | `q` 为去除首尾空白后、不区分大小写的模型 ID 子串，最长 200 字符；`status` 可按 `active/no_credentials/pending/disabled` 筛选，省略或 `all` 表示全部；筛选先于分页。当前目录中无凭据授权的模型会被过滤。已授权但凭据停用的模型仍可见；已移出当前目录的模型不再出现在列表中。仍存在于当前目录、但路由引用了已删除渠道的模型会保留，并在详情中标记不可用条目。`offset` 默认 `0`，`limit` 默认 `100`、范围 `1..500`。返回 `{items, total, offset, limit}`；每项含 `modelId`、`configured`、`mode`、`source`、`status`、`revision`、`entryCount`、`availableCount`。列表包含当前模型目录、手动路由和规则/自动有效路由。 |
-| `GET /admin/api/model-routes/options` | 调用方访问范围编辑器使用的紧凑路由目录，仅包含当前目录中有凭据授权、可解析且未禁用的模型。返回 `{models:[{modelId, revision, entries:[{channelId, credentialType, credentialId, selectable, reason?}]}]}`；不包含凭据名称、密文或明文。 |
-| `GET /admin/api/model-routes/detail?modelId=` | 精确读取公共模型 ID。返回 `modelId`、`configured`、`revision`（手动保存版本）、`effectiveRevision`（有效路由哈希；实时路由接口以 `routeFingerprint` 字符串返回）、`mode`、`source`、有效 `entries`、`manualEntries`、`matchingRules`、`policy` 和当前目录的 `availableCredentials`。 |
-| `PUT /admin/api/model-routes` | 完整替换一个模型的列表，要求管理员会话与 CSRF。请求必须包含 `modelId`、`expectedRevision` 和 `entries`。`mode` 默认值为 `manual`。切换模式时应提交要保留的手动条目，显式提交空数组会清空手动列表。成功后返回最新详情，revision 递增。 |
+| GET /admin/api/model-routes?q=&offset=&limit= | 搜索与分页当前可用的对外模型。q 为模型 ID 子串，最长 200 字符；offset 默认 0，limit 默认 100、范围 1..500。返回 {items,total,offset,limit}；每项含 modelId、pinnedChannelId、availableCount、totalCount、revision。 |
+| GET /admin/api/model-routes/options | 调用方访问范围编辑器使用的自动池目录。返回 models[]，每项含 modelId、revision 与 entries[]，候选项仅含 channelId、credentialType、credentialId、selectable 和 reason。 |
+| GET /admin/api/model-routes/detail?modelId= | 精确读取模型自动池。返回 modelId、revision、effectiveRevision、pinnedChannelId、availableCredentials；凭据项包含只读渠道/密钥名称、upstreamModels、protocols、selectable 与不可用原因。 |
+| PUT /admin/api/model-routes | 设置或清除首选渠道。管理员会话与 CSRF 必需；请求为 {modelId,pinnedChannelId,expectedRevision}，清除首选时 pinnedChannelId 为 null。成功返回最新详情并递增 revision。 |
 
-模型 ID 位于查询参数或 JSON 字段中，不作为路径段；含 `/` 等字符时用查询参数编码。详情中的每个凭据包含三个身份字段，以及只读的 `channelName`、`credentialName`、`upstreamModels`、`protocols`、`selectable` 与不可用原因 `reason`；没有凭据或 token 明文。`availableCount` 是目录中当前可选择的身份数，不是已选条目数；`availableCredentials` 的目录排序不改变已保存 `entries`。调用方访问范围的新增模型白名单/黑名单 ID 必须已有模型路由；已有选择在路由移除后保留并标记失效，不阻塞其他字段保存。
+模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。模型不存在返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin。成功池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选密钥，totalCount 包含池中不可用密钥。
 
-```json
-{
-  "modelId": "team/chat",
-  "expectedRevision": 3,
-  "entries": [
-    { "channelId": "channel-a", "credentialType": "static", "credentialId": "key-1" }
-  ]
-}
-```
+示例：{ "modelId": "team/chat", "pinnedChannelId": "channel-a", "expectedRevision": 0 }。清除首选渠道时将 pinnedChannelId 改为 null。
 
-### 2.2 自动路由设置
+### 2.2. 评分与运行状态
 
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET /admin/api/model-routing-settings` | 读取 `autoRouteEnabled`、`schedulerEnabled`、`defaultStrategy`、`defaultPriorityMode`、`updatedAt`。 |
-| `PUT /admin/api/model-routing-settings` | 合并更新上述字段；省略字段保持当前值。 |
+每个模型的候选密钥池使用统一评分：成功率贡献 40%、延迟贡献 30%、空闲度贡献 20%、密钥权重贡献 10%。评分相同则按确定的候选顺序稳定排序。首选渠道的候选始终排在非首选渠道前面，其余候选依评分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。
 
-### 2.3 路由模板与规则
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET/POST /admin/api/model-route-profiles` | 列出/创建路由模板；模板是有序的 `channel`、`channel_key` 或 `channel_tag` 选择器列表。 |
-| `PUT/DELETE /admin/api/model-route-profiles/{id}` | 按 `expectedRevision` 更新或删除模板（DELETE 通过查询参数 `expectedRevision` 提交）；版本冲突或被规则引用时返回 409。 |
-| `GET/POST /admin/api/model-route-rules` | 列出/创建规则；字段含 `enabled`、`priority`、`matchType`、`modelPattern`、`profileId`、`stop`。 |
-| `PUT/DELETE /admin/api/model-route-rules/{id}` | 按 `expectedRevision` 更新或删除规则（DELETE 通过查询参数 `expectedRevision` 提交）。 |
-| `POST /admin/api/model-route-rules/preview` | 提交 `{modelId}`，仅返回命中规则展开的凭据条目，不混入自动路由回退或手动条目。 |
-
-匹配类型为 `exact`、`prefix`、`glob`（仅 `*`）和 `regex`（RE2/J，最长 200 字符）。`stop=true` 的命中规则会忽略更低优先级规则。规则已命中但模板没有可用条目时保持空路由，不会回退到全局自动路由。
-
-### 2.4 调度策略
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET/PUT /admin/api/model-routing-policies/{modelId}` | 读取/保存 `strategy`、`priorityMode`、`topK`、`expectedRevision`。`topK` 范围 0..100，0 表示全部。 |
-| `POST /admin/api/model-routes/simulate` | 提交 `{modelId, strategy?, priorityMode?, topK?, stream?}`，返回当前指标下的有效排序和每项样本数；返回实际生效的策略，关闭调度时为 `ordered`，模拟不会推进真实请求的加权或轮询状态。 |
-
-`strategy` 为 `ordered/weighted/adaptive/round_robin/least_busy`；`priorityMode` 为 `hard/soft`，`soft` 只允许 `weighted/adaptive`。默认策略 `adaptive`，指标不足时按路由顺序稳定回退。
-
-- `modelId` 长度 `1..200`，不得有首尾空白或控制字符；`expectedRevision` 必须是有效非负版本。首次配置使用详情返回的 revision `0`。并发保存版本冲突返回 HTTP 409 `model_route_revision_changed`；应保留草稿、刷新状态并由管理员核对，不能自动覆盖。
-- 新选入的身份必须仍在该模型当前目录中且 `selectable=true`，否则返回 `400 invalid_model_route_credential`。已保存后停用、删除或失去模型资格的身份继续展示为不可用，可保留或移除；不会自动替换成其他凭据。
-- 当前目录模型未单独配置、未命中规则且全局自动路由关闭时返回 `configured=false`、revision `0`、`entries=[]`；读取不会创建手动路由，数据面也不回退到旧候选发现。未命中规则且开启全局自动路由后，这类模型的详情会返回 `mode=auto` 和有效 `entries`。显式保存 `entries=[]` 的手动路由表示停止该模型，保留 `configured=true` 和新的 revision，不代表“全部凭据”。V74 seed 的已配置路由也可能为 revision `0`，应结合 `configured` 判断。
+已移除旧路由列表、路由模式/模板/规则、全局自动开关、按模型策略、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。
 
 ### 3. 模型发现与协议探测
 

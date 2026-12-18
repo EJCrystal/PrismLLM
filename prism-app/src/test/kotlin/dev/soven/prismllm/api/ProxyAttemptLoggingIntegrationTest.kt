@@ -17,8 +17,6 @@ import dev.soven.prismllm.requestlog.domain.RetentionPolicy
 import dev.soven.prismllm.requestlog.domain.ChannelHealthReport
 import dev.soven.prismllm.requestlog.domain.ChannelHealthDetail
 import dev.soven.prismllm.resilience.FailureKind
-import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
-import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
@@ -706,10 +704,6 @@ class ProxyAttemptLoggingIntegrationTest {
             modelMappings = listOf(ChannelModelRecord(modelId)),
             priority = 1,
         )
-        app.modelCredentialRouteRepository.save(
-            modelId, 0,
-            channel.keys.sortedBy { it.name }.map { CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, it.id) },
-        )
         createChannel(modelId, "${fake.baseUrl}/ok/v1", priority = 2)
         testApplication {
             application { app.install(this) }
@@ -1004,12 +998,6 @@ class ProxyAttemptLoggingIntegrationTest {
             enabled = true,
             modelMappings = listOf(ChannelModelRecord(modelId)),
             priority = priority,
-        )
-        val route = app.modelCredentialRouteRepository.find(modelId)
-        app.modelCredentialRouteRepository.save(
-            modelId,
-            route?.revision ?: 0,
-            route?.entries.orEmpty() + CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, channel.keys.single().id),
         )
     }
 

@@ -37,7 +37,7 @@ import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
 import { formatTime, formatDuration, formatRelativeTime } from '../utils/format'
 import { createLatestRequestGuard, refreshUntilCurrent } from '../utils/latestRequest'
-import { parseChannelTags } from '../utils/modelRouting'
+import { parseChannelTags } from '../utils/channelTags'
 import { useAdminEvents } from '../composables/useAdminEvents'
 import type { AdminEvent } from '../utils/adminEvents'
 import {
@@ -1963,7 +1963,7 @@ onMounted(() => {
               <label class="field">
                 <span>渠道标签</span>
                 <input v-model="tagsDraft" placeholder="production, high-performance" @input="setTagsFromEvent" />
-                <small>逗号分隔；路由规则可按标签选择渠道。</small>
+                <small>逗号分隔；仅作渠道标记，不影响模型路由。</small>
               </label>
             </div>
           </section>

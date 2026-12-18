@@ -58,11 +58,7 @@ private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapsho
         val candidates = availableLiveCandidates(route.modelId, attempted, snapshot, configuration, scores, sampledAt)
         RoutingLiveRouteResponse(
             modelId = route.modelId,
-            mode = route.mode,
             routeFingerprint = route.routeFingerprint?.toRouteFingerprint(),
-            strategy = route.strategy,
-            priorityMode = route.priorityMode,
-            schedulerEnabled = route.schedulerEnabled,
             activeRequests = maxOf(route.activeRequests, candidates.sumOf { it.activeRequests }),
             lastUsedAt = route.lastUsedAt,
             candidates = candidates,
@@ -90,11 +86,7 @@ private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapsho
                 statusCode = trace.statusCode,
                 errorCode = trace.errorCode,
                 failureStage = trace.failureStage,
-                routeMode = trace.routeMode,
                 routeFingerprint = trace.routeFingerprint?.toRouteFingerprint(),
-                strategy = trace.strategy,
-                priorityMode = trace.priorityMode,
-                schedulerEnabled = trace.schedulerEnabled,
                 elapsedMs = trace.elapsedMs,
                 firstTokenMs = trace.firstTokenMs,
                 inputTokens = trace.inputTokens,

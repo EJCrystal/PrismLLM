@@ -15,11 +15,7 @@ data class RoutingLiveSnapshotResponse(
 @Serializable
 data class RoutingLiveRouteResponse(
     val modelId: String,
-    val mode: String? = null,
     val routeFingerprint: String? = null,
-    val strategy: String? = null,
-    val priorityMode: String? = null,
-    val schedulerEnabled: Boolean? = null,
     val activeRequests: Int = 0,
     val lastUsedAt: Long? = null,
     val candidates: List<RoutingLiveCandidateResponse> = emptyList(),
@@ -68,11 +64,7 @@ data class RoutingLiveTraceResponse(
     val statusCode: Int? = null,
     val errorCode: String? = null,
     val failureStage: String? = null,
-    val routeMode: String? = null,
     val routeFingerprint: String? = null,
-    val strategy: String? = null,
-    val priorityMode: String? = null,
-    val schedulerEnabled: Boolean? = null,
     val elapsedMs: Long = 0,
     val firstTokenMs: Long? = null,
     val inputTokens: Long? = null,
@@ -137,7 +129,6 @@ data class RoutingLiveScoreResponse(
     val latency: Double,
     val load: Double,
     val weight: Double,
-    val priority: Double? = null,
     val samples: Long,
     val liveSamples: Long,
     val successSource: String,
@@ -148,6 +139,4 @@ data class RoutingLiveScoreResponse(
     val sampledAt: Long,
     val stream: Boolean,
     val protocol: String,
-    val strategy: String,
-    val priorityMode: String,
 )

@@ -1,6 +1,5 @@
 package dev.soven.prismllm.api
 
-import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingSettings
 import dev.soven.prismllm.routing.readmodel.RoutingConfigurationReader
 import dev.soven.prismllm.routing.readmodel.RoutingConfigurationSnapshot
 import dev.soven.prismllm.routing.readmodel.UpstreamModelCatalog
@@ -91,21 +90,21 @@ class RoutingLiveScoringConfigurationCacheTest {
     }
 
     @Test
-    fun disabledSchedulerIsCachedUntilConfigurationChanges() = runBlocking {
+    fun configurationIsCachedUntilProviderRevisionChanges() = runBlocking {
         var revision = 1L
         var loads = 0
         val cache = RoutingLiveScoringConfigurationCache(clock = { 0L })
-        val disabled = configuration().copy(settings = ModelRoutingSettings(schedulerEnabled = false))
+        val initial = configuration()
         repeat(32) {
-            assertSame(disabled, cache.read({ revision }) {
+            assertSame(initial, cache.read({ revision }) {
                 loads += 1
-                disabled
+                initial
             })
         }
         assertEquals(1, loads)
         revision += 1
-        val enabled = configuration()
-        assertSame(enabled, cache.read({ revision }) { enabled })
+        val refreshed = configuration()
+        assertSame(refreshed, cache.read({ revision }) { refreshed })
     }
 
     @Test
@@ -144,8 +143,6 @@ class RoutingLiveScoringConfigurationCacheTest {
     }
 
     private fun configuration() = RoutingLiveScoringConfiguration(
-        ModelRoutingSettings(),
-        emptyMap(),
         UpstreamModelCatalog(RoutingConfigurationReader { RoutingConfigurationSnapshot(emptyList(), emptyList()) }),
     )
 }

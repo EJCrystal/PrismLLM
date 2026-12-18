@@ -43,13 +43,11 @@ const modelRoutes = {
 
 const modelRouteDetails = {
   'Model-A': {
-    modelId: 'Model-A', revision: 1, configured: true,
-    entries: [
+    modelId: 'Model-A', revision: 1, effectiveRevision: 1, pinnedChannelId: null,
+    availableCredentials: [
       { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-1', channelName: '渠道 A', credentialName: '静态凭据 A', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null },
-      { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-1', channelName: '渠道 B', credentialName: '静态凭据 B', upstreamModels: ['upstream-b'], protocols: ['chat_completions'], selectable: false, reason: 'channel_disabled' },
       { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-3', channelName: '渠道 A', credentialName: '静态凭据 A3', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null },
     ],
-    availableCredentials: [],
   },
 }
 
@@ -272,7 +270,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.deepEqual(state.value.models.ids, [])
   })
 
-  it('模型选项只来自已保存的模型路由，渠道里未建路由的模型不可选', async () => {
+  it('模型选项只来自自动候选池，未匹配密钥授权的模型不可选', async () => {
     const data = structuredClone(catalog)
     data[0].modelMappings.push({ upstreamModel: 'no-route', canonicalModelId: 'No-Route', mappingSource: null })
     await mount(unrestricted(), () => data)
@@ -281,10 +279,10 @@ describe('真实调用方访问范围配置组件', () => {
     assert.doesNotMatch(document.body.textContent, /No-Route/)
   })
 
-  it('没有已保存路由时提示先配置模型路由，且模型池为空', async () => {
+  it('没有自动生成的候选时说明渠道映射与密钥授权如何建池', async () => {
     await mount(unrestricted(), () => catalog, () => ({ models: [] }))
     await modelMode('allowlist')
-    assert.match(document.body.textContent, /还没有已保存的模型路由/)
+    assert.match(document.body.textContent, /没有自动生成的模型候选/)
     assert.match(document.body.textContent, /可调用模型池：0 个/)
     assert.equal(document.querySelectorAll('.access-option.is-model').length, 0)
   })
@@ -297,7 +295,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.match(document.body.textContent, /未配置模型路由或不存在/)
   })
 
-  it('已保存但空路由的模型标记无可用凭据', async () => {
+  it('自动候选池为空的模型标记无可用凭据', async () => {
     const emptyRoute = { models: [{ modelId: 'Model-A', revision: 1, entries: [] }] }
     await mount({ ...unrestricted(), models: { mode: 'allowlist', ids: ['Model-A'] } }, () => catalog, () => emptyRoute)
     const row = [...document.querySelectorAll('.access-option')].find(node => node.textContent.includes('Model-A'))
@@ -306,7 +304,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.match(row.textContent, /没有可用凭据/)
   })
 
-  it('展开模型后按保存顺序显示路由凭据与范围过滤结果', async () => {
+  it('展开模型后显示自动生成的凭据候选与范围过滤结果', async () => {
     await mount({ ...unrestricted(), models: { mode: 'allowlist', ids: ['Model-A'] } })
     const item = [...document.querySelectorAll('.access-model-item')].find(node => node.textContent.includes('Model-A'))
     assert.ok(item)
@@ -314,13 +312,11 @@ describe('真实调用方访问范围配置组件', () => {
     assert.ok(toggle)
     toggle.click(); await settle()
     const rows = [...item.querySelectorAll('.route-preview-list li')]
-    assert.equal(rows.length, 3)
+    assert.equal(rows.length, 2)
     assert.match(rows[0].textContent, /静态凭据 A/)
     assert.match(rows[0].textContent, /当前范围可用/)
-    assert.match(rows[1].textContent, /静态凭据 B/)
-    assert.match(rows[1].textContent, /渠道已停用/)
-    assert.match(rows[2].textContent, /静态凭据 A3/)
-    assert.match(rows[2].textContent, /当前范围可用/)
+    assert.match(rows[1].textContent, /静态凭据 A3/)
+    assert.match(rows[1].textContent, /当前范围可用/)
     assert.equal(requests.filter(url => url.startsWith('/admin/api/model-routes/detail?')).length, 1)
     toggle.click(); await settle()
     assert.equal(item.querySelector('.route-preview'), null)
@@ -338,10 +334,9 @@ describe('真实调用方访问范围配置组件', () => {
     assert.ok(toggle)
     toggle.click(); await settle()
     const rows = [...item.querySelectorAll('.route-preview-list li')]
-    assert.equal(rows.length, 3)
+    assert.equal(rows.length, 2)
     assert.match(rows[0].textContent, /调用方范围排除了渠道/)
-    assert.match(rows[1].textContent, /渠道已停用/)
-    assert.match(rows[2].textContent, /调用方范围排除了渠道/)
+    assert.match(rows[1].textContent, /调用方范围排除了渠道/)
   })
 
   it('模型黑名单失效 ID 保留展示，清空后触发空名单拦截', async () => {

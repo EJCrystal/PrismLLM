@@ -944,7 +944,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `responses cache metadata converts to messages without reordering configured credentials`() = runBlocking {
+    fun `responses cache metadata converts to messages without overriding scores or a channel pin`() = runBlocking {
         val channel1 = createChannelWithBaseUrl(
             name = "responses-to-messages-ch1",
             baseUrl = fake.baseUrl + "/ok/v1",
@@ -958,9 +958,9 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             protocols = listOf(GatewayProtocol.MESSAGES),
             modelMappings = listOf(ChannelModelRecord("claude-sonnet-4-5")),
             authType = "anthropic",
+            keyWeight = 100,
         )
         exposeAsModel("affinity-model", channel1 to "claude-sonnet-4-5", channel2 to "claude-sonnet-4-5")
-        configureModelRoute("affinity-model", channel2 to channel2.keys.single(), channel1 to channel1.keys.single())
         val key = createClientKey()
 
         testApplication {
@@ -984,8 +984,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             val log1 = awaitRequestLog()
             assertEquals(channel2.id, log1.channelId)
 
-            // 修改已保存的顺序后，相同缓存键不能把请求固定到旧的首选渠道。
-            configureModelRoute("affinity-model", channel1 to channel1.keys.single(), channel2 to channel2.keys.single())
+            pinModelChannel("affinity-model", channel1)
             val response2 = client.post("/v1/responses") {
                 header(HttpHeaders.Authorization, "Bearer $key")
                 contentType(ContentType.Application.Json)
@@ -1180,6 +1179,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             modelMappings = listOf(ChannelModelRecord("claude-sonnet-4-5")),
             authType = "anthropic",
             priority = 0,
+            keyWeight = 100,
         )
         val secondary = createChannelWithBaseUrl(
             name = "anthropic-backup",

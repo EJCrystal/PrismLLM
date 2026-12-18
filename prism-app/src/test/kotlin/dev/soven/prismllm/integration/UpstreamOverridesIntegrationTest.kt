@@ -2,8 +2,6 @@ package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.db.DatabaseFactory
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
-import dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode
-import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.UpstreamProtocolOverrides
@@ -86,7 +84,7 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
             enabled = true,
             modelMappings = mappingsOf("gpt-4o-mini"),
         )
-        configureModelRoute("gpt-4o-mini", channel to channel.keys.single())
+        authorizeModelKeysFor("gpt-4o-mini", channel to channel.keys.single())
         val key = createClientKey()
 
         testApplication {
@@ -132,19 +130,17 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `prompt cache headers and body fields preserve explicitly ordered credentials`() = runBlocking {
+    fun `prompt cache headers and body fields do not override scores or a channel pin`() = runBlocking {
         val channels = (1..4).map { index ->
             createChannelWithBaseUrl(
                 name = "header-affinity-ch$index",
                 baseUrl = fake.baseUrl + "/ok/v1",
                 protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS),
                 modelMappings = listOf(ChannelModelRecord("gpt-4o-mini")),
+                keyWeight = index,
             )
         }
-        exposeAsModel("header-affinity-model", *channels.reversed().map { it to "gpt-4o-mini" }.toTypedArray())
-        app.modelRoutingPolicyRepository.save(
-            "header-affinity-model", RoutingStrategy.ORDERED, RoutingPriorityMode.HARD, topK = 0, expectedRevision = 0,
-        )
+        exposeAsModel("header-affinity-model", *channels.map { it to "gpt-4o-mini" }.toTypedArray())
         val key = createClientKey()
 
         testApplication {
@@ -168,7 +164,7 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
                 send(probe, "\"   \"", channels.last().id)
                 send("different-header-$probe", "\"$probe\"", channels.last().id)
             }
-            configureModelRoute("header-affinity-model", *channels.map { it to it.keys.single() }.toTypedArray())
+            pinModelChannel("header-affinity-model", channels.first())
             send("affinity-key-1", "\"affinity-key-1\"", channels.first().id)
             assertEquals(19, fake.requests.size)
         }
