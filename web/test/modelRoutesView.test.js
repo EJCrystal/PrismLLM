@@ -124,6 +124,11 @@ describe('ModelRoutesView automatically generated pools', () => {
   let fixture
   const originalConfirm = window.confirm
   let confirmations
+  const beforeUnloadPrevented = () => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
   const button = label => {
     const found = [...host.querySelectorAll('button')].find(node => text(node) === label)
     assert.ok(found, 'Expected button ' + label)
@@ -198,6 +203,23 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.equal(fixture.pinWrites[1].expectedRevision, 1)
   })
 
+  it('warns on browser unload only while a pin draft is unsaved', async () => {
+    await mount()
+    assert.equal(beforeUnloadPrevented(), false)
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    assert.equal(beforeUnloadPrevented(), true)
+    select.value = ''
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    assert.equal(beforeUnloadPrevented(), false)
+    select.value = 'channel-a'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    assert.equal(beforeUnloadPrevented(), true)
+    app.unmount(); app = null
+    assert.equal(beforeUnloadPrevented(), false)
+  })
+
   it('explains that an empty pool is fixed through channel model grants', async () => {
     await mount()
     host.querySelectorAll('.route-model-item')[1].click()
@@ -256,10 +278,13 @@ describe('ModelRoutesView automatically generated pools', () => {
       host.querySelectorAll('.route-model-item')[1].click()
       await settle()
       assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
+      assert.equal(viewRef.value.hasUnsavedChanges(), false)
+      assert.equal(beforeUnloadPrevented(), true)
     } finally {
       finishSave()
     }
     await settle()
+    assert.equal(beforeUnloadPrevented(), false)
     assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
     assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, '')
     assert.match(text(host.querySelector('.route-model-item')), /已设首选渠道/)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { ApiError } from '../types/api'
 import type { ModelRouteCredential, ModelRouteDetail, ModelRouteSummary } from '../types/api'
@@ -223,7 +223,18 @@ function pageBy(delta: number): void {
 }
 
 defineExpose({ canLeave: () => !savingPin.value, hasUnsavedChanges: () => pinChanged.value })
-onMounted(() => { void loadModels() })
+onMounted(() => {
+  watch(() => pinChanged.value || savingPin.value, (shouldWarn, _previous, onCleanup) => {
+    if (!shouldWarn) return
+    const warnBeforeUnload = (event: BeforeUnloadEvent): void => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warnBeforeUnload)
+    onCleanup(() => window.removeEventListener('beforeunload', warnBeforeUnload))
+  }, { flush: 'sync' })
+  void loadModels()
+})
 </script>
 
 <template>
