@@ -207,7 +207,7 @@ const routeCards = computed<RoutingLiveRoute[]>(() => {
       candidates,
       activeRequests: Math.max(route.activeRequests, candidates.reduce((total, candidate) => total + (candidate.activeRequests || 0), 0)),
     }]
-  })
+  }).sort((left, right) => compareModelIds(left.modelId, right.modelId))
 })
 
 const activeCandidateTones = computed(() => {
@@ -296,6 +296,10 @@ const stats = computed(() => {
 })
 
 const selectedTrace = computed(() => traces.value.find(trace => traceIdentity(trace) === selectedTraceKey.value) ?? null)
+
+function compareModelIds(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
 
 const visibleRouteCards = computed<RoutingLiveRoute[]>(() => {
   const list = routeCards.value

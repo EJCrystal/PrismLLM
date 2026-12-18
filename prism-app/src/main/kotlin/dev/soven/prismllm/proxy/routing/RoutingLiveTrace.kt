@@ -343,11 +343,7 @@ internal class RoutingLiveTraceStore(
                 }
             }
         }
-        return builders.values.sortedWith(
-            compareByDescending<RouteBuilder> { it.activeRequests }
-                .thenByDescending { it.lastUsedAt ?: 0L }
-                .thenBy { it.modelId },
-        )
+        return builders.values.sortedBy { it.modelId }
     }
 
     private fun trimLocked() {
