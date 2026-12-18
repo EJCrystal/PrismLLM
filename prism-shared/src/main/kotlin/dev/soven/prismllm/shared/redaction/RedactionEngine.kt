@@ -780,7 +780,7 @@ class RedactionSession(
                 """(?:(?:[A-Za-z0-9_.-]*[_.-])?(?:pass(?:word|wd)?|passphrase|pwd)(?:[_.-][A-Za-z0-9_.-]*)?|[a-z][A-Za-z0-9]*Pass(?:word|wd)?)""" +
                 """(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?([^\s"'`,;\\]{4,})""",
         )
-        val CJK_PASSWORD_REGEX = Regex("""(?:密码|密碼|口令|PIN码|PIN碼|安全码|安全碼|パスワード|暗証番号|비밀번호|비번)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*)?["'“「]?([^\s"'”」，。;；]{4,})""")
+        val CJK_PASSWORD_REGEX = Regex("""(?:密码|密碼|口令|PIN码|PIN碼|安全码|安全碼|パスワード|暗証番号|비밀번호|비번)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*)?["'“「]?([^\s"'”」，。;；\p{IsHan}]{4,})""")
         val SECRET_FIELD_REGEX = Regex(
             """(?i)(?:^|[^A-Za-z0-9_.-])(?!(?:max|total|prompt|completion|cached|reasoning|input|output)_tokens?\b|token_count\b|tokenizer\b)""" +
                 """(?:(?:[A-Za-z0-9_.-]*[_.-])?(?:secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential)(?:[_.-][A-Za-z0-9_.-]*)?|""" +
