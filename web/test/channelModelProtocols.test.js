@@ -215,4 +215,42 @@ describe('渠道编辑：模型映射弹窗单个与批量协议覆盖', () => {
     assert.deepEqual(state.modelProtocols['hybrid'], ['chat_completions'])
     assert.deepEqual(state.batchProtocols.value, [])
   })
+
+  it('探测结果会裁剪模型级协议覆盖时不自动修改渠道草稿', async () => {
+    await setup()
+    const channel = savedChannel({
+      protocols: ['chat_completions', 'gemini'],
+      protocolBaseUrls: {},
+      models: ['gemini-4-neon', 'gpt-5'],
+      modelMappings: [
+        { upstreamModel: 'gemini-4-neon', canonicalModelId: null, mappingSource: null, protocols: ['gemini'] },
+        { upstreamModel: 'gpt-5', canonicalModelId: null, mappingSource: null, protocols: null },
+      ],
+      keys: [{
+        id: 'key-1',
+        name: '默认密钥',
+        state: 'ACTIVE',
+        credentialSet: true,
+        models: ['gemini-4-neon', 'gpt-5'],
+      }],
+    })
+    state.channels.value = [channel]
+    state.openEdit(channel)
+    await nextTick()
+    api.probeChannelProtocols = async () => ({
+      model: 'gemini-4-neon',
+      keyId: 'key-1',
+      keyName: '默认密钥',
+      results: [
+        { protocol: 'chat_completions', supported: true, statusCode: 200, message: '端点可用' },
+        { protocol: 'gemini', supported: false, statusCode: 404, message: '端点不存在' },
+      ],
+    })
+
+    await state.probeProtocols()
+    await nextTick()
+
+    assert.deepEqual(state.form.protocols, ['chat_completions', 'gemini'])
+    assert.deepEqual(state.modelProtocols['gemini-4-neon'], ['gemini'])
+  })
 })

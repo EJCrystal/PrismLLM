@@ -1463,15 +1463,24 @@ async function probeProtocols(): Promise<void> {
     }
     probeResults.value = response?.results || []
     const supported = probeResults.value.filter((item) => item.supported).map((item) => item.protocol)
+    let notice = supported.length > 0 ? `探测到：${supported.join(' / ')}` : '未探测到可用协议'
+    let tone: 'success' | 'warning' | 'error' = supported.length > 0 ? 'success' : 'error'
     if (supported.length > 0) {
-      const manuallySelected = [...form.protocols]
-      form.protocols = mergeProbedProtocols(form.protocols, supported)
-      probeAddedProtocols = supported.filter((protocol) => !manuallySelected.includes(protocol))
+      const nextProtocols = mergeProbedProtocols(form.protocols, supported)
+      const preview = Object.fromEntries(
+        Object.entries(modelProtocols).map(([modelId, protocols]) => [modelId, [...protocols]]),
+      )
+      const { prunedCount, resetCount } = pruneModelProtocolsToChannel(preview, nextProtocols)
+      if (prunedCount > 0 || resetCount > 0) {
+        notice = '探测结果会调整模型级协议覆盖，请手动确认渠道协议'
+        tone = 'warning'
+      } else {
+        const manuallySelected = [...form.protocols]
+        form.protocols = nextProtocols
+        probeAddedProtocols = supported.filter((protocol) => !manuallySelected.includes(protocol))
+      }
     }
-    notify(
-      supported.length > 0 ? `探测到：${supported.join(' / ')}` : '未探测到可用协议',
-      supported.length > 0 ? 'success' : 'error',
-    )
+    notify(notice, tone)
   } catch (cause) {
     if (probeRequests.isCurrent(requestId) && editingId.value === channelId) {
       notify(errorMessage(cause), 'error')
