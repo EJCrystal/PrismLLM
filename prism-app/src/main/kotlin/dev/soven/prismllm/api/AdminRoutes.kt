@@ -631,6 +631,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         authorized = credential.supports(it.id),
                         canonicalModelId = mapping?.canonicalModelId,
                         mappingSource = mapping?.mappingSource,
+                        protocols = mapping?.protocols?.map { protocol -> protocol.value },
                     )
                 }
             call.respond(ChannelModelsResponse(data = models))
@@ -765,6 +766,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         authorized = it.id in authorized,
                         canonicalModelId = mapping?.canonicalModelId,
                         mappingSource = mapping?.mappingSource,
+                        protocols = mapping?.protocols?.map { protocol -> protocol.value },
                     )
                 }
             call.respond(ChannelModelsResponse(data = models))
@@ -834,8 +836,14 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val credential = resolveChannelCredentialForModel(channel, model, request.keyId)
             val protocol = GatewayProtocol.fromValue(request.protocol.trim())
                 ?: throw badRequest("invalid_model_test_protocol", "测试协议无效")
-            if (protocol !in channel.protocols) {
-                throw badRequest("model_test_protocol_unsupported", "渠道未启用协议 ${protocol.value}")
+            val allowedProtocols = channel.protocolsFor(model)
+            if (protocol !in allowedProtocols) {
+                val message = if (protocol in channel.protocols) {
+                    "模型「$model」未启用协议 ${protocol.value}"
+                } else {
+                    "渠道未启用协议 ${protocol.value}"
+                }
+                throw badRequest("model_test_protocol_unsupported", message)
             }
             val settings = app.modelTestSettingsRepository.load()
             val prompt = request.prompt?.trim()?.takeIf { it.isNotEmpty() } ?: settings.defaultPrompt
@@ -1007,11 +1015,17 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 throw badRequest("model_not_authorized", "渠道「${channel.name}」尚未授权模型「$model」")
             }
             val credential = resolveChannelCredentialForModel(channel, model, request.keyId)
+            val allowedProtocols = channel.protocolsFor(model)
             val protocol = request.protocol?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 GatewayProtocol.fromValue(it) ?: throw badRequest("invalid_fingerprint_test_protocol", "检测协议无效")
-            } ?: preferredProbeProtocol(channel)
-            if (protocol !in channel.protocols) {
-                throw badRequest("fingerprint_test_protocol_unsupported", "渠道未启用协议 ${protocol.value}")
+            } ?: preferredProbeProtocol(channel, model, "fingerprint_test_protocol_unsupported")
+            if (protocol !in allowedProtocols) {
+                val message = if (protocol in channel.protocols) {
+                    "模型「$model」未启用协议 ${protocol.value}"
+                } else {
+                    "渠道未启用协议 ${protocol.value}"
+                }
+                throw badRequest("fingerprint_test_protocol_unsupported", message)
             }
             withContext(NonCancellable) {
                 if (app.fingerprintTestJobRepository.create(jobId, requestJson)) {
@@ -1130,7 +1144,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             if (app.channelRepository.findByName(request.name) != null) {
                 throw conflict("channel_name_exists", "渠道名称已存在")
             }
-            val modelMappings = normalizeModelMappings(request).orEmpty()
+            val modelMappings = normalizeModelMappings(request, protocols).orEmpty()
             val keys = normalizeNewKeys(app, request, modelMappings)
             val record = app.channelRepository.create(
                 name = request.name,
@@ -1165,7 +1179,8 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 val sameName = app.channelRepository.findByName(request.name)
                 if (sameName != null && sameName.id != id) throw conflict("channel_name_exists", "渠道名称已存在")
                 val encrypted = request.credential?.takeIf { it.isNotBlank() }?.let(app.credentialCipher::encrypt)
-                val requestedMappings = normalizeModelMappings(request)
+                val effectiveProtocols = protocols ?: existing.protocols
+                val requestedMappings = normalizeModelMappings(request, effectiveProtocols, existing.modelMappings)
                 val modelMappings =
                     if (request.modelMappings == null && request.models != null && requestedMappings != null) {
                         val existingByUpstream = existing.modelMappings.associateBy { it.upstreamModel }
@@ -1173,6 +1188,10 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     } else {
                         requestedMappings
                     }
+                validateModelProtocolsAgainstChannel(
+                    modelMappings ?: existing.modelMappings.filter { it.catalogActive },
+                    effectiveProtocols,
+                )
                 val keys = normalizeUpdatedKeys(app, existing, request, modelMappings, encrypted)
                 val autoSyncKeyIds = existing.keys.filter { it.autoSyncModels }.map { it.id }.toSet()
                 withContext(NonCancellable) {
@@ -1957,7 +1976,8 @@ private suspend fun GatewayApplication.modelTestTargets(): List<IqTestTargetResp
     return channelRepository.list().flatMap { channel ->
         channel.models.mapNotNull { model ->
             val credentials = channel.credentialsFor(model)
-            if (credentials.isEmpty()) {
+            val protocols = channel.protocolsFor(model)
+            if (credentials.isEmpty() || protocols.isEmpty()) {
                 null
             } else {
                 IqTestTargetResponse(
@@ -1965,7 +1985,7 @@ private suspend fun GatewayApplication.modelTestTargets(): List<IqTestTargetResp
                     channelName = channel.name,
                     channelEnabled = channel.enabled,
                     model = model,
-                    protocols = channel.protocols.map { it.value },
+                    protocols = protocols.map { it.value },
                     credentials = credentials.map {
                         IqTestTargetCredentialResponse(it.id, it.name)
                     },
@@ -2013,12 +2033,23 @@ private fun GatewayApplication.effectiveIqDefaultJudge(): String {
     return iqJudgeRegistry.judgeInfos.firstOrNull()?.id ?: "local"
 }
 
-/** 优先用 Responses，其次 Chat Completions；都不可用时回退到渠道的第一个协议。 */
-private fun preferredProbeProtocol(channel: ChannelRecord): GatewayProtocol =
-    channel.protocols.firstOrNull { it == GatewayProtocol.RESPONSES }
-        ?: channel.protocols.firstOrNull { it == GatewayProtocol.CHAT_COMPLETIONS }
-        ?: channel.protocols.firstOrNull { it == GatewayProtocol.MESSAGES }
-        ?: channel.protocols.first()
+/** 模型存在显式协议覆盖时优先采用覆盖顺序的首个协议；继承渠道时优先 Responses、Chat Completions、Messages。 */
+private fun preferredProbeProtocol(
+    channel: ChannelRecord,
+    model: String,
+    unsupportedCode: String = "model_test_protocol_unsupported",
+): GatewayProtocol {
+    val mapping = channel.modelMappings.firstOrNull { it.upstreamModel == model }
+    val effective = channel.protocolsFor(mapping)
+    if (effective.isEmpty()) {
+        throw badRequest(unsupportedCode, "模型「$model」没有可用的协议")
+    }
+    if (mapping?.protocols != null) return effective.first()
+    return effective.firstOrNull { it == GatewayProtocol.RESPONSES }
+        ?: effective.firstOrNull { it == GatewayProtocol.CHAT_COMPLETIONS }
+        ?: effective.firstOrNull { it == GatewayProtocol.MESSAGES }
+        ?: effective.first()
+}
 
 /** 为指定模型选择上游凭据；显式 id 必须支持该模型。 */
 private fun resolveChannelCredentialForModel(
@@ -2340,18 +2371,18 @@ private fun normalizeChannelKeyRateLimit(
 
 private const val DEFAULT_CHANNEL_KEY_NAME = "默认密钥"
 
-private fun normalizeModelMappings(request: ChannelRequest): List<ChannelModelRecord>? {
+private fun normalizeModelMappings(
+    request: ChannelRequest,
+    channelProtocols: List<GatewayProtocol>,
+    existingMappings: List<ChannelModelRecord> = emptyList(),
+): List<ChannelModelRecord>? {
     val raw = when {
-        request.modelMappings != null -> request.modelMappings.map {
-            ChannelModelRecord(
-                upstreamModel = it.upstreamModel,
-                canonicalModelId = it.canonicalModelId,
-                mappingSource = it.mappingSource,
-            )
-        }
-        request.models != null -> request.models.map { ChannelModelRecord(upstreamModel = it) }
+        request.modelMappings != null -> request.modelMappings
+        request.models != null -> request.models.map { ChannelModelMappingRequest(upstreamModel = it) }
         else -> return null
     }
+    val allowedProtocols = channelProtocols.toSet()
+    val existingByUpstream = existingMappings.associateBy { it.upstreamModel }
     val normalized = raw.map { mapping ->
         val upstreamModel = mapping.upstreamModel.trim()
         if (upstreamModel.isEmpty() || upstreamModel.length > 200) {
@@ -2369,10 +2400,53 @@ private fun normalizeModelMappings(request: ChannelRequest): List<ChannelModelRe
         if (mappingSource != null && mappingSource !in MAPPING_SOURCES) {
             throw badRequest("invalid_channel", "未知的映射来源: $mappingSource")
         }
-        ChannelModelRecord(upstreamModel, canonicalModelId, mappingSource)
+        val submittedProtocols = mapping.protocols
+        val protocols = when {
+            submittedProtocols == null -> existingByUpstream[upstreamModel]?.protocols
+            submittedProtocols.isEmpty() -> null
+            else -> normalizeModelMappingProtocols(upstreamModel, submittedProtocols, allowedProtocols)
+        }
+        ChannelModelRecord(upstreamModel, canonicalModelId, mappingSource, protocols = protocols)
     }.distinctBy { it.upstreamModel }
 
     return normalized
+}
+
+private fun normalizeModelMappingProtocols(
+    upstreamModel: String,
+    rawProtocols: List<String>,
+    allowedChannelProtocols: Set<GatewayProtocol>,
+): List<GatewayProtocol> {
+    val parsed = rawProtocols.map { raw ->
+        val value = raw.trim()
+        GatewayProtocol.fromValue(value)
+            ?: throw badRequest("invalid_channel", "模型「$upstreamModel」包含未知协议: $value")
+    }.distinct()
+    val unsupported = parsed.filterNot { it in allowedChannelProtocols }
+    if (unsupported.isNotEmpty()) {
+        throw badRequest(
+            "invalid_channel",
+            "模型「$upstreamModel」的协议覆盖包含渠道未启用的协议: ${unsupported.joinToString(", ") { it.value }}",
+        )
+    }
+    return parsed
+}
+
+private fun validateModelProtocolsAgainstChannel(
+    mappings: List<ChannelModelRecord>,
+    channelProtocols: List<GatewayProtocol>,
+) {
+    val allowed = channelProtocols.toSet()
+    for (mapping in mappings) {
+        val override = mapping.protocols ?: continue
+        val unsupported = override.filterNot { it in allowed }
+        if (unsupported.isNotEmpty()) {
+            throw badRequest(
+                "invalid_channel",
+                "模型「${mapping.upstreamModel}」的协议覆盖包含渠道未启用的协议: ${unsupported.joinToString(", ") { it.value }}",
+            )
+        }
+    }
 }
 
 private fun CatalogModel.toResponse() = ModelsDevModelResponse(
@@ -2825,11 +2899,17 @@ private suspend fun iqTestJobSpec(
         throw badRequest("model_not_authorized", "渠道「${channel.name}」尚未授权模型「$model」")
     }
     val credential = resolveChannelCredentialForModel(channel, model, request.keyId)
+    val allowedProtocols = channel.protocolsFor(model)
     val protocol = request.protocol?.trim()?.takeIf { it.isNotEmpty() }?.let {
         GatewayProtocol.fromValue(it) ?: throw badRequest("invalid_iq_test_protocol", "检测协议无效")
-    } ?: preferredProbeProtocol(channel)
-    if (protocol !in channel.protocols) {
-        throw badRequest("iq_test_protocol_unsupported", "渠道未启用协议 ${protocol.value}")
+    } ?: preferredProbeProtocol(channel, model, "iq_test_protocol_unsupported")
+    if (protocol !in allowedProtocols) {
+        val message = if (protocol in channel.protocols) {
+            "模型「$model」未启用协议 ${protocol.value}"
+        } else {
+            "渠道未启用协议 ${protocol.value}"
+        }
+        throw badRequest("iq_test_protocol_unsupported", message)
     }
     val judge = resolveIqTestJudge(app, benchmark, persisted?.judgeId ?: request.judgeId)
     request.timeoutMs?.let { requested ->

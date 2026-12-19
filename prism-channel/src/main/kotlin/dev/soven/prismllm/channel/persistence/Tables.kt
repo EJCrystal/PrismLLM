@@ -152,6 +152,7 @@ object ChannelModels : Table("channel_models") {
     val canonicalModelId = varchar("canonical_model_id", 200).nullable()
     val mappingSource = varchar("mapping_source", 32).nullable()
     val catalogActive = bool("catalog_active").default(true)
+    val protocols = varchar("protocols", 100).nullable()
     val createdAt = long("created_at")
 
     override val primaryKey = PrimaryKey(channelId, upstreamModel)

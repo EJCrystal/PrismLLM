@@ -180,6 +180,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   - **接口可返回的状态**：包含上述人工状态，以及由网关容灾规则自动触发的 `AUTO_TEMPORARY`（自动临时停用，到期后通过单探测抢占租约自愈）与 `AUTO_PERMANENT`（自动永久停用，需管理员人工重新启用）。客户端提交 `AUTO_*` 自动状态会被拒绝。
 - 凭据加密：网关入库前使用 `GATEWAY_MASTER_KEY` 进行 AES-256-GCM 加密，前端界面和读取接口永不回显明文。
 - `protocolBaseUrls`：可选的按协议基础地址覆盖，键为 `chat_completions`、`responses`、`messages` 或 `gemini`。未配置的协议继续使用渠道 `baseUrl`；模型发现、协议探测、连通性测试和数据面都使用解析后的地址。值必须以 `http://` 或 `https://` 开头，最长 500 个字符。更新时省略该字段保留原配置，传 `{}` 清除。
+- `modelMappings[].protocols`：可选的渠道模型级协议覆盖。省略或传 `null` 时，创建渠道继承渠道 `protocols`，更新渠道保留该模型原有覆盖（兼容旧管理台）；传 `[]` 明确恢复继承；传非空数组时，每项都必须是渠道已启用的协议，数组顺序即跨协议转换优先级。数据面转发、路由候选与连通性/智商/指纹测试都会遵循该模型的有效协议列表。
 
 #### 定时同步上游模型
 
@@ -330,7 +331,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 任务 `completed` 时用 `runId` 读取详情，`failed` 时展示 `error`。任务状态持久化；超过 8 分钟仍未完成的任务会在查询时标记失败，
 服务重启只清理超过该时限的遗留任务，不会中断其他实例仍在执行的采样，也不会自动重跑上游采样，以免重复计费。任务编号保留用于防重，不随最近 100 条结果淘汰；已淘汰结果的详情返回 404。
 
-后台一次运行生成三道随机数字题并并行请求上游，每条采样最长等待 4 分钟。`keyId` 省略时按渠道凭据优先级选择，
+后台一次运行生成三道随机数字题并并行请求上游，每条采样最长等待 4 分钟。`keyId` 省略时按渠道凭据名称和 id 稳定选择，
 `protocol` 省略时使用渠道首选协议。详情包含判定（`scored` / `partial` / `not_model` / `unscorable`）、
 81 个候选模型的分数与相对概率、逐样本诊断和原始回答。结果保存在 `fingerprint_test_runs`，保留最近 100 次；
 单条回答最多保存 20000 字符。参考库随应用打包，比对过程不联网。详细说明见 `docs/model-detection.md`。

@@ -119,6 +119,8 @@ data class ChannelModelMappingRequest(
     val upstreamModel: String,
     val canonicalModelId: String? = null,
     val mappingSource: String? = null,
+    /** 省略或 null：创建时继承、更新时保留原覆盖；空数组恢复继承；非空数组为覆盖。 */
+    val protocols: List<String>? = null,
 )
 
 /**
@@ -376,6 +378,7 @@ data class ChannelModelMappingResponse(
     val upstreamModel: String,
     val canonicalModelId: String? = null,
     val mappingSource: String? = null,
+    val protocols: List<String>? = null,
 )
 
 fun ChannelRecord.toResponse() = ChannelResponse(
@@ -396,6 +399,7 @@ fun ChannelRecord.toResponse() = ChannelResponse(
             upstreamModel = it.upstreamModel,
             canonicalModelId = it.canonicalModelId,
             mappingSource = it.mappingSource,
+            protocols = it.protocols?.map { protocol -> protocol.value },
         )
     },
     keys = keys.map { it.toResponse() },
@@ -1199,6 +1203,7 @@ data class ChannelModelResponse(
     val authorized: Boolean = false,
     val canonicalModelId: String? = null,
     val mappingSource: String? = null,
+    val protocols: List<String>? = null,
 )
 
 /**

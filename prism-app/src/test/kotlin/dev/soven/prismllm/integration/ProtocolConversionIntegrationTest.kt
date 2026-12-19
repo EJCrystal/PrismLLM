@@ -647,7 +647,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
                 header(HttpHeaders.Cookie, "gw_session=${session.token}")
                 header("X-CSRF-Token", session.session.csrf)
                 contentType(ContentType.Application.Json)
-                setBody("""{"name":"protocol-order","baseUrl":"${fake.baseUrl}/ok/v1","enabled":true,"priority":9}""")
+                setBody("""{"name":"protocol-order","baseUrl":"${fake.baseUrl}/ok/v1","enabled":true}""")
             }
             assertEquals(HttpStatusCode.OK, partial.status, partial.bodyAsText())
             val partialJson = Json.parseToJsonElement(partial.bodyAsText()).jsonObject

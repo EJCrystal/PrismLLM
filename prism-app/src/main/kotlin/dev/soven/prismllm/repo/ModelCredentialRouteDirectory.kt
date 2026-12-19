@@ -32,7 +32,14 @@ internal data class ModelRouteChannel(
     val enabled: Boolean,
     val protocols: List<GatewayProtocol>,
     val mappings: Map<String, List<String>>,
-)
+    val modelProtocols: Map<String, List<GatewayProtocol>> = emptyMap(),
+) {
+    fun protocolsFor(upstreamModel: String): List<GatewayProtocol> {
+        val override = modelProtocols[upstreamModel] ?: return protocols
+        val allowed = protocols.toSet()
+        return override.filter { it in allowed }.distinct()
+    }
+}
 
 internal data class ModelRouteCredential(
     val identity: CredentialRouteIdentity,
@@ -59,8 +66,11 @@ internal class ModelCredentialRouteDirectorySnapshot(
         val credential = credentials[identity]
         val upstreamModels = channel?.mappings?.get(modelId).orEmpty()
             .filter { credential?.supports(it) == true }.distinct().sorted()
-        val protocols = channel?.protocols.orEmpty()
-            .map { it.value }
+        val protocols = when {
+            channel == null -> emptyList()
+            upstreamModels.isEmpty() -> channel.protocols.map { it.value }
+            else -> upstreamModels.flatMap { channel.protocolsFor(it) }.distinct().map { it.value }
+        }
         val reason = when {
             channel == null -> "channel_missing"
             credential == null -> "credential_missing"
@@ -89,20 +99,25 @@ internal class ModelCredentialRouteDirectory(private val database: Database) {
     fun loadInTransaction(): ModelCredentialRouteDirectorySnapshot {
         check(TransactionManager.current().db === database) { "model route directory transaction database mismatch" }
         val mappings = ChannelModels.select(
-            ChannelModels.channelId, ChannelModels.upstreamModel, ChannelModels.canonicalModelId, ChannelModels.catalogActive,
+            ChannelModels.channelId, ChannelModels.upstreamModel, ChannelModels.canonicalModelId,
+            ChannelModels.catalogActive, ChannelModels.protocols,
         ).filter { it[ChannelModels.catalogActive] }.groupBy { it[ChannelModels.channelId] }
         val channels = Channels.select(Channels.id, Channels.name, Channels.enabled, Channels.protocols)
             .where { Channels.kind eq "custom" }.associate { row ->
             val id = row[Channels.id]
+            val channelMappings = mappings[id].orEmpty()
             id to ModelRouteChannel(
                 id = id,
                 name = row[Channels.name],
                 enabled = row[Channels.enabled],
                 protocols = row[Channels.protocols].split(',').mapNotNull { GatewayProtocol.fromValue(it.trim()) }.distinct(),
-                mappings = mappings[id].orEmpty().groupBy(
+                mappings = channelMappings.groupBy(
                     { it[ChannelModels.canonicalModelId] ?: it[ChannelModels.upstreamModel] },
                     { it[ChannelModels.upstreamModel] },
                 ),
+                modelProtocols = channelMappings.mapNotNull { m ->
+                    GatewayProtocol.parseOrNull(m[ChannelModels.protocols])?.let { m[ChannelModels.upstreamModel] to it }
+                }.toMap(),
             )
         }
         val keyModels = ChannelKeyModels.selectAll().groupBy { it[ChannelKeyModels.keyId] }

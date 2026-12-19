@@ -1,6 +1,8 @@
 package dev.soven.prismllm.integration
 
+import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -205,6 +207,72 @@ class ProtocolBaseUrlForwardingIntegrationTest : GatewayIntegrationTestBase() {
                 "/legacy-gemini/v1beta/models/gemini-2.5-pro:generateContent",
                 fake.requests.last().path,
             )
+        }
+    }
+
+    @Test
+    fun `model protocol override forces Gemini conversion and v1beta base URL on mixed protocol channel`() = runBlocking {
+        createChannelWithBaseUrl(
+            name = "mixed-model-protocol-override",
+            baseUrl = "${fake.baseUrl}/mixed/v1",
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.GEMINI),
+            modelMappings = listOf(
+                ChannelModelRecord("gemini-4-neon", protocols = listOf(GatewayProtocol.GEMINI)),
+                ChannelModelRecord("gpt-5", protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS)),
+                ChannelModelRecord("shared-model"),
+            ),
+            protocolBaseUrls = mapOf(
+                GatewayProtocol.GEMINI.value to "${fake.baseUrl}/mixed/v1beta",
+            ),
+        )
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+
+            val geminiViaChat = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"gemini-4-neon","stream":false,"messages":[{"role":"user","content":"hi"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, geminiViaChat.status, geminiViaChat.bodyAsText())
+            assertEquals("/mixed/v1beta/models/gemini-4-neon:generateContent", fake.requests.last().path)
+            val geminiLog = awaitRequestLog()
+            assertEquals(GatewayProtocol.CHAT_COMPLETIONS, geminiLog.protocol)
+            assertEquals(GatewayProtocol.GEMINI, geminiLog.upstreamProtocol)
+
+            val geminiViaChatStream = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"gemini-4-neon","stream":true,"messages":[{"role":"user","content":"hi"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, geminiViaChatStream.status, geminiViaChatStream.bodyAsText())
+            assertEquals("/mixed/v1beta/models/gemini-4-neon:streamGenerateContent", fake.requests.last().path)
+
+            val gptViaChat = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"gpt-5","stream":false,"messages":[{"role":"user","content":"hi"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, gptViaChat.status, gptViaChat.bodyAsText())
+            assertEquals("/mixed/v1/chat/completions", fake.requests.last().path)
+
+            val sharedViaChat = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"shared-model","stream":false,"messages":[{"role":"user","content":"hi"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, sharedViaChat.status, sharedViaChat.bodyAsText())
+            assertEquals("/mixed/v1/chat/completions", fake.requests.last().path)
+
+            val geminiModelsResp = client.get("/v1beta/models") {
+                header("x-goog-api-key", key)
+            }
+            assertEquals(HttpStatusCode.OK, geminiModelsResp.status)
+            val geminiModelsBody = geminiModelsResp.bodyAsText()
+            assertTrue(geminiModelsBody.contains("models/gemini-4-neon"), geminiModelsBody)
+            assertTrue(geminiModelsBody.contains("models/shared-model"), geminiModelsBody)
+            assertTrue(!geminiModelsBody.contains("models/gpt-5"), geminiModelsBody)
         }
     }
 }
