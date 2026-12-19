@@ -248,7 +248,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             val (cookie, csrf) = client.loginAdmin()
             val model = "pool/auto-disable"
             val now = System.currentTimeMillis()
-            val active = routeChannel("auto-disable-active", model, keyWeight = 100,
+            val active = routeChannel("auto-disable-active", model,
                 protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS))
             val expired = routeChannel("auto-disable-expired", model,
                 protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS))
@@ -346,14 +346,13 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
         state: ChannelKeyState = ChannelKeyState.ACTIVE,
         enabled: Boolean = true,
         protocols: List<GatewayProtocol> = listOf(GatewayProtocol.RESPONSES),
-        keyWeight: Int = 1,
     ): ChannelRecord = app.channelRepository.create(
         name = name,
         baseUrl = "${fake.baseUrl}/ok/v1",
         authType = "bearer",
         enabled = enabled,
         protocols = protocols,
-        keys = listOf(NewChannelKey(name, app.credentialCipher.encrypt(credential), state = state, weight = keyWeight, models = keyModels)),
+        keys = listOf(NewChannelKey(name, app.credentialCipher.encrypt(credential), state = state, models = keyModels)),
         modelMappings = aliases.map { ChannelModelRecord(it, model) },
     )
 

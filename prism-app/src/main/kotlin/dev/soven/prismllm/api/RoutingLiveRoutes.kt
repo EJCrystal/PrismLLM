@@ -165,7 +165,7 @@ private suspend fun GatewayApplication.availableLiveCandidates(
         .groupBy { key(it.channelId, it.credentialId, it.upstreamModel) }
         .mapValues { (_, events) -> events.maxWith(compareBy({ it.at }, { it.eventSeq })) }
     var nextOrder = maxOf(attempted.maxOfOrNull { it.order } ?: -1, definitions.values.maxOfOrNull { it.order } ?: -1) + 1
-    for (channel in configuration.channels.sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))) {
+    for (channel in configuration.channels.sortedWith(compareBy({ it.name }, { it.id }))) {
         if (!channel.enabled || channel.protocols.isEmpty()) continue
         val mappings = channel.modelMappings.filter { it.catalogActive && it.publicModelId == modelId }.sortedBy { it.upstreamModel }
         for (mapping in mappings) {

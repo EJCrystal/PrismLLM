@@ -45,8 +45,6 @@ data class NewChannelKey(
     val name: String,
     val credential: EncryptedCredential,
     val state: ChannelKeyState = ChannelKeyState.ACTIVE,
-    val priority: Int = 1,
-    val weight: Int = 1,
     val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitPolicy = ChannelKeyRateLimitPolicy(),
     val egressProxyId: String? = null,
@@ -62,8 +60,6 @@ data class ChannelKeyUpdate(
     val name: String,
     val credential: EncryptedCredential? = null,
     val state: ChannelKeyState? = null,
-    val priority: Int = 1,
-    val weight: Int = 1,
     val models: List<String> = emptyList(),
     /** `null` 表示保留该密钥已有的限流规则。 */
     val rateLimit: ChannelKeyRateLimitPolicy? = null,
@@ -94,7 +90,7 @@ class ChannelRepository(
     private val validateEgressUrl: (String) -> Unit = {},
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns -
-        setOf(Channels.egressProxies, Channels.tags, Channels.protocolBaseUrls)
+        setOf(Channels.egressProxies, Channels.protocolBaseUrls)
 
     private fun channelRows() = Channels.select(channelReadColumns).where { Channels.kind eq "custom" }
 
@@ -157,14 +153,12 @@ class ChannelRepository(
         protocols: List<GatewayProtocol> = GatewayProtocol.default,
         enabled: Boolean,
         modelMappings: List<ChannelModelRecord> = emptyList(),
-        priority: Int = 1,
         requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
         quota: ChannelQuotaSettings = ChannelQuotaSettings(),
         quotaCredential: EncryptedCredential? = null,
         protocolAuthTypes: Map<String, String> = emptyMap(),
         protocolBaseUrls: Map<String, String> = emptyMap(),
         egressProxies: List<ChannelEgressProxy> = emptyList(),
-        tags: List<String> = emptyList(),
     ): ChannelRecord = suspendTransaction(database) {
         if (egressProxies.isNotEmpty()) validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
         val storedProtocols = protocols.distinct()
@@ -180,8 +174,6 @@ class ChannelRepository(
             it[Channels.protocolBaseUrls] = Json.encodeToString(protocolBaseUrls)
             it[Channels.protocols] = storedProtocols.joinToString(",") { protocol -> protocol.value }
             it[Channels.enabled] = enabled
-            it[Channels.priority] = priority
-            it[Channels.tags] = Json.encodeToString(tags)
             it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
             it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clear = false)
@@ -195,8 +187,6 @@ class ChannelRepository(
                 name = key.name,
                 credential = key.credential,
                 state = key.state,
-                priority = key.priority,
-                weight = key.weight,
                 models = key.models,
                 rateLimit = key.rateLimit,
                 egressProxyId = imported[key.egressProxyId] ?: key.egressProxyId,
@@ -218,7 +208,6 @@ class ChannelRepository(
         protocols: List<GatewayProtocol>? = null,
         enabled: Boolean,
         modelMappings: List<ChannelModelRecord>? = null,
-        priority: Int? = null,
         requestOverrides: UpstreamRequestOverrides? = null,
         quota: ChannelQuotaSettings? = null,
         quotaCredential: EncryptedCredential? = null,
@@ -226,7 +215,6 @@ class ChannelRepository(
         protocolAuthTypes: Map<String, String>? = null,
         protocolBaseUrls: Map<String, String>? = null,
         egressProxies: List<ChannelEgressProxy>? = null,
-        tags: List<String>? = null,
         expectedModelMappingRevision: Long? = null,
     ): ChannelRecord? = suspendTransaction(database) {
         val now = System.currentTimeMillis()
@@ -270,8 +258,6 @@ class ChannelRepository(
                 it[Channels.protocols] = values.joinToString(",") { protocol -> protocol.value }
             }
             it[Channels.enabled] = enabled
-            if (priority != null) it[Channels.priority] = priority
-            if (tags != null) it[Channels.tags] = Json.encodeToString(tags)
             if (requestOverrides != null) it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
             if (quota != null) it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clearQuotaCredential)
@@ -540,8 +526,6 @@ class ChannelRepository(
                         it[credentialKeyVersion] = credential.keyVersion
                     }
                     it[state] = targetState.value
-                    it[priority] = key.priority
-                    it[weight] = key.weight
                     it[updatedAt] = now
                     if (resetHealth) {
                         it[stateVersion] = previous[ChannelKeys.stateVersion] + 1
@@ -575,8 +559,6 @@ class ChannelRepository(
                     it[credentialNonce] = credential.nonce
                     it[credentialKeyVersion] = credential.keyVersion
                     it[state] = (key.state ?: ChannelKeyState.ACTIVE).value
-                    it[priority] = key.priority
-                    it[weight] = key.weight
                     it[autoSyncModels] = key.autoSyncModels ?: false
                     it[createdAt] = now
                     it[updatedAt] = now
@@ -645,7 +627,6 @@ class ChannelRepository(
             .orEmpty(),
         protocols = GatewayProtocol.parse(row[Channels.protocols]),
         enabled = row[Channels.enabled],
-        priority = row[Channels.priority],
         createdAt = row[Channels.createdAt],
         updatedAt = row[Channels.updatedAt],
         requestOverrides = requestOverridesJson.decodeFromString<UpstreamRequestOverrides>(row[Channels.requestOverrides]),
@@ -655,7 +636,6 @@ class ChannelRepository(
         },
         keyDisableMode = ChannelKeyDisableMode.of(ChannelKeyDisablePolicyCodec.decode(row[Channels.keyDisablePolicy])),
         modelMappingRevision = row[Channels.modelMappingRevision],
-        tags = row.getOrNull(Channels.tags)?.let { Json.decodeFromString<List<String>>(it) }.orEmpty(),
     )
 
     private fun UpdateBuilder<*>.setQuotaCredential(credential: EncryptedCredential?, clear: Boolean) {
@@ -698,10 +678,10 @@ internal fun loadChannelKeysInTransaction(
 ): Map<String, List<ChannelKeyRecord>> {
     if (channelIds.isEmpty()) return emptyMap()
     val columns = if (includeEgressConfiguration) ChannelKeys.columns else ChannelKeys.columns -
-        setOf(ChannelKeys.egressProxyId, ChannelKeys.autoSyncModels, ChannelKeys.modelsSyncedAt, ChannelKeys.weight)
+        setOf(ChannelKeys.egressProxyId, ChannelKeys.autoSyncModels, ChannelKeys.modelsSyncedAt)
     val keyRows = ChannelKeys.select(columns)
         .where { ChannelKeys.channelId inList channelIds }
-        .orderBy(ChannelKeys.priority to SortOrder.ASC, ChannelKeys.name to SortOrder.ASC)
+        .orderBy(ChannelKeys.name to SortOrder.ASC, ChannelKeys.id to SortOrder.ASC)
         .toList()
     if (keyRows.isEmpty()) return emptyMap()
     val modelsByKey = ChannelKeyModels.selectAll()
@@ -732,8 +712,6 @@ internal fun loadChannelKeysInTransaction(
                 credentialKeyVersion = row[ChannelKeys.credentialKeyVersion],
                 state = ChannelKeyState.fromValue(row[ChannelKeys.state])
                     ?: throw IllegalStateException("未知的渠道密钥状态: ${row[ChannelKeys.state]}"),
-                priority = row[ChannelKeys.priority],
-                weight = row.getOrNull(ChannelKeys.weight) ?: 1,
                 models = modelsByKey[row[ChannelKeys.id]].orEmpty(),
                 rateLimit = rateLimitsByKey[row[ChannelKeys.id]] ?: ChannelKeyRateLimitPolicy(),
                 egressProxyId = row.getOrNull(ChannelKeys.egressProxyId),

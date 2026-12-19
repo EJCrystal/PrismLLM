@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildRequestOverrides, createRequestOverrideDrafts, normalizeRequestOverrides, requestOverrideDraftSnapshot, REQUEST_OVERRIDE_SCOPES } from '../src/utils/requestOverrides'
 import { computed, reactive, ref } from 'vue'
-import { buildChannelPayload, buildPriorityUpdatePayload } from '../src/utils/channelForm'
+import { buildChannelPayload, buildChannelTogglePayload } from '../src/utils/channelForm'
 
 describe('上游请求覆盖配置', () => {
   it('草稿快照追踪无效 JSON 和继承设置，恢复后不再标记未保存', () => {
@@ -51,7 +51,7 @@ describe('上游请求覆盖配置', () => {
     assert.deepEqual(buildRequestOverrides(createRequestOverrideDrafts(original), false), original)
   })
 
-  it('渠道保存携带配置，单独修改优先级时不覆盖配置', () => {
+  it('渠道保存携带配置，启停时不覆盖配置', () => {
     const requestOverrides = normalizeRequestOverrides({
       userAgent: 'channel-UA',
       extraBody: { metadata: { thread: '${threadId}' } },
@@ -59,7 +59,7 @@ describe('上游请求覆盖配置', () => {
     })
     const form = { name: 'c', baseUrl: 'https://example.com/v1', protocols: ['responses'], enabled: true, requestOverrides }
     assert.deepEqual(buildChannelPayload(form, [], {}).requestOverrides, requestOverrides)
-    assert.equal(Object.hasOwn(buildPriorityUpdatePayload(form, 2), 'requestOverrides'), false)
+    assert.equal(Object.hasOwn(buildChannelTogglePayload(form, false), 'requestOverrides'), false)
   })
 
   it('保存时提示其他协议中未修正的 JSON，而不是丢弃草稿', () => {

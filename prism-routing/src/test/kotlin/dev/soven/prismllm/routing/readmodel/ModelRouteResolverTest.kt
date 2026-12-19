@@ -85,7 +85,6 @@ class ModelRouteResolverTest {
         credentialNonce = "nonce",
         credentialKeyVersion = 1,
         state = ChannelKeyState.ACTIVE,
-        priority = 1,
         models = models.toList(),
         createdAt = 0,
         updatedAt = 0,

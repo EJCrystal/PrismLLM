@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, modelProtocolSnapshot, normalizeModelProtocolList, normalizeProtocolBaseUrls, parseManualModelIds, pruneModelProtocolsToChannel, removeProbeAddedProtocols, sameProtocolBaseUrls, toggleModelProtocolOverride } from '../src/utils/channelForm'
+import { buildChannelPayload, buildChannelTogglePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, modelProtocolSnapshot, normalizeModelProtocolList, normalizeProtocolBaseUrls, parseManualModelIds, pruneModelProtocolsToChannel, removeProbeAddedProtocols, sameProtocolBaseUrls, toggleModelProtocolOverride } from '../src/utils/channelForm'
 import { createQuotaDraft } from '../src/utils/channelQuota'
 
 describe('供应商表单中的可选上游额度查询', () => {
@@ -235,34 +235,36 @@ describe('channelForm: 渠道保存请求体', () => {
     ])
   })
 
-  it('渠道优先级随表单透传，空值提交 null 以保留原值', () => {
-    assert.equal(buildChannelPayload({ ...baseForm, priority: 7 }, [], {}).priority, 7)
-    assert.equal(buildChannelPayload({ ...baseForm, priority: 0 }, [], {}).priority, 1)
-    assert.equal(buildChannelPayload({ ...baseForm, priority: '' }, [], {}).priority, null)
-    assert.equal(buildChannelPayload(baseForm, [], {}).priority, null)
+  it('提交渠道和密钥时不再发送已淘汰的路由字段', () => {
+    const result = buildChannelPayload(
+      { ...baseForm, priority: 7, tags: ['prod'] }, [], {}, {},
+      [{ name: 'primary', credential: 'secret', priority: 1, weight: 10, models: ['m1'] }],
+    )
+    assert.equal('priority' in result, false)
+    assert.equal('tags' in result, false)
+    assert.equal('priority' in result.keys[0], false)
+    assert.equal('weight' in result.keys[0], false)
   })
 
-  it('行内修改优先级时保留渠道 Anthropic 鉴权类型', () => {
+  it('启停渠道时保留渠道 Anthropic 鉴权类型', () => {
     const channel = {
       name: 'anthropic',
       baseUrl: 'https://api.anthropic.com/v1',
       authType: 'anthropic',
       protocols: ['messages', 'chat_completions', 'responses'],
       enabled: true,
-      priority: 1,
     }
 
-    assert.deepEqual(buildPriorityUpdatePayload(channel, 4), {
+    assert.deepEqual(buildChannelTogglePayload(channel, false), {
       name: 'anthropic',
       baseUrl: 'https://api.anthropic.com/v1',
       authType: 'anthropic',
       protocols: ['messages', 'chat_completions', 'responses'],
-      enabled: true,
-      priority: 4,
+      enabled: false,
     })
   })
 
-  it('行内修改优先级或启停时不重写按协议基础地址，避免旧列表覆盖服务端配置', () => {
+  it('启停渠道时不重写按协议基础地址，避免旧列表覆盖服务端配置', () => {
     const channel = {
       name: 'anyrouter',
       baseUrl: 'https://anyrouter.top/v1',
@@ -272,7 +274,7 @@ describe('channelForm: 渠道保存请求体', () => {
       protocols: ['chat_completions', 'gemini'],
       enabled: true,
     }
-    assert.equal('protocolBaseUrls' in buildPriorityUpdatePayload(channel, 5), false)
+    assert.equal('protocolBaseUrls' in buildChannelTogglePayload(channel, false), false)
   })
 
   it('探测协议时保留已有优先级并追加新协议', () => {
@@ -333,18 +335,18 @@ describe('channelForm: 渠道保存请求体', () => {
       {},
       {},
       [
-        { id: 'key-1', name: ' primary ', credential: '', state: 'ACTIVE', priority: 1, models: ['m1', 'm1'] },
-        { name: 'backup', credential: ' secret ', state: 'MANUAL_DISABLED', priority: 2, models: ['m2'] },
+        { id: 'key-1', name: ' primary ', credential: '', state: 'ACTIVE', models: ['m1', 'm1'] },
+        { name: 'backup', credential: ' secret ', state: 'MANUAL_DISABLED', models: ['m2'] },
       ],
     )
 
     assert.deepEqual(payload.keys, [
       {
-        id: 'key-1', name: 'primary', credential: null, state: 'ACTIVE', priority: 1, models: ['m1'],
+        id: 'key-1', name: 'primary', credential: null, state: 'ACTIVE', models: ['m1'],
         rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null },
       },
       {
-        id: null, name: 'backup', credential: 'secret', state: 'MANUAL_DISABLED', priority: 2, models: ['m2'],
+        id: null, name: 'backup', credential: 'secret', state: 'MANUAL_DISABLED', models: ['m2'],
         rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null },
       },
     ])
@@ -356,7 +358,7 @@ describe('channelForm: 渠道保存请求体', () => {
       ['m1'],
       {},
       {},
-      [{ name: 'primary', credential: 'secret', state: 'ACTIVE', priority: 1, models: ['m1'] }],
+      [{ name: 'primary', credential: 'secret', state: 'ACTIVE', models: ['m1'] }],
     )
     assert.equal(payload.credential, null)
     assert.deepEqual(payload.keys.map((key) => key.name), ['primary'])
@@ -364,7 +366,7 @@ describe('channelForm: 渠道保存请求体', () => {
 
   it('编辑已保存的密钥携带状态版本，避免覆盖同时发生的自动禁用', () => {
     const payload = buildChannelPayload(baseForm, ['m1'], {}, {}, [
-      { id: 'key-1', stateVersion: 0, name: 'primary', state: 'MANUAL_DISABLED', priority: 1, models: ['m1'] },
+      { id: 'key-1', stateVersion: 0, name: 'primary', state: 'MANUAL_DISABLED', models: ['m1'] },
     ])
     assert.equal(payload.keys[0].stateVersion, 0)
     assert.equal(payload.keys[0].state, 'MANUAL_DISABLED')
@@ -383,7 +385,6 @@ describe('channelForm: 渠道保存请求体', () => {
         name: 'primary',
         credential: '',
         state: 'ACTIVE',
-        priority: 1,
         models: ['m1'],
         rateLimit: { enabled: true, requestsPerMinute: 60, maxConcurrentRequests: 3 },
       },

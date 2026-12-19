@@ -158,7 +158,6 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
       "name": "primary-key",
       "credential": "sk-upstream-1",
       "state": "ACTIVE",
-      "priority": 1,
       "models": ["gpt-4o-mini"],
       "rateLimit": {
         "enabled": true,
@@ -170,7 +169,6 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
       "name": "backup-key",
       "credential": "sk-upstream-2",
       "state": "ACTIVE",
-      "priority": 2,
       "models": ["gpt-4o-mini"]
     }
   ]
@@ -258,7 +256,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 ### 2.2. 评分与运行状态
 
-每个模型的候选密钥池使用统一评分：成功率贡献 40%、延迟贡献 30%、空闲度贡献 20%、密钥权重贡献 10%。评分相同则按确定的候选顺序稳定排序。首选渠道的候选始终排在非首选渠道前面，其余候选依评分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。
+每个模型的候选密钥池使用统一评分：成功率、延迟和空闲度按 4:3:2 归一化，分别约占 44.4%、33.3% 和 22.2%。评分相同则按确定的候选顺序稳定排序。首选渠道的候选始终排在非首选渠道前面，其余候选依评分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。渠道优先级、渠道标签、密钥优先级和调度权重已移除，管理 API 不再接收或返回这些字段。
 
 已移除旧路由列表、路由模式/模板/规则、全局自动开关、按模型策略、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。部署前请查看 [V99 升级与回退](configuration.md#v99-自动模型池)。
 
@@ -333,7 +331,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 任务 `completed` 时用 `runId` 读取详情，`failed` 时展示 `error`。任务状态持久化；超过 8 分钟仍未完成的任务会在查询时标记失败，
 服务重启只清理超过该时限的遗留任务，不会中断其他实例仍在执行的采样，也不会自动重跑上游采样，以免重复计费。任务编号保留用于防重，不随最近 100 条结果淘汰；已淘汰结果的详情返回 404。
 
-后台一次运行生成三道随机数字题并并行请求上游，每条采样最长等待 4 分钟。`keyId` 省略时按渠道凭据优先级选择，
+后台一次运行生成三道随机数字题并并行请求上游，每条采样最长等待 4 分钟。`keyId` 省略时按渠道凭据名称和 id 稳定选择，
 `protocol` 省略时使用渠道首选协议。详情包含判定（`scored` / `partial` / `not_model` / `unscorable`）、
 81 个候选模型的分数与相对概率、逐样本诊断和原始回答。结果保存在 `fingerprint_test_runs`，保留最近 100 次；
 单条回答最多保存 20000 字符。参考库随应用打包，比对过程不联网。详细说明见 `docs/model-detection.md`。

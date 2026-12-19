@@ -145,8 +145,6 @@ data class ChannelKeyRequest(
     val name: String,
     val credential: String? = null,
     val state: ChannelKeyState? = null,
-    val priority: Int? = null,
-    val weight: Int? = null,
     val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitRequest? = null,
     val stateVersion: Long? = null,
@@ -166,7 +164,6 @@ data class ChannelRequest(
     val enabled: Boolean = true,
     val models: List<String>? = null,
     val modelMappings: List<ChannelModelMappingRequest>? = null,
-    val priority: Int? = null,
     val keys: List<ChannelKeyRequest>? = null,
     val requestOverrides: UpstreamRequestOverrides? = null,
     /** Optional protocol-specific overrides; omitted entries inherit authType. */
@@ -175,7 +172,6 @@ data class ChannelRequest(
     val protocolBaseUrls: Map<String, String>? = null,
     val quota: ChannelQuotaSettingsRequest? = null,
     val egressProxies: List<ChannelEgressProxyRequest>? = null,
-    val tags: List<String>? = null,
     val expectedModelMappingRevision: Long? = null,
 )
 
@@ -248,8 +244,6 @@ data class ChannelResponse(
     val updatedAt: Long,
     val models: List<String>,
     val modelMappings: List<ChannelModelMappingResponse>,
-    val priority: Int,
-    val tags: List<String> = emptyList(),
     val keys: List<ChannelKeyResponse> = emptyList(),
     val egressProxies: List<ChannelEgressProxyResponse> = emptyList(),
     val modelMappingRevision: Long = 0,
@@ -283,8 +277,6 @@ data class ChannelKeyResponse(
     val name: String,
     val egressProxyId: String? = null,
     val state: ChannelKeyState,
-    val priority: Int,
-    val weight: Int,
     val credentialSet: Boolean,
     val models: List<String>,
     val rateLimit: ChannelKeyRateLimitResponse = ChannelKeyRateLimitResponse(),
@@ -303,8 +295,6 @@ fun ChannelKeyRecord.toResponse() = ChannelKeyResponse(
     name = name,
     egressProxyId = egressProxyId,
     state = state,
-    priority = priority,
-    weight = weight,
     credentialSet = credentialSet,
     models = models,
     rateLimit = rateLimit.toResponse(),
@@ -412,8 +402,6 @@ fun ChannelRecord.toResponse() = ChannelResponse(
             protocols = it.protocols?.map { protocol -> protocol.value },
         )
     },
-    priority = priority,
-    tags = tags,
     keys = keys.map { it.toResponse() },
     egressProxies = egressProxies.map { it.toResponse() },
     modelMappingRevision = modelMappingRevision,
@@ -1471,7 +1459,6 @@ fun IqBenchmark.toDefinitionResponse(configuredDefaultMs: Long? = null) = IqBenc
 data class IqTestTargetCredentialResponse(
     val id: String,
     val name: String,
-    val priority: Int,
 )
 
 @Serializable

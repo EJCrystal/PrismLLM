@@ -608,7 +608,6 @@ class KeyDisableRulesTest {
         id: String = "k1",
         name: String = "k1",
         state: ChannelKeyState = ChannelKeyState.ACTIVE,
-        priority: Int = 1,
         models: List<String> = listOf("m1"),
         autoDisableUntil: Long? = null,
         probeUntil: Long? = null,
@@ -620,7 +619,6 @@ class KeyDisableRulesTest {
         credentialNonce = "nonce",
         credentialKeyVersion = 1,
         state = state,
-        priority = priority,
         models = models,
         createdAt = 0,
         updatedAt = 0,
@@ -699,13 +697,13 @@ class KeyDisableRulesTest {
     }
 
     @Test
-    fun `ChannelRecord keysFor filters unroutable keys and sorts by priority name id`() {
-        val k1 = testKey(id = "1", name = "z", priority = 2, state = ChannelKeyState.ACTIVE, models = listOf("m1"))
-        val k2 = testKey(id = "2", name = "b", priority = 1, state = ChannelKeyState.ACTIVE, models = listOf("m1"))
-        val k3 = testKey(id = "3", name = "a", priority = 1, state = ChannelKeyState.ACTIVE, models = listOf("m1"))
-        val k4 = testKey(id = "4", name = "a0", priority = 1, state = ChannelKeyState.MANUAL_DISABLED, models = listOf("m1"))
-        val k5 = testKey(id = "5", name = "a1", priority = 1, state = ChannelKeyState.AUTO_TEMPORARY, autoDisableUntil = now + 500, models = listOf("m1"))
-        val k6 = testKey(id = "6", name = "a2", priority = 1, state = ChannelKeyState.ACTIVE, models = listOf("other"))
+    fun `ChannelRecord keysFor filters unroutable keys and sorts by name and id`() {
+        val k1 = testKey(id = "1", name = "z", state = ChannelKeyState.ACTIVE, models = listOf("m1"))
+        val k2 = testKey(id = "2", name = "b", state = ChannelKeyState.ACTIVE, models = listOf("m1"))
+        val k3 = testKey(id = "3", name = "a", state = ChannelKeyState.ACTIVE, models = listOf("m1"))
+        val k4 = testKey(id = "4", name = "a0", state = ChannelKeyState.MANUAL_DISABLED, models = listOf("m1"))
+        val k5 = testKey(id = "5", name = "a1", state = ChannelKeyState.AUTO_TEMPORARY, autoDisableUntil = now + 500, models = listOf("m1"))
+        val k6 = testKey(id = "6", name = "a2", state = ChannelKeyState.ACTIVE, models = listOf("other"))
 
         val channel = ChannelRecord(
             id = "c1",

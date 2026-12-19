@@ -21,8 +21,6 @@ export interface ChannelFormDraft {
   protocolBaseUrls?: Record<string, string> | null
   protocols: string[]
   enabled: boolean
-  priority?: number | string | null
-  tags?: string[] | null
   requestOverrides?: ChannelRequest['requestOverrides'] | null
   egressProxies?: ChannelEgressProxyDraft[]
 }
@@ -78,8 +76,6 @@ export interface ChannelKeyDraft {
   enabled?: boolean
   name?: string | null
   credential?: string | null
-  priority?: number | string | null
-  weight?: number | string | null
   stateVersion?: number | null
   models?: string[] | null
   autoSyncModels?: boolean
@@ -246,8 +242,6 @@ export function buildChannelPayload(
         protocols,
       }
     }),
-    priority: form.priority === '' || form.priority === null || form.priority === undefined ? null : Number(form.priority) || 1,
-    ...(form.tags !== undefined ? { tags: [...(form.tags || [])] } : {}),
   }
   if (keys.length) {
     payload.keys = keys.map((key) => {
@@ -266,12 +260,6 @@ export function buildChannelPayload(
         name: String(key.name ?? '').trim(),
         credential: String(key.credential ?? '').trim() || null,
         ...(assignableState ? { state: assignableState } : {}),
-        priority: key.priority === '' || key.priority === null || key.priority === undefined
-          ? 1
-          : Number(key.priority) || 1,
-        ...(key.weight !== undefined
-          ? { weight: key.weight === '' || key.weight === null ? 1 : Number(key.weight) || 1 }
-          : {}),
         models: [...new Set((key.models || []).map((model) => String(model).trim()).filter(Boolean))],
         ...(key.autoSyncModels != null ? { autoSyncModels: key.autoSyncModels } : {}),
         rateLimit: buildChannelKeyRateLimitPayload(key.rateLimit),
@@ -334,7 +322,7 @@ export function channelRoutingHint(channel: Pick<Channel, 'enabled' | 'keys'> | 
   return channel?.keys?.length ? '密钥全部停用' : '未配置密钥'
 }
 
-export function buildPriorityUpdatePayload(channel: Pick<Channel, 'name' | 'baseUrl' | 'authType' | 'protocolAuthTypes' | 'protocols' | 'enabled'>, priority: number): ChannelRequest {
+export function buildChannelTogglePayload(channel: Pick<Channel, 'name' | 'baseUrl' | 'authType' | 'protocolAuthTypes' | 'protocols'>, enabled: boolean): ChannelRequest {
   return {
     name: channel.name,
     baseUrl: channel.baseUrl,
@@ -343,7 +331,6 @@ export function buildPriorityUpdatePayload(channel: Pick<Channel, 'name' | 'base
       ? { protocolAuthTypes: { ...(channel.protocolAuthTypes || {}) } }
       : {}),
     protocols: [...(channel.protocols || [])],
-    enabled: channel.enabled,
-    priority,
+    enabled,
   }
 }

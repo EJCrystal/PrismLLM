@@ -110,16 +110,6 @@ function addManualModels(): void {
         <span>密钥名称</span>
         <input v-model="channelKey.name" placeholder="例如 primary" autocomplete="off" />
       </label>
-      <label class="field channel-key-priority-field">
-        <span>密钥优先级</span>
-        <input v-model.number="channelKey.priority" type="number" min="1" max="1000" />
-        <small>不参与模型路由。</small>
-      </label>
-      <label class="field channel-key-priority-field">
-        <span>调度权重</span>
-        <input v-model.number="channelKey.weight" type="number" min="1" max="1000" />
-        <small>参与模型池评分；其他条件相同，权重高的密钥得分更高。</small>
-      </label>
       <div class="channel-key-editor-status">
         <span>状态</span>
         <div class="channel-key-status-row">
@@ -331,7 +321,6 @@ function addManualModels(): void {
   gap: 12px;
 }
 .channel-key-editor-head > .field:first-child { flex: 1 1 220px; }
-.channel-key-priority-field { flex: 0 1 120px; }
 
 .channel-key-editor-status {
   display: grid;

@@ -129,7 +129,6 @@ data class RoutingLiveScoreResponse(
     val success: Double,
     val latency: Double,
     val load: Double,
-    val weight: Double,
     val samples: Long,
     val liveSamples: Long,
     val successSource: String,

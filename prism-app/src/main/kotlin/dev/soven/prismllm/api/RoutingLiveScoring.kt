@@ -110,7 +110,6 @@ internal fun RoutingLiveScore.toResponse() = RoutingLiveScoreResponse(
     success = value.success,
     latency = value.latency,
     load = value.load,
-    weight = value.weight,
     samples = value.samples,
     liveSamples = value.liveSamples,
     successSource = value.successSource,

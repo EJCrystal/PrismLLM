@@ -258,7 +258,6 @@ private fun key(
     credentialNonce = "nonce",
     credentialKeyVersion = 1,
     state = ChannelKeyState.ACTIVE,
-    priority = 1,
     models = models,
     rateLimit = rateLimit,
     createdAt = 0,

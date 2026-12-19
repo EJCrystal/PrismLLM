@@ -71,8 +71,6 @@ data class ChannelKeyRecord(
     val credentialNonce: String,
     val credentialKeyVersion: Int,
     val state: ChannelKeyState,
-    override val priority: Int,
-    override val weight: Int = 1,
     override val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitPolicy = ChannelKeyRateLimitPolicy(),
     val createdAt: Long,
@@ -130,7 +128,6 @@ data class ChannelRecord(
     val createdAt: Long,
     val updatedAt: Long,
     val modelMappings: List<ChannelModelRecord> = emptyList(),
-    val priority: Int = 0,
     val keys: List<ChannelKeyRecord> = emptyList(),
     val egressProxies: List<ChannelEgressProxy> = emptyList(),
     val requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
@@ -145,8 +142,6 @@ data class ChannelRecord(
     val keyDisableMode: ChannelKeyDisableMode = ChannelKeyDisableMode.INHERIT,
     /** 共享模型映射的独立乐观锁版本，不受渠道基础配置更新影响。 */
     val modelMappingRevision: Long = 0,
-    /** 运营标签，仅作渠道元数据，不影响自动模型路由。 */
-    val tags: List<String> = emptyList(),
 ) {
     /** 是否配置了渠道级策略；只有继承全局时为 false。 */
     val keyDisablePolicySet: Boolean get() = keyDisableMode != ChannelKeyDisableMode.INHERIT
@@ -169,20 +164,20 @@ data class ChannelRecord(
     /** 展示用授权范围，不受短暂冷却、额度或渠道总开关影响，也不裁剪完整目录。 */
 
     /**
-     * 支持指定上游模型的可路由密钥，按密钥优先级、名称和 id 稳定排序。
+     * 支持指定上游模型的可路由密钥，按名称和 id 稳定排序。
      * 临时停用到期后重新参与路由，人工与永久停用永不参与。
      */
     fun keysFor(upstreamModel: String, now: Long = System.currentTimeMillis()): List<ChannelKeyRecord> = keys
         .asSequence()
         .filter { it.isRoutable(now) && it.supports(upstreamModel) }
-        .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
+        .sortedWith(compareBy({ it.name }, { it.id }))
         .toList()
 
     fun credentialsFor(upstreamModel: String, now: Long = System.currentTimeMillis()): List<UpstreamCredential> =
         keys
             .asSequence()
             .filter { it.isRoutable(now) && it.supports(upstreamModel) }
-            .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
+            .sortedWith(compareBy({ it.name }, { it.id }))
             .toList()
 
     fun routableCredentialCount(now: Long = System.currentTimeMillis()): Int {

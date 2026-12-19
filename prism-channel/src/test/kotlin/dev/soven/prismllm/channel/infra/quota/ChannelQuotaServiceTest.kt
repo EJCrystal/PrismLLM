@@ -79,10 +79,14 @@ class ChannelQuotaServiceTest {
     }
 
     @Test
-    fun choosesPriorityKeyAndOnlyRetriesAuthenticationOnce() = runBlocking {
+    fun choosesLeadingKeysAndOnlyRetriesAuthenticationOnce() = runBlocking {
         val seen = mutableListOf<String>()
-        val keys = listOf(key("late", 30), key("disabled", 1).copy(state = ChannelKeyState.MANUAL_DISABLED),
-            key("first", 10).copy(name = "主密钥"), key("second", 20).copy(name = "备用密钥"))
+        val keys = listOf(
+            key("late").copy(name = "迟到密钥"),
+            key("disabled").copy(state = ChannelKeyState.MANUAL_DISABLED),
+            key("first").copy(name = "主密钥"),
+            key("second").copy(name = "备用密钥"),
+        )
         withService(provider { request ->
             seen += request.credential
             if (request.credential == "first") ChannelQuotaResult(ChannelQuotaStatus.AUTHENTICATION_FAILED)
@@ -108,8 +112,8 @@ class ChannelQuotaServiceTest {
     fun fallbackKeySucceedsWithinTotalTimeoutBudget() = runBlocking {
         val seen = mutableListOf<String>()
         val keys = listOf(
-            key("primary", 10).copy(name = "主密钥"),
-            key("secondary", 20).copy(name = "备用密钥"),
+            key("primary").copy(name = "主密钥"),
+            key("secondary").copy(name = "备用密钥"),
         )
         withService(provider { request ->
             seen += request.credential
@@ -266,8 +270,8 @@ class ChannelQuotaServiceTest {
 
     @Test
     fun mixedAccountsReportTheActualSourceWithoutAccumulatingBalances() = runBlocking {
-        val welfare = key("welfare-secret", 1).copy(name = "福利密钥")
-        val owned = key("owned-secret", 2).copy(name = "自有密钥")
+        val welfare = key("welfare-secret").copy(name = "福利密钥")
+        val owned = key("owned-secret").copy(name = "自有密钥")
         val original = channel(keys = listOf(owned, welfare))
         val seen = mutableListOf<String>()
         withService(provider { request ->
@@ -287,16 +291,16 @@ class ChannelQuotaServiceTest {
 
     @Test
     fun fallbackExceptionsKeepTheSourceKeyAndAttemptOrder() = runBlocking {
-        val first = key("expired-secret", 1).copy(name = "过期密钥")
-        val second = key("owned-secret", 2).copy(name = "自有密钥")
+        val first = key("expired-secret").copy(name = "a-过期密钥")
+        val second = key("owned-secret").copy(name = "b-自有密钥")
         withService(provider { request ->
             if (request.credential == "expired-secret") ChannelQuotaResult(ChannelQuotaStatus.AUTHENTICATION_FAILED)
             else error("owned-secret must stay private")
         }) { service ->
             val result = service.query(channel(keys = listOf(second, first)))
             assertEquals("ERROR", result.status)
-            assertEquals(ChannelQuotaKeyRef(second.id, "自有密钥"), result.queryKey)
-            assertEquals(listOf("过期密钥", "自有密钥"), result.attemptedKeys.map { it.name })
+            assertEquals(ChannelQuotaKeyRef(second.id, "b-自有密钥"), result.queryKey)
+            assertEquals(listOf("a-过期密钥", "b-自有密钥"), result.attemptedKeys.map { it.name })
             assertFalse(result.toString().contains("owned-secret"))
             assertFalse(result.toString().contains("expired-secret"))
         }
@@ -474,11 +478,11 @@ class ChannelQuotaServiceTest {
         keys = keys, quota = ChannelQuotaSettings("test"),
     )
 
-    private fun key(secret: String, priority: Int = 10): ChannelKeyRecord {
+    private fun key(secret: String): ChannelKeyRecord {
         val encrypted = cipher.encrypt(secret)
         return ChannelKeyRecord(id = java.util.UUID.nameUUIDFromBytes(secret.toByteArray()).toString(), channelId = "channel", name = secret,
             credentialCiphertext = encrypted.ciphertext, credentialNonce = encrypted.nonce,
-            credentialKeyVersion = encrypted.keyVersion, state = ChannelKeyState.ACTIVE, priority = priority,
+            credentialKeyVersion = encrypted.keyVersion, state = ChannelKeyState.ACTIVE,
             createdAt = 0, updatedAt = 0)
     }
 

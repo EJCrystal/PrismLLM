@@ -178,7 +178,6 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
             baseUrl = "${fake.baseUrl}/ok/v1",
             protocols = listOf(GatewayProtocol.MESSAGES),
             modelMappings = listOf(ChannelModelRecord(UPSTREAM_MODEL)),
-            priority = 1,
             authType = "anthropic",
         )
         exposeAsModel(MODEL, primary to UPSTREAM_MODEL, backup to UPSTREAM_MODEL)

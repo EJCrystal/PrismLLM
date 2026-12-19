@@ -71,7 +71,7 @@ class RoutingAccessScopeTest {
     /** 创建不依赖数据库的真实静态渠道密钥记录。 */
     private fun staticKey(channelId: String, id: String): ChannelKeyRecord = ChannelKeyRecord(
         id = id, channelId = channelId, name = id, credentialCiphertext = "cipher", credentialNonce = "nonce",
-        credentialKeyVersion = 1, state = ChannelKeyState.ACTIVE, priority = 0, models = listOf("raw-upstream"),
+        credentialKeyVersion = 1, state = ChannelKeyState.ACTIVE, models = listOf("raw-upstream"),
         createdAt = 0, updatedAt = 0,
     )
 
