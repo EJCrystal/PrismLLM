@@ -72,6 +72,7 @@ import dev.soven.prismllm.channel.persistence.UpstreamHeaderCatalogRepository
 import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
 import dev.soven.prismllm.channel.persistence.KeyStateAudit
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
+import dev.soven.prismllm.channel.persistence.ChannelModelProtocolsInvalidException
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
 import dev.soven.prismllm.channel.domain.ChannelEgressConfigurationException
 import dev.soven.prismllm.channel.persistence.EgressProxyPool
@@ -680,6 +681,15 @@ class GatewayApplication(
             exception<ChannelModelsChangedException> { call, cause ->
                 call.markAdminAuditError("channel_models_changed")
                 call.respondGatewayError(HttpStatusCode.Conflict, "channel_models_changed", cause.message.orEmpty(), "invalid_request_error")
+            }
+            exception<ChannelModelProtocolsInvalidException> { call, cause ->
+                call.markAdminAuditError("invalid_channel")
+                call.respondGatewayError(
+                    HttpStatusCode.BadRequest,
+                    "invalid_channel",
+                    cause.message ?: "模型协议覆盖无效",
+                    "invalid_request_error",
+                )
             }
             exception<UnsupportedMediaTypeException> { call, _ ->
                 call.markAdminAuditError("unsupported_media_type")

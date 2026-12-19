@@ -1,4 +1,4 @@
-import type { Channel, ChannelEgressProxy, ChannelEgressProxyRequest, ChannelKeyState, ChannelRequest } from '../types/api'
+import type { Channel, ChannelEgressProxy, ChannelEgressProxyRequest, ChannelKeyState, ChannelRequest, ProtocolId } from '../types/api'
 import { buildChannelKeyRateLimitPayload } from './channelKeyRateLimit'
 import { quotaDraftSignature, validateQuotaDraft, type ChannelQuotaDraft } from './channelQuota'
 
@@ -100,6 +100,79 @@ export function canonicalModelSnapshot(canonicalModels: Record<string, string>):
     .sort(([left], [right]) => left.localeCompare(right))
 }
 
+/** 归一化模型级协议覆盖：仅保留渠道已启用的协议，去重并保留覆盖数组自身顺序（即跨协议转换优先级）；空数组视为继承（null）。 */
+export function normalizeModelProtocolList(
+  protocols: readonly string[] | null | undefined,
+  channelProtocols: readonly string[],
+): ProtocolId[] | null {
+  if (!Array.isArray(protocols) || !protocols.length) return null
+  const allowed = new Set(channelProtocols.map((item) => String(item ?? '').trim()).filter(Boolean))
+  const result: ProtocolId[] = []
+  for (const raw of protocols) {
+    const protocol = String(raw ?? '').trim()
+    if (!protocol || !allowed.has(protocol) || result.includes(protocol as ProtocolId)) continue
+    result.push(protocol as ProtocolId)
+  }
+  return result.length ? result : null
+}
+
+/** 切换单模型的协议覆盖：继承态点击任意协议即设为仅该协议；覆盖态支持多选，新增协议追加在末尾，取消最后一项后恢复继承。 */
+export function toggleModelProtocolOverride(
+  current: readonly string[] | null | undefined,
+  protocol: string,
+  channelProtocols: readonly string[],
+): ProtocolId[] | null {
+  if (!channelProtocols.includes(protocol)) {
+    return normalizeModelProtocolList(current, channelProtocols)
+  }
+  const active = normalizeModelProtocolList(current, channelProtocols)
+  if (!active) return [protocol as ProtocolId]
+  const next = active.includes(protocol as ProtocolId)
+    ? active.filter((item) => item !== protocol)
+    : [...active, protocol]
+  return normalizeModelProtocolList(next, channelProtocols)
+}
+
+/** 渠道级协议收缩时，同步裁剪各模型的协议覆盖并保留剩余顺序；返回裁剪与恢复继承计数。 */
+export function pruneModelProtocolsToChannel(
+  modelProtocols: Record<string, string[]>,
+  channelProtocols: readonly string[],
+): { prunedCount: number; resetCount: number } {
+  let prunedCount = 0
+  let resetCount = 0
+  for (const [modelId, current] of Object.entries(modelProtocols)) {
+    const previous = Array.isArray(current) ? current : []
+    if (!previous.length) {
+      delete modelProtocols[modelId]
+      continue
+    }
+    const next = normalizeModelProtocolList(previous, channelProtocols)
+    if (!next) {
+      delete modelProtocols[modelId]
+      resetCount += 1
+    } else if (next.length !== previous.length || next.some((item, index) => item !== previous[index])) {
+      modelProtocols[modelId] = next
+      prunedCount += 1
+    }
+  }
+  return { prunedCount, resetCount }
+}
+
+/** Canonicalize per-model protocol overrides for dirty-state comparisons. */
+export function modelProtocolSnapshot(
+  modelProtocols: Record<string, string[]>,
+  authorizedModels: readonly string[],
+  channelProtocols: readonly string[],
+): Array<[string, ProtocolId[]]> {
+  const authorized = new Set(authorizedModels)
+  return Object.entries(modelProtocols)
+    .filter(([modelId]) => authorized.has(modelId))
+    .map(([modelId, protocols]) => [modelId, normalizeModelProtocolList(protocols, channelProtocols)] as const)
+    .filter((entry): entry is readonly [string, ProtocolId[]] => entry[1] !== null)
+    .map(([modelId, protocols]) => [modelId, protocols] as [string, ProtocolId[]])
+    .sort(([left], [right]) => left.localeCompare(right))
+}
+
 export function parseManualModelIds(text: string): string[] {
   const models = [...new Set(text.split(/[\s,，;；]+/u).filter(Boolean))]
   if (!models.length) throw new Error('请填写至少一个上游模型 ID')
@@ -136,6 +209,7 @@ export function buildChannelPayload(
   canonicalModels: Record<string, string>,
   originalMappings: Record<string, OriginalModelMapping> = {},
   keys: ChannelKeyDraft[] = [],
+  modelProtocols: Record<string, string[]> = {},
 ): ChannelRequest {
   const proxies = form.egressProxies?.map(buildChannelProxyPayload)
   if (proxies) {
@@ -164,10 +238,12 @@ export function buildChannelPayload(
           ? (original.mappingSource || 'manual')
           : 'manual'
         : null
+      const protocols = normalizeModelProtocolList(modelProtocols[upstreamModel], form.protocols) ?? []
       return {
         upstreamModel,
         canonicalModelId,
         mappingSource,
+        protocols,
       }
     }),
     priority: form.priority === '' || form.priority === null || form.priority === undefined ? null : Number(form.priority) || 1,

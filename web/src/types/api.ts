@@ -308,6 +308,7 @@ export interface ChannelModelMapping {
   upstreamModel: string
   canonicalModelId: string | null
   mappingSource: string | null
+  protocols?: ProtocolId[] | null
 }
 
 export interface JsonObject {
@@ -470,6 +471,7 @@ export interface ChannelModelMappingRequest {
   upstreamModel: string
   canonicalModelId: string | null
   mappingSource: string | null
+  protocols?: ProtocolId[] | null
 }
 
 export interface ChannelRequest {
@@ -935,6 +937,7 @@ export interface ChannelModel {
   authorized: boolean
   canonicalModelId: string | null
   mappingSource: string | null
+  protocols?: ProtocolId[] | null
 }
 
 export interface ChannelModelsResponse {

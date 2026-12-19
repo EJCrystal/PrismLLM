@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, normalizeProtocolBaseUrls, parseManualModelIds, removeProbeAddedProtocols, sameProtocolBaseUrls } from '../src/utils/channelForm'
+import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, modelProtocolSnapshot, normalizeModelProtocolList, normalizeProtocolBaseUrls, parseManualModelIds, pruneModelProtocolsToChannel, removeProbeAddedProtocols, sameProtocolBaseUrls, toggleModelProtocolOverride } from '../src/utils/channelForm'
 import { createQuotaDraft } from '../src/utils/channelQuota'
 
 describe('供应商表单中的可选上游额度查询', () => {
@@ -136,8 +136,8 @@ describe('channelForm: 手动添加上游模型', () => {
 
     assert.deepEqual(payload.keys[0].models, ['vendor/model-1', 'model-2'])
     assert.deepEqual(payload.modelMappings, [
-      { upstreamModel: 'vendor/model-1', canonicalModelId: 'public-model', mappingSource: 'manual' },
-      { upstreamModel: 'model-2', canonicalModelId: null, mappingSource: null },
+      { upstreamModel: 'vendor/model-1', canonicalModelId: 'public-model', mappingSource: 'manual', protocols: [] },
+      { upstreamModel: 'model-2', canonicalModelId: null, mappingSource: null, protocols: [] },
     ])
   })
 })
@@ -198,11 +198,13 @@ describe('channelForm: 渠道保存请求体', () => {
         upstreamModel: 'deepseek-v4.1-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
+        protocols: [],
       },
       {
         upstreamModel: 'qwen3.8-flash',
         canonicalModelId: null,
         mappingSource: null,
+        protocols: [],
       },
     ])
   })
@@ -222,11 +224,13 @@ describe('channelForm: 渠道保存请求体', () => {
         upstreamModel: 'deepseek-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
+        protocols: [],
       },
       {
         upstreamModel: 'deepseek-v4.1-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
+        protocols: [],
       },
     ])
   })
@@ -462,5 +466,70 @@ describe('channelForm: 渠道保存请求体', () => {
     assert.equal(channelRoutingHint({ enabled: false, keys: [] }), '')
     assert.equal(channelRoutingHint({ enabled: true, keys: [] }), '未配置密钥')
     assert.equal(channelRoutingHint({ enabled: true, keys: [{ state: 'MANUAL_DISABLED' }] }), '密钥全部停用')
+  })
+
+  it('模型级协议覆盖工具按渠道顺序归一化、切换与裁剪', () => {
+    const channelProtocols = ['chat_completions', 'responses', 'gemini']
+    assert.equal(normalizeModelProtocolList(null, channelProtocols), null)
+    assert.equal(normalizeModelProtocolList([], channelProtocols), null)
+    assert.deepEqual(
+      normalizeModelProtocolList(['gemini', 'messages', 'chat_completions', 'gemini'], channelProtocols),
+      ['gemini', 'chat_completions'],
+    )
+    assert.equal(normalizeModelProtocolList(['messages'], channelProtocols), null)
+
+    assert.deepEqual(toggleModelProtocolOverride(undefined, 'gemini', channelProtocols), ['gemini'])
+    assert.deepEqual(
+      toggleModelProtocolOverride(['gemini'], 'chat_completions', channelProtocols),
+      ['gemini', 'chat_completions'],
+    )
+    assert.deepEqual(toggleModelProtocolOverride(['chat_completions', 'gemini'], 'chat_completions', channelProtocols), ['gemini'])
+    assert.equal(toggleModelProtocolOverride(['gemini'], 'gemini', channelProtocols), null)
+
+    const overrides = {
+      'gemini-4-neon': ['gemini'],
+      'hybrid-model': ['chat_completions', 'gemini'],
+    }
+    const result = pruneModelProtocolsToChannel(overrides, ['chat_completions'])
+    assert.deepEqual(result, { prunedCount: 1, resetCount: 1 })
+    assert.equal('gemini-4-neon' in overrides, false)
+    assert.deepEqual(overrides['hybrid-model'], ['chat_completions'])
+
+    const orderedOverrides = { 'ordered-model': ['gemini', 'chat_completions'] }
+    assert.deepEqual(
+      pruneModelProtocolsToChannel(orderedOverrides, channelProtocols),
+      { prunedCount: 0, resetCount: 0 },
+    )
+    assert.deepEqual(orderedOverrides['ordered-model'], ['gemini', 'chat_completions'])
+
+    assert.deepEqual(
+      modelProtocolSnapshot(
+        { 'gpt-5': ['gemini', 'chat_completions'], 'orphan-model': ['gemini'] },
+        ['gpt-5'],
+        channelProtocols,
+      ),
+      [['gpt-5', ['gemini', 'chat_completions']]],
+    )
+  })
+
+  it('buildChannelPayload 提交每个模型的协议覆盖，继承模型提交空数组', () => {
+    const payload = buildChannelPayload(
+      {
+        name: 'AnyRouter',
+        baseUrl: 'https://anyrouter.top/v1',
+        protocolBaseUrls: { gemini: 'https://anyrouter.top/v1beta' },
+        protocols: ['chat_completions', 'gemini'],
+        enabled: true,
+      },
+      ['gemini-4-neon', 'gpt-5'],
+      {},
+      {},
+      [{ name: '默认密钥', credential: 'sk-test', models: ['gemini-4-neon', 'gpt-5'] }],
+      { 'gemini-4-neon': ['gemini', 'messages'] },
+    )
+    assert.deepEqual(payload.modelMappings, [
+      { upstreamModel: 'gemini-4-neon', canonicalModelId: null, mappingSource: null, protocols: ['gemini'] },
+      { upstreamModel: 'gpt-5', canonicalModelId: null, mappingSource: null, protocols: [] },
+    ])
   })
 })
