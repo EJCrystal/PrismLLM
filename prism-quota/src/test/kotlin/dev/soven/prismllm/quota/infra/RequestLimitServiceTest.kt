@@ -39,6 +39,30 @@ class RequestLimitServiceTest {
     }
 
     @Test
+    fun `daily request rejection releases the minute slot`() = runBlocking {
+        val quota = ClientKeyQuotaService(
+            usageReader = { _, _ -> ClientKeyQuotaUsage() },
+            usageWriter = { _, _, _, _ -> },
+            consumeDailyRequest = { _, _, _ -> false },
+        )
+        val service = RequestLimitService(
+            clientKeyQuotaService = quota,
+            rateLimiter = RequestRateLimiter(now = { 0L }),
+        )
+        val key = key(
+            id = "key-daily",
+            quotas = ClientKeyQuotaLimits(requestsPerMinute = 1, dailyRequestLimit = 1),
+        )
+
+        val first = assertFailsWith<GatewayError> { service.acquire(key) }
+        val second = assertFailsWith<GatewayError> { service.acquire(key) }
+
+        assertEquals("daily_request_quota_exceeded", first.code)
+        assertEquals("daily_request_quota_exceeded", second.code)
+        assertEquals(0, quota.currentUsage(key.id).concurrentRequests)
+    }
+
+    @Test
     fun `rate limit rejection skips settlement recovery`() = runBlocking {
         var pending = false
         var recoveries = 0

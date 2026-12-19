@@ -1,6 +1,8 @@
 package dev.soven.prismllm.quota.domain
 
 import java.math.BigDecimal
+import java.time.Instant
+import java.time.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -72,10 +74,90 @@ class ClientKeyQuotaPolicyTest {
     }
 
     @Test
+    fun `rejects daily request count at limit and allows below`() {
+        val limits = ClientKeyQuotaLimits(dailyRequestLimit = 2)
+
+        assertTrue(checkClientKeyQuota(limits, ClientKeyQuotaUsage(dailyRequests = 1)).allowed)
+        val rejected = checkClientKeyQuota(limits, ClientKeyQuotaUsage(dailyRequests = 2))
+        assertFalse(rejected.allowed)
+        assertEquals(QuotaRejectionReason.DAILY_REQUESTS, rejected.reason)
+    }
+
+    @Test
+    fun `zero daily request limit blocks all requests`() {
+        val result = checkClientKeyQuota(
+            ClientKeyQuotaLimits(dailyRequestLimit = 0),
+            ClientKeyQuotaUsage(),
+        )
+
+        assertFalse(result.allowed)
+        assertEquals(QuotaRejectionReason.DAILY_REQUESTS, result.reason)
+    }
+
+    @Test
     fun `daily period changes exactly at UTC midnight`() {
         val midnight = 86_400_000L * 20_011
         assertEquals(dailyQuotaPeriod(midnight - 1), dailyQuotaPeriod(midnight) - 1)
         assertEquals(dailyQuotaPeriod(midnight), dailyQuotaPeriod(midnight + 86_400_000L - 1))
+    }
+
+    @Test
+    fun `reset schedule defaults to UTC midnight`() {
+        assertEquals(DailyResetSchedule(), parseDailyResetSchedule(null, null))
+        assertEquals(DailyResetSchedule(), parseDailyResetSchedule("  ", " "))
+        assertEquals(DailyResetSchedule(), parseDailyResetSchedule("UTC", "00:00"))
+        val shanghai = parseDailyResetSchedule(" Asia/Shanghai ", "08:30")
+        assertEquals("Asia/Shanghai", shanghai.timezoneId)
+        assertEquals("08:30", shanghai.timeText)
+    }
+
+    @Test
+    fun `reset schedule rejects invalid timezone and time`() {
+        assertFalse(runCatching { parseDailyResetSchedule("Mars/Olympus", "00:00") }.isSuccess)
+        assertFalse(runCatching { parseDailyResetSchedule("a".repeat(65), "00:00") }.isSuccess)
+        assertFalse(runCatching { parseDailyResetSchedule("UTC", "24:00") }.isSuccess)
+        assertFalse(runCatching { parseDailyResetSchedule("UTC", "8:00") }.isSuccess)
+        assertFalse(runCatching { parseDailyResetSchedule("UTC", "08:60") }.isSuccess)
+    }
+
+    @Test
+    fun `daily period follows configured timezone and reset time`() {
+        val schedule = parseDailyResetSchedule("Asia/Shanghai", "08:30")
+        val boundary = Instant.parse("2026-12-19T00:30:00Z")
+
+        assertEquals(
+            LocalDate.of(2026, 12, 18).toEpochDay(),
+            dailyQuotaPeriod(boundary.toEpochMilli() - 1, schedule),
+        )
+        assertEquals(
+            LocalDate.of(2026, 12, 19).toEpochDay(),
+            dailyQuotaPeriod(boundary.toEpochMilli(), schedule),
+        )
+    }
+
+    @Test
+    fun `daily period handles DST spring forward and fall back`() {
+        val newYork = parseDailyResetSchedule("America/New_York", "00:00")
+        // 2026-03-08 夏令时开始，本地零点为 05:00Z。
+        val springMidnight = Instant.parse("2026-03-08T05:00:00Z")
+        assertEquals(
+            LocalDate.of(2026, 3, 7).toEpochDay(),
+            dailyQuotaPeriod(springMidnight.toEpochMilli() - 1, newYork),
+        )
+        assertEquals(
+            LocalDate.of(2026, 3, 8).toEpochDay(),
+            dailyQuotaPeriod(springMidnight.toEpochMilli(), newYork),
+        )
+        // 2026-11-01 夏令时结束，本地零点为 04:00Z。
+        val fallMidnight = Instant.parse("2026-11-01T04:00:00Z")
+        assertEquals(
+            LocalDate.of(2026, 10, 31).toEpochDay(),
+            dailyQuotaPeriod(fallMidnight.toEpochMilli() - 1, newYork),
+        )
+        assertEquals(
+            LocalDate.of(2026, 11, 1).toEpochDay(),
+            dailyQuotaPeriod(fallMidnight.toEpochMilli(), newYork),
+        )
     }
 
     @Test

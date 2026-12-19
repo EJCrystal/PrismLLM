@@ -1293,6 +1293,7 @@ private fun classifyFailure(e: GatewayError): FailureKind? = when (e.code) {
 
 private val QUOTA_REJECTION_CODES = setOf(
     "daily_token_quota_exceeded",
+    "daily_request_quota_exceeded",
     "daily_cost_quota_exceeded",
     "concurrency_limit_exceeded",
     "key_rate_limit_exceeded",

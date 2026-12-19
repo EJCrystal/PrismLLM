@@ -1,9 +1,49 @@
 package dev.soven.prismllm.quota.domain
 
 import java.math.BigDecimal
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val RESET_TIME_PATTERN = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+private val RESET_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 /**
- * 调用方密钥的可选每日额度、每分钟请求数和并发上限。null 表示该维度不设限。
+ * 调用方密钥的每日额度重置规则：按指定时区的本地时刻重置，默认 UTC 00:00。
+ */
+data class DailyResetSchedule(
+    val timezone: ZoneId = ZoneId.of("UTC"),
+    val time: LocalTime = LocalTime.MIDNIGHT,
+) {
+    val timezoneId: String get() = timezone.id
+    val timeText: String get() = time.format(RESET_TIME_FORMAT)
+}
+
+/**
+ * 解析管理面提交的时区与重置时刻；空白或 null 使用默认 UTC 00:00。
+ */
+fun parseDailyResetSchedule(timezone: String?, time: String?): DailyResetSchedule {
+    val zone = timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+        if (raw.length > 64) throw IllegalArgumentException("每日重置时区名称不能超过 64 个字符")
+        try {
+            ZoneId.of(raw)
+        } catch (_: DateTimeException) {
+            throw IllegalArgumentException("每日重置时区无效")
+        }
+    } ?: ZoneId.of("UTC")
+    val resetTime = time?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+        if (!RESET_TIME_PATTERN.matches(raw)) {
+            throw IllegalArgumentException("每日重置时间必须是 HH:mm 格式")
+        }
+        LocalTime.parse(raw, RESET_TIME_FORMAT)
+    } ?: LocalTime.MIDNIGHT
+    return DailyResetSchedule(zone, resetTime)
+}
+
+/**
+ * 调用方密钥的可选每日额度、每日请求数、每分钟请求数和并发上限。null 表示该维度不设限。
  * 费用额度按 USD 计。
  */
 data class ClientKeyQuotaLimits(
@@ -11,20 +51,24 @@ data class ClientKeyQuotaLimits(
     val dailyUsdLimit: BigDecimal? = null,
     val maxConcurrentRequests: Int? = null,
     val requestsPerMinute: Int? = null,
+    val dailyRequestLimit: Long? = null,
+    val resetSchedule: DailyResetSchedule = DailyResetSchedule(),
 )
 
 /**
- * 按自然日累计的额度用量。费用按 USD 累计。
+ * 按重置周期累计的额度用量。费用按 USD 累计。
  */
 data class ClientKeyQuotaUsage(
     val dailyTokens: Long = 0,
     val dailyUsdCost: BigDecimal = BigDecimal.ZERO,
     val concurrentRequests: Int = 0,
     val currentMinuteRequests: Int = 0,
+    val dailyRequests: Long = 0,
 )
 
 enum class QuotaRejectionReason(val code: String) {
     DAILY_TOKENS("daily_token_quota_exceeded"),
+    DAILY_REQUESTS("daily_request_quota_exceeded"),
     DAILY_COST("daily_cost_quota_exceeded"),
     CONCURRENCY("concurrency_limit_exceeded"),
 }
@@ -45,6 +89,11 @@ fun checkClientKeyQuota(
     limits.dailyTokens?.let { limit ->
         if (usage.dailyTokens >= limit) {
             return QuotaCheckResult(false, QuotaRejectionReason.DAILY_TOKENS, "今日 token 额度已用完")
+        }
+    }
+    limits.dailyRequestLimit?.let { limit ->
+        if (usage.dailyRequests >= limit) {
+            return QuotaCheckResult(false, QuotaRejectionReason.DAILY_REQUESTS, "今日请求数额度已用完")
         }
     }
     limits.maxConcurrentRequests?.let { limit ->
@@ -75,9 +124,19 @@ fun parseDailyCostLimit(value: String?): BigDecimal? {
 }
 
 /**
- * 自然日 key 使用 UTC，避免跨时区部署时出现额度重置不一致。
+ * 每日额度周期编号：按密钥重置规则算出当前窗口开始日期，取该日期的 epoch day。
+ * 默认 UTC 00:00 时与原有 UTC 自然日编号完全一致。
  */
-fun dailyQuotaPeriod(epochMillis: Long): Long = Math.floorDiv(epochMillis, 86_400_000L)
+fun dailyQuotaPeriod(
+    epochMillis: Long,
+    schedule: DailyResetSchedule = DailyResetSchedule(),
+): Long {
+    val zone = schedule.timezone
+    val localDate = Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate()
+    val boundary = localDate.atTime(schedule.time).atZone(zone).toInstant().toEpochMilli()
+    val startDate = if (epochMillis < boundary) localDate.minusDays(1) else localDate
+    return startDate.toEpochDay()
+}
 
 /**
  * 在缺少用量或计费结果时，至少累计上游已返回的 token，避免费用额度无法约束这种请求。

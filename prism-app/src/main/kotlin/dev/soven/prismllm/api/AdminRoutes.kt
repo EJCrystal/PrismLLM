@@ -74,6 +74,7 @@ import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyIpPolicy
 import dev.soven.prismllm.quota.domain.parseDailyCostLimit
+import dev.soven.prismllm.quota.domain.parseDailyResetSchedule
 import dev.soven.prismllm.requestlog.domain.ChannelCooldownSummary
 import dev.soven.prismllm.requestlog.domain.healthWindows
 import dev.soven.prismllm.requestlog.domain.UsageReportQuery
@@ -1276,7 +1277,9 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
             val keys = app.clientKeyRepository.list().map { key ->
-                key.toResponse(quotaUsageResponse(app.requestLimitService.clientKeyUsage(key.id)))
+                key.toResponse(
+                    quotaUsageResponse(app.requestLimitService.clientKeyUsage(key.id, key.quotas.resetSchedule)),
+                )
             }
             call.respond(keys)
         }
@@ -1342,7 +1345,9 @@ fun Route.adminRoutes(app: GatewayApplication) {
             }
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(
-                record.toResponse(quotaUsageResponse(app.requestLimitService.clientKeyUsage(record.id))),
+                record.toResponse(
+                    quotaUsageResponse(app.requestLimitService.clientKeyUsage(record.id, record.quotas.resetSchedule)),
+                ),
             )
         }
 
@@ -1370,7 +1375,9 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 ?: throw notFound("client_key_not_found", "调用方密钥不存在")
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(
-                record.toResponse(quotaUsageResponse(app.requestLimitService.clientKeyUsage(record.id))),
+                record.toResponse(
+                    quotaUsageResponse(app.requestLimitService.clientKeyUsage(record.id, record.quotas.resetSchedule)),
+                ),
             )
         }
 
@@ -2630,6 +2637,9 @@ private fun validateClientKeyQuotas(request: ClientKeyRequest): ClientKeyQuotaLi
     if (request.dailyTokenLimit != null && request.dailyTokenLimit < 0) {
         throw badRequest("invalid_client_key", "每日 token 上限必须是非负整数")
     }
+    if (request.dailyRequestLimit != null && request.dailyRequestLimit < 0) {
+        throw badRequest("invalid_client_key", "每日请求数上限必须是非负整数")
+    }
     if (request.maxConcurrentRequests != null && request.maxConcurrentRequests <= 0) {
         throw badRequest("invalid_client_key", "最大并发请求数必须是正整数")
     }
@@ -2641,11 +2651,18 @@ private fun validateClientKeyQuotas(request: ClientKeyRequest): ClientKeyQuotaLi
     } catch (cause: IllegalArgumentException) {
         throw badRequest("invalid_client_key", cause.message ?: "每日费用上限无效")
     }
+    val resetSchedule = try {
+        parseDailyResetSchedule(request.dailyResetTimezone, request.dailyResetTime)
+    } catch (cause: IllegalArgumentException) {
+        throw badRequest("invalid_client_key", cause.message ?: "每日重置规则无效")
+    }
     return ClientKeyQuotaLimits(
         dailyTokens = request.dailyTokenLimit,
         dailyUsdLimit = usdLimit,
         maxConcurrentRequests = request.maxConcurrentRequests,
         requestsPerMinute = request.requestsPerMinute,
+        dailyRequestLimit = request.dailyRequestLimit,
+        resetSchedule = resetSchedule,
     )
 }
 

@@ -750,6 +750,7 @@ export type SystemPromptSettingsRequest = Omit<SystemPromptSettings, 'updatedAt'
 export interface ClientKeyQuotaUsage {
   dailyTokens: number
   dailyUsdCost: string
+  dailyRequests: number
   concurrentRequests: number
   currentMinuteRequests: number
 }
@@ -824,6 +825,9 @@ export interface ClientKey {
   expiresAt: number | null
   dailyTokenLimit: number | null
   dailyUsdLimit: string | null
+  dailyRequestLimit: number | null
+  dailyResetTimezone: string
+  dailyResetTime: string
   maxConcurrentRequests: number | null
   requestsPerMinute: number | null
   quotaUsage: ClientKeyQuotaUsage
@@ -840,6 +844,9 @@ export interface ClientKeyRequest {
   expiresAt?: number | null
   dailyTokenLimit?: number | null
   dailyUsdLimit?: string | null
+  dailyRequestLimit?: number | null
+  dailyResetTimezone?: string | null
+  dailyResetTime?: string | null
   maxConcurrentRequests?: number | null
   requestsPerMinute?: number | null
   /** 更新省略或传 null 时保留已有范围；完整对象原子替换三个维度。 */

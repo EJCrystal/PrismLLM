@@ -22,8 +22,10 @@ const unrestricted = () => ({ channels: { mode: 'unrestricted', ids: [] }, chann
 function fixture(ipPolicy = { allowlist: ['203.0.113.0/24', '2001:db8::/32'], denylist: ['203.0.113.9'] }) {
   return {
     id: 'key-1', name: 'scoped-client', keyPrefix: 'sk-gw-test', enabled: true, expiresAt: null,
-    dailyTokenLimit: null, dailyUsdLimit: null, maxConcurrentRequests: null, requestsPerMinute: null,
-    quotaUsage: { period: 0, tokens: 0, usdCost: '0', concurrentRequests: 0 },
+    dailyTokenLimit: null, dailyUsdLimit: null, dailyRequestLimit: null,
+    dailyResetTimezone: 'UTC', dailyResetTime: '00:00',
+    maxConcurrentRequests: null, requestsPerMinute: null,
+    quotaUsage: { dailyTokens: 0, dailyUsdCost: '0', dailyRequests: 0, concurrentRequests: 0, currentMinuteRequests: 0 },
     createdAt: 0, rotatedAt: null, revokedAt: null, accessPolicy: unrestricted(), ipPolicy,
   }
 }
@@ -124,5 +126,56 @@ describe('调用方密钥页面 IP 规则交互', () => {
     await click('编辑')
     assert.equal(document.querySelector('#client-key-ip-allowlist').value, '')
     assert.equal(document.querySelector('#client-key-ip-denylist').value, '')
+  })
+
+  it('编辑时回显并提交每日请求上限与重置规则', async () => {
+    await mount([{
+      ...fixture(),
+      dailyRequestLimit: 120,
+      dailyResetTimezone: 'Asia/Shanghai',
+      dailyResetTime: '08:30',
+    }])
+    await click('编辑')
+    assert.equal(document.querySelector('#client-key-daily-request-limit').value, '120')
+    assert.equal(document.querySelector('#client-key-daily-reset-timezone').value, 'Asia/Shanghai')
+    assert.equal(document.querySelector('#client-key-daily-reset-time').value, '08:30')
+    await input('#client-key-daily-request-limit', '300')
+    await input('#client-key-daily-reset-timezone', 'America/New_York')
+    await input('#client-key-daily-reset-time', '12:15')
+    await click('保存修改')
+    const update = requests.find(request => request.method === 'PUT').body
+    assert.equal(update.dailyRequestLimit, 300)
+    assert.equal(update.dailyResetTimezone, 'America/New_York')
+    assert.equal(update.dailyResetTime, '12:15')
+  })
+
+  it('启停保留每日请求上限与重置规则', async () => {
+    await mount([{
+      ...fixture(),
+      dailyRequestLimit: 50,
+      dailyResetTimezone: 'Asia/Tokyo',
+      dailyResetTime: '09:00',
+    }])
+    await click('停用')
+    const update = requests.find(request => request.method === 'PUT').body
+    assert.equal(update.enabled, false)
+    assert.equal(update.dailyRequestLimit, 50)
+    assert.equal(update.dailyResetTimezone, 'Asia/Tokyo')
+    assert.equal(update.dailyResetTime, '09:00')
+  })
+
+  it('新建密钥重置为 UTC 00:00 并清空上次编辑的每日配置', async () => {
+    await mount([{
+      ...fixture(),
+      dailyRequestLimit: 50,
+      dailyResetTimezone: 'Asia/Tokyo',
+      dailyResetTime: '09:00',
+    }])
+    await click('编辑')
+    await click('取消')
+    await click('新建密钥')
+    assert.equal(document.querySelector('#client-key-daily-request-limit').value, '')
+    assert.equal(document.querySelector('#client-key-daily-reset-timezone').value, 'UTC')
+    assert.equal(document.querySelector('#client-key-daily-reset-time').value, '00:00')
   })
 })

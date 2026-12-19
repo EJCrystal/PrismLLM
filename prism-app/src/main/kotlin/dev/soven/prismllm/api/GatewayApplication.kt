@@ -362,6 +362,7 @@ class GatewayApplication(
     val clientKeyQuotaService = ClientKeyQuotaService(
         usageReader = clientKeyQuotaRepository::usage,
         usageWriter = { keyId, period, tokens, cost -> clientKeyQuotaRepository.addUsage(keyId, period, tokens, cost) },
+        consumeDailyRequest = clientKeyQuotaRepository::tryConsumeDailyRequest,
     )
     val requestLimitService = RequestLimitService(
         clientKeyQuotaService,

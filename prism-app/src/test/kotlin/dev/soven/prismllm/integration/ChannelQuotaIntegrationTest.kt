@@ -7,6 +7,7 @@ import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
+import dev.soven.prismllm.quota.domain.parseDailyResetSchedule
 import io.ktor.client.request.header
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -623,6 +624,8 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
                 dailyUsdLimit = BigDecimal("5.50"),
                 maxConcurrentRequests = 4,
                 requestsPerMinute = 120,
+                dailyRequestLimit = 500,
+                resetSchedule = parseDailyResetSchedule("Asia/Shanghai", "08:30"),
             ),
         )
 
@@ -631,6 +634,9 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(0, loaded.quotas.dailyUsdLimit?.compareTo(BigDecimal("5.50")))
         assertEquals(4, loaded.quotas.maxConcurrentRequests)
         assertEquals(120, loaded.quotas.requestsPerMinute)
+        assertEquals(500, loaded.quotas.dailyRequestLimit)
+        assertEquals("Asia/Shanghai", loaded.quotas.resetSchedule.timezoneId)
+        assertEquals("08:30", loaded.quotas.resetSchedule.timeText)
     }
 
     @Test
@@ -647,12 +653,15 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             }
 
             val created = create(
-                """{"name":"bounded","dailyTokenLimit":100,"dailyUsdLimit":"1.50","dailyCnyLimit":"10","maxConcurrentRequests":2,"requestsPerMinute":60}""",
+                """{"name":"bounded","dailyTokenLimit":100,"dailyUsdLimit":"1.50","dailyRequestLimit":50,"dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30","dailyCnyLimit":"10","maxConcurrentRequests":2,"requestsPerMinute":60}""",
             )
             assertEquals(HttpStatusCode.Created, created.status)
             val createdJson = Json.parseToJsonElement(created.bodyAsText()).jsonObject
             assertEquals("100", createdJson["dailyTokenLimit"]!!.jsonPrimitive.content)
             assertEquals("1.5", createdJson["dailyUsdLimit"]!!.jsonPrimitive.content)
+            assertEquals("50", createdJson["dailyRequestLimit"]!!.jsonPrimitive.content)
+            assertEquals("Asia/Shanghai", createdJson["dailyResetTimezone"]!!.jsonPrimitive.content)
+            assertEquals("08:30", createdJson["dailyResetTime"]!!.jsonPrimitive.content)
             assertEquals("2", createdJson["maxConcurrentRequests"]!!.jsonPrimitive.content)
             assertEquals("60", createdJson["requestsPerMinute"]!!.jsonPrimitive.content)
             assertNull(createdJson["dailyEurLimit"])
@@ -664,8 +673,16 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             val listedKey = Json.parseToJsonElement(listed.bodyAsText()).jsonArray.single().jsonObject
             val usage = listedKey["quotaUsage"]!!.jsonObject
             assertEquals("0", usage["dailyTokens"]!!.jsonPrimitive.content)
+            assertEquals("0", usage["dailyRequests"]!!.jsonPrimitive.content)
             assertEquals("0", usage["concurrentRequests"]!!.jsonPrimitive.content)
             assertEquals("0", usage["currentMinuteRequests"]!!.jsonPrimitive.content)
+
+            val defaulted = create("""{"name":"defaulted"}""")
+            assertEquals(HttpStatusCode.Created, defaulted.status)
+            val defaultedJson = Json.parseToJsonElement(defaulted.bodyAsText()).jsonObject
+            assertNull(defaultedJson["dailyRequestLimit"])
+            assertEquals("UTC", defaultedJson["dailyResetTimezone"]!!.jsonPrimitive.content)
+            assertEquals("00:00", defaultedJson["dailyResetTime"]!!.jsonPrimitive.content)
 
             assertEquals(
                 HttpStatusCode.BadRequest,
@@ -682,6 +699,18 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(
                 HttpStatusCode.BadRequest,
                 create("""{"name":"bad-rate","requestsPerMinute":-1}""").status,
+            )
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                create("""{"name":"bad-daily-requests","dailyRequestLimit":-1}""").status,
+            )
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                create("""{"name":"bad-timezone","dailyResetTimezone":"Mars/Olympus"}""").status,
+            )
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                create("""{"name":"bad-reset-time","dailyResetTime":"24:00"}""").status,
             )
         }
     }

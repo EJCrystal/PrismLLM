@@ -2,6 +2,7 @@ package dev.soven.prismllm.quota.infra
 
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
+import dev.soven.prismllm.quota.domain.DailyResetSchedule
 import dev.soven.prismllm.quota.domain.RequestRateLimitDecision
 import dev.soven.prismllm.quota.domain.RequestRateLease
 import dev.soven.prismllm.quota.domain.RequestRateLimiter
@@ -60,8 +61,11 @@ class RequestLimitService(
         clientKeyQuotaService.release(lease.quotaLease)
     }
 
-    suspend fun clientKeyUsage(clientKeyId: String): ClientKeyQuotaUsage {
-        val usage = clientKeyQuotaService.currentUsage(clientKeyId)
+    suspend fun clientKeyUsage(
+        clientKeyId: String,
+        resetSchedule: DailyResetSchedule = DailyResetSchedule(),
+    ): ClientKeyQuotaUsage {
+        val usage = clientKeyQuotaService.currentUsage(clientKeyId, resetSchedule)
         return usage.copy(currentMinuteRequests = rateLimiter.currentKeyUsage(clientKeyId))
     }
 

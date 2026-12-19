@@ -6,6 +6,8 @@ import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyAllowedChannelKey
 import dev.soven.prismllm.quota.domain.ClientKeyCredentialType
 import dev.soven.prismllm.quota.domain.ClientKeyIpPolicy
+import dev.soven.prismllm.quota.domain.dailyQuotaPeriod
+import dev.soven.prismllm.quota.domain.parseDailyResetSchedule
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -28,7 +30,10 @@ import java.util.UUID
  * @author 文杰
  * @since 2026-10-21
  */
-class ClientKeyRepository(private val database: Database) {
+class ClientKeyRepository(
+    private val database: Database,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
     /** 根据凭据哈希读取密钥与访问范围的一致快照。 */
     suspend fun findByHash(hash: String): ClientKeyRecord? = suspendTransaction(database) {
         exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -61,7 +66,7 @@ class ClientKeyRepository(private val database: Database) {
         exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         val policy = accessPolicy.normalized()
         val normalizedIpPolicy = ipPolicy.normalized()
-        val now = System.currentTimeMillis()
+        val createdAtMillis = now()
         val id = UUID.randomUUID().toString()
         ClientKeys.insert {
             it[ClientKeys.id] = id
@@ -72,9 +77,12 @@ class ClientKeyRepository(private val database: Database) {
             it[ClientKeys.expiresAt] = expiresAt
             it[ClientKeys.dailyTokenLimit] = quotas.dailyTokens
             it[ClientKeys.dailyUsdLimit] = quotas.dailyUsdLimit
+            it[ClientKeys.dailyRequestLimit] = quotas.dailyRequestLimit
+            it[ClientKeys.dailyResetTimezone] = quotas.resetSchedule.timezoneId
+            it[ClientKeys.dailyResetTime] = quotas.resetSchedule.timeText
             it[ClientKeys.maxConcurrentRequests] = quotas.maxConcurrentRequests
             it[ClientKeys.requestsPerMinute] = quotas.requestsPerMinute
-            it[createdAt] = now
+            it[createdAt] = createdAtMillis
             setAccessModes(it, policy)
             it[ipAllowlist] = Json.encodeToString(normalizedIpPolicy.allowlist)
             it[ipDenylist] = Json.encodeToString(normalizedIpPolicy.denylist)
@@ -96,6 +104,12 @@ class ClientKeyRepository(private val database: Database) {
     ): ClientKeyRecord? =
         suspendTransaction(database) {
             exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            val previousSchedule = ClientKeys.selectAll()
+                .where { ClientKeys.id eq id }
+                .singleOrNull()
+                ?.let { row ->
+                    parseDailyResetSchedule(row[ClientKeys.dailyResetTimezone], row[ClientKeys.dailyResetTime])
+                }
             val policy = accessPolicy?.normalized()
             val normalizedIpPolicy = ipPolicy?.normalized()
             val updated = ClientKeys.update({
@@ -106,6 +120,9 @@ class ClientKeyRepository(private val database: Database) {
                 it[ClientKeys.expiresAt] = expiresAt
                 it[ClientKeys.dailyTokenLimit] = quotas.dailyTokens
                 it[ClientKeys.dailyUsdLimit] = quotas.dailyUsdLimit
+                it[ClientKeys.dailyRequestLimit] = quotas.dailyRequestLimit
+                it[ClientKeys.dailyResetTimezone] = quotas.resetSchedule.timezoneId
+                it[ClientKeys.dailyResetTime] = quotas.resetSchedule.timeText
                 it[ClientKeys.maxConcurrentRequests] = quotas.maxConcurrentRequests
                 it[ClientKeys.requestsPerMinute] = quotas.requestsPerMinute
                 if (policy != null) setAccessModes(it, policy)
@@ -117,6 +134,17 @@ class ClientKeyRepository(private val database: Database) {
             if (updated == 0) {
                 null
             } else {
+                if (previousSchedule != null && previousSchedule != quotas.resetSchedule) {
+                    val currentMillis = now()
+                    val previousPeriod = dailyQuotaPeriod(currentMillis, previousSchedule)
+                    val nextPeriod = dailyQuotaPeriod(currentMillis, quotas.resetSchedule)
+                    if (previousPeriod != nextPeriod) {
+                        ClientKeyQuotaUsages.deleteWhere {
+                            (ClientKeyQuotaUsages.clientKeyId eq id) and
+                                (ClientKeyQuotaUsages.period inList listOf(previousPeriod, nextPeriod))
+                        }
+                    }
+                }
                 if (policy != null) saveAccessPolicy(id, policy)
                 toRecords(ClientKeys.selectAll().where { ClientKeys.id eq id }.toList()).single()
             }
@@ -128,13 +156,13 @@ class ClientKeyRepository(private val database: Database) {
     suspend fun rotate(id: String, keyHash: String, keyPrefix: String): ClientKeyRecord? =
         suspendTransaction(database) {
             exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            val now = System.currentTimeMillis()
+            val rotatedAtMillis = now()
             val updated = ClientKeys.update({
                 (ClientKeys.id eq id) and ClientKeys.revokedAt.isNull()
             }) {
                 it[ClientKeys.keyHash] = keyHash
                 it[ClientKeys.keyPrefix] = keyPrefix
-                it[ClientKeys.rotatedAt] = now
+                it[ClientKeys.rotatedAt] = rotatedAtMillis
             }
             if (updated == 0) {
                 null
@@ -148,12 +176,12 @@ class ClientKeyRepository(private val database: Database) {
      */
     suspend fun revoke(id: String): ClientKeyRecord? = suspendTransaction(database) {
         exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        val now = System.currentTimeMillis()
+        val revokedAtMillis = now()
         ClientKeys.update({
             (ClientKeys.id eq id) and ClientKeys.revokedAt.isNull()
         }) {
             it[ClientKeys.enabled] = false
-            it[ClientKeys.revokedAt] = now
+            it[ClientKeys.revokedAt] = revokedAtMillis
         }
         toRecords(ClientKeys.selectAll().where { ClientKeys.id eq id }.toList()).singleOrNull()
     }
@@ -279,6 +307,11 @@ class ClientKeyRepository(private val database: Database) {
             dailyUsdLimit = row[ClientKeys.dailyUsdLimit],
             maxConcurrentRequests = row[ClientKeys.maxConcurrentRequests],
             requestsPerMinute = row[ClientKeys.requestsPerMinute],
+            dailyRequestLimit = row[ClientKeys.dailyRequestLimit],
+            resetSchedule = parseDailyResetSchedule(
+                row[ClientKeys.dailyResetTimezone],
+                row[ClientKeys.dailyResetTime],
+            ),
         ),
         createdAt = row[ClientKeys.createdAt],
         rotatedAt = row[ClientKeys.rotatedAt],

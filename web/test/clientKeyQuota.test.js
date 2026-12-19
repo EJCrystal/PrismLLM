@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildClientKeyPayload, concurrencySummary, quotaSummary } from '../src/utils/clientKeyQuota'
+import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaSummary } from '../src/utils/clientKeyQuota'
 
 describe('clientKeyQuota: 调用方密钥额度配置', () => {
   it('空限额不提交为 0，保持不限制语义', () => {
@@ -9,6 +9,9 @@ describe('clientKeyQuota: 调用方密钥额度配置', () => {
       enabled: true,
       dailyTokenLimit: '',
       dailyUsdLimit: ' ',
+      dailyRequestLimit: '',
+      dailyResetTimezone: 'UTC',
+      dailyResetTime: '00:00',
       maxConcurrentRequests: '',
       requestsPerMinute: '',
     }, null)
@@ -19,6 +22,9 @@ describe('clientKeyQuota: 调用方密钥额度配置', () => {
       expiresAt: null,
       dailyTokenLimit: null,
       dailyUsdLimit: null,
+      dailyRequestLimit: null,
+      dailyResetTimezone: 'UTC',
+      dailyResetTime: '00:00',
       maxConcurrentRequests: null,
       requestsPerMinute: null,
     })
@@ -30,12 +36,18 @@ describe('clientKeyQuota: 调用方密钥额度配置', () => {
       enabled: false,
       dailyTokenLimit: '1000000',
       dailyUsdLimit: '5.00000000',
+      dailyRequestLimit: '2000',
+      dailyResetTimezone: ' Asia/Shanghai ',
+      dailyResetTime: '08:30',
       maxConcurrentRequests: '4',
       requestsPerMinute: '120',
     }, 1_700_000_000_000)
 
     assert.equal(payload.dailyTokenLimit, 1_000_000)
     assert.equal(payload.dailyUsdLimit, '5.00000000')
+    assert.equal(payload.dailyRequestLimit, 2000)
+    assert.equal(payload.dailyResetTimezone, 'Asia/Shanghai')
+    assert.equal(payload.dailyResetTime, '08:30')
     assert.equal(payload.maxConcurrentRequests, 4)
     assert.equal(payload.requestsPerMinute, 120)
     assert.equal(payload.expiresAt, 1_700_000_000_000)
@@ -44,18 +56,44 @@ describe('clientKeyQuota: 调用方密钥额度配置', () => {
   it('显示每日用量、费用与并发进度', () => {
     const summary = quotaSummary({
       dailyTokenLimit: 100,
+      dailyRequestLimit: 20,
       dailyUsdLimit: '1.5',
       maxConcurrentRequests: 3,
       requestsPerMinute: 60,
       quotaUsage: {
         dailyTokens: 25,
         dailyUsdCost: '0.25',
+        dailyRequests: 7,
         concurrentRequests: 1,
         currentMinuteRequests: 7,
       },
     })
 
-    assert.equal(summary, '25 / 100 token · $0.25 / 1.5 · 7 / 60 次/分钟')
+    assert.equal(summary, '25 / 100 token · 7 / 20 次 · $0.25 / 1.5 · 7 / 60 次/分钟')
+  })
+
+  it('每日请求数达到上限时标记，未配置上限时不展示', () => {
+    assert.equal(
+      quotaSummary({ dailyRequestLimit: 10, quotaUsage: { dailyRequests: 9 } }),
+      '9 / 10 次',
+    )
+    assert.equal(
+      quotaSummary({ dailyRequestLimit: 10, quotaUsage: { dailyRequests: 10 } }),
+      '10 / 10 次（已达上限）',
+    )
+    assert.equal(
+      quotaSummary({ dailyTokenLimit: 100, quotaUsage: { dailyTokens: 5, dailyRequests: 3 } }),
+      '5 / 100 token',
+    )
+  })
+
+  it('仅在配置每日上限时展示重置规则并回退旧响应默认值', () => {
+    assert.equal(dailyResetSummary({ dailyTokenLimit: null, dailyUsdLimit: null, dailyRequestLimit: null }), '')
+    assert.equal(
+      dailyResetSummary({ dailyRequestLimit: 10, dailyResetTimezone: 'Asia/Shanghai', dailyResetTime: '08:30' }),
+      '每日 08:30（Asia/Shanghai）重置',
+    )
+    assert.equal(dailyResetSummary({ dailyTokenLimit: 10 }), '每日 00:00（UTC）重置')
   })
 
   it('无配置时显示未设置限额', () => {
@@ -86,8 +124,14 @@ describe('clientKeyQuota: 调用方密钥额度配置', () => {
       name: 'service-usd',
       enabled: true,
       dailyUsdLimit: '10.50',
+      dailyRequestLimit: '',
+      dailyResetTimezone: '',
+      dailyResetTime: '',
     }, null)
 
     assert.equal(payload.dailyUsdLimit, '10.50')
+    assert.equal(payload.dailyRequestLimit, null)
+    assert.equal(payload.dailyResetTimezone, null)
+    assert.equal(payload.dailyResetTime, null)
   })
 })

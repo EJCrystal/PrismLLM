@@ -465,9 +465,14 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 `POST /admin/api/client-keys` 支持配置精细化限制：
 - `requestsPerMinute`：按 UTC 固定分钟窗口限制单密钥每分钟请求数。
 - `maxConcurrentRequests`：单密钥同时处理并发上限。
-- `dailyTokenLimit`：按 UTC 自然日限制总 Token 数。
-- `dailyUsdLimit`：每日费用上限（USD）。
+- `dailyTokenLimit`：按密钥每日重置周期限制总 Token 数（软预算，请求结束后结算）。
+- `dailyUsdLimit`：按密钥每日重置周期限制 USD 费用（软预算）。
+- `dailyRequestLimit`：按密钥每日重置周期限制准入请求数；准入时原子占用名额，超限直接返回 429 `daily_request_quota_exceeded`，被其他准入条件拒绝的请求不消耗名额。
+- `dailyResetTimezone`：每日重置时区，IANA 时区名（如 `Asia/Shanghai`）；留空或 `null` 默认 `UTC`。
+- `dailyResetTime`：每日重置时刻，`HH:mm`（00:00–23:59）；留空或 `null` 默认 `00:00`。
 - `ipPolicy`：调用来源 IP 白名单和黑名单，支持 IPv4、IPv6 单个地址及 CIDR 网段，每份名单最多 256 条。
+
+每日重置规则按密钥单独生效：`dailyTokenLimit`、`dailyUsdLimit` 与 `dailyRequestLimit` 共享 `dailyResetTimezone` + `dailyResetTime` 计算的本地日窗口。响应始终回显规范化后的 `dailyResetTimezone` 与 `dailyResetTime`（未配置时为 `UTC` 与 `00:00`）；`quotaUsage` 增加 `dailyRequests`，仅在配置 `dailyRequestLimit` 时随准入累加。修改时区或时刻立即按新规则计算当前周期；若新旧规则对应当前周期不同，会清空该密钥在新旧两个周期的已用额度与请求计数。非法时区或时刻返回 400 `invalid_client_key`。
 
 创建和 `PUT /admin/api/client-keys/<id>` 更新示例：
 

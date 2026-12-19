@@ -859,6 +859,63 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `rejects next request after daily request limit is consumed`() = runBlocking {
+        val channel = createChannel("openai", "ok")
+        exposeAsModel("fast-chat", channel to "gpt-4o-mini")
+        val key = createClientKey(ClientKeyQuotaLimits(dailyRequestLimit = 1))
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send() = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"fast-chat","messages":[]}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            val rejected = send()
+
+            assertEquals(HttpStatusCode.TooManyRequests, rejected.status)
+            assertTrue(rejected.bodyAsText().contains("daily_request_quota_exceeded"))
+            assertEquals(1, fake.requests.size)
+            val clientKeyId = app.clientKeyRepository.list().single().id
+            assertEquals(1L, app.clientKeyQuotaService.currentUsage(clientKeyId).dailyRequests)
+            assertTrue(app.metrics.scrape().contains("gateway_quota_rejections_total"))
+        }
+    }
+
+    @Test
+    fun `daily request limit persists across application restart`() = runBlocking {
+        val channel = createChannel("openai", "ok")
+        exposeAsModel("fast-chat", channel to "gpt-4o-mini")
+        val key = createClientKey(ClientKeyQuotaLimits(dailyRequestLimit = 1))
+
+        testApplication {
+            application { app.install(this) }
+            val first = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"fast-chat","messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.OK, first.status)
+        }
+
+        rebuildApp(config())
+
+        testApplication {
+            application { app.install(this) }
+            val rejected = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"fast-chat","messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.TooManyRequests, rejected.status)
+            assertTrue(rejected.bodyAsText().contains("daily_request_quota_exceeded"))
+            assertEquals(1, fake.requests.size)
+        }
+    }
+
+    @Test
     fun `rejects next request after daily cost limit is consumed`() = runBlocking {
         val channel = createChannel("openai", "ok")
         exposeAsModel("fast-chat", channel to "gpt-4o-mini")

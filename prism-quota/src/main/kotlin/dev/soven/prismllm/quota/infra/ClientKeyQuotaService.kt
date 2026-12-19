@@ -2,6 +2,8 @@ package dev.soven.prismllm.quota.infra
 
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
+import dev.soven.prismllm.quota.domain.DailyResetSchedule
+import dev.soven.prismllm.quota.domain.QuotaRejectionReason
 import dev.soven.prismllm.quota.domain.checkClientKeyQuota
 import dev.soven.prismllm.quota.domain.dailyQuotaPeriod
 import dev.soven.prismllm.shared.error.GatewayError
@@ -12,12 +14,16 @@ import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 调用方密钥额度检查与结算。每日用量通过端口持久化；并发计数仅在单实例内持有，进程退出即释放。
+ * 调用方密钥额度检查与结算。每日用量通过端口持久化；每日请求数在准入时原子占用；
+ * 并发计数仅在单实例内持有，进程退出即释放。
  */
 class ClientKeyQuotaService(
     private val usageReader: suspend (String, Long) -> ClientKeyQuotaUsage,
     private val usageWriter: suspend (String, Long, Long, BigDecimal) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
+    private val consumeDailyRequest: suspend (String, Long, Long) -> Boolean = { _, _, _ ->
+        error("daily request counter is not configured")
+    },
 ) {
     private val locks = Array(64) { Mutex() }
     private val concurrentRequests = ConcurrentHashMap<String, Int>()
@@ -29,13 +35,18 @@ class ClientKeyQuotaService(
         val lock = lockFor(clientKey.id)
         return lock.withLock {
             val current = now()
-            val period = dailyQuotaPeriod(current)
+            val period = dailyQuotaPeriod(current, clientKey.quotas.resetSchedule)
             beforeUsageRead(clientKey.id, period)
             val usage = usageReader(clientKey.id, period)
             val active = concurrentRequests[clientKey.id] ?: 0
             val result = checkClientKeyQuota(
                 clientKey.quotas,
-                ClientKeyQuotaUsage(usage.dailyTokens, usage.dailyUsdCost, active),
+                ClientKeyQuotaUsage(
+                    dailyTokens = usage.dailyTokens,
+                    dailyUsdCost = usage.dailyUsdCost,
+                    concurrentRequests = active,
+                    dailyRequests = usage.dailyRequests,
+                ),
             )
             if (!result.allowed) {
                 throw GatewayError(
@@ -44,6 +55,16 @@ class ClientKeyQuotaService(
                     result.message,
                     "rate_limit_error",
                 )
+            }
+            clientKey.quotas.dailyRequestLimit?.let { limit ->
+                if (!consumeDailyRequest(clientKey.id, period, limit)) {
+                    throw GatewayError(
+                        HttpStatusCode.TooManyRequests,
+                        QuotaRejectionReason.DAILY_REQUESTS.code,
+                        "今日请求数额度已用完",
+                        "rate_limit_error",
+                    )
+                }
             }
             concurrentRequests[clientKey.id] = active + 1
             QuotaLease(clientKey.id, period)
@@ -66,8 +87,11 @@ class ClientKeyQuotaService(
         }
     }
 
-    suspend fun currentUsage(clientKeyId: String): ClientKeyQuotaUsage {
-        val period = dailyQuotaPeriod(now())
+    suspend fun currentUsage(
+        clientKeyId: String,
+        resetSchedule: DailyResetSchedule = DailyResetSchedule(),
+    ): ClientKeyQuotaUsage {
+        val period = dailyQuotaPeriod(now(), resetSchedule)
         val stored = usageReader(clientKeyId, period)
         return stored.copy(concurrentRequests = concurrentRequests[clientKeyId] ?: 0)
     }

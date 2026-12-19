@@ -2,7 +2,9 @@ package dev.soven.prismllm.quota.persistence
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
+import dev.soven.prismllm.quota.domain.parseDailyResetSchedule
 import dev.soven.prismllm.testsupport.db.SharedPostgres
 import dev.soven.prismllm.testsupport.db.TestDatabase
 import kotlinx.coroutines.CompletableDeferred
@@ -25,9 +27,12 @@ import java.math.BigDecimal
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
+import java.time.Instant
+import java.time.LocalDate
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -130,6 +135,128 @@ class ClientKeyQuotaRepositoryTest {
         assertUsage(firstKey, period - 1, ClientKeyQuotaUsage())
         assertUsage(secondKey, period - 1, ClientKeyQuotaUsage())
         assertEquals(4L, rowCount())
+    }
+
+    @Test
+    fun `concurrent daily request admissions never exceed the limit`() = runBlocking {
+        val clientKeyId = createKey()
+        val limit = 5L
+        val attempts = 16
+        val ready = List(attempts) { CompletableDeferred<Unit>() }
+        val barrier = CompletableDeferred<Unit>()
+        val workers = List(attempts) { index ->
+            async(Dispatchers.IO) {
+                ready[index].complete(Unit)
+                barrier.await()
+                repositories[index % repositories.size].tryConsumeDailyRequest(clientKeyId, period, limit)
+            }
+        }
+        ready.awaitAll()
+        barrier.complete(Unit)
+        val results = workers.awaitAll()
+
+        assertEquals(limit.toInt(), results.count { it })
+        assertUsage(
+            clientKeyId,
+            period,
+            ClientKeyQuotaUsage(dailyUsdCost = BigDecimal("0.00000000"), dailyRequests = limit),
+        )
+        assertEquals(1L, rowCount())
+    }
+
+    @Test
+    fun `zero daily request limit rejects without creating a usage row`() = runBlocking {
+        val clientKeyId = createKey()
+
+        assertFalse(repositories.first().tryConsumeDailyRequest(clientKeyId, period, 0))
+
+        assertEquals(0L, rowCount())
+        assertUsage(clientKeyId, period, ClientKeyQuotaUsage())
+    }
+
+    @Test
+    fun `token settlement preserves the daily request count`() = runBlocking {
+        val clientKeyId = createKey()
+        val repository = repositories.first()
+
+        assertTrue(repository.tryConsumeDailyRequest(clientKeyId, period, 10))
+        repository.addUsage(clientKeyId, period, tokens = 7, usdCost = BigDecimal("0.25"))
+
+        assertUsage(clientKeyId, period, ClientKeyQuotaUsage(7, BigDecimal("0.25000000"), dailyRequests = 1))
+    }
+
+    @Test
+    fun `changing reset schedule to another period clears previous and next period usage`() = runBlocking {
+        val current = Instant.parse("2026-12-19T10:00:00Z").toEpochMilli()
+        val keys = ClientKeyRepository(factory.database, now = { current })
+        val quotas = ClientKeyQuotaLimits(
+            dailyTokens = 1000,
+            dailyRequestLimit = 10,
+            resetSchedule = parseDailyResetSchedule("UTC", "00:00"),
+        )
+        val key = keys.create(
+            name = "schedule-change",
+            keyHash = UUID.randomUUID().toString().replace("-", "").padEnd(64, '0'),
+            keyPrefix = "sk-gw-test",
+            enabled = true,
+            expiresAt = null,
+            quotas = quotas,
+        )
+        val oldPeriod = LocalDate.of(2026, 12, 19).toEpochDay()
+        val newPeriod = LocalDate.of(2026, 12, 18).toEpochDay()
+        val repository = repositories.first()
+        repository.addUsage(key.id, oldPeriod, tokens = 50, usdCost = BigDecimal("0.50"))
+        repository.tryConsumeDailyRequest(key.id, oldPeriod, 10)
+        repository.addUsage(key.id, newPeriod, tokens = 30, usdCost = BigDecimal("0.30"))
+        repository.tryConsumeDailyRequest(key.id, newPeriod, 10)
+
+        val newSchedule = parseDailyResetSchedule("UTC", "12:00")
+        val updated = keys.update(
+            id = key.id,
+            name = key.name,
+            enabled = true,
+            expiresAt = null,
+            quotas = quotas.copy(resetSchedule = newSchedule),
+        )
+
+        assertNotNull(updated)
+        assertEquals(newSchedule, updated.quotas.resetSchedule)
+        assertUsage(key.id, oldPeriod, ClientKeyQuotaUsage())
+        assertUsage(key.id, newPeriod, ClientKeyQuotaUsage())
+    }
+
+    @Test
+    fun `changing reset schedule within the same period keeps usage`() = runBlocking {
+        val current = Instant.parse("2026-12-19T10:00:00Z").toEpochMilli()
+        val keys = ClientKeyRepository(factory.database, now = { current })
+        val quotas = ClientKeyQuotaLimits(resetSchedule = parseDailyResetSchedule("UTC", "00:00"))
+        val key = keys.create(
+            name = "same-period",
+            keyHash = UUID.randomUUID().toString().replace("-", "").padEnd(64, '0'),
+            keyPrefix = "sk-gw-test",
+            enabled = true,
+            expiresAt = null,
+            quotas = quotas,
+        )
+        val currentPeriod = LocalDate.of(2026, 12, 19).toEpochDay()
+        val repository = repositories.first()
+        repository.addUsage(key.id, currentPeriod, tokens = 50, usdCost = BigDecimal("0.50"))
+        repository.tryConsumeDailyRequest(key.id, currentPeriod, 10)
+
+        // 10:00 UTC 时把重置时刻改为 08:00，当前窗口仍从 12-19 开始。
+        keys.update(
+            id = key.id,
+            name = key.name,
+            enabled = true,
+            expiresAt = null,
+            quotas = quotas.copy(resetSchedule = parseDailyResetSchedule("UTC", "08:00")),
+        )
+
+        assertUsage(
+            key.id,
+            currentPeriod,
+            ClientKeyQuotaUsage(50, BigDecimal("0.50000000"), dailyRequests = 1),
+        )
     }
 
     @Test
