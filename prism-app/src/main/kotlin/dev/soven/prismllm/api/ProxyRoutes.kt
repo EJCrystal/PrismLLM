@@ -109,6 +109,7 @@ import io.ktor.server.routing.post
 import io.ktor.util.cio.ChannelWriteException
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.ClosedByteChannelException
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.charsets.TooLongLineException
 import io.ktor.utils.io.core.readBytes
@@ -1756,11 +1757,15 @@ private suspend fun proxySearchJson(
     state.committed = true
     state.statusCode = HttpStatusCode.OK.value
     try {
-        call.respondText(
-            renderSearchResponse(restoreSearchResult(result, state.redaction), alias, responseId, createdAt).toString(),
-            ContentType.Application.Json,
-            HttpStatusCode.OK,
-        )
+        try {
+            call.respondText(
+                renderSearchResponse(restoreSearchResult(result, state.redaction), alias, responseId, createdAt).toString(),
+                ContentType.Application.Json,
+                HttpStatusCode.OK,
+            )
+        } catch (e: ClosedByteChannelException) {
+            throw clientDisconnected()
+        }
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     }
@@ -2564,7 +2569,11 @@ private suspend fun proxyJson(
                 val restoredBody = state.redaction?.let { session ->
                     if (session.containsPlaceholderCandidate(clientBody)) session.restoreJsonText(clientBody) else clientBody
                 } ?: clientBody
-                call.respondText(restoredBody, ContentType.Application.Json, response.status)
+                try {
+                    call.respondText(restoredBody, ContentType.Application.Json, response.status)
+                } catch (e: ClosedByteChannelException) {
+                    throw clientDisconnected()
+                }
             }
         }
     } catch (e: ChannelWriteException) {
@@ -2818,8 +2827,13 @@ private fun retryAfterMillis(value: String?): Long? =
 
 private suspend fun ByteWriteChannel.writeSseLine(line: String): Int {
     val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
-    writeFully(bytes)
-    flush()
+    try {
+        writeFully(bytes)
+        flush()
+    } catch (e: Exception) {
+        if (e.isClientDisconnect()) throw clientDisconnected()
+        throw e
+    }
     return bytes.size
 }
 

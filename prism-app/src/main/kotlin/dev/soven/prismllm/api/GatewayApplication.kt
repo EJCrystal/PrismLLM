@@ -57,6 +57,7 @@ import dev.soven.prismllm.quota.persistence.ClientKeyRepository
 import dev.soven.prismllm.quota.persistence.ClientKeyQuotaRepository
 import dev.soven.prismllm.resilience.persistence.CooldownStateRepository
 import dev.soven.prismllm.requestlog.persistence.RequestLogRepository
+import dev.soven.prismllm.requestlog.persistence.RequestBodyCompressionStateRepository
 import dev.soven.prismllm.requestlog.persistence.RetentionSettingsRepository
 import dev.soven.prismllm.channel.persistence.ModelTestSettingsRepository
 import dev.soven.prismllm.admin.persistence.WebSearchSettingsRepository
@@ -337,6 +338,17 @@ class GatewayApplication(
         scope.launch(block = block)
     }
 
+    internal suspend fun startRequestBodyCompression(
+        mode: RequestBodyCompressionMode,
+        batchSize: Int,
+        pauseMs: Long,
+    ): RequestBodyCompressionStatus = requestBodyCompressionService.start(mode, batchSize, pauseMs, scope)
+
+    internal suspend fun resumeRequestBodyCompression(
+        batchSize: Int,
+        pauseMs: Long,
+    ): RequestBodyCompressionStatus = requestBodyCompressionService.resume(batchSize, pauseMs, scope)
+
     internal val requestDrain = RequestDrain()
     val shuttingDown: Boolean
         get() = requestDrain.shuttingDown
@@ -396,6 +408,11 @@ class GatewayApplication(
     val channelKeyRateLimiter = ChannelKeyRateLimiter()
     val upstreamOccupancy = UpstreamOccupancy()
     val requestLogRepository = RequestLogRepository(databaseFactory.database, RequestLogCurrentNames())
+    internal val requestBodyCompressionStateRepository = RequestBodyCompressionStateRepository(databaseFactory.database)
+    internal val requestBodyCompressionService = RequestBodyCompressionService(
+        requestLogRepository,
+        requestBodyCompressionStateRepository,
+    )
     internal val durableWriteOutbox = DurableWriteOutbox(
         config.masterKey,
         config.durableWriteDirectory,
@@ -681,6 +698,7 @@ class GatewayApplication(
                 )
             }
             retentionSettingsRepository.loadRequestBodyLoggingEnabled()
+            requestBodyCompressionService.markInterruptedOnStartup()
         }
 
         app.install(ContentNegotiation) {
@@ -761,6 +779,17 @@ class GatewayApplication(
             }
             exception<GatewayError> { call, cause ->
                 call.markAdminAuditError(cause.code)
+                if (cause.code == "client_disconnect" && call.response.isCommitted) {
+                    val accessLog = requestAccessLogMetadata(call, config.trustedProxyNetworks)
+                    logger.debug(
+                        "client disconnected during response, requestId={}, method={}, path={}, clientIp={}",
+                        accessLog.requestId,
+                        call.request.httpMethod.value,
+                        call.request.path(),
+                        accessLog.clientIp,
+                    )
+                    return@exception
+                }
                 if (call.response.isCommitted) {
                     val accessLog = requestAccessLogMetadata(call, config.trustedProxyNetworks)
                     logger.warn(
@@ -810,6 +839,17 @@ class GatewayApplication(
                 )
             }
             exception<Throwable> { call, cause ->
+                if (cause.isClientDisconnect()) {
+                    val accessLog = requestAccessLogMetadata(call, config.trustedProxyNetworks)
+                    logger.debug(
+                        "client disconnected while writing response, requestId={}, method={}, path={}, clientIp={}",
+                        accessLog.requestId,
+                        call.request.httpMethod.value,
+                        call.request.path(),
+                        accessLog.clientIp,
+                    )
+                    return@exception
+                }
                 call.markAdminAuditError("internal_error")
                 logger.error("unhandled request error", cause)
                 if (!call.response.isCommitted) {
@@ -1219,6 +1259,7 @@ class GatewayApplication(
         runBlocking { notificationRuntime.closeAndDrain() }
         (notificationSender as? AutoCloseable)?.close()
         runBlocking { channelHealthIndexJob?.cancelAndJoin() }
+        runBlocking { requestBodyCompressionService.stopAndJoin() }
         runBlocking {
             if (durableWriteOutbox.pendingCount() > 0) {
                 withTimeoutOrNull(5_000) { replayPendingWrites() }

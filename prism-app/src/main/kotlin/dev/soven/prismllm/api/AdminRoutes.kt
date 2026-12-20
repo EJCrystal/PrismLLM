@@ -1791,6 +1791,46 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.respond(deleted.toResponse())
         }
 
+        get("/request-log-bodies/compression") {
+            call.requireAdmin(app)
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(app.requestBodyCompressionService.status().toResponse())
+        }
+
+        post("/request-log-bodies/compression/verify") {
+            call.requireAdmin(app)
+            val status = app.startRequestBodyCompression(
+                RequestBodyCompressionMode.VERIFY,
+                call.queryInt("batchSize", default = 10, min = 1, max = 100),
+                call.queryLongOrNull("pauseMs")?.coerceIn(0, 5_000) ?: 50,
+            )
+            call.respond(HttpStatusCode.Accepted, status.toResponse())
+        }
+
+        post("/request-log-bodies/compression/start") {
+            call.requireAdmin(app)
+            val status = app.startRequestBodyCompression(
+                RequestBodyCompressionMode.COMPRESS,
+                call.queryInt("batchSize", default = 10, min = 1, max = 100),
+                call.queryLongOrNull("pauseMs")?.coerceIn(0, 5_000) ?: 50,
+            )
+            call.respond(HttpStatusCode.Accepted, status.toResponse())
+        }
+
+        post("/request-log-bodies/compression/stop") {
+            call.requireAdmin(app)
+            call.respond(app.requestBodyCompressionService.stop().toResponse())
+        }
+
+        post("/request-log-bodies/compression/resume") {
+            call.requireAdmin(app)
+            val status = app.resumeRequestBodyCompression(
+                call.queryInt("batchSize", default = 10, min = 1, max = 100),
+                call.queryLongOrNull("pauseMs")?.coerceIn(0, 5_000) ?: 50,
+            )
+            call.respond(HttpStatusCode.Accepted, status.toResponse())
+        }
+
         get("/redaction/settings") {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
