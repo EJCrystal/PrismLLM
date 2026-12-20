@@ -79,7 +79,7 @@ interface RequestOverridesEditorExpose {
   getSnapshot: () => string
 }
 
-type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'priority' | 'weight' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt'>> & {
+type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'priority' | 'weight' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt' | 'dailyUsage'>> & {
   enabled?: boolean
   rateLimit?: unknown
   quota?: ChannelQuotaSettings | null
@@ -817,6 +817,7 @@ function newKeyDraft(overrides: NewKeyOverrides = {}): ChannelKeyEditorDraft {
     autoDisableUntil: overrides.autoDisableUntil ?? null,
     probeUntil: overrides.probeUntil ?? null,
     rateLimit: normalizeChannelKeyRateLimit(overrides.rateLimit),
+    dailyUsage: overrides.dailyUsage,
     quota: createQuotaDraft(overrides.quota),
     models: [...(overrides.models || [])],
     autoSyncModels: overrides.autoSyncModels ?? false,
@@ -2375,6 +2376,7 @@ onMounted(() => {
         v-if="rateLimitTarget"
         :key-name="rateLimitTarget.key.name || '未命名密钥'"
         :rule="rateLimitTarget.rule"
+        :usage="rateLimitTarget.key.dailyUsage"
         @close="rateLimitTarget = null"
         @save="applyRateLimit"
       />

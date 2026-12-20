@@ -94,7 +94,7 @@ class RequestFinalizerTest {
             recordMetrics = {},
             submitRecord = logs::add,
             onFailure = { _, _, cause -> throw cause },
-            persistRequest = { _, _, _, _ -> persistCalls++ },
+            persistRequest = { _, _, _, _, _ -> persistCalls++ },
         ).finish(record(), lease())
 
         assertEquals(1, persistCalls)
@@ -117,7 +117,7 @@ class RequestFinalizerTest {
             recordMetrics = {},
             submitRecord = logs::add,
             onFailure = { _, stage, _ -> failures += stage },
-            persistRequest = { _, _, _, _ -> error("outbox closed") },
+            persistRequest = { _, _, _, _, _ -> error("outbox closed") },
         ).finish(record(), lease())
 
         assertEquals(1, settlements)

@@ -427,6 +427,17 @@ export interface ChannelKeyRateLimit {
   enabled: boolean
   requestsPerMinute: number | null
   maxConcurrentRequests: number | null
+  dailyRequestLimit: number | null
+  dailyTokenLimit: number | null
+  dailyUsdLimit: string | null
+  dailyResetTimezone: string
+  dailyResetTime: string
+}
+
+export interface ChannelKeyDailyUsage {
+  requests: number
+  tokens: number
+  usdCost: string
 }
 
 export interface ChannelKey {
@@ -442,6 +453,7 @@ export interface ChannelKey {
   autoSyncModels?: boolean
   modelsSyncedAt?: number | null
   rateLimit: ChannelKeyRateLimit
+  dailyUsage?: ChannelKeyDailyUsage
   stateVersion: number
   autoDisableUntil: number | null
   probeUntil: number | null
@@ -592,6 +604,11 @@ export interface ChannelKeyRateLimitRequest {
   enabled?: boolean
   requestsPerMinute?: number | null
   maxConcurrentRequests?: number | null
+  dailyRequestLimit?: number | null
+  dailyTokenLimit?: number | null
+  dailyUsdLimit?: string | null
+  dailyResetTimezone?: string | null
+  dailyResetTime?: string | null
 }
 
 export interface ChannelKeyRequest {

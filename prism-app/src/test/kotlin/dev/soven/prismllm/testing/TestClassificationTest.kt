@@ -117,6 +117,7 @@ class TestClassificationTest {
             "AdminConsoleIntegrationTest" to setOf("shard-3"),
             "ChannelEgressIntegrationTest" to setOf("shard-4", "channel"),
             "ChannelKeyPoolIntegrationTest" to setOf("shard-1", "channel"),
+            "ChannelKeyDailyQuotaIntegrationTest" to setOf("shard-1", "channel"),
             "ChannelQuotaIntegrationTest" to setOf("shard-1", "channel"),
             "ClientKeyAccessPolicyIntegrationTest" to setOf("shard-1", "channel"),
             "ClientKeyIpPolicyIntegrationTest" to setOf("shard-1"),

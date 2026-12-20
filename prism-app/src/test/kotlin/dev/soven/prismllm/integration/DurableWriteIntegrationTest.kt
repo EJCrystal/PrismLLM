@@ -5,7 +5,7 @@ import dev.soven.prismllm.api.DurableWritePayload
 import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal
-import dev.soven.prismllm.quota.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin

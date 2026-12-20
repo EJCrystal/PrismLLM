@@ -2,7 +2,7 @@ package dev.soven.prismllm.quota.infra
 
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
-import dev.soven.prismllm.quota.domain.DailyResetSchedule
+import dev.soven.prismllm.shared.domain.DailyResetSchedule
 import dev.soven.prismllm.quota.domain.RequestRateLimitDecision
 import dev.soven.prismllm.quota.domain.RequestRateLease
 import dev.soven.prismllm.quota.domain.RequestRateLimiter

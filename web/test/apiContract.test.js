@@ -236,6 +236,11 @@ describe('API 契约的运行时形状', () => {
         enabled: true,
         requestsPerMinute: 60,
         maxConcurrentRequests: null,
+        dailyRequestLimit: null,
+        dailyTokenLimit: null,
+        dailyUsdLimit: null,
+        dailyResetTimezone: 'UTC',
+        dailyResetTime: '00:00',
         futureWindowSeconds: 30,
       },
     )

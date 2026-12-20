@@ -25,6 +25,7 @@ import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.proxy.isGeminiRequestPath
 import dev.soven.prismllm.requestlog.infra.RequestLogWriter
 import dev.soven.prismllm.channel.domain.ChannelKeyRecord
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal
 import dev.soven.prismllm.channel.persistence.KeyProbeLease
@@ -76,6 +77,7 @@ import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
 import dev.soven.prismllm.channel.persistence.KeyStateAudit
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
+import dev.soven.prismllm.channel.persistence.ChannelKeyDailyUsageRepository
 import dev.soven.prismllm.channel.domain.ChannelEgressConfigurationException
 import dev.soven.prismllm.channel.persistence.EgressProxyPool
 import dev.soven.prismllm.channel.domain.ChannelProxyHostNotAllowedException
@@ -89,6 +91,7 @@ import dev.soven.prismllm.shared.crypto.CredentialCipher
 import dev.soven.prismllm.shared.crypto.PasswordHasher
 import dev.soven.prismllm.channel.infra.quota.ChannelQuotaProviderRegistry
 import dev.soven.prismllm.channel.infra.quota.ChannelQuotaService
+import dev.soven.prismllm.channel.infra.ChannelKeyDailyQuotaService
 import dev.soven.prismllm.resilience.CandidateCooldown
 import dev.soven.prismllm.resilience.CooldownStateWriter
 import dev.soven.prismllm.resilience.KeyAvailabilityGate
@@ -349,6 +352,7 @@ class GatewayApplication(
         databaseFactory.database, credentialCipher, notificationKeyObserver,
         validateEgressUrl = { parseChannelProxy(this, it) },
     )
+    val channelKeyDailyUsageRepository = ChannelKeyDailyUsageRepository(databaseFactory.database)
     val egressProxyPool = EgressProxyPool(databaseFactory.database)
     val modelCredentialRouteRepository = ModelCredentialRouteRepository(databaseFactory.database)
     val modelRouteRuleRepository = ModelRouteRuleRepository(databaseFactory.database)
@@ -395,6 +399,14 @@ class GatewayApplication(
     val keyAutoDisableRepository = KeyAutoDisableRepository(
         databaseFactory.database, keyStateAudit, keyStateObserver = notificationKeyObserver,
         hasPendingOutcome = durableWriteOutbox::hasPendingOutcome,
+    )
+    val channelKeyDailyQuotaService = ChannelKeyDailyQuotaService(
+        store = channelKeyDailyUsageRepository,
+        loadKey = { channelId, keyId -> channelRepository.find(channelId)?.keys?.firstOrNull { it.id == keyId } },
+        disableKey = { key, until, reason, message ->
+            keyAutoDisableRepository.disableForDailyQuota(key, until, reason, message)
+        },
+        ensureSettled = ::ensureChannelQuotaSettled,
     )
     val channelHealthRepository = dev.soven.prismllm.requestlog.infra.ChannelHealthRepository(
         databaseFactory.database,
@@ -483,6 +495,9 @@ class GatewayApplication(
             else modelPricingService.resolve(record.channelId, record.upstreamModel, record.pricingModelId)
         },
         settleUsage = requestLimitService::settle,
+        settleChannelUsage = { lease, tokens, cost ->
+            channelKeyDailyQuotaService.settle(lease, tokens, cost)
+        },
         recordMetrics = { record ->
             metrics.request(
                 if (record.channelId == null) "unresolved" else record.alias,
@@ -513,11 +528,11 @@ class GatewayApplication(
                 record.requestId, stage, cause.javaClass.simpleName,
             )
         },
-        persistRequest = { record, lease, tokens, cost ->
+        persistRequest = { record, lease, channelQuotaLease, tokens, cost ->
             var accepted = false
             try {
                 val payload = durableWriteOutbox.requestPayload(
-                    record, lease?.clientKeyId, lease?.quotaLease?.period, tokens, cost,
+                    record, lease?.clientKeyId, lease?.quotaLease?.period, tokens, cost, channelQuotaLease,
                 )
                 try {
                     appendDurableWrite(payload)
@@ -992,6 +1007,38 @@ class GatewayApplication(
         clientKeyQuotaRepository.addUsage(clientKeyId, period, payload.tokens, cost, requireNotNull(payload.quotaReceiptId))
     }
 
+    private suspend fun ensureChannelQuotaSettled(channelKeyId: String, period: Long): Boolean {
+        try {
+            for (event in durableWriteOutbox.pendingChannelQuotaEvents(channelKeyId, period)) {
+                val receiptId = event.channelQuotaReceiptId ?: continue
+                if (!channelKeyDailyUsageRepository.hasQuotaReceipt(receiptId)) {
+                    settleDurableChannelQuota(event)
+                }
+            }
+            return true
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (_: Exception) {
+            metrics.requestSettlementFailed("channel_quota")
+            return false
+        }
+    }
+
+    private suspend fun settleDurableChannelQuota(payload: DurableWritePayload) {
+        val channelId = payload.channelQuotaChannelId ?: return
+        val channelKeyId = payload.channelQuotaKeyId ?: return
+        val period = payload.channelQuotaPeriod ?: return
+        val receiptId = payload.channelQuotaReceiptId ?: return
+        val cost = BigDecimal(payload.usdCost)
+        if (payload.tokens <= 0 && cost.signum() <= 0) return
+        channelKeyDailyQuotaService.settle(
+            ChannelKeyDailyLease(channelId, channelKeyId, period),
+            payload.tokens,
+            cost,
+            receiptId,
+        )
+    }
+
     private suspend fun replayDurableWrite(payload: DurableWritePayload) {
         when (payload.kind) {
             "request" -> {
@@ -1017,8 +1064,18 @@ class GatewayApplication(
                     metrics.requestSettlementFailed("quota")
                     quotaFailure = cause
                 }
+                var channelQuotaFailure: Exception? = null
+                try {
+                    settleDurableChannelQuota(payload)
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (cause: Exception) {
+                    metrics.requestSettlementFailed("channel_quota")
+                    channelQuotaFailure = cause
+                }
                 requestLogFailure?.let { throw it }
                 quotaFailure?.let { throw it }
+                channelQuotaFailure?.let { throw it }
             }
             "audit" -> {
                 val audit = requireNotNull(payload.audit)

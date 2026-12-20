@@ -1,6 +1,7 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.channel.domain.ChannelKeyRecord
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
 import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal
 import dev.soven.prismllm.channel.persistence.KeyProbeLease
 import dev.soven.prismllm.pricing.domain.PricingMode
@@ -200,15 +201,32 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         events.remove(filename)
     }
 
-    fun requestPayload(record: RequestLogRecord, clientKeyId: String?, period: Long?, tokens: Long, usdCost: BigDecimal) =
+    fun requestPayload(
+        record: RequestLogRecord,
+        clientKeyId: String?,
+        period: Long?,
+        tokens: Long,
+        usdCost: BigDecimal,
+        channelQuotaLease: ChannelKeyDailyLease? = null,
+    ) =
         DurableWritePayload(
             kind = "request", quotaReceiptId = UUID.randomUUID().toString(),
             logReceiptId = UUID.randomUUID().toString(), clientKeyId = clientKeyId, period = period,
             tokens = tokens, usdCost = usdCost.toPlainString(), requestLog = DurableRequestLog.from(record),
+            channelQuotaChannelId = channelQuotaLease?.channelId,
+            channelQuotaKeyId = channelQuotaLease?.channelKeyId,
+            channelQuotaPeriod = channelQuotaLease?.period,
+            channelQuotaReceiptId = channelQuotaLease?.let { UUID.randomUUID().toString() },
         )
 
-    fun appendRequest(record: RequestLogRecord, clientKeyId: String?, period: Long?, tokens: Long, usdCost: BigDecimal) =
-        requestPayload(record, clientKeyId, period, tokens, usdCost).also { append(it) }
+    fun appendRequest(
+        record: RequestLogRecord,
+        clientKeyId: String?,
+        period: Long?,
+        tokens: Long,
+        usdCost: BigDecimal,
+        channelQuotaLease: ChannelKeyDailyLease? = null,
+    ) = requestPayload(record, clientKeyId, period, tokens, usdCost, channelQuotaLease).also { append(it) }
 
     fun outcomePayload(key: ChannelKeyRecord, signal: KeyAttemptSignal, requestId: String, probeLease: KeyProbeLease?) =
         DurableWritePayload(
@@ -276,6 +294,13 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         kind == "request" && this.clientKeyId == clientKeyId && this.period == period &&
             (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
 
+    fun pendingChannelQuotaEvents(channelKeyId: String, period: Long): List<DurableWritePayload> =
+        events.values.filter { it.hasPendingChannelQuotaFor(channelKeyId, period) }
+
+    private fun DurableWritePayload.hasPendingChannelQuotaFor(channelKeyId: String, period: Long): Boolean =
+        kind == "request" && this.channelQuotaKeyId == channelKeyId && this.channelQuotaPeriod == period &&
+            (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
+
     fun hasPendingOutcome(keyId: String): Boolean = events.values.any { it.kind == "outcome" && it.keyId == keyId }
     fun pendingCount(): Int = events.size
     fun unpersistedCount(): Int = awaitingSync.size
@@ -327,6 +352,10 @@ internal data class DurableWritePayload(
     val outcomeReceiptId: String? = null,
     val clientKeyId: String? = null,
     val period: Long? = null,
+    val channelQuotaChannelId: String? = null,
+    val channelQuotaKeyId: String? = null,
+    val channelQuotaPeriod: Long? = null,
+    val channelQuotaReceiptId: String? = null,
     val tokens: Long = 0,
     val usdCost: String = "0",
     val requestLog: DurableRequestLog? = null,

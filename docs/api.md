@@ -163,7 +163,12 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
       "rateLimit": {
         "enabled": true,
         "requestsPerMinute": 60,
-        "maxConcurrentRequests": 3
+        "maxConcurrentRequests": 3,
+        "dailyRequestLimit": 1000,
+        "dailyTokenLimit": 2000000,
+        "dailyUsdLimit": "5.00",
+        "dailyResetTimezone": "Asia/Shanghai",
+        "dailyResetTime": "08:30"
       }
     },
     {
@@ -182,6 +187,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   - **接口可返回的状态**：包含上述人工状态，以及由网关容灾规则自动触发的 `AUTO_TEMPORARY`（自动临时停用，到期后通过单探测抢占租约自愈）与 `AUTO_PERMANENT`（自动永久停用，需管理员人工重新启用）。客户端提交 `AUTO_*` 自动状态会被拒绝。
 - 凭据加密：网关入库前使用 `GATEWAY_MASTER_KEY` 进行 AES-256-GCM 加密，前端界面和读取接口永不回显明文。
 - `protocolBaseUrls`：可选的按协议基础地址覆盖，键为 `chat_completions`、`responses`、`messages` 或 `gemini`。未配置的协议继续使用渠道 `baseUrl`；模型发现、协议探测、连通性测试和数据面都使用解析后的地址。值必须以 `http://` 或 `https://` 开头，最长 500 个字符。更新时省略该字段保留原配置，传 `{}` 清除。
+- `keys[].rateLimit`：可选的渠道密钥主动限流规则，字段与调用方密钥的每日规则保持一致：`requestsPerMinute`、`maxConcurrentRequests`、`dailyRequestLimit`、`dailyTokenLimit`、`dailyUsdLimit`、`dailyResetTimezone`、`dailyResetTime`。`enabled=true` 时至少配置一项；默认时区 `UTC`、重置时刻 `00:00`，非法时区/时刻或负数返回 400 `invalid_channel`。每日请求数按实际上游尝试准入时原子占用；每日 token 与 USD 在响应结束后按准入周期结算。任一每日上限耗尽时密钥临时停用至下一次重置时间（`AUTO_TEMPORARY`，`autoDisableReason` 标明具体上限）。响应中的 `dailyUsage` 返回当前周期已用 `{requests, tokens, usdCost}`，渠道列表接口按各密钥重置规则计算周期。
 
 #### 定时同步上游模型
 

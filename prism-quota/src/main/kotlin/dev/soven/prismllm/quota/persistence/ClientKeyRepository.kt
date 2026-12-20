@@ -6,8 +6,8 @@ import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyAllowedChannelKey
 import dev.soven.prismllm.quota.domain.ClientKeyCredentialType
 import dev.soven.prismllm.quota.domain.ClientKeyIpPolicy
-import dev.soven.prismllm.quota.domain.dailyQuotaPeriod
-import dev.soven.prismllm.quota.domain.parseDailyResetSchedule
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.ResultRow

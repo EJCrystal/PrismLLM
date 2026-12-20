@@ -164,6 +164,12 @@ export function auditDetailsSummary(entry: AuditEntry | null | undefined): strin
   return ''
 }
 
+const DAILY_QUOTA_REASON_LABELS: Record<string, string> = {
+  daily_request_limit: '每日请求上限已用完',
+  daily_token_limit: '每日 token 上限已用完',
+  daily_usd_limit: '每日 USD 上限已用完',
+}
+
 export type AuditDetailValue = string | number
 
 export function auditDetailsRows(entry: AuditEntry | null | undefined): AuditDetailValue[][] {
@@ -178,7 +184,9 @@ export function auditDetailsRows(entry: AuditEntry | null | undefined): AuditDet
     return [
       ['渠道 ID', displayDetail(details.channelId)],
       ['密钥 ID', displayDetail(details.keyId)],
-      ['命中规则', details.ruleName ? `${details.ruleName}（${details.ruleId ?? '—'}）` : displayDetail(details.reason)],
+      ['命中规则', details.ruleName
+        ? `${details.ruleName}（${details.ruleId ?? '—'}）`
+        : (details.reason ? DAILY_QUOTA_REASON_LABELS[details.reason] ?? displayDetail(details.reason) : '—')],
       ['命中次数', count != null ? `${count} 次 / 阈值 ${threshold ?? '—'} 次` : '—'],
       ['动作', action],
       ['恢复时间', details.disableUntil ? new Date(details.disableUntil).toLocaleString('zh-CN') : '—'],

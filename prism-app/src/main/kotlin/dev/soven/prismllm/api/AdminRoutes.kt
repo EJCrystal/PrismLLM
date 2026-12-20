@@ -73,8 +73,8 @@ import dev.soven.prismllm.channel.domain.key.KeyAutoDisablePolicy
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyIpPolicy
-import dev.soven.prismllm.quota.domain.parseDailyCostLimit
-import dev.soven.prismllm.quota.domain.parseDailyResetSchedule
+import dev.soven.prismllm.shared.domain.parseDailyCostLimit
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import dev.soven.prismllm.requestlog.domain.ChannelCooldownSummary
 import dev.soven.prismllm.requestlog.domain.healthWindows
 import dev.soven.prismllm.requestlog.domain.UsageReportQuery
@@ -408,8 +408,10 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         get("/channels") {
             call.requireAdmin(app)
-            call.respond(app.channelRepository.list().map { channel ->
-                channel.toResponse()
+            val channels = app.channelRepository.list()
+            val dailyUsage = app.channelKeyDailyQuotaService.currentUsages(channels.flatMap { it.keys })
+            call.respond(channels.map { channel ->
+                channel.toResponse(dailyUsage)
             })
         }
 
@@ -2350,6 +2352,8 @@ private fun normalizeChannelKeyRateLimit(
 ): ChannelKeyRateLimitPolicy {
     val requestsPerMinute = request.requestsPerMinute
     val maxConcurrentRequests = request.maxConcurrentRequests
+    val dailyRequestLimit = request.dailyRequestLimit
+    val dailyTokenLimit = request.dailyTokenLimit
     when {
         requestsPerMinute != null && requestsPerMinute !in 1..1_000_000 -> throw badRequest(
             "invalid_channel",
@@ -2359,15 +2363,40 @@ private fun normalizeChannelKeyRateLimit(
             "invalid_channel",
             "密钥「$keyName」限流规则无效：最大并发请求数必须在 1..100000 之间",
         )
-        request.enabled && requestsPerMinute == null && maxConcurrentRequests == null -> throw badRequest(
+    }
+    if (dailyRequestLimit != null && dailyRequestLimit < 0) {
+        throw badRequest("invalid_channel", "密钥「$keyName」限流规则无效：每日请求数上限必须是非负整数")
+    }
+    if (dailyTokenLimit != null && dailyTokenLimit < 0) {
+        throw badRequest("invalid_channel", "密钥「$keyName」限流规则无效：每日 token 上限必须是非负整数")
+    }
+    val dailyUsdLimit = try {
+        parseDailyCostLimit(request.dailyUsdLimit)
+    } catch (cause: IllegalArgumentException) {
+        throw badRequest("invalid_channel", "密钥「$keyName」限流规则无效：${cause.message ?: "每日费用上限无效"}")
+    }
+    val resetSchedule = try {
+        parseDailyResetSchedule(request.dailyResetTimezone, request.dailyResetTime)
+    } catch (cause: IllegalArgumentException) {
+        throw badRequest("invalid_channel", "密钥「$keyName」限流规则无效：${cause.message ?: "每日重置规则无效"}")
+    }
+    if (
+        request.enabled && requestsPerMinute == null && maxConcurrentRequests == null &&
+        dailyRequestLimit == null && dailyTokenLimit == null && dailyUsdLimit == null
+    ) {
+        throw badRequest(
             "invalid_channel",
-            "密钥「$keyName」限流规则无效：启用时至少需要配置每分钟请求数或最大并发请求数",
+            "密钥「$keyName」限流规则无效：启用时至少需要配置每分钟请求数、最大并发请求数或任一每日上限",
         )
     }
     return ChannelKeyRateLimitPolicy(
         enabled = request.enabled,
         requestsPerMinute = requestsPerMinute,
         maxConcurrentRequests = maxConcurrentRequests,
+        dailyRequestLimit = dailyRequestLimit,
+        dailyTokenLimit = dailyTokenLimit,
+        dailyUsdLimit = dailyUsdLimit,
+        resetSchedule = resetSchedule,
     )
 }
 

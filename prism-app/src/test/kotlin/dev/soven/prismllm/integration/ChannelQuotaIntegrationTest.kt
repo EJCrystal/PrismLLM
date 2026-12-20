@@ -7,7 +7,7 @@ import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
-import dev.soven.prismllm.quota.domain.parseDailyResetSchedule
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import io.ktor.client.request.header
 import io.ktor.client.request.get
 import io.ktor.client.request.post

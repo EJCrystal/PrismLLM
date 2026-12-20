@@ -2,10 +2,10 @@ package dev.soven.prismllm.quota.infra
 
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
-import dev.soven.prismllm.quota.domain.DailyResetSchedule
+import dev.soven.prismllm.shared.domain.DailyResetSchedule
 import dev.soven.prismllm.quota.domain.QuotaRejectionReason
 import dev.soven.prismllm.quota.domain.checkClientKeyQuota
-import dev.soven.prismllm.quota.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
 import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.sync.Mutex

@@ -3,7 +3,7 @@ package dev.soven.prismllm.quota.infra
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
-import dev.soven.prismllm.quota.domain.parseDailyResetSchedule
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import dev.soven.prismllm.shared.error.GatewayError
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async

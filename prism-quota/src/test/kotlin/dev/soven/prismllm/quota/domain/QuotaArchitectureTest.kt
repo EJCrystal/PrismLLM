@@ -34,6 +34,7 @@ class QuotaArchitectureTest {
         "org.jetbrains.annotations..",
         "dev.soven.prismllm.quota.domain..",
         "dev.soven.prismllm.shared.net..",
+        "dev.soven.prismllm.shared.domain..",
     )
 
     private val quotaInfraDependencies = arrayOf(
@@ -44,6 +45,7 @@ class QuotaArchitectureTest {
         "io.ktor..",
         "dev.soven.prismllm.quota.domain..",
         "dev.soven.prismllm.quota.infra..",
+        "dev.soven.prismllm.shared.domain..",
         "dev.soven.prismllm.shared.error..",
     )
 
@@ -56,6 +58,7 @@ class QuotaArchitectureTest {
         "org.jetbrains.annotations..",
         "org.jetbrains.exposed..",
         "dev.soven.prismllm.quota.domain..",
+        "dev.soven.prismllm.shared.domain..",
         "dev.soven.prismllm.quota.persistence..",
     )
 

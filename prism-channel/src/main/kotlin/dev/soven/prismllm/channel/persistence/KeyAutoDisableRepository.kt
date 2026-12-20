@@ -314,6 +314,77 @@ class KeyAutoDisableRepository(
     }
 
     /**
+     * 每日额度用尽后临时停用密钥至 [until]。
+     * 不覆盖人工停用或永久停用；若已因其他原因临时停用且恢复时间更晚，保留原恢复时间。
+     * 返回是否实际修改了密钥状态或自动停用时间。
+     */
+    suspend fun disableForDailyQuota(
+        key: ChannelKeyRecord,
+        until: Long,
+        reasonCode: String,
+        message: String,
+    ): Boolean = suspendTransaction(database) {
+        val row = ChannelKeys.selectAll()
+            .where { (ChannelKeys.id eq key.id) and (ChannelKeys.channelId eq key.channelId) }
+            .forUpdate()
+            .singleOrNull() ?: return@suspendTransaction false
+        val currentState = ChannelKeyState.fromValue(row[ChannelKeys.state]) ?: return@suspendTransaction false
+        if (currentState == ChannelKeyState.MANUAL_DISABLED || currentState == ChannelKeyState.AUTO_PERMANENT) {
+            return@suspendTransaction false
+        }
+        val existingUntil = row[ChannelKeys.autoDisableUntil]
+        if (currentState == ChannelKeyState.AUTO_TEMPORARY && existingUntil != null && existingUntil >= until) {
+            return@suspendTransaction false
+        }
+        val now = nowMs()
+        val updated = ChannelKeys.update({
+            (ChannelKeys.id eq key.id) and
+                (ChannelKeys.channelId eq key.channelId) and
+                (ChannelKeys.stateVersion eq row[ChannelKeys.stateVersion])
+        }) {
+            it[state] = ChannelKeyState.AUTO_TEMPORARY.value
+            it[stateVersion] = row[ChannelKeys.stateVersion] + 1
+            it[autoDisabledAt] = now
+            it[autoDisableReason] = message.take(40)
+            it[autoDisableUntil] = until
+            it[probeUntil] = null
+            it[updatedAt] = now
+        }
+        if (updated == 0) return@suspendTransaction false
+        ChannelKeyHealth.deleteWhere { ChannelKeyHealth.keyId eq key.id }
+        val channelName = Channels.select(Channels.name).where { Channels.id eq key.channelId }.single()[Channels.name]
+        val keyName = row[ChannelKeys.name]
+        audit.record(
+            actor = "system",
+            action = "channel_key.auto_disable",
+            method = "AUTO",
+            path = "/admin/api/channels/${key.channelId}/keys/${key.id}",
+            statusCode = 200,
+            requestId = "daily-$now",
+            sourceIp = null,
+            errorCode = null,
+            details = buildJsonObject {
+                put("channelId", key.channelId)
+                put("channelName", channelName)
+                put("keyId", key.id)
+                put("keyName", keyName)
+                put("reason", reasonCode)
+                put("message", message)
+                put("action", KeyDisableAction.TEMPORARY.name)
+                put("state", ChannelKeyState.AUTO_TEMPORARY.value)
+                put("disableUntil", until)
+            },
+        )
+        if (currentState != ChannelKeyState.AUTO_TEMPORARY) {
+            keyStateObserver.changed(KeyStateChange(
+                key.channelId, channelName, key.id, keyName, currentState, ChannelKeyState.AUTO_TEMPORARY,
+                reasonCode, now,
+            ))
+        }
+        true
+    }
+
+    /**
      * 管理员替换密钥凭据后重置健康计数。只清计数，不改启停状态：
      * 自动停用的密钥仍需管理员显式恢复，人工停用的密钥不应被重新授权悄悄启用。
      */

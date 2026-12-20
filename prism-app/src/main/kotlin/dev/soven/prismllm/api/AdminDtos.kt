@@ -12,6 +12,7 @@ import dev.soven.prismllm.admin.domain.AdminAuditRecord
 import dev.soven.prismllm.admin.domain.UpstreamModelSyncSettingsRecord
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyUsage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.admin.domain.RedactionRequestRecord
 import dev.soven.prismllm.admin.domain.RedactionStatsRecord
@@ -129,6 +130,11 @@ data class ChannelKeyRateLimitRequest(
     val enabled: Boolean = true,
     val requestsPerMinute: Int? = null,
     val maxConcurrentRequests: Int? = null,
+    val dailyRequestLimit: Long? = null,
+    val dailyTokenLimit: Long? = null,
+    val dailyUsdLimit: String? = null,
+    val dailyResetTimezone: String? = null,
+    val dailyResetTime: String? = null,
 )
 
 /**
@@ -267,12 +273,35 @@ data class ChannelKeyRateLimitResponse(
     val enabled: Boolean = false,
     val requestsPerMinute: Int? = null,
     val maxConcurrentRequests: Int? = null,
+    val dailyRequestLimit: Long? = null,
+    val dailyTokenLimit: Long? = null,
+    val dailyUsdLimit: String? = null,
+    val dailyResetTimezone: String = "UTC",
+    val dailyResetTime: String = "00:00",
 )
 
 fun ChannelKeyRateLimitPolicy.toResponse() = ChannelKeyRateLimitResponse(
     enabled = enabled,
     requestsPerMinute = requestsPerMinute,
     maxConcurrentRequests = maxConcurrentRequests,
+    dailyRequestLimit = dailyRequestLimit,
+    dailyTokenLimit = dailyTokenLimit,
+    dailyUsdLimit = dailyUsdLimit?.stripTrailingZeros()?.toPlainString(),
+    dailyResetTimezone = resetSchedule.timezoneId,
+    dailyResetTime = resetSchedule.timeText,
+)
+
+@Serializable
+data class ChannelKeyDailyUsageResponse(
+    val requests: Long = 0,
+    val tokens: Long = 0,
+    val usdCost: String = "0",
+)
+
+fun ChannelKeyDailyUsage.toResponse() = ChannelKeyDailyUsageResponse(
+    requests = requests,
+    tokens = tokens,
+    usdCost = usdCost.stripTrailingZeros().toPlainString(),
 )
 
 @Serializable
@@ -286,6 +315,7 @@ data class ChannelKeyResponse(
     val credentialSet: Boolean,
     val models: List<String>,
     val rateLimit: ChannelKeyRateLimitResponse = ChannelKeyRateLimitResponse(),
+    val dailyUsage: ChannelKeyDailyUsageResponse = ChannelKeyDailyUsageResponse(),
     val stateVersion: Long = 0,
     val autoDisableUntil: Long? = null,
     /** 临时停用到期后的探测租约；未到期时这条密钥仍不参与路由，管理台据此与后端口径对齐。 */
@@ -296,7 +326,9 @@ data class ChannelKeyResponse(
     val modelsSyncedAt: Long? = null,
 )
 
-fun ChannelKeyRecord.toResponse() = ChannelKeyResponse(
+fun ChannelKeyRecord.toResponse(
+    dailyUsage: ChannelKeyDailyUsageResponse = ChannelKeyDailyUsageResponse(),
+) = ChannelKeyResponse(
     id = id,
     name = name,
     egressProxyId = egressProxyId,
@@ -306,6 +338,7 @@ fun ChannelKeyRecord.toResponse() = ChannelKeyResponse(
     credentialSet = credentialSet,
     models = models,
     rateLimit = rateLimit.toResponse(),
+    dailyUsage = dailyUsage,
     stateVersion = stateVersion,
     autoDisableUntil = autoDisableUntil,
     probeUntil = probeUntil,
@@ -388,7 +421,9 @@ data class ChannelModelMappingResponse(
     val mappingSource: String? = null,
 )
 
-fun ChannelRecord.toResponse() = ChannelResponse(
+fun ChannelRecord.toResponse(
+    dailyUsage: Map<String, ChannelKeyDailyUsage> = emptyMap(),
+) = ChannelResponse(
     id = id,
     name = name,
     baseUrl = baseUrl,
@@ -410,7 +445,9 @@ fun ChannelRecord.toResponse() = ChannelResponse(
     },
     priority = priority,
     tags = tags,
-    keys = keys.map { it.toResponse() },
+    keys = keys.map { key ->
+        key.toResponse(dailyUsage[key.id]?.toResponse() ?: ChannelKeyDailyUsageResponse())
+    },
     egressProxies = egressProxies.map { it.toResponse() },
     modelMappingRevision = modelMappingRevision,
     requestOverrides = requestOverrides,

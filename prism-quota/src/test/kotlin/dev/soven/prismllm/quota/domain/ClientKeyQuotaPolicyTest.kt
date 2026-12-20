@@ -1,5 +1,10 @@
 package dev.soven.prismllm.quota.domain
 
+import dev.soven.prismllm.shared.domain.DailyResetSchedule
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.parseDailyCostLimit
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
+import dev.soven.prismllm.shared.domain.nextDailyQuotaReset
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -157,6 +162,31 @@ class ClientKeyQuotaPolicyTest {
         assertEquals(
             LocalDate.of(2026, 11, 1).toEpochDay(),
             dailyQuotaPeriod(fallMidnight.toEpochMilli(), newYork),
+        )
+    }
+
+    @Test
+    fun `next reset follows the same timezone DST and reset time boundaries`() {
+        val shanghai = parseDailyResetSchedule("Asia/Shanghai", "08:30")
+        val boundary = Instant.parse("2026-12-19T00:30:00Z")
+        assertEquals(
+            Instant.parse("2026-12-20T00:30:00Z").toEpochMilli(),
+            nextDailyQuotaReset(boundary.toEpochMilli(), shanghai),
+        )
+        assertEquals(
+            boundary.toEpochMilli(),
+            nextDailyQuotaReset(boundary.toEpochMilli() - 1, shanghai),
+        )
+
+        val newYork = parseDailyResetSchedule("America/New_York", "00:00")
+        // 春季跳变当天只有 23 小时，次日零点为 04:00Z。
+        assertEquals(
+            Instant.parse("2026-03-09T04:00:00Z").toEpochMilli(),
+            nextDailyQuotaReset(Instant.parse("2026-03-08T05:00:00Z").toEpochMilli(), newYork),
+        )
+        assertEquals(
+            Instant.parse("2026-03-08T05:00:00Z").toEpochMilli(),
+            nextDailyQuotaReset(Instant.parse("2026-03-08T04:59:59.999Z").toEpochMilli(), newYork),
         )
     }
 

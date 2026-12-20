@@ -15,6 +15,8 @@ import dev.soven.prismllm.shared.crypto.CredentialCipher
 import dev.soven.prismllm.shared.crypto.EncryptedCredential
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -91,6 +93,7 @@ class ChannelRepository(
     private val keyStateObserver: KeyStateObserver = KeyStateObserver {},
     private val includeEgressConfiguration: Boolean = true,
     private val validateEgressUrl: (String) -> Unit = {},
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns -
         setOf(Channels.egressProxies, Channels.tags, Channels.protocolBaseUrls)
@@ -168,7 +171,7 @@ class ChannelRepository(
         if (egressProxies.isNotEmpty()) validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
         val storedProtocols = protocols.distinct()
         require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
-        val now = System.currentTimeMillis()
+        val now = nowMs()
         val id = UUID.randomUUID().toString()
         Channels.insert {
             it[Channels.id] = id
@@ -228,7 +231,7 @@ class ChannelRepository(
         tags: List<String>? = null,
         expectedModelMappingRevision: Long? = null,
     ): ChannelRecord? = suspendTransaction(database) {
-        val now = System.currentTimeMillis()
+        val now = nowMs()
         val existingChannel = channelRows()
             .andWhere { Channels.id eq id }
             .forUpdate()
@@ -579,14 +582,36 @@ class ChannelRepository(
     }
 
     private fun saveRateLimit(keyId: String, policy: ChannelKeyRateLimitPolicy, now: Long) {
+        val previousSchedule = ChannelKeyRateLimits.selectAll()
+            .where { ChannelKeyRateLimits.keyId eq keyId }
+            .singleOrNull()
+            ?.let { row ->
+                parseDailyResetSchedule(row[ChannelKeyRateLimits.dailyResetTimezone], row[ChannelKeyRateLimits.dailyResetTime])
+            }
         ChannelKeyRateLimits.deleteWhere { ChannelKeyRateLimits.keyId eq keyId }
-        if (!policy.enabled && policy.requestsPerMinute == null && policy.maxConcurrentRequests == null) return
-        ChannelKeyRateLimits.insert {
-            it[ChannelKeyRateLimits.keyId] = keyId
-            it[enabled] = policy.enabled
-            it[requestsPerMinute] = policy.requestsPerMinute
-            it[maxConcurrentRequests] = policy.maxConcurrentRequests
-            it[updatedAt] = now
+        if (policy.enabled || policy.hasAnyLimit) {
+            ChannelKeyRateLimits.insert {
+                it[ChannelKeyRateLimits.keyId] = keyId
+                it[enabled] = policy.enabled
+                it[requestsPerMinute] = policy.requestsPerMinute
+                it[maxConcurrentRequests] = policy.maxConcurrentRequests
+                it[dailyRequestLimit] = policy.dailyRequestLimit
+                it[dailyTokenLimit] = policy.dailyTokenLimit
+                it[dailyUsdLimit] = policy.dailyUsdLimit
+                it[dailyResetTimezone] = policy.resetSchedule.timezoneId
+                it[dailyResetTime] = policy.resetSchedule.timeText
+                it[updatedAt] = now
+            }
+        }
+        if (previousSchedule != null && previousSchedule != policy.resetSchedule) {
+            val previousPeriod = dailyQuotaPeriod(now, previousSchedule)
+            val currentPeriod = dailyQuotaPeriod(now, policy.resetSchedule)
+            if (previousPeriod != currentPeriod) {
+                ChannelKeyDailyUsages.deleteWhere {
+                    (ChannelKeyDailyUsages.channelKeyId eq keyId) and
+                        (ChannelKeyDailyUsages.period inList listOf(previousPeriod, currentPeriod))
+                }
+            }
         }
     }
 
@@ -677,13 +702,32 @@ internal fun loadChannelKeysInTransaction(
         .where { ChannelKeyModels.keyId inList keyRows.map { it[ChannelKeys.id] } }
         .groupBy { it[ChannelKeyModels.keyId] }
         .mapValues { (_, rows) -> rows.map { it[ChannelKeyModels.upstreamModel] }.sorted() }
-    val rateLimitsByKey = ChannelKeyRateLimits.selectAll()
+    val rateLimitColumns = if (includeEgressConfiguration) {
+        ChannelKeyRateLimits.columns
+    } else {
+        // 旧版本迁移库（V73 回归）尚无每日额度列，保持仅读原始 RPM/并发字段。
+        ChannelKeyRateLimits.columns - setOf(
+            ChannelKeyRateLimits.dailyRequestLimit,
+            ChannelKeyRateLimits.dailyTokenLimit,
+            ChannelKeyRateLimits.dailyUsdLimit,
+            ChannelKeyRateLimits.dailyResetTimezone,
+            ChannelKeyRateLimits.dailyResetTime,
+        )
+    }
+    val rateLimitsByKey = ChannelKeyRateLimits.select(rateLimitColumns)
         .where { ChannelKeyRateLimits.keyId inList keyRows.map { it[ChannelKeys.id] } }
         .associate { row ->
             row[ChannelKeyRateLimits.keyId] to ChannelKeyRateLimitPolicy(
                 enabled = row[ChannelKeyRateLimits.enabled],
                 requestsPerMinute = row[ChannelKeyRateLimits.requestsPerMinute],
                 maxConcurrentRequests = row[ChannelKeyRateLimits.maxConcurrentRequests],
+                dailyRequestLimit = row.getOrNull(ChannelKeyRateLimits.dailyRequestLimit),
+                dailyTokenLimit = row.getOrNull(ChannelKeyRateLimits.dailyTokenLimit),
+                dailyUsdLimit = row.getOrNull(ChannelKeyRateLimits.dailyUsdLimit),
+                resetSchedule = parseDailyResetSchedule(
+                    row.getOrNull(ChannelKeyRateLimits.dailyResetTimezone),
+                    row.getOrNull(ChannelKeyRateLimits.dailyResetTime),
+                ),
             )
         }
     val quotasByKey = ChannelKeyQuotaSettings.selectAll()

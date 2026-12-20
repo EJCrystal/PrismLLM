@@ -1,5 +1,6 @@
 package dev.soven.prismllm.proxy
 
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
 import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
 import dev.soven.prismllm.quota.domain.quotaTokensFromUsage
 import dev.soven.prismllm.quota.infra.RequestLimitLease
@@ -13,14 +14,16 @@ import java.math.BigDecimal
 internal class RequestFinalizer(
     private val resolvePrice: suspend (RequestLogRecord) -> ResolvedModelPrice?,
     private val settleUsage: suspend (RequestLimitLease, Long, BigDecimal) -> Unit,
+    private val settleChannelUsage: (suspend (ChannelKeyDailyLease, Long, BigDecimal) -> Unit)? = null,
     private val recordMetrics: (RequestLogRecord) -> Unit,
     private val submitRecord: (RequestLogRecord) -> Unit,
     private val onFailure: (RequestLogRecord, String, Exception) -> Unit,
-    private val persistRequest: (suspend (RequestLogRecord, RequestLimitLease?, Long, BigDecimal) -> Unit)? = null,
+    private val persistRequest: (suspend (RequestLogRecord, RequestLimitLease?, ChannelKeyDailyLease?, Long, BigDecimal) -> Unit)? = null,
 ) {
     suspend fun finish(
         record: RequestLogRecord,
         lease: RequestLimitLease?,
+        channelQuotaLease: ChannelKeyDailyLease? = null,
         elapsedMs: () -> Long = { record.totalMs },
         priceSnapshot: ResolvedModelPrice? = null,
         priceSnapshotCaptured: Boolean = false,
@@ -37,7 +40,7 @@ internal class RequestFinalizer(
         val persistentWriter = persistRequest
         if (persistentWriter != null) {
             try {
-                persistentWriter(completed, lease, tokens, cost)
+                persistentWriter(completed, lease, channelQuotaLease, tokens, cost)
             } catch (cause: Exception) {
                 // 可重试的磁盘/数据库故障由持久写入器保留在补偿队列中继续重放，不会抛到这里；
                 // 走到这里的失败表示事件未被接受，回退到原有同步结算与日志提交，避免用量丢失。
@@ -49,6 +52,7 @@ internal class RequestFinalizer(
                         reportFailure(priced, "quota", fallback)
                     }
                 }
+                settleChannelQuota(priced, channelQuotaLease, tokens, cost)
                 try {
                     submitRecord(completed)
                 } catch (fallback: Exception) {
@@ -64,6 +68,7 @@ internal class RequestFinalizer(
                     reportFailure(priced, "quota", cause)
                 }
             }
+            settleChannelQuota(priced, channelQuotaLease, tokens, cost)
         }
         try {
             recordMetrics(completed)
@@ -81,6 +86,21 @@ internal class RequestFinalizer(
 
     private fun reportFailure(record: RequestLogRecord, stage: String, cause: Exception) {
         runCatching { onFailure(record, stage, cause) }
+    }
+
+    private suspend fun settleChannelQuota(
+        record: RequestLogRecord,
+        lease: ChannelKeyDailyLease?,
+        tokens: Long,
+        cost: BigDecimal,
+    ) {
+        val settle = settleChannelUsage ?: return
+        if (lease == null) return
+        try {
+            settle(lease, tokens, cost)
+        } catch (cause: Exception) {
+            reportFailure(record, "channel_quota", cause)
+        }
     }
 
     private suspend fun withCost(

@@ -13,6 +13,9 @@ import kotlin.math.max
 enum class ChannelKeyRateLimitReason(val metricValue: String) {
     REQUESTS_PER_MINUTE("requests_per_minute"),
     CONCURRENCY("concurrency"),
+    DAILY_REQUESTS("daily_requests"),
+    DAILY_TOKENS("daily_tokens"),
+    DAILY_USD("daily_usd"),
 }
 
 /** 一次渠道密钥限流准入结果。 */

@@ -68,6 +68,8 @@ import dev.soven.prismllm.proxy.trackResponse
 import dev.soven.prismllm.resilience.CandidateCooldown
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitReason
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.resilience.CooldownPermit
 import dev.soven.prismllm.resilience.FailureKind
@@ -270,6 +272,7 @@ private suspend fun handleProxyRequest(
     var redactionComparisonCacheKey: String? = null
     var clientKey: ClientKeyRecord? = null
     var requestLimitLease: RequestLimitLease? = null
+    var channelKeyDailyLease: ChannelKeyDailyLease? = null
     var alias = "unknown"
     var channelId: String? = null
     var channelName: String? = null
@@ -469,12 +472,12 @@ private suspend fun handleProxyRequest(
         var rateLimitRetryAfterMs: Long? = null
         var rateLimitReason: ChannelKeyRateLimitReason? = null
         val rateLimitedCandidates = mutableSetOf<RouteCandidate>()
-        fun rememberRateLimitDenial(candidate: RouteCandidate, decision: ChannelKeyRateLimitDecision.Denied) {
+        fun rememberRateLimitDenial(candidate: RouteCandidate, reason: ChannelKeyRateLimitReason, retryAfterMs: Long) {
             rateLimitedCandidates += candidate
             val current = rateLimitRetryAfterMs
-            if (current == null || decision.retryAfterMs < current) {
-                rateLimitRetryAfterMs = decision.retryAfterMs
-                rateLimitReason = decision.reason
+            if (current == null || retryAfterMs < current) {
+                rateLimitRetryAfterMs = retryAfterMs
+                rateLimitReason = reason
             }
         }
 
@@ -904,18 +907,48 @@ private suspend fun handleProxyRequest(
                 }
                 if (rateDecision is ChannelKeyRateLimitDecision.Denied) {
                     app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, rateDecision.reason.metricValue)
-                    rememberRateLimitDenial(candidate, rateDecision)
-                    val skipReason = when (rateDecision.reason) {
-                        ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> RouteSkipReasons.KEY_RATE_LIMIT_RPM
-                        ChannelKeyRateLimitReason.CONCURRENCY -> RouteSkipReasons.KEY_RATE_LIMIT_CONCURRENCY
-                    }
-                    markSkipped(candidate, skipReason)
+                    rememberRateLimitDenial(candidate, rateDecision.reason, rateDecision.retryAfterMs)
+                    markSkipped(candidate, rateLimitSkipReason(rateDecision.reason))
                     return@use GatewayError(
                         HttpStatusCode.BadGateway, "no_candidate", "密钥准入被限流，请尝试其他候选", "api_error",
                         retryable = true,
                     )
                 }
-                runAttempt(candidate, resources)
+                val channelKey = candidate.channelKey
+                val dailyDecision = if (channelKey != null) {
+                    app.channelKeyDailyQuotaService.acquire(channelKey)
+                } else {
+                    ChannelKeyDailyDecision.Allowed(null)
+                }
+                if (dailyDecision is ChannelKeyDailyDecision.SettlementPending) {
+                    throw serviceUnavailable("quota_settlement_pending", "用量结算正在恢复，请稍后重试")
+                }
+                if (dailyDecision is ChannelKeyDailyDecision.Denied) {
+                    app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, dailyDecision.reason.metricValue)
+                    rememberRateLimitDenial(candidate, dailyDecision.reason, dailyDecision.retryAfterMs)
+                    markSkipped(candidate, rateLimitSkipReason(dailyDecision.reason))
+                    return@use GatewayError(
+                        HttpStatusCode.BadGateway, "no_candidate", "密钥准入被限流，请尝试其他候选", "api_error",
+                        retryable = true,
+                    )
+                }
+                val dailyLease = (dailyDecision as ChannelKeyDailyDecision.Allowed).lease
+                channelKeyDailyLease = dailyLease
+                try {
+                    runAttempt(candidate, resources)
+                } finally {
+                    if (dailyLease?.requestExhausted == true && channelKey != null) {
+                        withContext(NonCancellable) {
+                            runCatching { app.channelKeyDailyQuotaService.disableAfterExhaustion(channelKey, dailyLease) }
+                                .onFailure { cause ->
+                                    proxyLogger.warn(
+                                        "每日请求额度用尽后停用密钥失败，keyId={}, exceptionType={}",
+                                        channelKey.id, cause.javaClass.simpleName,
+                                    )
+                                }
+                        }
+                    }
+                }
             }
 
         var index = 0
@@ -981,6 +1014,9 @@ private suspend fun handleProxyRequest(
                 "upstream_key_rate_limit_exceeded",
                 when {
                     rateLimitReason == ChannelKeyRateLimitReason.CONCURRENCY -> "上游密钥分组并发请求数已达上限"
+                    rateLimitReason == ChannelKeyRateLimitReason.DAILY_REQUESTS -> "上游密钥每日请求数已达上限"
+                    rateLimitReason == ChannelKeyRateLimitReason.DAILY_TOKENS -> "上游密钥每日 token 上限已达上限"
+                    rateLimitReason == ChannelKeyRateLimitReason.DAILY_USD -> "上游密钥每日 USD 费用已达上限"
                     else -> "上游密钥分组每分钟请求数已达上限"
                 },
                 "rate_limit_error",
@@ -1131,6 +1167,7 @@ private suspend fun handleProxyRequest(
                 redactionComparisonCacheKey = redactionComparisonCacheKey,
             ),
             lease = requestLimitLease,
+            channelQuotaLease = channelKeyDailyLease,
             elapsedMs = { (System.nanoTime() - startedAt) / 1_000_000 },
             priceSnapshot = pricingSnapshot,
             priceSnapshotCaptured = pricingSnapshotCaptured,
@@ -1259,10 +1296,21 @@ private object RouteSkipReasons {
     const val COOLDOWN = "cooldown"
     const val KEY_RATE_LIMIT_RPM = "key_rate_limit_rpm"
     const val KEY_RATE_LIMIT_CONCURRENCY = "key_rate_limit_concurrency"
+    const val KEY_RATE_LIMIT_DAILY_REQUESTS = "key_rate_limit_daily_requests"
+    const val KEY_RATE_LIMIT_DAILY_TOKENS = "key_rate_limit_daily_tokens"
+    const val KEY_RATE_LIMIT_DAILY_USD = "key_rate_limit_daily_usd"
     const val KEY_DISABLED = "key_disabled"
     const val KEY_PENDING_OUTCOME = "key_pending_outcome"
     const val KEY_PROBE_BUSY = "key_probe_busy"
     const val PROTOCOL_CONVERSION_UNSUPPORTED = "protocol_conversion_unsupported"
+}
+
+private fun rateLimitSkipReason(reason: ChannelKeyRateLimitReason): String = when (reason) {
+    ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> RouteSkipReasons.KEY_RATE_LIMIT_RPM
+    ChannelKeyRateLimitReason.CONCURRENCY -> RouteSkipReasons.KEY_RATE_LIMIT_CONCURRENCY
+    ChannelKeyRateLimitReason.DAILY_REQUESTS -> RouteSkipReasons.KEY_RATE_LIMIT_DAILY_REQUESTS
+    ChannelKeyRateLimitReason.DAILY_TOKENS -> RouteSkipReasons.KEY_RATE_LIMIT_DAILY_TOKENS
+    ChannelKeyRateLimitReason.DAILY_USD -> RouteSkipReasons.KEY_RATE_LIMIT_DAILY_USD
 }
 
 private fun safeTraceErrorCode(value: String?): String? = value
