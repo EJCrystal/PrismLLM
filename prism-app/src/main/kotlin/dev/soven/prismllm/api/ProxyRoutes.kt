@@ -1033,18 +1033,6 @@ private suspend fun handleProxyRequest(
         errorMessage = "${e.field}: ${e.message}".asLogMessage()
         if (state.committed) throw e
         throw badRequest("protocol_conversion_unsupported", "${e.field}: ${e.message}")
-    } catch (e: ClosedByteChannelException) {
-        statusCode = 499
-        errorCode = "client_disconnect"
-        failureStage = FailureStage.CLIENT
-        errorMessage = "客户端连接中断"
-        throw clientDisconnected()
-    } catch (e: ChannelWriteException) {
-        statusCode = 499
-        errorCode = "client_disconnect"
-        failureStage = FailureStage.CLIENT
-        errorMessage = "客户端连接中断"
-        throw clientDisconnected()
     } catch (e: Throwable) {
         statusCode = if (state.committed) HttpStatusCode.OK.value else HttpStatusCode.InternalServerError.value
         errorCode = if (state.committed) "stream_interrupted" else "internal_error"
@@ -1501,8 +1489,6 @@ private suspend fun proxySearchStream(
             val finalResult = if (restorer != null) result.copy(parts = restoredParts) else result
             emitter.completed(finalResult).forEach { emit(it, markStreaming = false) }
         }
-    } catch (e: ClosedByteChannelException) {
-        throw clientDisconnected()
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     }
@@ -1529,13 +1515,15 @@ private suspend fun proxySearchJson(
     state.committed = true
     state.statusCode = HttpStatusCode.OK.value
     try {
-        call.respondText(
-            renderSearchResponse(restoreSearchResult(result, state.redaction), alias, responseId, createdAt).toString(),
-            ContentType.Application.Json,
-            HttpStatusCode.OK,
-        )
-    } catch (e: ClosedByteChannelException) {
-        throw clientDisconnected()
+        try {
+            call.respondText(
+                renderSearchResponse(restoreSearchResult(result, state.redaction), alias, responseId, createdAt).toString(),
+                ContentType.Application.Json,
+                HttpStatusCode.OK,
+            )
+        } catch (e: ClosedByteChannelException) {
+            throw clientDisconnected()
+        }
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     }
@@ -2174,8 +2162,6 @@ private suspend fun proxyStream(
                 }
             }
         }
-    } catch (e: ClosedByteChannelException) {
-        throw clientDisconnected()
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     } catch (e: TimeoutCancellationException) {
@@ -2193,7 +2179,6 @@ private suspend fun proxyStream(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        if (e.isClientDisconnect()) throw clientDisconnected()
         throw transportFailure(state.committed)
     } finally {
         app.upstreamOccupancy.end(occupancySlot)
@@ -2297,11 +2282,13 @@ private suspend fun proxyJson(
                 val restoredBody = state.redaction?.let { session ->
                     if (session.containsPlaceholderCandidate(clientBody)) session.restoreJsonText(clientBody) else clientBody
                 } ?: clientBody
-                call.respondText(restoredBody, ContentType.Application.Json, response.status)
+                try {
+                    call.respondText(restoredBody, ContentType.Application.Json, response.status)
+                } catch (e: ClosedByteChannelException) {
+                    throw clientDisconnected()
+                }
             }
         }
-    } catch (e: ClosedByteChannelException) {
-        throw clientDisconnected()
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     } catch (e: TimeoutCancellationException) {
@@ -2319,7 +2306,6 @@ private suspend fun proxyJson(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        if (e.isClientDisconnect()) throw clientDisconnected()
         throw transportFailure(state.committed)
     } finally {
         app.upstreamOccupancy.end(occupancySlot)
@@ -2554,8 +2540,13 @@ private fun retryAfterMillis(value: String?): Long? =
 
 private suspend fun ByteWriteChannel.writeSseLine(line: String): Int {
     val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
-    writeFully(bytes)
-    flush()
+    try {
+        writeFully(bytes)
+        flush()
+    } catch (e: Exception) {
+        if (e.isClientDisconnect()) throw clientDisconnected()
+        throw e
+    }
     return bytes.size
 }
 
