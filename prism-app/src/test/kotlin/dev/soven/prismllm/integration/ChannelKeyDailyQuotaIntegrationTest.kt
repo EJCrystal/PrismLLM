@@ -3,9 +3,12 @@ package dev.soven.prismllm.integration
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
+import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitReason
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
+import dev.soven.prismllm.proxy.ChannelQuotaCharge
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
 import dev.soven.prismllm.shared.domain.nextDailyQuotaReset
@@ -111,6 +114,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
                 """{"enabled":true,"dailyTokenLimit":-1}""",
                 """{"enabled":true,"dailyUsdLimit":"-0.01"}""",
                 """{"enabled":true,"dailyUsdLimit":"0.000000001"}""",
+                """{"enabled":true,"dailyUsdLimit":"10000000000"}""",
                 """{"enabled":true,"dailyResetTimezone":"Mars/Olympus","dailyRequestLimit":1}""",
                 """{"enabled":true,"dailyResetTime":"24:00","dailyRequestLimit":1}""",
                 """{"enabled":true}""",
@@ -492,13 +496,381 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
         assertNull(updated.autoDisableUntil)
     }
 
+    @Test
+    fun `admin channel update clears explicit limits and preserves omitted reset fields`() = runBlocking {
+        val channel = createDailyChannel(
+            name = "daily-update-semantics",
+            rateLimit = ChannelKeyRateLimitPolicy(
+                enabled = true,
+                requestsPerMinute = 60,
+                dailyRequestLimit = 100,
+                dailyTokenLimit = 200,
+                dailyUsdLimit = BigDecimal("1.50"),
+                resetSchedule = shanghaiSchedule,
+            ),
+        )
+        val key = channel.keys.single()
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val response = client.put("/admin/api/channels/${channel.id}") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{
+                      "name":"daily-update-semantics",
+                      "baseUrl":"${fake.baseUrl}/ok/v1",
+                      "authType":"bearer",
+                      "protocols":["chat_completions"],
+                      "enabled":true,
+                      "modelMappings":[{"upstreamModel":"m1"}],
+                      "keys":[{
+                        "id":"${key.id}","name":"primary","models":["m1"],"configVersion":${key.configVersion},
+                        "rateLimit":{
+                          "enabled":true,"requestsPerMinute":60,"dailyRequestLimit":null,"dailyTokenLimit":30,
+                          "dailyUsdLimit":null,"dailyResetTime":"09:00"
+                        }
+                      }]
+                    }""".trimIndent(),
+                )
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val updated = app.channelRepository.find(channel.id)!!.keys.single().rateLimit
+            assertEquals(true, updated.enabled)
+            assertEquals(60, updated.requestsPerMinute)
+            assertNull(updated.dailyRequestLimit)
+            assertEquals(30L, updated.dailyTokenLimit)
+            assertNull(updated.dailyUsdLimit)
+            assertEquals("Asia/Shanghai", updated.resetSchedule.timezoneId)
+            assertEquals("09:00", updated.resetSchedule.timeText)
+        }
+    }
+
+    @Test
+    fun `admin channel toggle keeps explicit model selection`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "toggle-models",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "primary",
+                    credential = app.credentialCipher.encrypt("secret"),
+                    models = listOf("m1", "m2"),
+                ),
+            ),
+            authType = "bearer",
+            protocols = GatewayProtocol.default,
+            enabled = true,
+            modelMappings = mappingsOf("m1", "m2"),
+        )
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val response = client.put("/admin/api/channels/${channel.id}") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"toggle-models","baseUrl":"${fake.baseUrl}/ok/v1","authType":"bearer","protocols":["chat_completions"],"enabled":false,"models":["m1"]}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val updated = app.channelRepository.find(channel.id)!!
+            assertFalse(updated.enabled)
+            assertEquals(listOf("m1"), updated.keys.single().models)
+            assertEquals(listOf("m1"), updated.modelMappings.map { it.upstreamModel })
+        }
+    }
+
+    @Test
+    fun `disabled channel key policy keeps custom reset schedule`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val response = client.post("/admin/api/channels") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{
+                      "name":"disabled-custom-reset",
+                      "baseUrl":"${fake.baseUrl}/ok/v1",
+                      "authType":"bearer",
+                      "protocols":["chat_completions"],
+                      "enabled":true,
+                      "modelMappings":[{"upstreamModel":"m1"}],
+                      "keys":[{
+                        "name":"primary","credential":"secret","models":["m1"],
+                        "rateLimit":{"enabled":false,"dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30"}
+                      }]
+                    }""".trimIndent(),
+                )
+            }
+            assertEquals(HttpStatusCode.Created, response.status, response.bodyAsText())
+            val channelId = Json.parseToJsonElement(response.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+            val policy = app.channelRepository.find(channelId)!!.keys.single().rateLimit
+            assertFalse(policy.enabled)
+            assertFalse(policy.hasAnyLimit)
+            assertEquals("Asia/Shanghai", policy.resetSchedule.timezoneId)
+            assertEquals("08:30", policy.resetSchedule.timeText)
+        }
+    }
+
+    @Test
+    fun `stale channel key snapshot is re-evaluated against the latest daily limit`() = runBlocking {
+        val channel = createDailyChannel(
+            name = "stale-admission",
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 100),
+        )
+        val staleKey = channel.keys.single()
+        val current = app.channelRepository.find(channel.id)!!
+        val currentKey = current.keys.single()
+        app.channelRepository.update(
+            id = current.id,
+            name = current.name,
+            baseUrl = current.baseUrl,
+            keys = listOf(
+                ChannelKeyUpdate(
+                    id = currentKey.id,
+                    name = currentKey.name,
+                    models = currentKey.models,
+                    rateLimit = currentKey.rateLimit.copy(dailyRequestLimit = 0),
+                    stateVersion = currentKey.stateVersion,
+                    configVersion = currentKey.configVersion,
+                ),
+            ),
+            authType = current.authType,
+            protocols = current.protocols,
+            enabled = true,
+            modelMappings = current.modelMappings,
+        )
+        val period = dailyQuotaPeriod(System.currentTimeMillis(), staleKey.rateLimit.resetSchedule)
+        val staleAdmission = app.channelKeyDailyUsageRepository.tryConsumeDailyRequest(
+            staleKey.id,
+            period,
+            limit = 1,
+            resetRevision = staleKey.rateLimit.resetRevision,
+            expectedConfigVersion = staleKey.configVersion,
+        )
+        assertFalse(staleAdmission.allowed)
+        assertTrue(staleAdmission.stale)
+
+        val denied = assertIs<ChannelKeyDailyDecision.Denied>(app.channelKeyDailyQuotaService.acquire(staleKey))
+        assertEquals(ChannelKeyRateLimitReason.DAILY_REQUESTS, denied.reason)
+        assertEquals(ChannelKeyState.AUTO_TEMPORARY, app.channelRepository.find(channel.id)!!.keys.single().state)
+    }
+
+    @Test
+    fun `local conversion failure does not consume daily request quota`() = runBlocking {
+        val channel = createDailyChannel(
+            name = "conversion-fail",
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 1),
+            protocols = listOf(GatewayProtocol.RESPONSES),
+        )
+        exposeAsModel("conversion-fail-model", channel to "m1")
+        val clientKey = createClientKey()
+        val key = channel.keys.single()
+
+        testApplication {
+            application { app.install(this) }
+            val invalid = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $clientKey")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"conversion-fail-model","messages":[],"stop":["END"]}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, invalid.status, invalid.bodyAsText())
+            assertTrue(fake.requests.isEmpty())
+            assertEquals(ChannelKeyState.ACTIVE, app.channelRepository.find(channel.id)!!.keys.single().state)
+            assertEquals(0L, app.channelKeyDailyQuotaService.currentUsage(key).requests)
+
+            val valid = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $clientKey")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"conversion-fail-model","input":"hi"}""")
+            }
+            assertEquals(HttpStatusCode.OK, valid.status, valid.bodyAsText())
+            awaitCondition("正常请求用尽每日名额后停用", timeoutMs = 5_000) {
+                app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
+            }
+            assertEquals(1L, app.channelKeyDailyQuotaService.currentUsage(key).requests)
+        }
+    }
+
+    @Test
+    fun `settlement pending candidate is skipped in favor of a healthy key`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "settlement-pending-skip",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "a-primary",
+                    credential = app.credentialCipher.encrypt("key-a"),
+                    models = listOf("m1"),
+                    rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 10),
+                ),
+                NewChannelKey(
+                    name = "b-backup",
+                    credential = app.credentialCipher.encrypt("key-b"),
+                    models = listOf("m1"),
+                ),
+            ),
+            authType = "bearer",
+            protocols = GatewayProtocol.default,
+            enabled = true,
+            modelMappings = mappingsOf("m1"),
+        )
+        exposeAsModel("settlement-pending-model", channel to "m1")
+        val clientKey = createClientKey()
+        val primary = channel.keys.first { it.name == "a-primary" }
+        val period = dailyQuotaPeriod(System.currentTimeMillis(), primary.rateLimit.resetSchedule)
+        val lease = ChannelKeyDailyLease(channel.id, primary.id, period, resetRevision = primary.rateLimit.resetRevision)
+
+        try {
+            DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use {
+                    it.execute("alter table channel_key_daily_usage add constraint reject_channel_quota check (tokens < 0) not valid")
+                }
+            }
+            testApplication {
+                application { app.install(this) }
+                app.durableWriteOutbox.appendRequest(
+                    requestLog("pending-channel-quota", System.currentTimeMillis()),
+                    null,
+                    null,
+                    1,
+                    BigDecimal("0.01"),
+                    channelQuotaLease = lease,
+                )
+                val response = client.post("/v1/chat/completions") {
+                    header(HttpHeaders.Authorization, "Bearer $clientKey")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"settlement-pending-model","messages":[]}""")
+                }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                assertEquals("Bearer key-b", fake.requests.single().authorization)
+            }
+        } finally {
+            DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use {
+                    it.execute("alter table channel_key_daily_usage drop constraint if exists reject_channel_quota")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `failover attributes failed attempt usage to the channel key that produced it`() = runBlocking {
+        val failed = createDailyChannel(
+            name = "a-usage-failover",
+            rateLimit = ChannelKeyRateLimitPolicy(
+                enabled = true,
+                dailyTokenLimit = 5,
+                dailyRequestLimit = 10,
+            ),
+            scenario = "responses-custom-failed-with-usage",
+            protocols = listOf(GatewayProtocol.RESPONSES),
+        )
+        val backup = createDailyChannel(
+            name = "b-usage-failover",
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000),
+            scenario = "500",
+            protocols = listOf(GatewayProtocol.RESPONSES),
+        )
+        exposeAsModel("usage-failover-model", failed to "m1", backup to "m1")
+        val clientKey = createClientKey()
+        val failedKey = failed.keys.single()
+        val backupKey = backup.keys.single()
+        val period = dailyQuotaPeriod(System.currentTimeMillis(), failedKey.rateLimit.resetSchedule)
+
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $clientKey")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"usage-failover-model","input":"hi","stream":true}""")
+            }
+            assertTrue(response.status.value >= 400, response.bodyAsText())
+            awaitCondition("失败尝试的用量结算到产生它的密钥", timeoutMs = 5_000) {
+                app.channelKeyDailyUsageRepository.usage(
+                    failedKey.id, period, failedKey.rateLimit.resetRevision,
+                ).tokens == 9L
+            }
+            assertEquals(2, fake.requests.size)
+            assertEquals(0L, app.channelKeyDailyUsageRepository.usage(
+                backupKey.id, period, backupKey.rateLimit.resetRevision,
+            ).tokens)
+            assertEquals(ChannelKeyState.AUTO_TEMPORARY, app.channelRepository.find(failed.id)!!.keys.single().state)
+            assertEquals(ChannelKeyState.ACTIVE, app.channelRepository.find(backup.id)!!.keys.single().state)
+        }
+    }
+
+    @Test
+    fun `durable request payload replays multiple channel quota charges`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "durable-multi-charge",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "a",
+                    credential = app.credentialCipher.encrypt("a"),
+                    models = listOf("m1"),
+                    rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 100),
+                ),
+                NewChannelKey(
+                    name = "b",
+                    credential = app.credentialCipher.encrypt("b"),
+                    models = listOf("m1"),
+                    rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 100),
+                ),
+            ),
+            authType = "bearer",
+            protocols = GatewayProtocol.default,
+            enabled = true,
+            modelMappings = mappingsOf("m1"),
+        )
+        val keyA = channel.keys.first { it.name == "a" }
+        val keyB = channel.keys.first { it.name == "b" }
+        val period = dailyQuotaPeriod(System.currentTimeMillis(), keyA.rateLimit.resetSchedule)
+        testApplication {
+            application { app.install(this) }
+            val payload = app.durableWriteOutbox.requestPayload(
+                requestLog("multi-charge", System.currentTimeMillis()),
+                null,
+                null,
+                0,
+                BigDecimal.ZERO,
+                channelQuotaCharges = listOf(
+                    ChannelQuotaCharge(
+                        ChannelKeyDailyLease(channel.id, keyA.id, period, resetRevision = keyA.rateLimit.resetRevision),
+                        tokens = 3,
+                        cost = BigDecimal("0.01"),
+                    ),
+                    ChannelQuotaCharge(
+                        ChannelKeyDailyLease(channel.id, keyB.id, period, resetRevision = keyB.rateLimit.resetRevision),
+                        tokens = 4,
+                        cost = BigDecimal("0.02"),
+                    ),
+                ),
+            )
+            assertEquals(2, payload.channelQuotaCharges.size)
+            assertNull(payload.channelQuotaKeyId)
+            app.appendDurableWrite(payload)
+            app.replayPendingWrites()
+            assertEquals(3L, app.channelKeyDailyUsageRepository.usage(keyA.id, period, keyA.rateLimit.resetRevision).tokens)
+            assertEquals(4L, app.channelKeyDailyUsageRepository.usage(keyB.id, period, keyB.rateLimit.resetRevision).tokens)
+        }
+    }
+
     private suspend fun createDailyChannel(
         name: String,
         upstreamModel: String = "m1",
         rateLimit: ChannelKeyRateLimitPolicy,
+        scenario: String = "ok",
+        protocols: List<GatewayProtocol> = GatewayProtocol.default,
     ): ChannelRecord = app.channelRepository.create(
         name = name,
-        baseUrl = "${fake.baseUrl}/ok/v1",
+        baseUrl = "${fake.baseUrl}/$scenario/v1",
         keys = listOf(
             NewChannelKey(
                 name = "primary",
@@ -508,7 +880,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             ),
         ),
         authType = "bearer",
-        protocols = GatewayProtocol.default,
+        protocols = protocols,
         enabled = true,
         modelMappings = mappingsOf(upstreamModel),
     )

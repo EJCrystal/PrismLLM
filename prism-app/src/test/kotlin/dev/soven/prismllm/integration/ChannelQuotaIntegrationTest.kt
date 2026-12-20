@@ -780,4 +780,55 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("00:00", afterClear.quotas.resetSchedule.timeText)
         }
     }
+
+    @Test
+    fun `client key explicit nulls clear limits and partial reset updates preserve sibling fields`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (sessionCookie, csrf) = client.loginAdmin()
+            suspend fun create(name: String) = client.post("/admin/api/client-keys") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"$name","dailyTokenLimit":100,"dailyRequestLimit":20,"dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30","requestsPerMinute":30}""",
+                )
+            }
+
+            val partial = create("partial-reset")
+            assertEquals(HttpStatusCode.Created, partial.status, partial.bodyAsText())
+            val partialId = Json.parseToJsonElement(partial.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+            val partialUpdate = client.put("/admin/api/client-keys/$partialId") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"partial-reset","enabled":true,"configVersion":0,"dailyResetTime":"09:00"}""")
+            }
+            assertEquals(HttpStatusCode.OK, partialUpdate.status, partialUpdate.bodyAsText())
+            val partialQuotas = assertNotNull(app.clientKeyRepository.find(partialId)).quotas
+            assertEquals("Asia/Shanghai", partialQuotas.resetSchedule.timezoneId)
+            assertEquals("09:00", partialQuotas.resetSchedule.timeText)
+            assertEquals(20L, partialQuotas.dailyRequestLimit)
+            assertEquals(30, partialQuotas.requestsPerMinute)
+
+            val cleared = create("clear-all")
+            assertEquals(HttpStatusCode.Created, cleared.status, cleared.bodyAsText())
+            val clearedId = Json.parseToJsonElement(cleared.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+            val clearUpdate = client.put("/admin/api/client-keys/$clearedId") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"clear-all","enabled":true,"configVersion":0,"dailyTokenLimit":null,"dailyUsdLimit":null,"dailyRequestLimit":null,"dailyResetTimezone":null,"dailyResetTime":null,"maxConcurrentRequests":null,"requestsPerMinute":null}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, clearUpdate.status, clearUpdate.bodyAsText())
+            val clearedQuotas = assertNotNull(app.clientKeyRepository.find(clearedId)).quotas
+            assertNull(clearedQuotas.dailyTokens)
+            assertNull(clearedQuotas.dailyRequestLimit)
+            assertNull(clearedQuotas.requestsPerMinute)
+            assertEquals("UTC", clearedQuotas.resetSchedule.timezoneId)
+            assertEquals("00:00", clearedQuotas.resetSchedule.timeText)
+        }
+    }
 }

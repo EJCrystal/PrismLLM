@@ -208,7 +208,12 @@ async function save() {
     showForm.value = false
     await load()
   } catch (cause) {
-    notify(errorMessage(cause), 'error')
+    if (isUpdateConflict(cause)) {
+      await load()
+      notify('密钥配置已变化，已刷新列表，请重新打开编辑后再保存', 'error')
+    } else {
+      notify(errorMessage(cause), 'error')
+    }
   } finally {
     saving.value = false
   }
@@ -227,8 +232,18 @@ async function toggle(key: ClientKey) {
     notify(key.enabled ? '密钥已停用' : '密钥已启用')
     await load()
   } catch (cause) {
-    notify(errorMessage(cause), 'error')
+    if (isUpdateConflict(cause)) {
+      await load()
+      notify('密钥配置已变化，已刷新列表，请重新操作', 'error')
+    } else {
+      notify(errorMessage(cause), 'error')
+    }
   }
+}
+
+function isUpdateConflict(cause: unknown): boolean {
+  return typeof cause === 'object' && cause !== null && 'code' in cause &&
+    (cause as { code?: unknown }).code === 'client_key_update_conflict'
 }
 
 async function remove(key: ClientKey) {

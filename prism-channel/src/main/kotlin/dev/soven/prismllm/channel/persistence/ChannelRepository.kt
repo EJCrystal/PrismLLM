@@ -16,6 +16,7 @@ import dev.soven.prismllm.shared.crypto.EncryptedCredential
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.DailyResetSchedule
 import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -621,7 +622,7 @@ class ChannelRepository(
             it[quotaResetRevision] = resetRevision
         }
         ChannelKeyRateLimits.deleteWhere { ChannelKeyRateLimits.keyId eq keyId }
-        if (policy.enabled || policy.hasAnyLimit) {
+        if (policy.enabled || policy.hasAnyLimit || policy.resetSchedule != DailyResetSchedule()) {
             ChannelKeyRateLimits.insert {
                 it[ChannelKeyRateLimits.keyId] = keyId
                 it[enabled] = policy.enabled

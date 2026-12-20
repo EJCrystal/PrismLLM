@@ -89,8 +89,8 @@ export function buildChannelKeyRateLimitPayload(rule: unknown = {}): ChannelKeyR
     dailyRequestLimit: normalized.dailyRequestLimit,
     dailyTokenLimit: normalized.dailyTokenLimit,
     dailyUsdLimit: normalized.dailyUsdLimit,
-    dailyResetTimezone: normalized.dailyResetTimezone || null,
-    dailyResetTime: normalized.dailyResetTime || null,
+    dailyResetTimezone: normalized.dailyResetTimezone || 'UTC',
+    dailyResetTime: normalized.dailyResetTime || '00:00',
   }
 }
 
@@ -183,6 +183,8 @@ function validateOptionalDecimal(value: number | string | null): string | null {
   const text = normalizeDecimalText(value)
   if (text === null) return null
   if (!/^\d+(?:\.\d{1,8})?$/.test(text)) throw new Error('每日费用上限必须是非负数字，最多 8 位小数')
+  const integerDigits = text.split('.')[0].replace(/^0+(?=\d)/, '')
+  if (integerDigits.length > 10) throw new Error('每日费用上限必须小于 10000000000')
   return text
 }
 

@@ -4,6 +4,7 @@ import dev.soven.prismllm.channel.domain.key.ChannelKeyDisableMode
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.shared.crypto.EncryptedCredential
 import dev.soven.prismllm.shared.domain.DailyResetSchedule
+import dev.soven.prismllm.shared.domain.MAX_DAILY_COST_LIMIT
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
@@ -65,8 +66,11 @@ data class ChannelKeyRateLimitPolicy(
         require(dailyTokenLimit == null || dailyTokenLimit >= 0) {
             "每日 token 上限必须是非负整数"
         }
-        require(dailyUsdLimit == null || (dailyUsdLimit.signum() >= 0 && dailyUsdLimit.scale() <= 8)) {
-            "每日费用上限必须是非负数字，最多 8 位小数"
+        require(
+            dailyUsdLimit == null ||
+                (dailyUsdLimit.signum() >= 0 && dailyUsdLimit.scale() <= 8 && dailyUsdLimit < MAX_DAILY_COST_LIMIT),
+        ) {
+            "每日费用上限必须是非负数字，最多 8 位小数且小于 10000000000"
         }
         require(!enabled || hasAnyLimit) {
             "启用限流时至少需要配置每分钟请求数、最大并发请求数或任一每日上限"

@@ -19,58 +19,81 @@ import java.math.BigDecimal
  */
 class ChannelKeyDailyQuotaService(
     private val store: ChannelKeyDailyUsageStore,
-    private val loadKey: suspend (channelId: String, channelKeyId: String) -> ChannelKeyRecord? = { _, _ -> null },
+    private val loadKey: (suspend (channelId: String, channelKeyId: String) -> ChannelKeyRecord?)? = null,
     private val disableKey: suspend (ChannelKeyRecord, Long, String, String) -> Boolean = { _, _, _, _ -> false },
     private val ensureSettled: suspend (String, Long, Long) -> Boolean = { _, _, _ -> true },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     suspend fun acquire(key: ChannelKeyRecord): ChannelKeyDailyDecision {
-        val policy = key.rateLimit
-        if (!policy.configured || !policy.hasDailyLimit) return ChannelKeyDailyDecision.Allowed(null)
-        val current = now()
-        val schedule = policy.resetSchedule
-        val resetRevision = policy.resetRevision
-        val period = dailyQuotaPeriod(current, schedule)
-        if (!ensureSettled(key.id, resetRevision, period)) return ChannelKeyDailyDecision.SettlementPending
-        val usage = store.usage(key.id, period, resetRevision)
-        val retryAfterMs = (nextDailyQuotaReset(current, schedule) - current).coerceAtLeast(1)
-        policy.dailyTokenLimit?.let { limit ->
-            if (usage.tokens >= limit) {
-                disable(key, resetRevision, period, current, "daily_token_limit", "每日 token 上限已用完")
-                return ChannelKeyDailyDecision.Denied(ChannelKeyRateLimitReason.DAILY_TOKENS, retryAfterMs)
+        var currentKey = if (loadKey == null) key else loadKey.invoke(key.channelId, key.id)
+            ?: return ChannelKeyDailyDecision.Allowed(null)
+        repeat(3) {
+            val policy = currentKey.rateLimit
+            if (!policy.configured || !policy.hasDailyLimit) return ChannelKeyDailyDecision.Allowed(null)
+            val current = now()
+            val schedule = policy.resetSchedule
+            val resetRevision = policy.resetRevision
+            val period = dailyQuotaPeriod(current, schedule)
+            if (!ensureSettled(currentKey.id, resetRevision, period)) return ChannelKeyDailyDecision.SettlementPending
+            val usage = store.usage(currentKey.id, period, resetRevision)
+            val retryAfterMs = (nextDailyQuotaReset(current, schedule) - current).coerceAtLeast(1)
+            policy.dailyTokenLimit?.let { limit ->
+                if (usage.tokens >= limit) {
+                    disable(currentKey, resetRevision, period, current, "daily_token_limit", "每日 token 上限已用完")
+                    return ChannelKeyDailyDecision.Denied(ChannelKeyRateLimitReason.DAILY_TOKENS, retryAfterMs)
+                }
             }
-        }
-        policy.dailyUsdLimit?.let { limit ->
-            if (usage.usdCost >= limit) {
-                disable(key, resetRevision, period, current, "daily_usd_limit", "每日 USD 上限已用完")
-                return ChannelKeyDailyDecision.Denied(ChannelKeyRateLimitReason.DAILY_USD, retryAfterMs)
+            policy.dailyUsdLimit?.let { limit ->
+                if (usage.usdCost >= limit) {
+                    disable(currentKey, resetRevision, period, current, "daily_usd_limit", "每日 USD 上限已用完")
+                    return ChannelKeyDailyDecision.Denied(ChannelKeyRateLimitReason.DAILY_USD, retryAfterMs)
+                }
             }
-        }
-        var requestExhausted = false
-        policy.dailyRequestLimit?.let { limit ->
-            val admission = store.tryConsumeDailyRequest(key.id, period, limit, resetRevision)
-            if (!admission.allowed) {
-                disable(key, resetRevision, period, current, "daily_request_limit", "每日请求上限已用完")
-                return ChannelKeyDailyDecision.Denied(ChannelKeyRateLimitReason.DAILY_REQUESTS, retryAfterMs)
+            policy.dailyRequestLimit?.let { limit ->
+                val admission = store.tryConsumeDailyRequest(
+                    currentKey.id,
+                    period,
+                    limit,
+                    resetRevision,
+                    expectedConfigVersion = currentKey.configVersion,
+                )
+                if (admission.stale) {
+                    currentKey = loadKey?.invoke(currentKey.channelId, currentKey.id)
+                        ?: return ChannelKeyDailyDecision.Allowed(null)
+                    return@repeat
+                }
+                if (!admission.allowed) {
+                    disable(currentKey, resetRevision, period, current, "daily_request_limit", "每日请求上限已用完")
+                    return ChannelKeyDailyDecision.Denied(ChannelKeyRateLimitReason.DAILY_REQUESTS, retryAfterMs)
+                }
+                return ChannelKeyDailyDecision.Allowed(
+                    ChannelKeyDailyLease(
+                        channelId = currentKey.channelId,
+                        channelKeyId = currentKey.id,
+                        period = period,
+                        requestExhausted = admission.exhausted,
+                        resetRevision = resetRevision,
+                    ),
+                )
             }
-            requestExhausted = admission.exhausted
+            return ChannelKeyDailyDecision.Allowed(
+                ChannelKeyDailyLease(
+                    channelId = currentKey.channelId,
+                    channelKeyId = currentKey.id,
+                    period = period,
+                    requestExhausted = false,
+                    resetRevision = resetRevision,
+                ),
+            )
         }
-        return ChannelKeyDailyDecision.Allowed(
-            ChannelKeyDailyLease(
-                channelId = key.channelId,
-                channelKeyId = key.id,
-                period = period,
-                requestExhausted = requestExhausted,
-                resetRevision = resetRevision,
-            ),
-        )
+        return ChannelKeyDailyDecision.Denied(ChannelKeyRateLimitReason.DAILY_REQUESTS, 1_000)
     }
 
     /** 最后一个请求名额被本请求占用后，在尝试结束后临时停用到下一次重置。 */
     suspend fun disableAfterExhaustion(key: ChannelKeyRecord, lease: ChannelKeyDailyLease) {
         if (!lease.requestExhausted) return
         val current = now()
-        val latest = loadKey(key.channelId, key.id) ?: return
+        val latest = if (loadKey == null) key else loadKey.invoke(key.channelId, key.id) ?: return
         val policy = latest.rateLimit
         if (!policy.configured || !policy.hasDailyLimit || policy.resetRevision != lease.resetRevision) return
         if (dailyQuotaPeriod(current, policy.resetSchedule) != lease.period) return
@@ -96,7 +119,7 @@ class ChannelKeyDailyQuotaService(
             eventId,
             lease.resetRevision,
         ) ?: return
-        val key = loadKey(lease.channelId, lease.channelKeyId) ?: return
+        val key = loadKey?.invoke(lease.channelId, lease.channelKeyId) ?: return
         val policy = key.rateLimit
         if (!policy.configured || policy.resetRevision != lease.resetRevision) return
         val current = now()

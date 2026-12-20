@@ -55,12 +55,31 @@ class ChannelKeyDailyUsageRepository(private val database: Database) : ChannelKe
         period: Long,
         limit: Long,
         resetRevision: Long,
+        expectedConfigVersion: Long?,
     ): ChannelKeyDailyRequestAdmission {
         if (limit <= 0) return ChannelKeyDailyRequestAdmission(allowed = false, exhausted = true)
         return suspendTransaction(database) {
             maxAttempts = 1
             queryTimeout = 3
             exec("SET LOCAL statement_timeout = '3s'")
+            if (expectedConfigVersion != null) {
+                val current = exec(
+                    "select 1 from channel_keys where id = ? and config_version = ? and quota_reset_revision = ?",
+                    listOf(
+                        TextColumnType() to channelKeyId,
+                        LongColumnType() to expectedConfigVersion,
+                        LongColumnType() to resetRevision,
+                    ),
+                    StatementType.SELECT,
+                ) { it.next() } ?: false
+                if (!current) {
+                    return@suspendTransaction ChannelKeyDailyRequestAdmission(
+                        allowed = false,
+                        exhausted = false,
+                        stale = true,
+                    )
+                }
+            }
             val consumed = exec(
                 """
                     insert into channel_key_daily_usage (channel_key_id, reset_revision, period, requests)

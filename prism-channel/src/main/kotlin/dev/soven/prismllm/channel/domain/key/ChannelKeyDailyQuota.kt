@@ -13,6 +13,7 @@ data class ChannelKeyDailyUsage(
 data class ChannelKeyDailyRequestAdmission(
     val allowed: Boolean,
     val exhausted: Boolean,
+    val stale: Boolean = false,
 )
 
 /** 渠道密钥每日额度的结算凭证；请求结束后的 token 与 USD 用量归属准入时固定的周期。 */
@@ -54,6 +55,7 @@ interface ChannelKeyDailyUsageStore {
         period: Long,
         limit: Long,
         resetRevision: Long = 0,
+        expectedConfigVersion: Long? = null,
     ): ChannelKeyDailyRequestAdmission
 
     /** 累计 token 与 USD；重复的 [eventId] 不重复累加，仍返回当前周期用量。 */

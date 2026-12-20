@@ -6,6 +6,7 @@ import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal
 import dev.soven.prismllm.channel.persistence.KeyProbeLease
 import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.pricing.persistence.PricingTierCodec
+import dev.soven.prismllm.proxy.ChannelQuotaCharge
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.requestlog.infra.UpstreamAttemptCodec
 import dev.soven.prismllm.shared.crypto.CredentialCipher
@@ -209,16 +210,29 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         usdCost: BigDecimal,
         channelQuotaLease: ChannelKeyDailyLease? = null,
         clientKeyRevision: Long = 0,
+        channelQuotaCharges: List<ChannelQuotaCharge> = emptyList(),
     ) =
         DurableWritePayload(
             kind = "request", quotaReceiptId = UUID.randomUUID().toString(),
             logReceiptId = UUID.randomUUID().toString(), clientKeyId = clientKeyId, period = period,
             tokens = tokens, usdCost = usdCost.toPlainString(), requestLog = DurableRequestLog.from(record),
-            channelQuotaChannelId = channelQuotaLease?.channelId,
-            channelQuotaKeyId = channelQuotaLease?.channelKeyId,
-            channelQuotaPeriod = channelQuotaLease?.period,
-            channelQuotaRevision = channelQuotaLease?.resetRevision ?: 0,
-            channelQuotaReceiptId = channelQuotaLease?.let { UUID.randomUUID().toString() },
+            channelQuotaChannelId = channelQuotaLease?.takeIf { channelQuotaCharges.isEmpty() }?.channelId,
+            channelQuotaKeyId = channelQuotaLease?.takeIf { channelQuotaCharges.isEmpty() }?.channelKeyId,
+            channelQuotaPeriod = channelQuotaLease?.takeIf { channelQuotaCharges.isEmpty() }?.period,
+            channelQuotaRevision = channelQuotaLease?.takeIf { channelQuotaCharges.isEmpty() }?.resetRevision ?: 0,
+            channelQuotaReceiptId = channelQuotaLease?.takeIf { channelQuotaCharges.isEmpty() }
+                ?.let { UUID.randomUUID().toString() },
+            channelQuotaCharges = channelQuotaCharges.map { charge ->
+                DurableChannelQuotaCharge(
+                    channelId = charge.lease.channelId,
+                    channelKeyId = charge.lease.channelKeyId,
+                    period = charge.lease.period,
+                    resetRevision = charge.lease.resetRevision,
+                    receiptId = UUID.randomUUID().toString(),
+                    tokens = charge.tokens,
+                    usdCost = charge.cost.toPlainString(),
+                )
+            },
             quotaRevision = clientKeyRevision,
         )
 
@@ -230,7 +244,10 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         usdCost: BigDecimal,
         channelQuotaLease: ChannelKeyDailyLease? = null,
         clientKeyRevision: Long = 0,
-    ) = requestPayload(record, clientKeyId, period, tokens, usdCost, channelQuotaLease, clientKeyRevision).also { append(it) }
+        channelQuotaCharges: List<ChannelQuotaCharge> = emptyList(),
+    ) = requestPayload(
+        record, clientKeyId, period, tokens, usdCost, channelQuotaLease, clientKeyRevision, channelQuotaCharges,
+    ).also { append(it) }
 
     fun outcomePayload(key: ChannelKeyRecord, signal: KeyAttemptSignal, requestId: String, probeLease: KeyProbeLease?) =
         DurableWritePayload(
@@ -302,9 +319,15 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         events.values.filter { it.hasPendingChannelQuotaFor(channelKeyId, resetRevision, period) }
 
     private fun DurableWritePayload.hasPendingChannelQuotaFor(channelKeyId: String, resetRevision: Long, period: Long): Boolean =
-        kind == "request" && this.channelQuotaKeyId == channelKeyId &&
-            this.channelQuotaRevision == resetRevision && this.channelQuotaPeriod == period &&
-            (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
+        kind == "request" && if (channelQuotaCharges.isNotEmpty()) {
+            channelQuotaCharges.any {
+                it.channelKeyId == channelKeyId && it.resetRevision == resetRevision && it.period == period &&
+                    (it.tokens > 0 || it.usdCost.toBigDecimal().signum() > 0)
+            }
+        } else {
+            channelQuotaKeyId == channelKeyId && channelQuotaRevision == resetRevision && channelQuotaPeriod == period &&
+                (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
+        }
 
     fun hasPendingOutcome(keyId: String): Boolean = events.values.any { it.kind == "outcome" && it.keyId == keyId }
     fun pendingCount(): Int = events.size
@@ -348,6 +371,17 @@ internal class DurableWriteDeferredException : RuntimeException(null, null, fals
 internal data class EncryptedOutboxEvent(val id: String, val nonce: String, val ciphertext: String, val version: Int = 1)
 
 @Serializable
+internal data class DurableChannelQuotaCharge(
+    val channelId: String,
+    val channelKeyId: String,
+    val period: Long,
+    val resetRevision: Long = 0,
+    val receiptId: String,
+    val tokens: Long,
+    val usdCost: String,
+)
+
+@Serializable
 internal data class DurableWritePayload(
     val kind: String,
     val id: String = UUID.randomUUID().toString(),
@@ -363,6 +397,7 @@ internal data class DurableWritePayload(
     val channelQuotaPeriod: Long? = null,
     val channelQuotaRevision: Long = 0,
     val channelQuotaReceiptId: String? = null,
+    val channelQuotaCharges: List<DurableChannelQuotaCharge> = emptyList(),
     val tokens: Long = 0,
     val usdCost: String = "0",
     val requestLog: DurableRequestLog? = null,

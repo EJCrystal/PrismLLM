@@ -344,6 +344,7 @@ class ChannelKeyDailyQuotaTest {
             period: Long,
             limit: Long,
             resetRevision: Long,
+            expectedConfigVersion: Long?,
         ): ChannelKeyDailyRequestAdmission {
             if (limit <= 0) return ChannelKeyDailyRequestAdmission(allowed = false, exhausted = true)
             val window = ChannelKeyDailyWindow(channelKeyId, period, resetRevision)

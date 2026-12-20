@@ -31,7 +31,7 @@ function fixture(ipPolicy = { allowlist: ['203.0.113.0/24', '2001:db8::/32'], de
 }
 
 describe('调用方密钥页面 IP 规则交互', () => {
-  let server, component, app, requests, records
+  let server, component, app, requests, records, toasts
   const settle = async () => { await nextTick(); await delay(35); await nextTick() }
   const button = label => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === label || node.getAttribute('aria-label') === label || node.getAttribute('title') === label)
   async function click(label) {
@@ -49,6 +49,7 @@ describe('调用方密钥页面 IP 规则交互', () => {
   before(async () => {
     server = await createServer({ root: new URL('..', import.meta.url).pathname, configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' })
     const loaded = (await server.ssrLoadModule('/src/components/ClientKeysView.vue')).default
+    toasts = (await server.ssrLoadModule('/src/toast.ts')).toasts
     const { descriptor } = parse(readFileSync(new URL('../src/components/ClientKeysView.vue', import.meta.url), 'utf8'))
     const compiled = compile(descriptor.template.content, { mode: 'function', prefixIdentifiers: true, expressionPlugins: ['typescript'] })
     const { code } = await transform(compiled.code, { loader: 'ts' })
@@ -60,7 +61,13 @@ describe('调用方密钥页面 IP 规则交互', () => {
     }
     component = { ...loaded, ssrRender: undefined, render: new Function('Vue', code)(runtime), components, setup(props, context) { return { ...loaded.setup(props, context), ...components } } }
   })
-  afterEach(() => { app?.unmount(); app = null; document.body.innerHTML = ''; globalThis.fetch = originalFetch })
+  afterEach(() => {
+    app?.unmount()
+    app = null
+    document.body.innerHTML = ''
+    globalThis.fetch = originalFetch
+    if (toasts) toasts.splice(0)
+  })
   after(async () => { await server?.close(); dom.window.close() })
 
   async function mount(keys = [fixture()]) {
@@ -177,5 +184,46 @@ describe('调用方密钥页面 IP 规则交互', () => {
     assert.equal(document.querySelector('#client-key-daily-request-limit').value, '')
     assert.equal(document.querySelector('#client-key-daily-reset-timezone').value, 'UTC')
     assert.equal(document.querySelector('#client-key-daily-reset-time').value, '00:00')
+  })
+
+  it('启停遇到配置版本冲突时刷新列表并提示重新操作', async () => {
+    await mount()
+    const baseFetch = globalThis.fetch
+    let getCount = 0
+    globalThis.fetch = async (url, options = {}) => {
+      const method = options.method ?? 'GET'
+      if (method === 'GET') getCount++
+      if (method === 'PUT') {
+        return new Response(
+          JSON.stringify({ error: { code: 'client_key_update_conflict', message: '配置已变化' } }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return baseFetch(url, options)
+    }
+    await click('停用')
+    assert.equal(getCount, 1)
+    assert.ok(toasts.some((item) => item.message.includes('密钥配置已变化，已刷新列表，请重新操作')))
+  })
+
+  it('保存遇到配置版本冲突时刷新列表并提示重新打开编辑', async () => {
+    await mount()
+    await click('编辑')
+    const baseFetch = globalThis.fetch
+    let getCount = 0
+    globalThis.fetch = async (url, options = {}) => {
+      const method = options.method ?? 'GET'
+      if (method === 'GET') getCount++
+      if (method === 'PUT') {
+        return new Response(
+          JSON.stringify({ error: { code: 'client_key_update_conflict', message: '配置已变化' } }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return baseFetch(url, options)
+    }
+    await click('保存修改')
+    assert.equal(getCount, 1)
+    assert.ok(toasts.some((item) => item.message.includes('密钥配置已变化，已刷新列表，请重新打开编辑后再保存')))
   })
 })

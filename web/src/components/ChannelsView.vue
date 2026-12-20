@@ -4,7 +4,6 @@ import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { api } from '../api'
 import { notify } from '../toast'
 import { clearUpstreamModelCache } from '../upstreamModelCache'
-import { ApiError } from '../types/api'
 import type { ChannelQuotaSettings, QuotaProvider } from '../types/api'
 import { createQuotaDraft, quotaDraftSignature, validateQuotaDraft } from '../utils/channelQuota'
 import type { Channel, ChannelHealthReport, ChannelKeyState, HealthWindow, ModelDefaultPrice, ModelPrice, ProtocolProbeResult, RuntimeOccupancy, UpstreamRequestOverrides } from '../types/api'
@@ -1613,7 +1612,10 @@ async function save(): Promise<void> {
     }
   } catch (cause) {
     notify(errorMessage(cause), 'error')
-    if (cause instanceof ApiError && (cause.code === 'channel_key_state_changed' || cause.code === 'channel_key_config_changed' || cause.code === 'channel_models_changed')) {
+    const conflictCode = typeof cause === 'object' && cause !== null && 'code' in cause
+      ? (cause as { code?: unknown }).code
+      : undefined
+    if (conflictCode === 'channel_key_state_changed' || conflictCode === 'channel_key_config_changed' || conflictCode === 'channel_models_changed') {
       await refreshUntilCurrent(load, () => listDisposed)
     }
   } finally {

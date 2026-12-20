@@ -10,6 +10,8 @@ import java.time.format.DateTimeFormatter
 
 private val RESET_TIME_PATTERN = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
 private val RESET_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+/** 与 `numeric(18, 8)` 存储范围对齐：最多 10 位整数、8 位小数。 */
+val MAX_DAILY_COST_LIMIT: BigDecimal = BigDecimal("10000000000")
 
 /**
  * 每日额度重置规则：按指定时区的本地时刻重置，默认 UTC 00:00。
@@ -87,6 +89,8 @@ private fun quotaWindowStartDate(epochMillis: Long, schedule: DailyResetSchedule
 fun parseDailyCostLimit(value: String?): BigDecimal? {
     if (value == null || value.isBlank()) return null
     val amount = value.trim().toBigDecimalOrNull() ?: throw IllegalArgumentException("每日费用上限必须是数字")
-    if (amount.signum() < 0 || amount.scale() > 8) throw IllegalArgumentException("每日费用上限必须是非负数字，最多 8 位小数")
+    if (amount.signum() < 0 || amount.scale() > 8 || amount >= MAX_DAILY_COST_LIMIT) {
+        throw IllegalArgumentException("每日费用上限必须是非负数字，最多 8 位小数且小于 10000000000")
+    }
     return amount.stripTrailingZeros()
 }

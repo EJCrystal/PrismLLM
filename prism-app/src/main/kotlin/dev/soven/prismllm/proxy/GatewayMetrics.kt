@@ -31,7 +31,7 @@ class GatewayMetrics : AutoCloseable {
         registry.counter("gateway_request_log_write_failures_total")
     private val requestLogDropped =
         registry.counter("gateway_request_log_dropped_total")
-    private val requestSettlementFailures = listOf("pricing", "quota", "metrics", "request_log", "durable_write")
+    private val requestSettlementFailures = listOf("pricing", "quota", "channel_quota", "metrics", "request_log", "durable_write")
         .associateWith { stage ->
             registry.counter("gateway_request_settlement_failures_total", Tags.of("stage", stage))
         }

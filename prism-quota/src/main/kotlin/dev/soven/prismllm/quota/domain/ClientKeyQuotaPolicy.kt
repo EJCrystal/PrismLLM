@@ -1,6 +1,7 @@
 package dev.soven.prismllm.quota.domain
 
 import dev.soven.prismllm.shared.domain.DailyResetSchedule
+import dev.soven.prismllm.shared.domain.MAX_DAILY_COST_LIMIT
 import java.math.BigDecimal
 
 /**
@@ -16,7 +17,16 @@ data class ClientKeyQuotaLimits(
     val resetSchedule: DailyResetSchedule = DailyResetSchedule(),
     /** 重置规则代次；规则变更时递增，用于隔离切换前后的账本与结算。 */
     val resetRevision: Long = 0,
-)
+) {
+    init {
+        require(
+            dailyUsdLimit == null ||
+                (dailyUsdLimit.signum() >= 0 && dailyUsdLimit.scale() <= 8 && dailyUsdLimit < MAX_DAILY_COST_LIMIT),
+        ) {
+            "每日费用上限必须是非负数字，最多 8 位小数且小于 10000000000"
+        }
+    }
+}
 
 /**
  * 按重置周期累计的额度用量。费用按 USD 累计。

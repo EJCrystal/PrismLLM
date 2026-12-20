@@ -174,6 +174,10 @@ describe('channelKeyRateLimit: 渠道密钥限流规则', () => {
       () => buildChannelKeyRateLimitPayload({ enabled: true, dailyUsdLimit: '0.000000001' }),
       /每日费用上限必须是非负数字/,
     )
+    assert.throws(
+      () => buildChannelKeyRateLimitPayload({ enabled: true, dailyUsdLimit: '10000000000' }),
+      /每日费用上限必须小于 10000000000/,
+    )
   })
 
   it('将数字输入产生的科学计数法规范为普通小数，保留八位精度', () => {
@@ -206,8 +210,8 @@ describe('channelKeyRateLimit: 渠道密钥限流规则', () => {
       dailyResetTimezone: ' ',
       dailyResetTime: '',
     })
-    assert.equal(payload.dailyResetTimezone, null)
-    assert.equal(payload.dailyResetTime, null)
+    assert.equal(payload.dailyResetTimezone, 'UTC')
+    assert.equal(payload.dailyResetTime, '00:00')
   })
 
   it('展示当前周期已用每日额度，仅包含配置的上限维度', () => {

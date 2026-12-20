@@ -19,6 +19,7 @@ import dev.soven.prismllm.db.DatabaseFactory
 import dev.soven.prismllm.proxy.GatewayMetrics
 import dev.soven.prismllm.proxy.ReasoningCarryCache
 import dev.soven.prismllm.proxy.RequestFinalizer
+import dev.soven.prismllm.proxy.ChannelQuotaCharge
 import dev.soven.prismllm.proxy.routing.RoutingLiveTraceStore
 import dev.soven.prismllm.proxy.RequestDrain
 import dev.soven.prismllm.shared.domain.Usage
@@ -26,6 +27,7 @@ import dev.soven.prismllm.proxy.isGeminiRequestPath
 import dev.soven.prismllm.requestlog.infra.RequestLogWriter
 import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyWindow
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal
 import dev.soven.prismllm.channel.persistence.KeyProbeLease
@@ -530,7 +532,7 @@ class GatewayApplication(
                 record.requestId, stage, cause.javaClass.simpleName,
             )
         },
-        persistRequest = { record, lease, channelQuotaLease, tokens, cost ->
+        persistRequest = { record, lease, channelQuotaCharges, tokens, cost ->
             var accepted = false
             try {
                 val payload = durableWriteOutbox.requestPayload(
@@ -539,8 +541,9 @@ class GatewayApplication(
                     lease?.quotaLease?.period,
                     tokens,
                     cost,
-                    channelQuotaLease,
+                    null,
                     lease?.quotaLease?.resetRevision ?: 0,
+                    channelQuotaCharges,
                 )
                 try {
                     appendDurableWrite(payload)
@@ -1041,10 +1044,7 @@ class GatewayApplication(
     private suspend fun ensureChannelQuotaSettled(channelKeyId: String, resetRevision: Long, period: Long): Boolean {
         try {
             for (event in durableWriteOutbox.pendingChannelQuotaEvents(channelKeyId, resetRevision, period)) {
-                val receiptId = event.channelQuotaReceiptId ?: continue
-                if (!channelKeyDailyUsageRepository.hasQuotaReceipt(receiptId)) {
-                    settleDurableChannelQuota(event)
-                }
+                settleDurableChannelQuota(event, ChannelKeyDailyWindow(channelKeyId, period, resetRevision))
             }
             return true
         } catch (cause: CancellationException) {
@@ -1055,12 +1055,39 @@ class GatewayApplication(
         }
     }
 
-    private suspend fun settleDurableChannelQuota(payload: DurableWritePayload) {
+    private suspend fun settleDurableChannelQuota(
+        payload: DurableWritePayload,
+        only: ChannelKeyDailyWindow? = null,
+    ) {
+        if (payload.channelQuotaCharges.isNotEmpty()) {
+            for (charge in payload.channelQuotaCharges) {
+                if (only != null && (charge.channelKeyId != only.channelKeyId ||
+                        charge.period != only.period || charge.resetRevision != only.resetRevision)
+                ) continue
+                val cost = BigDecimal(charge.usdCost)
+                if (charge.tokens <= 0 && cost.signum() <= 0) continue
+                if (channelKeyDailyUsageRepository.hasQuotaReceipt(charge.receiptId)) continue
+                channelKeyDailyQuotaService.settle(
+                    ChannelKeyDailyLease(
+                        channelId = charge.channelId,
+                        channelKeyId = charge.channelKeyId,
+                        period = charge.period,
+                        resetRevision = charge.resetRevision,
+                    ),
+                    charge.tokens,
+                    cost,
+                    charge.receiptId,
+                )
+            }
+            return
+        }
         val channelId = payload.channelQuotaChannelId ?: return
         val channelKeyId = payload.channelQuotaKeyId ?: return
         val period = payload.channelQuotaPeriod ?: return
         val resetRevision = payload.channelQuotaRevision
+        if (only != null && (channelKeyId != only.channelKeyId || period != only.period || resetRevision != only.resetRevision)) return
         val receiptId = payload.channelQuotaReceiptId ?: return
+        if (channelKeyDailyUsageRepository.hasQuotaReceipt(receiptId)) return
         val cost = BigDecimal(payload.usdCost)
         if (payload.tokens <= 0 && cost.signum() <= 0) return
         channelKeyDailyQuotaService.settle(

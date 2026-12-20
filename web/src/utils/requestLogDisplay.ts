@@ -235,6 +235,7 @@ const SKIP_REASON_LABELS: Record<string, string> = {
   key_rate_limit_daily_usd: '密钥每日 USD 上限',
   key_disabled: '密钥已停用',
   key_pending_outcome: '密钥停用结果待同步',
+  key_quota_settlement_pending: '密钥用量结算待恢复',
   key_probe_busy: '密钥探测进行中',
   protocol_conversion_unsupported: '协议转换不支持',
   // 历史 OAuth 订阅跳过原因（仅兼容旧请求日志回显）
@@ -252,6 +253,7 @@ const SKIP_REASON_RESULT_LABELS: Record<string, string> = {
   key_rate_limit_daily_usd: '密钥每日 USD 上限',
   key_disabled: '密钥已停用',
   key_pending_outcome: '密钥停用待同步',
+  key_quota_settlement_pending: '密钥结算待恢复',
   key_probe_busy: '密钥探测中',
   protocol_conversion_unsupported: '协议转换不支持',
   // 历史 OAuth 订阅跳过原因（仅兼容旧请求日志回显）

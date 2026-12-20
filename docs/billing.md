@@ -67,8 +67,8 @@ $$\text{渠道覆盖价} > \text{模型默认价} > \text{未定价}$$
 - 每日请求数上限是**硬上限**：通过分钟限流与已结算额度检查后，准入时以单条原子 SQL 占用名额并校验上限，超限直接返回 429 `daily_request_quota_exceeded`；未通过其他准入条件的请求不占用名额。被拒绝的请求同时归还分钟窗口名额，不增加并发占用。
 - 未配置 `dailyRequestLimit` 时不写入请求计数，避免每次准入都更新账本。已准入请求的计数不会因结算、失败或客户端断开而退还。
 - 渠道密钥的每日额度按 `(channelId, keyId)` 作用域覆盖其全部模型：每日请求数在候选通过分钟限流与并发检查、即将发送上游尝试时占用；每日 token 与 USD 在请求结束后按准入周期结算。达到每日上限的候选被跳过；全部候选受限时按既有链路返回 429 `upstream_key_rate_limit_exceeded` 与 `Retry-After`。
-- 渠道密钥命中每日请求/token/USD 任一上限后进入 `AUTO_TEMPORARY`，`autoDisableUntil` 设为下一次重置时间，到期后按单探测与后台清理流程恢复；该停用独立于错误自动禁用规则，不覆盖人工停用或永久停用。已停用密钥在路由阶段不再成为候选，后续请求返回 `503 model_credentials_unavailable` 与恢复提示。
-- 渠道密钥每日用量账本（`channel_key_daily_usage`）按 `(channel_key_id, period)` 保存 `requests`、`tokens` 与 `usd_cost`，结算同样使用事务收据去重和持久补偿；未配置任何每日上限时不写账本。
+- 渠道密钥命中每日请求/token/USD 任一上限后进入 `AUTO_TEMPORARY`，`autoDisableUntil` 设为下一次重置时间，到期后按单探测与后台清理流程恢复；该停用独立于错误自动禁用规则，不覆盖人工停用或永久停用。已停用密钥在路由阶段不再成为候选；仅当模型池中没有其他合格可用候选时，请求才返回 `503 model_credentials_unavailable` 与恢复提示。
+- 渠道密钥每日用量账本（`channel_key_daily_usage`）按 `(channel_key_id, reset_revision, period)` 保存 `requests`、`tokens` 与 `usd_cost`，同一密钥与周期可因重置规则变更保留不同代次的记录；结算同样使用事务收据去重和持久补偿，未配置任何每日上限时不写账本。
 - 修改重置规则立即按新规则计算当前周期；若新旧规则对应当前周期不同，密钥的重置规则代次（`reset_revision`）递增，账本按 `(keyId, resetRevision, period)` 隔离：新窗口从空账本开始，旧规则的迟到请求、结算收尾与持久补偿仍按原代次入账，不会污染新窗口。旧代次账本保留用于审计，不因目标周期账本外观相同而混用。
 - 调用方密钥每日额度账本（`client_key_quota_usage`）与渠道密钥账本均独立于请求日志持久化，不因日志保留清理而删除。RPM 与并发限制仍是单实例控制，共用数据库不等于跨副本准入协调，详见 [路由与容灾](routing-and-resilience.md)。
 
