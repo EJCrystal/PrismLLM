@@ -452,7 +452,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val credential = settings.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt)
             val updated = app.channelRepository.updateKeyQuota(id, keyId, settings.toSettings(), credential, settings.clearCredential)
                 ?: throw notFound("channel_key_not_found", "渠道或该渠道下的密钥不存在")
-            call.respond(updated.toResponse())
+            call.respond(channelResponse(app, updated))
         }
 
         put("/channels/{id}/quota-settings") {
@@ -463,7 +463,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val credential = settings.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt)
             val updated = app.channelRepository.updateQuota(id, settings.toSettings(), credential, settings.clearCredential)
                 ?: throw notFound("channel_not_found", "渠道不存在")
-            call.respond(updated.toResponse())
+            call.respond(channelResponse(app, updated))
         }
 
         get("/system-prompt-settings") {
@@ -655,7 +655,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 put("keyId", keyId)
                 put("modelCount", models.size)
             })
-            call.respond(refreshed.toResponse())
+            call.respond(channelResponse(app, refreshed))
         }
 
         post("/channels/model-discovery") {
@@ -1167,7 +1167,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 quotaCredential = request.quota?.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt),
                 egressProxies = normalizeChannelProxies(app, request.egressProxies.orEmpty()),
             )
-            call.respond(HttpStatusCode.Created, record.toResponse())
+            call.respond(HttpStatusCode.Created, channelResponse(app, record))
         }
 
         put("/channels/{id}") {
@@ -1251,7 +1251,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     updated
                 }
             }
-            call.respond(updated.toResponse())
+            call.respond(channelResponse(app, updated))
         }
 
         post("/channels/{id}/cooldown/clear") {
@@ -2305,7 +2305,7 @@ private fun normalizeUpdatedKeys(
                 if (presence?.present == true && key.configVersion != null) {
                     ChannelKeyRateLimitPolicy()
                 } else {
-                    existingKey.rateLimit.takeIf { it.hasDailyLimit }
+                    existingKey.rateLimit
                 }
             } else null
             ChannelKeyUpdate(
@@ -2857,6 +2857,11 @@ private suspend fun <T> ApplicationCall.receiveJsonWithFields(
         throw badRequest("invalid_json", "请求 JSON 格式无效")
     }
     return raw to value
+}
+
+private suspend fun channelResponse(app: GatewayApplication, channel: ChannelRecord): ChannelResponse {
+    val dailyUsage = app.channelKeyDailyQuotaService.currentUsages(channel.keys)
+    return channel.toResponse(dailyUsage)
 }
 
 private val CLIENT_KEY_CONFIG_FIELDS = setOf(

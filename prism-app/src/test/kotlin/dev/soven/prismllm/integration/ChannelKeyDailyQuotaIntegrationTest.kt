@@ -1,5 +1,7 @@
 package dev.soven.prismllm.integration
 
+import com.sun.net.httpserver.HttpServer
+import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
@@ -35,6 +37,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
+import java.net.InetSocketAddress
 import java.math.BigDecimal
 import java.sql.DriverManager
 import kotlin.test.Test
@@ -108,6 +111,21 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             val usage = listedKey["dailyUsage"]!!.jsonObject
             assertEquals("42", usage["tokens"]!!.jsonPrimitive.content)
             assertEquals("0.5", usage["usdCost"]!!.jsonPrimitive.content)
+
+            // 渠道更新、模型同步等写接口同样应返回真实用量，避免管理台把默认零值当作用量。
+            val updated = client.put("/admin/api/channels/${createdJson["id"]!!.jsonPrimitive.content}") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"daily-channel","baseUrl":"${fake.baseUrl}/ok/v1","authType":"bearer","protocols":["chat_completions"],"enabled":true,"modelMappings":[{"upstreamModel":"m1"}],"keys":[{"id":"$keyId","name":"primary","models":["m1"],"configVersion":${createdKey["configVersion"]!!.jsonPrimitive.content}}]}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, updated.status, updated.bodyAsText())
+            val updatedUsage = Json.parseToJsonElement(updated.bodyAsText()).jsonObject["keys"]!!
+                .jsonArray.single().jsonObject["dailyUsage"]!!.jsonObject
+            assertEquals("42", updatedUsage["tokens"]!!.jsonPrimitive.content)
+            assertEquals("0.5", updatedUsage["usdCost"]!!.jsonPrimitive.content)
 
             val invalidLimits = listOf(
                 """{"enabled":true,"dailyRequestLimit":-1}""",
@@ -794,7 +812,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             awaitCondition("失败尝试的用量结算到产生它的密钥", timeoutMs = 5_000) {
                 app.channelKeyDailyUsageRepository.usage(
                     failedKey.id, period, failedKey.rateLimit.resetRevision,
-                ).tokens == 9L
+                ).tokens == 9L && app.channelRepository.find(failed.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
             }
             assertEquals(2, fake.requests.size)
             assertEquals(0L, app.channelKeyDailyUsageRepository.usage(
@@ -860,6 +878,149 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(3L, app.channelKeyDailyUsageRepository.usage(keyA.id, period, keyA.rateLimit.resetRevision).tokens)
             assertEquals(4L, app.channelKeyDailyUsageRepository.usage(keyB.id, period, keyB.rateLimit.resetRevision).tokens)
         }
+    }
+
+    @Test
+    fun `search proxy consumes daily request quota on every upstream call`() = runBlocking {
+        val searchServer = startSearchServer()
+        try {
+            app.webSearchSettingsRepository.save(
+                WebSearchSettingsRecord(
+                    enabled = true,
+                    provider = "tavily",
+                    apiKey = "fixture-key",
+                    baseUrl = "http://127.0.0.1:${searchServer.address.port}",
+                    maxResults = 3,
+                    timeoutMs = 2_000,
+                    maxRounds = 2,
+                    maxPageChars = 2_000,
+                    updatedAt = 0,
+                ),
+            )
+            val channel = createDailyChannel(
+                name = "search-rounds",
+                rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 10),
+                scenario = "web-search",
+            )
+            exposeAsModel("search-rounds-model", channel to "m1")
+            val clientKey = createClientKey()
+            val key = channel.keys.single()
+            val period = dailyQuotaPeriod(System.currentTimeMillis(), key.rateLimit.resetSchedule)
+
+            testApplication {
+                application { app.install(this) }
+                val response = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $clientKey")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"search-rounds-model","input":"latest go","tools":[{"type":"web_search"}]}""")
+                }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                assertEquals(2, fake.requests.size)
+                awaitCondition("搜索每一轮都占用并结算每日用量", timeoutMs = 5_000) {
+                    val usage = app.channelKeyDailyUsageRepository.usage(key.id, period, key.rateLimit.resetRevision)
+                    usage.requests == 2L && usage.tokens == 37L
+                }
+            }
+        } finally {
+            searchServer.stop(0)
+        }
+    }
+
+    @Test
+    fun `search proxy denies a later round once daily request quota is exhausted`() = runBlocking {
+        val searchServer = startSearchServer()
+        try {
+            app.webSearchSettingsRepository.save(
+                WebSearchSettingsRecord(
+                    enabled = true,
+                    provider = "tavily",
+                    apiKey = "fixture-key",
+                    baseUrl = "http://127.0.0.1:${searchServer.address.port}",
+                    maxResults = 3,
+                    timeoutMs = 2_000,
+                    maxRounds = 2,
+                    maxPageChars = 2_000,
+                    updatedAt = 0,
+                ),
+            )
+            val channel = createDailyChannel(
+                name = "search-limit",
+                rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 1),
+                scenario = "web-search",
+            )
+            exposeAsModel("search-limit-model", channel to "m1")
+            val clientKey = createClientKey()
+            val key = channel.keys.single()
+            val period = dailyQuotaPeriod(System.currentTimeMillis(), key.rateLimit.resetSchedule)
+
+            testApplication {
+                application { app.install(this) }
+                val response = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $clientKey")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"search-limit-model","input":"latest go","tools":[{"type":"web_search"}]}""")
+                }
+                assertEquals(HttpStatusCode.TooManyRequests, response.status, response.bodyAsText())
+                assertEquals(1, fake.requests.size)
+                awaitCondition("首轮用尽每日请求后停用密钥", timeoutMs = 5_000) {
+                    app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
+                }
+                awaitCondition("首轮用量结算完成", timeoutMs = 5_000) {
+                    val usage = app.channelKeyDailyUsageRepository.usage(key.id, period, key.rateLimit.resetRevision)
+                    usage.requests == 1L && usage.tokens == 12L
+                }
+            }
+        } finally {
+            searchServer.stop(0)
+        }
+    }
+
+    @Test
+    fun `per-request channel price is settled even when response has no token usage`() = runBlocking {
+        val channel = createDailyChannel(
+            name = "per-request-usage-less",
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyUsdLimit = BigDecimal("0.05")),
+            scenario = "no-usage",
+        )
+        app.modelPriceRepository.create(
+            channelId = channel.id,
+            upstreamModel = "m1",
+            currency = "USD",
+            inputPricePerMillion = BigDecimal.ZERO,
+            outputPricePerMillion = BigDecimal.ZERO,
+            cachedInputPricePerMillion = null,
+            pricingMode = dev.soven.prismllm.pricing.domain.PricingMode.PER_REQUEST,
+            perRequestPrice = BigDecimal("0.05"),
+        )
+        exposeAsModel("per-request-usage-less-model", channel to "m1")
+        val clientKey = createClientKey()
+        val key = channel.keys.single()
+        val period = dailyQuotaPeriod(System.currentTimeMillis(), key.rateLimit.resetSchedule)
+
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $clientKey")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"per-request-usage-less-model","stream":true,"messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            awaitCondition("无 usage 的成功请求仍按次结算并停用", timeoutMs = 5_000) {
+                val usage = app.channelKeyDailyUsageRepository.usage(key.id, period, key.rateLimit.resetRevision)
+                usage.usdCost >= BigDecimal("0.05") &&
+                    app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
+            }
+        }
+    }
+
+    private fun startSearchServer(): HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        createContext("/search") { exchange ->
+            val bytes = """{"results":[{"title":"Fixture result","url":"https://example.com/result","content":"Local fixture response"}]}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        start()
     }
 
     private suspend fun createDailyChannel(

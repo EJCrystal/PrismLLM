@@ -64,7 +64,7 @@ class ChannelKeyDailyUsageRepository(private val database: Database) : ChannelKe
             exec("SET LOCAL statement_timeout = '3s'")
             if (expectedConfigVersion != null) {
                 val current = exec(
-                    "select 1 from channel_keys where id = ? and config_version = ? and quota_reset_revision = ?",
+                    "select 1 from channel_keys where id = ? and config_version = ? and quota_reset_revision = ? for share",
                     listOf(
                         TextColumnType() to channelKeyId,
                         LongColumnType() to expectedConfigVersion,

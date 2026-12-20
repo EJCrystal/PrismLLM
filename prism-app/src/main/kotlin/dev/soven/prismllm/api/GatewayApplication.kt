@@ -1066,7 +1066,6 @@ class GatewayApplication(
                 ) continue
                 val cost = BigDecimal(charge.usdCost)
                 if (charge.tokens <= 0 && cost.signum() <= 0) continue
-                if (channelKeyDailyUsageRepository.hasQuotaReceipt(charge.receiptId)) continue
                 channelKeyDailyQuotaService.settle(
                     ChannelKeyDailyLease(
                         channelId = charge.channelId,
@@ -1087,7 +1086,6 @@ class GatewayApplication(
         val resetRevision = payload.channelQuotaRevision
         if (only != null && (channelKeyId != only.channelKeyId || period != only.period || resetRevision != only.resetRevision)) return
         val receiptId = payload.channelQuotaReceiptId ?: return
-        if (channelKeyDailyUsageRepository.hasQuotaReceipt(receiptId)) return
         val cost = BigDecimal(payload.usdCost)
         if (payload.tokens <= 0 && cost.signum() <= 0) return
         channelKeyDailyQuotaService.settle(
