@@ -976,6 +976,53 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `search proxy settles usage from a failed upstream round`() = runBlocking {
+        val searchServer = startSearchServer()
+        try {
+            app.webSearchSettingsRepository.save(
+                WebSearchSettingsRecord(
+                    enabled = true,
+                    provider = "tavily",
+                    apiKey = "fixture-key",
+                    baseUrl = "http://127.0.0.1:${searchServer.address.port}",
+                    maxResults = 3,
+                    timeoutMs = 2_000,
+                    maxRounds = 2,
+                    maxPageChars = 2_000,
+                    updatedAt = 0,
+                ),
+            )
+            val channel = createDailyChannel(
+                name = "search-failed-round-usage",
+                rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 5, dailyRequestLimit = 10),
+                scenario = "web-search-fail-with-usage",
+            )
+            exposeAsModel("search-failed-round-model", channel to "m1")
+            val clientKey = createClientKey()
+            val key = channel.keys.single()
+            val period = dailyQuotaPeriod(System.currentTimeMillis(), key.rateLimit.resetSchedule)
+
+            testApplication {
+                application { app.install(this) }
+                val response = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $clientKey")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"search-failed-round-model","input":"latest go","tools":[{"type":"web_search"}]}""")
+                }
+                assertEquals(HttpStatusCode.BadGateway, response.status, response.bodyAsText())
+                assertEquals(1, fake.requests.size)
+                awaitCondition("失败搜索轮次仍结算已产生用量并停用", timeoutMs = 5_000) {
+                    val usage = app.channelKeyDailyUsageRepository.usage(key.id, period, key.rateLimit.resetRevision)
+                    usage.requests == 1L && usage.tokens == 9L &&
+                        app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
+                }
+            }
+        } finally {
+            searchServer.stop(0)
+        }
+    }
+
+    @Test
     fun `per-request channel price is settled even when response has no token usage`() = runBlocking {
         val channel = createDailyChannel(
             name = "per-request-usage-less",

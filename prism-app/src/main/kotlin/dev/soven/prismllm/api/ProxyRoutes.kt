@@ -2033,53 +2033,61 @@ private suspend fun searchChatCaller(
         val requestBody = policy.body(body, candidate.upstreamModel, app.config.requestBodyLimitBytes).toString()
         val quotaLease = quotaHooks?.acquireForCall()
         var succeeded = false
-        withUpstreamClient(app, egressProxy) { egressClient ->
-            app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
-                state.upstreamCallStarted = true
-                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, state.usage)
-                val response = egressClient.post(upstreamUrl) {
-                    applyUpstreamAuthentication(
-                        credential = credential,
-                        authType = authType,
-                        protocol = upstreamProtocol,
-                        anthropicVersion = call.request.headers["anthropic-version"],
-                        anthropicBeta = call.request.headers["anthropic-beta"],
-                    )
-                    header("traceparent", traceparent)
-                    header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                    policy.applyHeaders(this)
-                    setBody(TextContent(requestBody, ContentType.Application.Json))
+        var parsedUsage: Usage? = null
+        try {
+            withUpstreamClient(app, egressProxy) { egressClient ->
+                app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
+                    state.upstreamCallStarted = true
+                    state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, state.usage)
+                    val response = egressClient.post(upstreamUrl) {
+                        applyUpstreamAuthentication(
+                            credential = credential,
+                            authType = authType,
+                            protocol = upstreamProtocol,
+                            anthropicVersion = call.request.headers["anthropic-version"],
+                            anthropicBeta = call.request.headers["anthropic-beta"],
+                        )
+                        header("traceparent", traceparent)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        policy.applyHeaders(this)
+                        setBody(TextContent(requestBody, ContentType.Application.Json))
+                    }
+                    state.upstreamStatus = response.status.value
+                    if (state.attemptFirstTokenMs == null) {
+                        val firstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
+                        state.attemptFirstTokenMs = firstTokenMs
+                        state.firstTokenMs = firstTokenMs
+                        state.liveTrace?.firstToken(firstTokenMs)
+                    }
+                    val text = readSearchResponseBody(response)
+                    if (!response.status.isSuccess()) {
+                        // 失败响应也可能携带已产生的用量；解析后仍要按原租约结算。
+                        runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()?.let { errorJson ->
+                            parsedUsage = UsageParser.fromJson(errorJson)
+                        }
+                        val rawError = upstreamException(
+                            response.status,
+                            text,
+                            retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
+                            upstreamProtocol,
+                            allowNativeMessagesError = false,
+                        )
+                        throw applyRequestRuleAction(app, candidate, rawError, state)
+                    }
+                    val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+                        ?: throw GatewayError(
+                            HttpStatusCode.BadGateway, "upstream_invalid_response", "上游返回了无效 JSON", "api_error",
+                            retryable = true,
+                        )
+                    state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
+                    parsedUsage = UsageParser.fromJson(json)
+                    succeeded = true
+                    json
                 }
-                state.upstreamStatus = response.status.value
-                if (state.attemptFirstTokenMs == null) {
-                    val firstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
-                    state.attemptFirstTokenMs = firstTokenMs
-                    state.firstTokenMs = firstTokenMs
-                    state.liveTrace?.firstToken(firstTokenMs)
-                }
-                val text = readSearchResponseBody(response)
-                if (!response.status.isSuccess()) {
-                    val rawError = upstreamException(
-                        response.status,
-                        text,
-                        retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
-                        upstreamProtocol,
-                        allowNativeMessagesError = false,
-                    )
-                    throw applyRequestRuleAction(app, candidate, rawError, state)
-                }
-                val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
-                    ?: throw GatewayError(
-                        HttpStatusCode.BadGateway, "upstream_invalid_response", "上游返回了无效 JSON", "api_error",
-                        retryable = true,
-                    )
-                state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
-                succeeded = true
-                json
             }
-        }.also { json ->
+        } finally {
             if (quotaLease != null) {
-                quotaHooks?.settle(quotaLease, UsageParser.fromJson(json), succeeded)
+                quotaHooks?.settle(quotaLease, parsedUsage, succeeded)
             }
         }
     }
