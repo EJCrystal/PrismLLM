@@ -8,6 +8,7 @@ import dev.soven.prismllm.requestlog.domain.RequestLogQuery
 import dev.soven.prismllm.requestlog.domain.RequestLogFilterOption
 import dev.soven.prismllm.requestlog.domain.RequestLogFilterOptions
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
+import dev.soven.prismllm.requestlog.infra.RequestBodyCodec
 import dev.soven.prismllm.requestlog.infra.UpstreamAttemptCodec
 import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.pricing.persistence.PricingTierCodec
@@ -59,6 +60,8 @@ import java.math.BigDecimal
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
+
+data class LegacyRequestBodyRow(val logId: Long, val bodyBase64: String)
 
 /**
  * 请求日志持久化。请求正文在单独表中按需保存，成功响应正文不保存。
@@ -157,7 +160,8 @@ class RequestLogRepository(
         record.requestBody?.let { body ->
             RequestLogBodies.insert {
                 it[RequestLogBodies.logId] = logId
-                it[bodyBase64] = Base64.getEncoder().encodeToString(body.toByteArray(Charsets.UTF_8))
+                it[bodyBase64] = null
+                it[bodyGzip] = RequestBodyCodec.compress(body)
             }
         }
         indexAttempts(logId, record)
@@ -165,11 +169,52 @@ class RequestLogRepository(
     }
 
     suspend fun findRequestBody(logId: Long): String? = suspendTransaction(database) {
-        RequestLogBodies.select(RequestLogBodies.bodyBase64)
+        RequestLogBodies.select(RequestLogBodies.bodyBase64, RequestLogBodies.bodyGzip)
             .where { RequestLogBodies.logId eq logId }
             .singleOrNull()
-            ?.get(RequestLogBodies.bodyBase64)
-            ?.let { Base64.getDecoder().decode(it).toString(Charsets.UTF_8) }
+            ?.let { row ->
+                row[RequestLogBodies.bodyGzip]?.let(RequestBodyCodec::decompress)
+                    ?: row[RequestLogBodies.bodyBase64]?.let {
+                        Base64.getDecoder().decode(it).toString(Charsets.UTF_8)
+                    }
+            }
+    }
+
+    suspend fun countLegacyRequestBodyRows(): Long = suspendTransaction(database) {
+        RequestLogBodies.select(RequestLogBodies.logId)
+            .where { RequestLogBodies.bodyGzip.isNull() and RequestLogBodies.bodyBase64.isNotNull() }
+            .count()
+    }
+
+    suspend fun nextLegacyRequestBodyBatch(afterLogId: Long, limit: Int): List<LegacyRequestBodyRow> {
+        require(limit in 1..100) { "limit must be between 1 and 100" }
+        return suspendTransaction(database) {
+            RequestLogBodies.select(RequestLogBodies.logId, RequestLogBodies.bodyBase64)
+                .where {
+                    RequestLogBodies.bodyGzip.isNull() and
+                        RequestLogBodies.bodyBase64.isNotNull() and
+                        (RequestLogBodies.logId greater afterLogId)
+                }
+                .orderBy(RequestLogBodies.logId to SortOrder.ASC)
+                .limit(limit)
+                .mapNotNull { row ->
+                    row[RequestLogBodies.bodyBase64]?.let { body ->
+                        LegacyRequestBodyRow(row[RequestLogBodies.logId], body)
+                    }
+                }
+        }
+    }
+
+    /** 只压缩仍为 Base64 的行；并发或重试已处理的行返回 false，可安全跳过。 */
+    suspend fun replaceLegacyRequestBody(logId: Long, gzip: ByteArray): Boolean = suspendTransaction(database) {
+        RequestLogBodies.update({
+            (RequestLogBodies.logId eq logId) and
+                RequestLogBodies.bodyGzip.isNull() and
+                RequestLogBodies.bodyBase64.isNotNull()
+        }) {
+            it[bodyGzip] = gzip
+            it[bodyBase64] = null
+        } > 0
     }
 
     /** Bounded, restart-safe historical indexing; live writes are indexed atomically above. */

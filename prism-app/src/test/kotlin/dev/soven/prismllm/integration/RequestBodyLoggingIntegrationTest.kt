@@ -1,6 +1,8 @@
 package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.api.GatewayApplication
+import dev.soven.prismllm.api.RequestBodyCompressionMode
+import dev.soven.prismllm.api.RequestBodyCompressionStatus
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -17,11 +19,14 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.sql.DriverManager
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -294,6 +299,132 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(1, app.logRetentionService.cleanExpired().deleted)
         assertNull(app.requestLogRepository.findRequestBody(oldId))
         assertEquals("recent", app.requestLogRepository.findRequestBody(recentId))
+    }
+
+    @Test
+    fun storedBodiesUseGzipWhileLegacyBase64RowsRemainReadable() = runBlocking {
+        val now = System.currentTimeMillis()
+        val body = "{\"model\":\"binary\",\"messages\":\"中文\u0000😀\"}" + "x".repeat(4096)
+        app.requestLogRepository.insert(requestLog("gzip-body", now).copy(requestBody = body))
+        val stored = app.requestLogRepository.list(10).first { it.requestId == "gzip-body" }
+
+        assertEquals(body, app.requestLogRepository.findRequestBody(stored.id!!))
+        assertEquals(
+            1,
+            scalarInt(
+                "select count(*) from request_log_bodies where log_id = ? and body_gzip is not null and body_base64 is null",
+                stored.id!!,
+            ),
+        )
+
+        app.requestLogRepository.insert(requestLog("legacy-body", now))
+        val legacy = app.requestLogRepository.list(10).first { it.requestId == "legacy-body" }
+        executeSql(
+            "insert into request_log_bodies (log_id, body_base64) values (?, ?)",
+            legacy.id!!,
+            Base64.getEncoder().encodeToString("legacy-body-中文".toByteArray(Charsets.UTF_8)),
+        )
+        assertEquals("legacy-body-中文", app.requestLogRepository.findRequestBody(legacy.id!!))
+    }
+
+    @Test
+    fun historicalBodyCompressionCanVerifyStopAndResume() = runBlocking {
+        val now = System.currentTimeMillis()
+        val bodies = (1..4).associate { index ->
+            val text = "legacy-body-$index-中文-" + "x".repeat(2048)
+            val logId = app.requestLogRepository.insertWithId(requestLog("legacy-compress-$index", now + index))!!
+            executeSql(
+                "insert into request_log_bodies (log_id, body_base64) values (?, ?)",
+                logId,
+                Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)),
+            )
+            logId to text
+        }
+
+        assertEquals(
+            "running",
+            app.startRequestBodyCompression(RequestBodyCompressionMode.VERIFY, batchSize = 2, pauseMs = 0).state,
+        )
+        val verified = awaitCompression { it.state == "completed" && it.mode == "verify" }
+        assertEquals(4, verified.scannedRows)
+        assertEquals(4, verified.lastVerifiedRows)
+        assertEquals(0, scalarInt("select count(*) from request_log_bodies where body_gzip is not null"))
+
+        assertEquals(
+            "running",
+            app.startRequestBodyCompression(RequestBodyCompressionMode.COMPRESS, batchSize = 1, pauseMs = 800).state,
+        )
+        awaitCompression { it.mode == "compress" && it.processedRows >= 1 }
+        app.requestBodyCompressionService.stop()
+        val paused = awaitCompression { it.state == "paused" }
+        assertEquals("compress", paused.mode)
+        assertTrue(paused.processedRows in 1L..3L)
+
+        assertEquals(
+            "paused",
+            app.requestBodyCompressionService.status().state,
+        )
+        app.resumeRequestBodyCompression(batchSize = 4, pauseMs = 0)
+        val completed = awaitCompression { it.state == "completed" && it.mode == "compress" }
+        assertEquals(4, completed.scannedRows)
+        assertEquals(4, completed.processedRows)
+        assertEquals(0, completed.remainingRows)
+
+        bodies.forEach { (logId, text) ->
+            assertEquals(text, app.requestLogRepository.findRequestBody(logId))
+        }
+        assertEquals(
+            0,
+            scalarInt("select count(*) from request_log_bodies where body_gzip is null and body_base64 is not null"),
+        )
+    }
+
+    @Test
+    fun compressionTaskApiRequiresAdminAndVerificationBeforeCompression() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val admin = jsonClient()
+            val (cookie, csrf) = admin.loginAdmin()
+
+            assertEquals(
+                HttpStatusCode.Unauthorized,
+                client.get("/admin/api/request-log-bodies/compression").status,
+            )
+            val status = admin.get("/admin/api/request-log-bodies/compression") {
+                header(HttpHeaders.Cookie, cookie)
+            }
+            assertEquals(HttpStatusCode.OK, status.status)
+            assertEquals("idle", Json.parseToJsonElement(status.bodyAsText()).jsonObject["state"]!!.jsonPrimitive.content)
+
+            val start = admin.post("/admin/api/request-log-bodies/compression/start") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.BadRequest, start.status)
+            assertTrue(start.bodyAsText().contains("request_body_compression_not_verified"))
+        }
+    }
+
+    private suspend fun awaitCompression(
+        timeoutMs: Long = 10_000,
+        predicate: (RequestBodyCompressionStatus) -> Boolean,
+    ): RequestBodyCompressionStatus {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val status = app.requestBodyCompressionService.status()
+            if (predicate(status)) return status
+            delay(25)
+        }
+        throw AssertionError("compression task did not reach expected state: " + app.requestBodyCompressionService.status())
+    }
+
+    private fun executeSql(sql: String, vararg parameters: Any) {
+        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.prepareStatement(sql).use { statement ->
+                parameters.forEachIndexed { index, parameter -> statement.setObject(index + 1, parameter) }
+                statement.executeUpdate()
+            }
+        }
     }
 
     private suspend fun prepareProxy(): String {

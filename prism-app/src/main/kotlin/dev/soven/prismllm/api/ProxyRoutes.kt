@@ -103,6 +103,7 @@ import io.ktor.server.routing.post
 import io.ktor.util.cio.ChannelWriteException
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.ClosedByteChannelException
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.charsets.TooLongLineException
 import io.ktor.utils.io.core.readBytes
@@ -1032,6 +1033,18 @@ private suspend fun handleProxyRequest(
         errorMessage = "${e.field}: ${e.message}".asLogMessage()
         if (state.committed) throw e
         throw badRequest("protocol_conversion_unsupported", "${e.field}: ${e.message}")
+    } catch (e: ClosedByteChannelException) {
+        statusCode = 499
+        errorCode = "client_disconnect"
+        failureStage = FailureStage.CLIENT
+        errorMessage = "客户端连接中断"
+        throw clientDisconnected()
+    } catch (e: ChannelWriteException) {
+        statusCode = 499
+        errorCode = "client_disconnect"
+        failureStage = FailureStage.CLIENT
+        errorMessage = "客户端连接中断"
+        throw clientDisconnected()
     } catch (e: Throwable) {
         statusCode = if (state.committed) HttpStatusCode.OK.value else HttpStatusCode.InternalServerError.value
         errorCode = if (state.committed) "stream_interrupted" else "internal_error"
@@ -1488,6 +1501,8 @@ private suspend fun proxySearchStream(
             val finalResult = if (restorer != null) result.copy(parts = restoredParts) else result
             emitter.completed(finalResult).forEach { emit(it, markStreaming = false) }
         }
+    } catch (e: ClosedByteChannelException) {
+        throw clientDisconnected()
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     }
@@ -1519,6 +1534,8 @@ private suspend fun proxySearchJson(
             ContentType.Application.Json,
             HttpStatusCode.OK,
         )
+    } catch (e: ClosedByteChannelException) {
+        throw clientDisconnected()
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     }
@@ -2157,6 +2174,8 @@ private suspend fun proxyStream(
                 }
             }
         }
+    } catch (e: ClosedByteChannelException) {
+        throw clientDisconnected()
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     } catch (e: TimeoutCancellationException) {
@@ -2174,6 +2193,7 @@ private suspend fun proxyStream(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
+        if (e.isClientDisconnect()) throw clientDisconnected()
         throw transportFailure(state.committed)
     } finally {
         app.upstreamOccupancy.end(occupancySlot)
@@ -2280,6 +2300,8 @@ private suspend fun proxyJson(
                 call.respondText(restoredBody, ContentType.Application.Json, response.status)
             }
         }
+    } catch (e: ClosedByteChannelException) {
+        throw clientDisconnected()
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     } catch (e: TimeoutCancellationException) {
@@ -2297,6 +2319,7 @@ private suspend fun proxyJson(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
+        if (e.isClientDisconnect()) throw clientDisconnected()
         throw transportFailure(state.committed)
     } finally {
         app.upstreamOccupancy.end(occupancySlot)
