@@ -2064,6 +2064,10 @@ private suspend fun searchChatCaller(
                         // 失败响应也可能携带已产生的用量；解析后仍要按原租约结算。
                         runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()?.let { errorJson ->
                             parsedUsage = UsageParser.fromJson(errorJson)
+                            parsedUsage?.let { usage ->
+                                state.attemptUsage = addUsage(state.attemptUsage, usage)
+                                state.liveTrace?.updateUsage(addUsage(state.usage, state.attemptUsage))
+                            }
                         }
                         val rawError = upstreamException(
                             response.status,

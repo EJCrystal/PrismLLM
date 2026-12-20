@@ -1016,6 +1016,11 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
                     usage.requests == 1L && usage.tokens == 9L &&
                         app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
                 }
+                val clientKeyRecord = app.clientKeyRepository.list().single()
+                awaitCondition("失败搜索轮次用量同步到调用方账本与请求日志", timeoutMs = 5_000) {
+                    app.clientKeyQuotaRepository.usage(clientKeyRecord.id, period).dailyTokens == 9L &&
+                        app.requestLogRepository.list(10).firstOrNull()?.totalTokens == 9L
+                }
             }
         } finally {
             searchServer.stop(0)
