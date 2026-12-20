@@ -64,6 +64,10 @@ const activeActionLabels: Record<string, string> = {
   'notification.test': '发送测试通知',
   'request_log.retention.update': '更新请求日志保留策略',
   'request_log.cleanup': '清理请求日志',
+  'request_body_compression.verify': '验证历史请求正文压缩',
+  'request_body_compression.start': '开始历史请求正文压缩',
+  'request_body_compression.stop': '暂停历史请求正文压缩',
+  'request_body_compression.resume': '继续历史请求正文压缩',
 }
 
 /** 历史 OAuth / Antigravity 审计动作文案（仅用于回显旧日志，不再出现在筛选下拉中）。 */

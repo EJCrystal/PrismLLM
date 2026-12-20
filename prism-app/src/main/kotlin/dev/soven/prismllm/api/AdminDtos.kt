@@ -688,6 +688,41 @@ data class UpdateRetentionPolicyRequest(
 @Serializable
 data class CleanupResultResponse(val deleted: Long, val cutoff: Long)
 
+@Serializable
+data class RequestBodyCompressionStatusResponse(
+    val state: String,
+    val mode: String? = null,
+    val cursorLogId: Long,
+    val scannedRows: Long,
+    val processedRows: Long,
+    val failedRows: Long,
+    val bytesBefore: Long,
+    val bytesAfter: Long,
+    val lastVerifiedAt: Long? = null,
+    val lastVerifiedRows: Long? = null,
+    val remainingRows: Long,
+    val error: String? = null,
+    val updatedAt: Long,
+    val completedAt: Long? = null,
+)
+
+internal fun RequestBodyCompressionStatus.toResponse() = RequestBodyCompressionStatusResponse(
+    state = state,
+    mode = mode,
+    cursorLogId = cursorLogId,
+    scannedRows = scannedRows,
+    processedRows = processedRows,
+    failedRows = failedRows,
+    bytesBefore = bytesBefore,
+    bytesAfter = bytesAfter,
+    lastVerifiedAt = lastVerifiedAt,
+    lastVerifiedRows = lastVerifiedRows,
+    remainingRows = remainingRows,
+    error = error,
+    updatedAt = updatedAt,
+    completedAt = completedAt,
+)
+
 fun UsageReport.toResponse() = UsageReportResponse(
     from = from,
     to = to,

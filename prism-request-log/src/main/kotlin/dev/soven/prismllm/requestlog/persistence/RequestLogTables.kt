@@ -68,7 +68,8 @@ object RequestLogs : Table("request_logs") {
 
 object RequestLogBodies : Table("request_log_bodies") {
     val logId = long("log_id").references(RequestLogs.id, onDelete = ReferenceOption.CASCADE)
-    val bodyBase64 = text("body_base64")
+    val bodyBase64 = text("body_base64").nullable()
+    val bodyGzip = binary("body_gzip").nullable()
 
     override val primaryKey = PrimaryKey(logId)
 }
