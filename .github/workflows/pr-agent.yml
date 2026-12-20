@@ -776,7 +776,7 @@ jobs:
             Do not repeat a finding that the current code has already fixed. If the code quoted in a previous finding no longer exists, mark that finding resolved instead of reporting it again.
             Do not report pure style, refactoring, or micro-performance suggestions unless they can cause incorrect behavior or a test failure. Avoid duplicate findings for the same root cause.
           PR_REVIEWER.ENABLE_LARGE_PR_CHUNKING: "true"
-          PR_REVIEWER.MAX_NUMBER_OF_CALLS: "3"
+          PR_REVIEWER.MAX_NUMBER_OF_CALLS: ${{ github.event_name == 'workflow_dispatch' && '6' || '3' }}
           # 默认 3 条；命中上限时 PR-Agent 会把该轮判为 partial，不再把已修复的意见转为
           # RESOLVED（判定条件是 len(findings) < num_max_findings）。大 PR（如测试拆分）
           # 一轮可能报 30+ 条，10 条会稳定判 partial 并让门禁死锁，这里留足余量。
@@ -792,7 +792,11 @@ jobs:
       # 网关零请求）却把门禁标成通过。这里以 HEAD SHA 上 PR-Agent 的实际输出
       # （review 或评论）为准，没有则判失败，避免假阳性放行。
       - name: Verify review landed and update AI Review Gate
-        if: always()
+        if: >-
+          always() &&
+          (github.event_name == 'workflow_dispatch' ||
+           github.event.comment.body == '/review' ||
+           startsWith(github.event.comment.body, '/review '))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -817,8 +821,7 @@ jobs:
             exit 1
           fi
 
-          landed=false
-          LANDED_BODIES=""
+          COVERAGE=missing
           # OUTCOME 非 success 时下面的 read 不会执行；先初始化为 0，保证
           # set -u 下后续计数比较始终有定义。
           ACTIVE_FINDINGS=0
@@ -826,55 +829,9 @@ jobs:
           STALE_FINDINGS=0
           UNRESOLVED_FINDINGS=0
           if [ "$OUTCOME" = "success" ]; then
-            # PR-Agent 的输出：issue 评论（walkthrough/摘要）或 review（/review 的评审）。
-            # 以 HEAD SHA 起算：本次运行之后才产生的 bot 输出才算本次审查落地。
+            # 持久评论可能原地更新；须从本轮更新的审查正文判断覆盖，链接通知不算审查。
             START_EPOCH=$(gh api "repos/${REPO}/actions/runs/${GITHUB_RUN_ID}" -q .run_started_at | xargs -I{} date -d "{}" +%s)
-            START_EPOCH=$((START_EPOCH - 60))
-            while IFS= read -r line; do
-              created=$(echo "$line" | jq -r '.createdAt // empty')
-              [ -z "$created" ] && continue
-              author=$(echo "$line" | jq -r '.author')
-              body=$(echo "$line" | jq -r '.body // ""')
-              created_epoch=$(date -d "$created" +%s 2>/dev/null || echo 0)
-              case "$author" in
-                github-actions*|pr-agent*|qodo*)
-                  if [ "$created_epoch" -ge "$START_EPOCH" ]; then
-                    # 排除本 workflow 自身发出的提示评论与失败错误消息，避免假阳性
-                    if echo "$body" | grep -qiE "检测到 CodeRabbit|ai-review-tier:|coderabbit-skip-invite|Failed to review PR"; then
-                      continue
-                    fi
-                    if echo "$body" | grep -qiE "PR Reviewer Guide|PR Code Suggestions|<!-- pr-agent:|Persistent review" \
-                       || { echo "$body" | grep -qiE "pr-agent" && echo "$body" | grep -q "${HEAD_SHA:0:7}"; }; then
-                      landed=true
-                      LANDED_BODIES="${LANDED_BODIES}${body}"$'\n'
-                    fi
-                  fi
-                  ;;
-              esac
-            done < <(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json comments --jq '.comments[] | {createdAt, author: (.author.login // ""), body: (.body // "")}')
-            if [ "$landed" != "true" ]; then
-              while IFS= read -r line; do
-                created=$(echo "$line" | jq -r '.submittedAt // empty')
-                [ -z "$created" ] && continue
-                author=$(echo "$line" | jq -r '.author')
-                body=$(echo "$line" | jq -r '.body // ""')
-                created_epoch=$(date -d "$created" +%s 2>/dev/null || echo 0)
-                case "$author" in
-                  github-actions*|pr-agent*|qodo*)
-                    if [ "$created_epoch" -ge "$START_EPOCH" ]; then
-                      if echo "$body" | grep -qiE "检测到 CodeRabbit|ai-review-tier:|coderabbit-skip-invite|Failed to review PR"; then
-                        continue
-                      fi
-                      if echo "$body" | grep -qiE "PR Reviewer Guide|PR Code Suggestions|<!-- pr-agent:|Persistent review" \
-                         || { echo "$body" | grep -qiE "pr-agent" && echo "$body" | grep -q "${HEAD_SHA:0:7}"; }; then
-                        landed=true
-                        LANDED_BODIES="${LANDED_BODIES}${body}"$'\n'
-                      fi
-                    fi
-                    ;;
-                esac
-              done < <(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json reviews --jq '.reviews[] | {submittedAt, author: (.author.login // ""), body: (.body // "")}')
-            fi
+            REVIEW_SINCE=$(date -u -d "@$START_EPOCH" '+%Y-%m-%dT%H:%M:%SZ')
 
             # 产出存在不等于意见已解决：PR-Agent 把结构化 findings 埋在评论末尾的
             #   <!-- pr-agent-review-state:v1
@@ -889,7 +846,7 @@ jobs:
             # 脚本还会校验状态块作者、当前 HEAD、状态块结构；任何解析/请求失败都按
             # 未通过处理（fail closed），不要静默放行。
             set +e
-            REVIEW_STATE=$(python3 .github/scripts/pr_agent_gate.py)
+            REVIEW_STATE=$(PR_NUMBER="$PR_NUMBER" REVIEW_SINCE="$REVIEW_SINCE" python3 .github/scripts/pr_agent_gate.py)
             GATE_STATUS=$?
             set -e
             if [ "${GATE_STATUS}" -ne 0 ]; then
@@ -904,31 +861,26 @@ jobs:
                 -f description="${GATE_DESCRIPTION}" || true
               exit 1
             fi
-            read -r ACTIVE_FINDINGS WAIVED_FINDINGS STALE_FINDINGS UNRESOLVED_FINDINGS <<< "${REVIEW_STATE}"
-            echo "PR-Agent ACTIVE=${ACTIVE_FINDINGS} waived=${WAIVED_FINDINGS} stale=${STALE_FINDINGS} unresolved=${UNRESOLVED_FINDINGS}"
+            read -r ACTIVE_FINDINGS WAIVED_FINDINGS STALE_FINDINGS UNRESOLVED_FINDINGS COVERAGE <<< "${REVIEW_STATE}"
+            echo "PR-Agent coverage=${COVERAGE} ACTIVE=${ACTIVE_FINDINGS} waived=${WAIVED_FINDINGS} stale=${STALE_FINDINGS} unresolved=${UNRESOLVED_FINDINGS}"
           fi
 
           # 分块审查必须完整：失败块、未纳入文件或被裁剪文件都视为覆盖不足，不予放行。
-          if [ "$landed" = "true" ]; then
-            if grep -qE '[0-9]+ chunk\(s\) failed' <<< "${LANDED_BODIES}"; then
-              echo "::error::PR-Agent 分块审查存在失败块，覆盖不完整"
-              gh api "repos/${REPO}/statuses/${HEAD_SHA}" \
-                -f state="failure" \
-                -f context="AI Review Gate" \
-                -f description="PR-Agent 分块审查存在失败块" || true
-              exit 1
-            fi
-            if grep -qF '**Review coverage:**' <<< "${LANDED_BODIES}"; then
-              echo "::error::PR-Agent 审查覆盖不完整，存在未纳入或被裁剪的文件"
-              gh api "repos/${REPO}/statuses/${HEAD_SHA}" \
-                -f state="failure" \
-                -f context="AI Review Gate" \
-                -f description="PR-Agent 审查未覆盖全部文件" || true
-              exit 1
-            fi
+          case "$COVERAGE" in
+            failed_chunks) COVERAGE_ERROR="PR-Agent 分块审查存在失败块" ;;
+            incomplete) COVERAGE_ERROR="PR-Agent 审查未覆盖全部文件" ;;
+            *) COVERAGE_ERROR="" ;;
+          esac
+          if [ -n "$COVERAGE_ERROR" ]; then
+            echo "::error::${COVERAGE_ERROR}"
+            gh api "repos/${REPO}/statuses/${HEAD_SHA}" \
+              -f state="failure" \
+              -f context="AI Review Gate" \
+              -f description="$COVERAGE_ERROR" || true
+            exit 1
           fi
 
-          if [ "$landed" = "true" ] && [ "${UNRESOLVED_FINDINGS}" -gt 0 ]; then
+          if [ "$COVERAGE" = "complete" ] && [ "${UNRESOLVED_FINDINGS}" -gt 0 ]; then
             echo "::error::PR-Agent 仍有 ${UNRESOLVED_FINDINGS} 条未解决意见（已豁免 ${WAIVED_FINDINGS} 条，忽略 ${STALE_FINDINGS} 条过期描述）"
             gh api "repos/${REPO}/statuses/${HEAD_SHA}" \
               -f state="failure" \
@@ -937,7 +889,7 @@ jobs:
             exit 1
           fi
 
-          if [ "$landed" = "true" ]; then
+          if [ "$COVERAGE" = "complete" ]; then
             if [ "${WAIVED_FINDINGS}" -gt 0 ] || [ "${STALE_FINDINGS}" -gt 0 ]; then
               GATE_DESCRIPTION="PR-Agent 审查通过（豁免 ${WAIVED_FINDINGS} 条，忽略 ${STALE_FINDINGS} 条过期描述）"
             else

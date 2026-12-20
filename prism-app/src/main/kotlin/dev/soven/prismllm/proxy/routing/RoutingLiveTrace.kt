@@ -2,6 +2,7 @@ package dev.soven.prismllm.proxy.routing
 
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
 import dev.soven.prismllm.routing.domain.scheduling.CandidateScore
 import dev.soven.prismllm.shared.domain.Usage
 import java.util.concurrent.atomic.AtomicLong
@@ -18,11 +19,7 @@ internal data class RoutingLiveSnapshot(
 
 internal data class RoutingLiveRoute(
     val modelId: String,
-    val mode: String?,
     val routeFingerprint: Long?,
-    val strategy: String?,
-    val priorityMode: String?,
-    val schedulerEnabled: Boolean?,
     val activeRequests: Int,
     val lastUsedAt: Long?,
     val candidates: List<RoutingLiveRouteCandidate>,
@@ -66,12 +63,8 @@ internal data class RoutingLiveTrace(
     val statusCode: Int?,
     val errorCode: String?,
     val failureStage: String?,
-    val routeMode: String?,
     val routeFingerprint: Long?,
     val routeMetadataCaptured: Boolean = false,
-    val strategy: String?,
-    val priorityMode: String?,
-    val schedulerEnabled: Boolean?,
     val elapsedMs: Long,
     val firstTokenMs: Long?,
     val inputTokens: Long?,
@@ -80,9 +73,16 @@ internal data class RoutingLiveTrace(
     val bytesOut: Long,
     val tokensPerSecond: Double?,
     val candidates: List<RoutingLiveTraceCandidate>,
+    val fallbackCandidates: List<RoutingLiveTraceCandidate> = emptyList(),
     val attempts: List<RoutingLiveTraceAttempt>,
     val skipped: List<RoutingLiveTraceSkip>,
-)
+) {
+    fun candidateDefinitions(): List<RoutingLiveTraceCandidate> = if (fallbackCandidates.isEmpty()) {
+        candidates
+    } else {
+        (candidates + fallbackCandidates.map { it.copy(order = candidates.size + it.order) }).distinctBy { it.key }
+    }
+}
 
 internal data class RoutingLiveTraceCandidate(
     val channelId: String,
@@ -94,15 +94,21 @@ internal data class RoutingLiveTraceCandidate(
     val position: Int,
     val order: Int,
     val score: RoutingLiveScore? = null,
-)
+) {
+    val key get() = RouteCandidateKey(channelId, credentialId, upstreamModel)
+}
+
+internal enum class RoutingLiveScorePhase(val value: String) {
+    REGULAR("regular"),
+    COOLDOWN_FALLBACK("cooldown_fallback"),
+}
 
 internal data class RoutingLiveScore(
     val value: CandidateScore,
     val sampledAt: Long,
     val stream: Boolean,
     val protocol: String,
-    val strategy: String,
-    val priorityMode: String,
+    val phase: RoutingLiveScorePhase,
 )
 
 internal data class RoutingLiveTraceAttempt(
@@ -283,9 +289,7 @@ internal class RoutingLiveTraceStore(
                 val lastAttemptAt = trace.attempts.maxOf { it.finishedAt ?: it.startedAt }
                 builder.lastUsedAt = maxOf(builder.lastUsedAt ?: Long.MIN_VALUE, lastAttemptAt)
                 if (trace.finishedAt == null && trace.attempts.any { it.state == "active" }) builder.activeRequests += 1
-                val configuredCandidates = trace.candidates.associateBy { candidate ->
-                    candidateKey(candidate.channelId, candidate.credentialId, candidate.upstreamModel)
-                }
+                val configuredCandidates = trace.candidateDefinitions().associateBy { it.key }
                 for (attempt in trace.attempts) {
                     val key = candidateKey(attempt.channelId, attempt.credentialId, attempt.upstreamModel)
                     val configured = configuredCandidates[key]
@@ -379,10 +383,7 @@ internal class RoutingLiveTraceStore(
         val upstreamModel: String,
         val protocols: List<String>,
         val position: Int,
-        val score: RoutingLiveScore? = null,
-    ) {
-        val key: String get() = candidateKey(channelId, credentialId, upstreamModel)
-    }
+    )
 
     private class RouteCandidateBuilder(
         val definition: LiveCandidateDefinition,
@@ -449,14 +450,10 @@ internal class RoutingLiveTraceStore(
     }
 
     private class RouteBuilder(val modelId: String) {
-        var mode: String? = null
         var routeFingerprint: Long? = null
-        var strategy: String? = null
-        var priorityMode: String? = null
-        var schedulerEnabled: Boolean? = null
         var activeRequests: Int = 0
         var lastUsedAt: Long? = null
-        val candidates = LinkedHashMap<String, RouteCandidateBuilder>()
+        val candidates = LinkedHashMap<RouteCandidateKey, RouteCandidateBuilder>()
         var routingMetadataStartedSeq: Long? = null
 
         fun mergeMetadata(trace: RoutingLiveTrace) {
@@ -464,22 +461,14 @@ internal class RoutingLiveTraceStore(
             if (trace.routeMetadataCaptured &&
                 (latestMetadataStartedSeq == null || trace.startedSeq > latestMetadataStartedSeq)
             ) {
-                mode = trace.routeMode
                 routeFingerprint = trace.routeFingerprint
                 routingMetadataStartedSeq = trace.startedSeq
             }
-            strategy = strategy ?: trace.strategy
-            priorityMode = priorityMode ?: trace.priorityMode
-            schedulerEnabled = schedulerEnabled ?: trace.schedulerEnabled
         }
 
         fun toSnapshot(now: Long): RoutingLiveRoute = RoutingLiveRoute(
             modelId = modelId,
-            mode = mode,
             routeFingerprint = routeFingerprint,
-            strategy = strategy,
-            priorityMode = priorityMode,
-            schedulerEnabled = schedulerEnabled,
             activeRequests = activeRequests,
             lastUsedAt = lastUsedAt,
             candidates = candidates.values.filter { it.attempts > 0 }.map { it.toSnapshot(now) },
@@ -503,12 +492,8 @@ internal class RoutingLiveTraceStore(
         var statusCode: Int? = null,
         var errorCode: String? = null,
         var failureStage: String? = null,
-        var routeMode: String? = null,
         var routeFingerprint: Long? = null,
         var routeMetadataCaptured: Boolean = false,
-        var strategy: String? = null,
-        var priorityMode: String? = null,
-        var schedulerEnabled: Boolean? = null,
         var totalMs: Long? = null,
         var firstTokenMs: Long? = null,
         var inputTokens: Long? = null,
@@ -516,7 +501,8 @@ internal class RoutingLiveTraceStore(
         var reportedTotalTokens: Long? = null,
         var totalTokens: Long? = null,
         var bytesOut: Long = 0,
-        var candidates: List<LiveCandidateDefinition> = emptyList(),
+        var candidates: List<RoutingLiveTraceCandidate> = emptyList(),
+        var fallbackCandidates: List<RoutingLiveTraceCandidate> = emptyList(),
         val attempts: MutableList<MutableAttempt> = mutableListOf(),
         val skipped: MutableList<LiveSkipEvent> = mutableListOf(),
     ) {
@@ -539,12 +525,8 @@ internal class RoutingLiveTraceStore(
                 statusCode = statusCode,
                 errorCode = errorCode,
                 failureStage = failureStage,
-                routeMode = routeMode,
                 routeFingerprint = routeFingerprint,
                 routeMetadataCaptured = routeMetadataCaptured,
-                strategy = strategy,
-                priorityMode = priorityMode,
-                schedulerEnabled = schedulerEnabled,
                 elapsedMs = maxOf(0L, elapsed),
                 firstTokenMs = firstTokenMs,
                 inputTokens = inputTokens,
@@ -556,19 +538,8 @@ internal class RoutingLiveTraceStore(
                 },
                 bytesOut = bytesOut,
                 tokensPerSecond = tokensPerSecond(outputTokens, elapsed, firstTokenMs),
-                candidates = candidates.mapIndexed { index, candidate ->
-                    RoutingLiveTraceCandidate(
-                        channelId = candidate.channelId,
-                        channelName = candidate.channelName,
-                        credentialId = candidate.credentialId,
-                        credentialName = candidate.credentialName,
-                        upstreamModel = candidate.upstreamModel,
-                        protocols = candidate.protocols,
-                        position = candidate.position,
-                        order = index,
-                        score = candidate.score,
-                    )
-                },
+                candidates = candidates,
+                fallbackCandidates = fallbackCandidates,
                 attempts = attempts.map { it.toSnapshot(now) },
                 skipped = skipped.map { it.toSnapshot() },
             )
@@ -646,19 +617,15 @@ internal class RoutingLiveTraceStore(
 
     internal fun configureCandidates(
         traceKey: String,
-        strategy: String,
-        priorityMode: String,
-        schedulerEnabled: Boolean,
         candidates: List<RouteCandidate>,
-        scores: Map<RouteCandidate, CandidateScore>,
+        scores: Map<RouteCandidateKey, CandidateScore>,
+        phase: RoutingLiveScorePhase,
+        sampledAt: Long?,
     ) {
-        val sampledAt = clock()
+        val scoreTime = sampledAt ?: clock()
         update(traceKey) { trace ->
-            trace.strategy = strategy
-            trace.priorityMode = priorityMode
-            trace.schedulerEnabled = schedulerEnabled
-            trace.candidates = candidates.map { candidate ->
-                LiveCandidateDefinition(
+            val definitions = candidates.mapIndexed { index, candidate ->
+                RoutingLiveTraceCandidate(
                     channelId = candidate.channel.id,
                     channelName = candidate.channel.name,
                     credentialId = candidate.credential.id,
@@ -666,21 +633,25 @@ internal class RoutingLiveTraceStore(
                     upstreamModel = candidate.upstreamModel,
                     protocols = candidate.channel.protocols.map { it.value },
                     position = candidate.position,
-                    score = scores[candidate]?.let {
-                        RoutingLiveScore(it, sampledAt, trace.stream, trace.protocol, strategy, priorityMode)
+                    order = index,
+                    score = scores[candidate.key]?.let {
+                        RoutingLiveScore(it, scoreTime, trace.stream, trace.protocol, phase)
                     },
                 )
+            }
+            when (phase) {
+                RoutingLiveScorePhase.REGULAR -> trace.candidates = definitions
+                RoutingLiveScorePhase.COOLDOWN_FALLBACK -> trace.fallbackCandidates = definitions
             }
             true
         }
     }
 
-    internal fun route(traceKey: String, mode: String?, fingerprint: Long?) {
+    internal fun route(traceKey: String, fingerprint: Long?) {
         update(traceKey) { trace ->
-            if (trace.routeMetadataCaptured && trace.routeMode == mode && trace.routeFingerprint == fingerprint) {
+            if (trace.routeMetadataCaptured && trace.routeFingerprint == fingerprint) {
                 return@update false
             }
-            trace.routeMode = mode
             trace.routeFingerprint = fingerprint
             trace.routeMetadataCaptured = true
             true
@@ -814,15 +785,19 @@ internal class RoutingLiveTraceHandle internal constructor(
     @Volatile
     private var lastProgressAt = 0L
 
-    fun route(mode: String?, fingerprint: Long?) = store.route(traceKey, mode, fingerprint)
+    fun route(fingerprint: Long?) = store.route(traceKey, fingerprint)
 
     fun configureCandidates(
-        strategy: String,
-        priorityMode: String,
-        schedulerEnabled: Boolean,
         candidates: List<RouteCandidate>,
-        scores: Map<RouteCandidate, CandidateScore> = emptyMap(),
-    ) = store.configureCandidates(traceKey, strategy, priorityMode, schedulerEnabled, candidates, scores)
+        scores: Map<RouteCandidateKey, CandidateScore> = emptyMap(),
+        sampledAt: Long? = null,
+    ) = store.configureCandidates(traceKey, candidates, scores, RoutingLiveScorePhase.REGULAR, sampledAt)
+
+    fun configureCooldownFallback(
+        candidates: List<RouteCandidate>,
+        scores: Map<RouteCandidateKey, CandidateScore>,
+        sampledAt: Long,
+    ) = store.configureCandidates(traceKey, candidates, scores, RoutingLiveScorePhase.COOLDOWN_FALLBACK, sampledAt)
 
     fun skip(candidate: RouteCandidate, reason: String) = store.skip(traceKey, candidate, reason)
 
@@ -866,8 +841,8 @@ internal class RoutingLiveTraceHandle internal constructor(
     )
 }
 
-private fun candidateKey(channelId: String, credentialId: String, upstreamModel: String): String =
-    "$channelId\u0000$credentialId\u0000$upstreamModel"
+private fun candidateKey(channelId: String, credentialId: String, upstreamModel: String) =
+    RouteCandidateKey(channelId, credentialId, upstreamModel)
 
 private fun tokensPerSecond(outputTokens: Long?, elapsedMs: Long, firstTokenMs: Long?): Double? {
     if (outputTokens == null || outputTokens <= 0 || elapsedMs <= 0) return null

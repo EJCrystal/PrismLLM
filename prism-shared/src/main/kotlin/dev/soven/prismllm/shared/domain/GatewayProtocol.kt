@@ -24,5 +24,13 @@ enum class GatewayProtocol(val value: String, val endpointPath: String?) {
                 .mapNotNull { fromValue(it.trim()) }
                 .distinct()
                 .ifEmpty { default }
+
+        fun parseOrNull(value: String?): List<GatewayProtocol>? {
+            val raw = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return raw.split(',')
+                .mapNotNull { fromValue(it.trim()) }
+                .distinct()
+                .takeIf { it.isNotEmpty() }
+        }
     }
 }

@@ -18,7 +18,7 @@ describe('channel test workspace', () => {
   const target = {
     channelId: channel.id, channelName: channel.name, channelEnabled: true,
     model: 'test-model', protocols: ['chat_completions'],
-    credentials: [{ id: 'credential-test', name: '测试凭据', priority: 1 }],
+    credentials: [{ id: 'credential-test', name: '测试凭据' }],
   }
 
   before(async () => {
@@ -400,15 +400,15 @@ describe('channel test workspace', () => {
     it('retains full selected details in ' + (compact ? 'single-line' : 'default') + ' searchable selects', async () => {
       const props = {
         label: '上游凭据', modelValue: 'key-1', compact,
-        options: [{ value: 'key-1', label: '很长的测试凭据名称', group: '演示渠道', hint: '优先级 1' }],
+        options: [{ value: 'key-1', label: '很长的测试凭据名称', group: '演示渠道', hint: '已授权当前模型' }],
       }
       const document = new JSDOM(await renderToString(createSSRApp(searchSelect, props))).window.document
       const trigger = document.querySelector('.search-select-trigger')
       assert.equal(trigger.classList.contains('is-compact'), compact)
       assert.equal(trigger.querySelector('strong').textContent, '很长的测试凭据名称')
-      assert.equal(trigger.querySelector('small').textContent, '演示渠道 · 优先级 1')
-      assert.match(trigger.getAttribute('aria-label'), /很长的测试凭据名称.*演示渠道.*优先级 1/)
-      if (compact) assert.match(trigger.getAttribute('title'), /优先级 1/)
+      assert.equal(trigger.querySelector('small').textContent, '演示渠道 · 已授权当前模型')
+      assert.match(trigger.getAttribute('aria-label'), /很长的测试凭据名称.*演示渠道.*已授权当前模型/)
+      if (compact) assert.match(trigger.getAttribute('title'), /已授权当前模型/)
     })
   }
 

@@ -34,7 +34,7 @@ import kotlin.test.assertTrue
 @Tag("channel")
 class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
     @Test
-    fun syncChangesOnlyTheOptedInKeyAndRetainsAliasesAndRoutes() = runBlocking {
+    fun syncChangesOnlyTheOptedInKeyAndRebuildsAutomaticPools() = runBlocking {
         val channel = app.channelRepository.create(
             name = "catalog-sync",
             baseUrl = "${fake.baseUrl}/catalog-sync/v1",
@@ -50,8 +50,7 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
             enabled = true,
         )
         val originalKey = channel.keys.single { it.name == "follow" }
-        configureModelRoute("team-model", channel to originalKey)
-        assertEquals(listOf("team-model"), app.modelCatalog.listEnabledModels())
+        assertEquals(listOf("shared", "team-model"), app.modelCatalog.listEnabledModels())
 
         fake.modelListBodies["catalog-sync"] = """{"data":[{"id":"new-model"}]}"""
         syncUpstreamModelsOnce(app)
@@ -65,7 +64,10 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(setOf("new-model", "shared", "paused-only"), updated.models.toSet())
         assertEquals(ChannelModelRecord("retired", "team-model", "manual", catalogActive = false),
             updated.modelMappings.single { it.upstreamModel == "retired" })
-        assertTrue(app.modelCatalog.listEnabledModels().isEmpty())
+        assertEquals(listOf("new-model", "shared"), app.modelCatalog.listEnabledModels())
+        assertEquals(updatedKey.id, app.modelCatalog.findCandidates("new-model", GatewayProtocol.CHAT_COMPLETIONS).single().credential.id)
+        assertEquals(updated.keys.single { it.name == "manual" }.id,
+            app.modelCatalog.findCandidates("shared", GatewayProtocol.CHAT_COMPLETIONS).single().credential.id)
 
         for (badCatalog in listOf("""{"data":[]}""", """{"data":[{"id":"wrong"},{"id":7}]}""")) {
             fake.modelListBodies["catalog-sync"] = badCatalog
@@ -84,7 +86,7 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
 
         fake.modelListBodies["catalog-sync"] = """{"data":[{"id":"retired"}]}"""
         syncUpstreamModelsOnce(app)
-        assertEquals(listOf("team-model"), app.modelCatalog.listEnabledModels())
+        assertEquals(listOf("shared", "team-model"), app.modelCatalog.listEnabledModels())
         assertEquals("retired", app.modelCatalog.findCandidates("team-model", GatewayProtocol.CHAT_COMPLETIONS).single().upstreamModel)
     }
 

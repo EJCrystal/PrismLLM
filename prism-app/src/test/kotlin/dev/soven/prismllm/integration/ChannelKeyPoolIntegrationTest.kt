@@ -79,7 +79,6 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
                     statement.executeUpdate()
                 }
         }
-        configureModelRoutes()
         val key = createClientKey()
         testApplication {
             application { app.install(this) }
@@ -160,7 +159,6 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
             enabled = true,
             modelMappings = listOf(ChannelModelRecord("Qwen3.8-Flash", "qwen3.8-flash", "manual")),
         )
-        configureModelRoutes()
         val key = createClientKey()
         testApplication {
             application { app.install(this) }
@@ -211,7 +209,6 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
                 statement.executeUpdate()
             }
         }
-        configureModelRoutes()
         val key = createClientKey()
         testApplication {
             application { app.install(this) }
@@ -238,7 +235,7 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
             id = channel.id, name = channel.name, baseUrl = channel.baseUrl, authType = channel.authType, enabled = true,
             keys = listOf(ChannelKeyUpdate(
                 id = disabled.id, name = disabled.name, state = ChannelKeyState.ACTIVE,
-                priority = disabled.priority, models = disabled.models, stateVersion = disabled.stateVersion,
+                models = disabled.models, stateVersion = disabled.stateVersion,
             )),
         )).keys.single()
         assertEquals(ChannelKeyState.ACTIVE, enabled.state)
@@ -266,7 +263,7 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
                 header("X-CSRF-Token", csrf)
                 contentType(ContentType.Application.Json)
                 setBody(
-                    """{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[{"id":"${autoDisabled.id}","name":"${autoDisabled.name}","credential":"repaired-key","stateVersion":${autoDisabled.stateVersion},"priority":${autoDisabled.priority},"models":["m1","m2"]}]}""",
+                    """{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[{"id":"${autoDisabled.id}","name":"${autoDisabled.name}","credential":"repaired-key","stateVersion":${autoDisabled.stateVersion},"models":["m1","m2"]}]}""",
                 )
             }
             assertEquals(HttpStatusCode.OK, replacedWithoutState.status, replacedWithoutState.bodyAsText())
@@ -282,7 +279,7 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
                 header("X-CSRF-Token", csrf)
                 contentType(ContentType.Application.Json)
                 setBody(
-                    """{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[{"id":"${stillDisabled.id}","name":"${stillDisabled.name}","state":"ACTIVE","stateVersion":${stillDisabled.stateVersion},"priority":${stillDisabled.priority},"models":["m1","m2"]}]}""",
+                    """{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[{"id":"${stillDisabled.id}","name":"${stillDisabled.name}","state":"ACTIVE","stateVersion":${stillDisabled.stateVersion},"models":["m1","m2"]}]}""",
                 )
             }
             assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
@@ -300,7 +297,7 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
                 header("X-CSRF-Token", csrf)
                 contentType(ContentType.Application.Json)
                 setBody(
-                    """{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[{"id":"${recovered.id}","name":"${recovered.name}","credential":"repaired-key","state":"ACTIVE","stateVersion":${recovered.stateVersion},"priority":${recovered.priority},"models":["m1","m2"]},{"name":"secondary","credential":"new-key","priority":2,"models":["m1","m2"]}]}""",
+                    """{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[{"id":"${recovered.id}","name":"${recovered.name}","credential":"repaired-key","state":"ACTIVE","stateVersion":${recovered.stateVersion},"models":["m1","m2"]},{"name":"secondary","credential":"new-key","models":["m1","m2"]}]}""",
                 )
             }
             assertEquals(HttpStatusCode.OK, addKey.status, addKey.bodyAsText())
@@ -335,7 +332,6 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
             enabled = true,
             modelMappings = mappingsOf("gpt-4o-mini", "deepseek-chat"),
         )
-        configureModelRoutes()
         val key = createClientKey()
 
         testApplication {
@@ -377,8 +373,8 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
                       "enabled":true,
                       "modelMappings":[{"upstreamModel":"gpt-4o-mini"},{"upstreamModel":"deepseek-chat"}],
                       "keys":[
-                        {"name":"primary","credential":"key-primary","priority":1,"models":["gpt-4o-mini"]},
-                        {"name":"backup","credential":"key-backup","priority":2,"models":["deepseek-chat"]}
+                        {"name":"primary","credential":"key-primary","models":["gpt-4o-mini"]},
+                        {"name":"backup","credential":"key-backup","models":["deepseek-chat"]}
                       ]
                     }
                     """.trimIndent(),
@@ -389,7 +385,7 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
             val channelId = createdBody["id"]!!.jsonPrimitive.content
             val createdKeys = createdBody["keys"]!!.jsonArray
             assertEquals(2, createdKeys.size)
-            assertEquals(listOf("primary", "backup"), createdKeys.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+            assertEquals(listOf("backup", "primary"), createdKeys.map { it.jsonObject["name"]!!.jsonPrimitive.content })
             val backupId = createdKeys.first { it.jsonObject["name"]!!.jsonPrimitive.content == "backup" }
                 .jsonObject["id"]!!.jsonPrimitive.content
 
@@ -446,8 +442,8 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
                       "enabled":true,
                       "modelMappings":[{"upstreamModel":"gpt-4o-mini"},{"upstreamModel":"deepseek-chat"}],
                       "keys":[
-                        {"id":"${createdKeys.first().jsonObject["id"]!!.jsonPrimitive.content}","name":"primary","priority":1,"models":["gpt-4o-mini","deepseek-chat"]},
-                        {"name":"third","credential":"key-third","priority":3,"models":["gpt-4o-mini"]}
+                        {"id":"${createdKeys.first { it.jsonObject["name"]!!.jsonPrimitive.content == "primary" }.jsonObject["id"]!!.jsonPrimitive.content}","name":"primary","models":["gpt-4o-mini","deepseek-chat"]},
+                        {"name":"third","credential":"key-third","models":["gpt-4o-mini"]}
                       ]
                     }
                     """.trimIndent(),

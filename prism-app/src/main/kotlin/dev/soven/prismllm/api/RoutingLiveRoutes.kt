@@ -3,6 +3,7 @@ package dev.soven.prismllm.api
 import dev.soven.prismllm.proxy.routing.ROUTING_LIVE_ACTIVITY_WINDOW_MS
 import dev.soven.prismllm.proxy.routing.RoutingLiveScore
 import dev.soven.prismllm.proxy.routing.RoutingLiveSnapshot
+import dev.soven.prismllm.proxy.routing.RoutingLiveTraceCandidate
 import io.ktor.http.HttpHeaders
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -58,11 +59,7 @@ private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapsho
         val candidates = availableLiveCandidates(route.modelId, attempted, snapshot, configuration, scores, sampledAt)
         RoutingLiveRouteResponse(
             modelId = route.modelId,
-            mode = route.mode,
             routeFingerprint = route.routeFingerprint?.toRouteFingerprint(),
-            strategy = route.strategy,
-            priorityMode = route.priorityMode,
-            schedulerEnabled = route.schedulerEnabled,
             activeRequests = maxOf(route.activeRequests, candidates.sumOf { it.activeRequests }),
             lastUsedAt = route.lastUsedAt,
             candidates = candidates,
@@ -90,11 +87,7 @@ private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapsho
                 statusCode = trace.statusCode,
                 errorCode = trace.errorCode,
                 failureStage = trace.failureStage,
-                routeMode = trace.routeMode,
                 routeFingerprint = trace.routeFingerprint?.toRouteFingerprint(),
-                strategy = trace.strategy,
-                priorityMode = trace.priorityMode,
-                schedulerEnabled = trace.schedulerEnabled,
                 elapsedMs = trace.elapsedMs,
                 firstTokenMs = trace.firstTokenMs,
                 inputTokens = trace.inputTokens,
@@ -102,18 +95,8 @@ private suspend fun GatewayApplication.routingLiveSnapshot(): RoutingLiveSnapsho
                 totalTokens = trace.totalTokens,
                 bytesOut = trace.bytesOut,
                 tokensPerSecond = trace.tokensPerSecond,
-                candidates = trace.candidates.mapIndexed { index, candidate ->
-                    RoutingLiveTraceCandidateResponse(
-                        channelId = candidate.channelId,
-                        channelName = candidate.channelName,
-                        credentialId = candidate.credentialId,
-                        credentialName = candidate.credentialName,
-                        upstreamModel = candidate.upstreamModel,
-                        position = candidate.position,
-                        order = index,
-                        score = candidate.score?.toResponse(),
-                    )
-                },
+                candidates = trace.candidates.map { it.toResponse() },
+                fallbackCandidates = trace.fallbackCandidates.map { it.toResponse() },
                 attempts = trace.attempts.map { attempt ->
                     RoutingLiveAttemptResponse(
                         index = attempt.index,
@@ -175,16 +158,19 @@ private suspend fun GatewayApplication.availableLiveCandidates(
             }
         }.toMutableMap()
     val traces = snapshot.traces.filter { it.modelId == modelId }
-    val definitions = traces.filter { it.candidates.isNotEmpty() }.maxByOrNull { it.startedSeq }?.candidates.orEmpty()
+    val definitions = traces.filter { it.candidates.isNotEmpty() || it.fallbackCandidates.isNotEmpty() }
+        .maxByOrNull { it.startedSeq }?.candidateDefinitions().orEmpty()
         .associateBy { key(it.channelId, it.credentialId, it.upstreamModel) }
     val skipped = traces.flatMap { it.skipped }.filter { it.at >= sampledAt - ROUTING_LIVE_ACTIVITY_WINDOW_MS }
         .groupBy { key(it.channelId, it.credentialId, it.upstreamModel) }
         .mapValues { (_, events) -> events.maxWith(compareBy({ it.at }, { it.eventSeq })) }
     var nextOrder = maxOf(attempted.maxOfOrNull { it.order } ?: -1, definitions.values.maxOfOrNull { it.order } ?: -1) + 1
-    for (channel in configuration.channels.sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))) {
+    for (channel in configuration.channels.sortedWith(compareBy({ it.name }, { it.id }))) {
         if (!channel.enabled || channel.protocols.isEmpty()) continue
         val mappings = channel.modelMappings.filter { it.catalogActive && it.publicModelId == modelId }.sortedBy { it.upstreamModel }
         for (mapping in mappings) {
+            val effectiveProtocols = channel.protocolsFor(mapping)
+            if (effectiveProtocols.isEmpty()) continue
             for (credential in channel.keysFor(mapping.upstreamModel, sampledAt)) {
                 val identity = key(channel.id, credential.id, mapping.upstreamModel)
                 if (identity in candidates) continue
@@ -198,7 +184,7 @@ private suspend fun GatewayApplication.availableLiveCandidates(
                     credentialId = credential.id,
                     credentialName = credential.name,
                     upstreamModel = mapping.upstreamModel,
-                    protocols = channel.protocols.map { it.value },
+                    protocols = effectiveProtocols.map { it.value },
                     position = definition?.position ?: order,
                     order = order,
                     state = when {
@@ -217,5 +203,16 @@ private suspend fun GatewayApplication.availableLiveCandidates(
     }
     return candidates.values.sortedBy { it.order }
 }
+
+private fun RoutingLiveTraceCandidate.toResponse() = RoutingLiveTraceCandidateResponse(
+    channelId = channelId,
+    channelName = channelName,
+    credentialId = credentialId,
+    credentialName = credentialName,
+    upstreamModel = upstreamModel,
+    position = position,
+    order = order,
+    score = score?.toResponse(),
+)
 
 private fun Long.toRouteFingerprint(): String = toULong().toString(16).padStart(16, '0')

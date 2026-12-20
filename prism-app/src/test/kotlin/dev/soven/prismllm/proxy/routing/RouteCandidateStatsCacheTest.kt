@@ -141,7 +141,7 @@ class RouteCandidateStatsCacheTest {
         val key = ChannelKeyRecord(
             id = "stats-key", channelId = "stats-channel", name = "stats-key",
             credentialCiphertext = "cipher", credentialNonce = "nonce", credentialKeyVersion = 1,
-            state = ChannelKeyState.ACTIVE, priority = 0, models = listOf("upstream"), createdAt = 0, updatedAt = 0,
+            state = ChannelKeyState.ACTIVE, models = listOf("upstream"), createdAt = 0, updatedAt = 0,
         )
         val channel = ChannelRecord(
             id = key.channelId, name = "stats", baseUrl = "https://example.invalid", authType = "bearer",

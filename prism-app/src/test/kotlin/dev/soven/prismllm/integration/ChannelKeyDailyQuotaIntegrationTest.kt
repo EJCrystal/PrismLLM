@@ -297,7 +297,6 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             NewChannelKey(
                 name = "primary",
                 credential = app.credentialCipher.encrypt("primary-secret"),
-                priority = 1,
                 models = listOf(upstreamModel),
                 rateLimit = rateLimit,
             ),

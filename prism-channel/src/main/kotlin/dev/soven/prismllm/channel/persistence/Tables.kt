@@ -24,8 +24,6 @@ object Channels : Table("channels") {
     val quotaCredentialNonce = text("quota_credential_nonce").default("")
     val quotaCredentialKeyVersion = integer("quota_credential_key_version").default(1)
     val enabled = bool("enabled")
-    val priority = integer("priority").default(1)
-    val tags = text("tags").default("[]")
     val kind = varchar("kind", 16).default("custom")
     /** 渠道覆盖的密钥自动禁用策略 JSON；为空表示继承全局设置。 */
     val keyDisablePolicy = text("key_disable_policy").nullable()
@@ -59,15 +57,12 @@ object ChannelKeys : Table("channel_keys") {
     val probeUntil = long("probe_until").nullable()
     val autoSyncModels = bool("auto_sync_models").default(false)
     val modelsSyncedAt = long("models_synced_at").nullable()
-    val priority = integer("priority").default(1)
-    val weight = integer("weight").default(1)
     val createdAt = long("created_at")
     val updatedAt = long("updated_at")
 
     override val primaryKey = PrimaryKey(id)
     init {
         uniqueIndex(channelId, name)
-        index(false, channelId, priority)
     }
 }
 
@@ -173,6 +168,7 @@ object ChannelModels : Table("channel_models") {
     val canonicalModelId = varchar("canonical_model_id", 200).nullable()
     val mappingSource = varchar("mapping_source", 32).nullable()
     val catalogActive = bool("catalog_active").default(true)
+    val protocols = varchar("protocols", 100).nullable()
     val createdAt = long("created_at")
 
     override val primaryKey = PrimaryKey(channelId, upstreamModel)

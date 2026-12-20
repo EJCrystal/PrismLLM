@@ -32,7 +32,7 @@ data class RoutingAccessScope(
     fun allowsCredential(channelId: String, credential: UpstreamCredential): Boolean =
         allowsCredential(channelId, credential.id)
 
-    /** 身份授权不依赖凭据是否仍存在或启用，供已保存路由的不可用诊断使用。 */
+    /** 身份授权不依赖凭据是否仍存在或启用，供访问范围预览与候选资格诊断使用。 */
     fun allowsCredential(channelId: String, credentialId: String): Boolean {
         val identity = RoutingAllowedChannelKey(channelId, credentialId)
         return allowsChannel(channelId) && (allowedChannelKeys?.let { identity in it } ?: true) &&

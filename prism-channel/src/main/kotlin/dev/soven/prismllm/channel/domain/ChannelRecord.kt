@@ -22,7 +22,14 @@ data class ChannelModelRecord(
     val mappingSource: String? = null,
     /** 休眠的人工映射保留在目录中，但不能参与路由。 */
     val catalogActive: Boolean = true,
+    /** 可选的模型级出站协议覆盖；为 null 时继承渠道协议。 */
+    val protocols: List<GatewayProtocol>? = null,
 ) {
+    init {
+        require(protocols == null || protocols.isNotEmpty()) {
+            "channel model protocols override must be null or non-empty"
+        }
+    }
     /**
      * 对外暴露、也是数据面请求匹配的模型 ID。
      *
@@ -86,8 +93,6 @@ data class ChannelKeyRecord(
     val credentialNonce: String,
     val credentialKeyVersion: Int,
     val state: ChannelKeyState,
-    override val priority: Int,
-    override val weight: Int = 1,
     override val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitPolicy = ChannelKeyRateLimitPolicy(),
     val createdAt: Long,
@@ -145,7 +150,6 @@ data class ChannelRecord(
     val createdAt: Long,
     val updatedAt: Long,
     val modelMappings: List<ChannelModelRecord> = emptyList(),
-    val priority: Int = 0,
     val keys: List<ChannelKeyRecord> = emptyList(),
     val egressProxies: List<ChannelEgressProxy> = emptyList(),
     val requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
@@ -160,33 +164,42 @@ data class ChannelRecord(
     val keyDisableMode: ChannelKeyDisableMode = ChannelKeyDisableMode.INHERIT,
     /** 共享模型映射的独立乐观锁版本，不受渠道基础配置更新影响。 */
     val modelMappingRevision: Long = 0,
-    /** 渠道标签，供模型路由规则按标签选择渠道。 */
-    val tags: List<String> = emptyList(),
 ) {
     /** 是否配置了渠道级策略；只有继承全局时为 false。 */
     val keyDisablePolicySet: Boolean get() = keyDisableMode != ChannelKeyDisableMode.INHERIT
 
     fun baseUrlFor(protocol: GatewayProtocol?): String = effectiveBaseUrl(baseUrl, protocolBaseUrls, protocol)
 
+    /** 解析该渠道下指定模型映射的有效协议列表；未配置覆盖时继承渠道协议。 */
+    fun protocolsFor(mapping: ChannelModelRecord?): List<GatewayProtocol> {
+        val override = mapping?.protocols ?: return protocols
+        val allowed = protocols.toSet()
+        return override.filter { it in allowed }.distinct()
+    }
+
+    /** 解析该渠道下指定上游模型的有效协议列表；未配置覆盖时继承渠道协议。 */
+    fun protocolsFor(upstreamModel: String): List<GatewayProtocol> =
+        protocolsFor(modelMappings.firstOrNull { it.upstreamModel == upstreamModel })
+
     val models: List<String> get() = modelMappings.filter { it.catalogActive }.map { it.upstreamModel }
 
     /** 展示用授权范围，不受短暂冷却、额度或渠道总开关影响，也不裁剪完整目录。 */
 
     /**
-     * 支持指定上游模型的可路由密钥，按密钥优先级、名称和 id 稳定排序。
+     * 支持指定上游模型的可路由密钥，按名称和 id 稳定排序。
      * 临时停用到期后重新参与路由，人工与永久停用永不参与。
      */
     fun keysFor(upstreamModel: String, now: Long = System.currentTimeMillis()): List<ChannelKeyRecord> = keys
         .asSequence()
         .filter { it.isRoutable(now) && it.supports(upstreamModel) }
-        .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
+        .sortedWith(compareBy({ it.name }, { it.id }))
         .toList()
 
     fun credentialsFor(upstreamModel: String, now: Long = System.currentTimeMillis()): List<UpstreamCredential> =
         keys
             .asSequence()
             .filter { it.isRoutable(now) && it.supports(upstreamModel) }
-            .sortedWith(compareBy({ it.priority }, { it.name }, { it.id }))
+            .sortedWith(compareBy({ it.name }, { it.id }))
             .toList()
 
     fun routableCredentialCount(now: Long = System.currentTimeMillis()): Int {

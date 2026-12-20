@@ -96,8 +96,9 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
     @Test
     fun `quota lock timeout preserves the response log and metrics and releases concurrency while the lock remains held`() = runBlocking {
         val primary = createChannel("finalization-quota-lock", "key-health")
-        val backup = createChannelWithBaseUrl("finalization-lock-backup", "${fake.baseUrl}/ok/v1", priority = 1)
+        val backup = createChannelWithBaseUrl("finalization-lock-backup", "${fake.baseUrl}/ok/v1")
         exposeAsModel(MODEL, primary to UPSTREAM_MODEL, backup to UPSTREAM_MODEL)
+        pinModelChannel(MODEL, primary)
         createPrice(primary, UPSTREAM_MODEL, input = "1", output = "2")
         val key = createClientKey(ClientKeyQuotaLimits(maxConcurrentRequests = 1))
         val keyId = app.clientKeyRepository.list().single().id
@@ -177,10 +178,10 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
             baseUrl = "${fake.baseUrl}/ok/v1",
             protocols = listOf(GatewayProtocol.MESSAGES),
             modelMappings = listOf(ChannelModelRecord(UPSTREAM_MODEL)),
-            priority = 1,
             authType = "anthropic",
         )
         exposeAsModel(MODEL, primary to UPSTREAM_MODEL, backup to UPSTREAM_MODEL)
+        pinModelChannel(MODEL, primary)
         createPrice(primary, UPSTREAM_MODEL, input = "1", output = "2")
         val key = createClientKey(ClientKeyQuotaLimits(maxConcurrentRequests = 1))
         val keyId = app.clientKeyRepository.list().single().id
@@ -342,8 +343,9 @@ class RequestFinalizationIntegrationTest : GatewayIntegrationTestBase() {
 
     private suspend fun assertQuotaFailure(stream: Boolean, existingLedger: Boolean) {
         val primary = createChannel("finalization-quota-failure", "key-health")
-        val backup = createChannelWithBaseUrl("finalization-quota-backup", "${fake.baseUrl}/ok/v1", priority = 1)
+        val backup = createChannelWithBaseUrl("finalization-quota-backup", "${fake.baseUrl}/ok/v1")
         exposeAsModel(MODEL, primary to UPSTREAM_MODEL, backup to UPSTREAM_MODEL)
+        pinModelChannel(MODEL, primary)
         createPrice(primary, UPSTREAM_MODEL, input = "1", output = "2")
         val key = createClientKey(ClientKeyQuotaLimits(maxConcurrentRequests = 1, dailyTokens = 100, dailyUsdLimit = BigDecimal.ONE))
         val keyId = app.clientKeyRepository.list().single().id

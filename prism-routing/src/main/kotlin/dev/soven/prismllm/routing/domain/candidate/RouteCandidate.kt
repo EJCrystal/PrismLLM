@@ -3,6 +3,12 @@ package dev.soven.prismllm.routing.domain.candidate
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 
+data class RouteCandidateKey(
+    val channelId: String,
+    val credentialId: String,
+    val upstreamModel: String,
+)
+
 data class RouteCandidate(
     val channel: ChannelRecord,
     val credential: UpstreamCredential,
@@ -10,6 +16,8 @@ data class RouteCandidate(
     /** 在该模型持久化凭据列表中的位置；同一凭据的上游别名共享位置。 */
     val position: Int,
 ) {
+    val key = RouteCandidateKey(channel.id, credential.id, upstreamModel)
+
     /** 计费使用的模型 ID：优先渠道配置的规范 ID，未配置时回退上游模型。 */
     val pricingModelId: String
         get() = channel.modelMappings

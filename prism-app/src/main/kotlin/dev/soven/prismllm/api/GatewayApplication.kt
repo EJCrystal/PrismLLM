@@ -47,10 +47,7 @@ import dev.soven.prismllm.admin.persistence.AdminAuditRepository
 import dev.soven.prismllm.repo.ChannelHealthDirectoryRepository
 import dev.soven.prismllm.repo.PricingChannelNames
 import dev.soven.prismllm.repo.RequestLogCurrentNames
-import dev.soven.prismllm.repo.ModelCredentialRouteRepository
-import dev.soven.prismllm.repo.ModelRoutingSettingsRepository
-import dev.soven.prismllm.repo.ModelRouteRuleRepository
-import dev.soven.prismllm.repo.ModelRoutingPolicyRepository
+import dev.soven.prismllm.repo.ModelRoutePinRepository
 import dev.soven.prismllm.repo.RoutingConfigurationSnapshotRepository
 import dev.soven.prismllm.channel.persistence.ChannelRepository
 import dev.soven.prismllm.channel.persistence.KeyAutoDisablePendingException
@@ -76,6 +73,7 @@ import dev.soven.prismllm.channel.persistence.UpstreamHeaderCatalogRepository
 import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
 import dev.soven.prismllm.channel.persistence.KeyStateAudit
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
+import dev.soven.prismllm.channel.persistence.ChannelModelProtocolsInvalidException
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
 import dev.soven.prismllm.channel.persistence.ChannelKeyDailyUsageRepository
 import dev.soven.prismllm.channel.domain.ChannelEgressConfigurationException
@@ -354,10 +352,7 @@ class GatewayApplication(
     )
     val channelKeyDailyUsageRepository = ChannelKeyDailyUsageRepository(databaseFactory.database)
     val egressProxyPool = EgressProxyPool(databaseFactory.database)
-    val modelCredentialRouteRepository = ModelCredentialRouteRepository(databaseFactory.database)
-    val modelRouteRuleRepository = ModelRouteRuleRepository(databaseFactory.database)
-    val modelRoutingPolicyRepository = ModelRoutingPolicyRepository(databaseFactory.database)
-    val modelRoutingSettingsRepository = ModelRoutingSettingsRepository(databaseFactory.database)
+    val modelRoutePinRepository = ModelRoutePinRepository(databaseFactory.database)
     val modelRouteResolver = dev.soven.prismllm.routing.readmodel.ModelRouteResolver()
     val candidateScheduler = dev.soven.prismllm.routing.domain.scheduling.CandidateScheduler()
     val routeCandidateStats = dev.soven.prismllm.proxy.routing.RouteCandidateStatsCache(databaseFactory.database)
@@ -622,9 +617,7 @@ class GatewayApplication(
     val routingConfiguration = RoutingConfigurationSnapshotRepository(
         databaseFactory.database,
         channelRepository,
-        modelCredentialRouteRepository,
-        modelRoutingSettingsRepository,
-        modelRouteRuleRepository,
+        modelRoutePinRepository,
         modelRouteResolver,
     )
     val modelCatalog = UpstreamModelCatalog(routingConfiguration)
@@ -704,6 +697,15 @@ class GatewayApplication(
             exception<ChannelModelsChangedException> { call, cause ->
                 call.markAdminAuditError("channel_models_changed")
                 call.respondGatewayError(HttpStatusCode.Conflict, "channel_models_changed", cause.message.orEmpty(), "invalid_request_error")
+            }
+            exception<ChannelModelProtocolsInvalidException> { call, cause ->
+                call.markAdminAuditError("invalid_channel")
+                call.respondGatewayError(
+                    HttpStatusCode.BadRequest,
+                    "invalid_channel",
+                    cause.message ?: "模型协议覆盖无效",
+                    "invalid_request_error",
+                )
             }
             exception<UnsupportedMediaTypeException> { call, _ ->
                 call.markAdminAuditError("unsupported_media_type")
@@ -1088,7 +1090,7 @@ class GatewayApplication(
                 val key = ChannelKeyRecord(
                     id = requireNotNull(payload.keyId), channelId = requireNotNull(payload.channelId), name = "",
                     credentialCiphertext = "", credentialNonce = "", credentialKeyVersion = 1,
-                    state = ChannelKeyState.ACTIVE, priority = 0, createdAt = 0, updatedAt = 0,
+                    state = ChannelKeyState.ACTIVE, createdAt = 0, updatedAt = 0,
                     stateVersion = payload.expectedStateVersion,
                 )
                 val signal = when (payload.signalType) {

@@ -17,8 +17,6 @@ export interface ChannelKeyEditorDraft {
   credential: string
   state: ChannelKeyState
   originalState: ChannelKeyState
-  priority: number | string | null
-  weight: number | string | null
   stateVersion: number | null
   egressProxyId: string | null
   autoDisableReason: string | null

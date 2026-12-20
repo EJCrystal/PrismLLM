@@ -21,11 +21,8 @@ import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.domain.channelKey
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
 import dev.soven.prismllm.routing.domain.scheduling.CandidateLoadKey
-import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingPolicy
-import dev.soven.prismllm.routing.domain.scheduling.ModelRoutingSettings
-import dev.soven.prismllm.routing.domain.candidate.ModelRouteMode
-import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
@@ -394,7 +391,7 @@ private suspend fun handleProxyRequest(
         // 路由与「为什么不可用」的判定共用一次目录快照：分开查询会在凭据恢复的瞬间
         // 得出「无候选却又查不出原因」的自相矛盾结论，进而把已配置的模型误报成 404。
         val availability = app.modelCatalog.resolve(alias, protocol, scope = accessScope)
-        trace.route(availability.routeMode?.value, availability.routeFingerprint)
+        trace.route(availability.routeFingerprint)
         if (availability.accessDenied) {
             val code = if (availability.modelAccessDenied) "model_access_denied" else "route_access_denied"
             val message = if (availability.modelAccessDenied) "调用方密钥无权访问模型 $alias"
@@ -481,18 +478,15 @@ private suspend fun handleProxyRequest(
             }
         }
 
-        // 过滤硬限制时保持模型路由的相对顺序，冷却候选保序留给 fail-open。
-        // 账号级窗口、并发与冷却是硬限制，不进入 fail-open。
-        val ordered = mutableListOf<RouteCandidate>()
-        val blocked = mutableListOf<RouteCandidate>()
+        // 冷却候选暂缓常规尝试；账号级窗口与并发是硬限制，不进入 fail-open。
+        val blocked = mutableSetOf<RouteCandidateKey>()
         for (candidate in candidates) {
             if (app.candidateCooldown.isBlocked(candidate.channel.id, candidate.credential.id, candidate.upstreamModel)) {
                 app.metrics.upstreamCooldownSkipped(candidate.channel.name)
-                blocked.add(candidate)
+                blocked.add(candidate.key)
                 markSkipped(candidate, RouteSkipReasons.COOLDOWN)
                 continue
             }
-            ordered.add(candidate)
         }
 
         val activeByCredential = app.upstreamOccupancy.snapshot().entries
@@ -501,47 +495,34 @@ private suspend fun handleProxyRequest(
         val schedulerOccupancy = activeByCredential.entries.associate { (key, value) ->
             CandidateLoadKey(key.first, key.second) to value
         }
-        val routingSettings = runCatching { app.modelRoutingSettingsRepository.load() }
-            // 读取失败时不能用安装默认值重新打开调度：已关闭调度的部署必须保持 ORDERED。
-            .getOrElse { ModelRoutingSettings(schedulerEnabled = false) }
-        val policy = runCatching { app.modelRoutingPolicyRepository.find(alias) }
-            .getOrNull()
-            ?: ModelRoutingPolicy(alias, routingSettings.defaultStrategy, routingSettings.defaultPriorityMode, 0, 0)
-        val effectivePolicy = if (routingSettings.schedulerEnabled) policy else policy.copy(strategy = RoutingStrategy.ORDERED)
         val affinityKey = app.cacheAffinityRouter.affinityKey(
             clientKeyId = clientKey.id,
             model = alias,
             routeFingerprint = availability.routeFingerprint ?: 0,
-            policyRevision = effectivePolicy.revision,
             promptCacheKey = (requestJson["prompt_cache_key"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
             sessionId = conversation.threadId.takeIf { conversation.stable },
         )
-        val scheduled = app.candidateScheduler.schedule(
-            model = alias,
-            candidates = ordered,
-            policy = effectivePolicy,
+        fun schedule(pool: List<RouteCandidate>) = app.candidateScheduler.schedule(
+            candidates = pool,
+            pinnedChannelId = availability.pinnedChannelId,
             stats = app.routeCandidateStats,
             occupancy = schedulerOccupancy,
             stream = stream,
-            respectPriority = availability.routeMode != ModelRouteMode.MANUAL && availability.routeMode != ModelRouteMode.AUGMENT,
         )
-        // 只在显式缓存键/会话下启用亲和；调度器已决定顺序时不再由亲和重选 home。
+        val fullSchedule = schedule(candidates)
+        val regularSchedule = if (blocked.isEmpty()) fullSchedule else schedule(candidates.filterNot { it.key in blocked })
+        val scoreSampledAt = System.currentTimeMillis()
+        // Session affinity may break ties, but cannot override scores or a pinned channel.
         val routed = app.cacheAffinityRouter.order(
             affinityKey,
-            scheduled.candidates,
-            loadScore = { candidate ->
-                (activeByCredential[candidate.channel.id to candidate.credential.id] ?: 0).toLong()
-            },
-            chooseHome = effectivePolicy.strategy == RoutingStrategy.ORDERED,
+            regularSchedule.candidates,
+            pinnedChannelId = availability.pinnedChannelId,
+            scores = regularSchedule.scores,
         )
         trace.configureCandidates(
-            strategy = effectivePolicy.strategy.value,
-            priorityMode = effectivePolicy.priorityMode.value,
-            schedulerEnabled = routingSettings.schedulerEnabled,
-            scores = scheduled.scores,
-            candidates = (routed.candidates + blocked).distinctBy {
-                Triple(it.channel.id, it.credential.id, it.upstreamModel)
-            },
+            candidates = routed.candidates,
+            scores = regularSchedule.scores,
+            sampledAt = scoreSampledAt,
         )
 
         /**
@@ -894,7 +875,7 @@ private suspend fun handleProxyRequest(
                 }
                 if (permit == null) {
                     app.metrics.upstreamCooldownSkipped(candidate.channel.name)
-                    blocked.add(candidate)
+                    blocked.add(candidate.key)
                     markSkipped(candidate, RouteSkipReasons.COOLDOWN)
                     return@use GatewayError(
                         HttpStatusCode.BadGateway, "no_candidate", "候选处于冷却，请尝试其他候选", "api_error",
@@ -977,11 +958,16 @@ private suspend fun handleProxyRequest(
             retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
             retryReason = error.code
         }
-        // 冷却 fail-open 只重试本模型已配置的候选，严格沿用列表顺序。
-        // 重新按候选原始顺序遍历：预分拣与 acquire 之间被拦下的候选应插回原位，而不是追加到尾部。
-        val blockedSet = blocked.toHashSet()
-        for (candidate in candidates) {
-            if (candidate !in blockedSet) continue
+        // 冷却 fail-open 只重试本模型已配置的候选，沿用完整候选池的评分顺序。
+        val fallbackCandidates = if (blocked.isEmpty() || upstreamAttempts >= app.config.maxAttempts) {
+            emptyList()
+        } else {
+            fullSchedule.candidates.filter { it.key in blocked }
+        }
+        if (fallbackCandidates.isNotEmpty()) {
+            trace.configureCooldownFallback(fallbackCandidates, fullSchedule.scores, scoreSampledAt)
+        }
+        for (candidate in fallbackCandidates) {
             if (upstreamAttempts >= app.config.maxAttempts) break
             val recordedBefore = recordedAttempts
             val error = admitAndAttempt(candidate, failOpen = true)

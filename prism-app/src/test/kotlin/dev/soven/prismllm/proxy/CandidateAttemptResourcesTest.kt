@@ -127,7 +127,7 @@ class CandidateAttemptResourcesTest {
     private fun channelKey() = ChannelKeyRecord(
         id = "key", channelId = "channel", name = "key",
         credentialCiphertext = "ciphertext", credentialNonce = "nonce", credentialKeyVersion = 1,
-        state = ChannelKeyState.ACTIVE, priority = 0,
+        state = ChannelKeyState.ACTIVE,
         rateLimit = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1),
         createdAt = 0, updatedAt = 0,
     )

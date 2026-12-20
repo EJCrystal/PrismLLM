@@ -4,7 +4,7 @@ export function createChannel(overrides = {}) {
     authType: 'bearer', protocolAuthTypes: {}, protocols: ['chat_completions'],
     enabled: true, credentialSet: true, createdAt: 1, updatedAt: 1,
     models: ['gpt-5'], modelMappings: [{ upstreamModel: 'gpt-5', canonicalModelId: null, mappingSource: null }],
-    priority: 1, keys: [], egressProxies: [], modelMappingRevision: 0,
+    keys: [], egressProxies: [], modelMappingRevision: 0,
     requestOverrides: {}, quota: { providerId: '', config: {}, credentialSource: 'CHANNEL_KEY', credentialSet: false },
     keyDisablePolicySet: false, keyDisableMode: 'inherit',
     ...overrides,

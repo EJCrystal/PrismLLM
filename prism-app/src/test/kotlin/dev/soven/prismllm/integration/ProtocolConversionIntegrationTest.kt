@@ -102,8 +102,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
                       "name":"anthropic-partial-update",
                       "baseUrl":"${fake.baseUrl}/ok/v1",
                       "protocols":["messages"],
-                      "enabled":true,
-                      "priority":7
+                      "enabled":true
                     }
                     """.trimIndent(),
                 )
@@ -112,7 +111,6 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, response.status)
             assertTrue(response.bodyAsText().contains("\"authType\":\"anthropic\""))
             assertEquals("anthropic", app.channelRepository.find(channel.id)?.authType)
-            assertEquals(7, app.channelRepository.find(channel.id)?.priority)
         }
     }
 
@@ -649,7 +647,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
                 header(HttpHeaders.Cookie, "gw_session=${session.token}")
                 header("X-CSRF-Token", session.session.csrf)
                 contentType(ContentType.Application.Json)
-                setBody("""{"name":"protocol-order","baseUrl":"${fake.baseUrl}/ok/v1","enabled":true,"priority":9}""")
+                setBody("""{"name":"protocol-order","baseUrl":"${fake.baseUrl}/ok/v1","enabled":true}""")
             }
             assertEquals(HttpStatusCode.OK, partial.status, partial.bodyAsText())
             val partialJson = Json.parseToJsonElement(partial.bodyAsText()).jsonObject
@@ -680,25 +678,23 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
         val conversion = app.channelRepository.create(
             name = "conversion-first",
             baseUrl = fake.baseUrl + "/500/v1",
-            keys = listOf(NewChannelKey("conversion-key", conversionCredential, priority = 100, models = listOf("claude-sonnet-4-5"))),
+            keys = listOf(NewChannelKey("conversion-key", conversionCredential, models = listOf("claude-sonnet-4-5"))),
             protocols = listOf(GatewayProtocol.MESSAGES),
             modelMappings = listOf(ChannelModelRecord("claude-sonnet-4-5")),
             authType = "anthropic",
             enabled = true,
-            priority = 20,
         )
         val native = app.channelRepository.create(
             name = "native-second",
             baseUrl = fake.baseUrl + "/ok/v1",
-            keys = listOf(NewChannelKey("native-key", nativeCredential, priority = 1, models = listOf("gpt-4o-mini"))),
+            keys = listOf(NewChannelKey("native-key", nativeCredential, models = listOf("gpt-4o-mini"))),
             protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS),
             modelMappings = listOf(ChannelModelRecord("gpt-4o-mini")),
             authType = "bearer",
             enabled = true,
-            priority = 1,
         )
-        // 保存的凭据顺序先于原生协议偏好、渠道优先级和密钥优先级。
         exposeAsModel("configured-conversion-first", conversion to "claude-sonnet-4-5", native to "gpt-4o-mini")
+        pinModelChannel("configured-conversion-first", conversion)
         val key = createClientKey()
 
         testApplication {
@@ -963,23 +959,22 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `responses cache metadata converts to messages without reordering configured credentials`() = runBlocking {
+    fun `responses cache metadata converts to messages without overriding candidate order or a channel pin`() = runBlocking {
         val channel1 = createChannelWithBaseUrl(
-            name = "responses-to-messages-ch1",
+            name = "responses-to-messages-z-pinned",
             baseUrl = fake.baseUrl + "/ok/v1",
             protocols = listOf(GatewayProtocol.MESSAGES),
             modelMappings = listOf(ChannelModelRecord("claude-sonnet-4-5")),
             authType = "anthropic",
         )
         val channel2 = createChannelWithBaseUrl(
-            name = "responses-to-messages-ch2",
+            name = "responses-to-messages-a-primary",
             baseUrl = fake.baseUrl + "/ok/v1",
             protocols = listOf(GatewayProtocol.MESSAGES),
             modelMappings = listOf(ChannelModelRecord("claude-sonnet-4-5")),
             authType = "anthropic",
         )
         exposeAsModel("affinity-model", channel1 to "claude-sonnet-4-5", channel2 to "claude-sonnet-4-5")
-        configureModelRoute("affinity-model", channel2 to channel2.keys.single(), channel1 to channel1.keys.single())
         val key = createClientKey()
 
         testApplication {
@@ -1003,8 +998,7 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             val log1 = awaitRequestLog()
             assertEquals(channel2.id, log1.channelId)
 
-            // 修改已保存的顺序后，相同缓存键不能把请求固定到旧的首选渠道。
-            configureModelRoute("affinity-model", channel1 to channel1.keys.single(), channel2 to channel2.keys.single())
+            pinModelChannel("affinity-model", channel1)
             val response2 = client.post("/v1/responses") {
                 header(HttpHeaders.Authorization, "Bearer $key")
                 contentType(ContentType.Application.Json)
@@ -1198,7 +1192,6 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             protocols = listOf(GatewayProtocol.MESSAGES),
             modelMappings = listOf(ChannelModelRecord("claude-sonnet-4-5")),
             authType = "anthropic",
-            priority = 0,
         )
         val secondary = createChannelWithBaseUrl(
             name = "anthropic-backup",
@@ -1206,9 +1199,9 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
             protocols = listOf(GatewayProtocol.MESSAGES),
             modelMappings = listOf(ChannelModelRecord("claude-sonnet-4-5")),
             authType = "anthropic",
-            priority = 10,
         )
         exposeAsModel("claude-fast", primary to "claude-sonnet-4-5", secondary to "claude-sonnet-4-5")
+        pinModelChannel("claude-fast", primary)
         val key = createClientKey()
 
         testApplication {

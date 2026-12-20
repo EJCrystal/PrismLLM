@@ -256,7 +256,6 @@ class ChannelKeyDailyQuotaTest {
         credentialNonce = "nonce",
         credentialKeyVersion = 1,
         state = ChannelKeyState.ACTIVE,
-        priority = 1,
         models = listOf("m1"),
         rateLimit = rateLimit,
         createdAt = 0,

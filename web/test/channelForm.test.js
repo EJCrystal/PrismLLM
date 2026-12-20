@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildChannelPayload, buildPriorityUpdatePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, normalizeProtocolBaseUrls, parseManualModelIds, removeProbeAddedProtocols, sameProtocolBaseUrls } from '../src/utils/channelForm'
+import { buildChannelPayload, buildChannelTogglePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, modelProtocolSnapshot, normalizeModelProtocolList, normalizeProtocolBaseUrls, parseManualModelIds, pruneModelProtocolsToChannel, removeProbeAddedProtocols, sameProtocolBaseUrls, toggleModelProtocolOverride } from '../src/utils/channelForm'
 import { createQuotaDraft } from '../src/utils/channelQuota'
 
 describe('供应商表单中的可选上游额度查询', () => {
@@ -136,8 +136,8 @@ describe('channelForm: 手动添加上游模型', () => {
 
     assert.deepEqual(payload.keys[0].models, ['vendor/model-1', 'model-2'])
     assert.deepEqual(payload.modelMappings, [
-      { upstreamModel: 'vendor/model-1', canonicalModelId: 'public-model', mappingSource: 'manual' },
-      { upstreamModel: 'model-2', canonicalModelId: null, mappingSource: null },
+      { upstreamModel: 'vendor/model-1', canonicalModelId: 'public-model', mappingSource: 'manual', protocols: [] },
+      { upstreamModel: 'model-2', canonicalModelId: null, mappingSource: null, protocols: [] },
     ])
   })
 })
@@ -198,11 +198,13 @@ describe('channelForm: 渠道保存请求体', () => {
         upstreamModel: 'deepseek-v4.1-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
+        protocols: [],
       },
       {
         upstreamModel: 'qwen3.8-flash',
         canonicalModelId: null,
         mappingSource: null,
+        protocols: [],
       },
     ])
   })
@@ -222,43 +224,47 @@ describe('channelForm: 渠道保存请求体', () => {
         upstreamModel: 'deepseek-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
+        protocols: [],
       },
       {
         upstreamModel: 'deepseek-v4.1-flash',
         canonicalModelId: 'deepseek-flash',
         mappingSource: 'manual',
+        protocols: [],
       },
     ])
   })
 
-  it('渠道优先级随表单透传，空值提交 null 以保留原值', () => {
-    assert.equal(buildChannelPayload({ ...baseForm, priority: 7 }, [], {}).priority, 7)
-    assert.equal(buildChannelPayload({ ...baseForm, priority: 0 }, [], {}).priority, 1)
-    assert.equal(buildChannelPayload({ ...baseForm, priority: '' }, [], {}).priority, null)
-    assert.equal(buildChannelPayload(baseForm, [], {}).priority, null)
+  it('提交渠道和密钥时不再发送已淘汰的路由字段', () => {
+    const result = buildChannelPayload(
+      { ...baseForm, priority: 7, tags: ['prod'] }, [], {}, {},
+      [{ name: 'primary', credential: 'secret', priority: 1, weight: 10, models: ['m1'] }],
+    )
+    assert.equal('priority' in result, false)
+    assert.equal('tags' in result, false)
+    assert.equal('priority' in result.keys[0], false)
+    assert.equal('weight' in result.keys[0], false)
   })
 
-  it('行内修改优先级时保留渠道 Anthropic 鉴权类型', () => {
+  it('启停渠道时保留渠道 Anthropic 鉴权类型', () => {
     const channel = {
       name: 'anthropic',
       baseUrl: 'https://api.anthropic.com/v1',
       authType: 'anthropic',
       protocols: ['messages', 'chat_completions', 'responses'],
       enabled: true,
-      priority: 1,
     }
 
-    assert.deepEqual(buildPriorityUpdatePayload(channel, 4), {
+    assert.deepEqual(buildChannelTogglePayload(channel, false), {
       name: 'anthropic',
       baseUrl: 'https://api.anthropic.com/v1',
       authType: 'anthropic',
       protocols: ['messages', 'chat_completions', 'responses'],
-      enabled: true,
-      priority: 4,
+      enabled: false,
     })
   })
 
-  it('行内修改优先级或启停时不重写按协议基础地址，避免旧列表覆盖服务端配置', () => {
+  it('启停渠道时不重写按协议基础地址，避免旧列表覆盖服务端配置', () => {
     const channel = {
       name: 'anyrouter',
       baseUrl: 'https://anyrouter.top/v1',
@@ -268,7 +274,7 @@ describe('channelForm: 渠道保存请求体', () => {
       protocols: ['chat_completions', 'gemini'],
       enabled: true,
     }
-    assert.equal('protocolBaseUrls' in buildPriorityUpdatePayload(channel, 5), false)
+    assert.equal('protocolBaseUrls' in buildChannelTogglePayload(channel, false), false)
   })
 
   it('探测协议时保留已有优先级并追加新协议', () => {
@@ -329,18 +335,18 @@ describe('channelForm: 渠道保存请求体', () => {
       {},
       {},
       [
-        { id: 'key-1', name: ' primary ', credential: '', state: 'ACTIVE', priority: 1, models: ['m1', 'm1'] },
-        { name: 'backup', credential: ' secret ', state: 'MANUAL_DISABLED', priority: 2, models: ['m2'] },
+        { id: 'key-1', name: ' primary ', credential: '', state: 'ACTIVE', models: ['m1', 'm1'] },
+        { name: 'backup', credential: ' secret ', state: 'MANUAL_DISABLED', models: ['m2'] },
       ],
     )
 
     assert.deepEqual(payload.keys, [
       {
-        id: 'key-1', name: 'primary', credential: null, state: 'ACTIVE', priority: 1, models: ['m1'],
+        id: 'key-1', name: 'primary', credential: null, state: 'ACTIVE', models: ['m1'],
         rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null, dailyRequestLimit: null, dailyTokenLimit: null, dailyUsdLimit: null, dailyResetTimezone: 'UTC', dailyResetTime: '00:00' },
       },
       {
-        id: null, name: 'backup', credential: 'secret', state: 'MANUAL_DISABLED', priority: 2, models: ['m2'],
+        id: null, name: 'backup', credential: 'secret', state: 'MANUAL_DISABLED', models: ['m2'],
         rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null, dailyRequestLimit: null, dailyTokenLimit: null, dailyUsdLimit: null, dailyResetTimezone: 'UTC', dailyResetTime: '00:00' },
       },
     ])
@@ -352,7 +358,7 @@ describe('channelForm: 渠道保存请求体', () => {
       ['m1'],
       {},
       {},
-      [{ name: 'primary', credential: 'secret', state: 'ACTIVE', priority: 1, models: ['m1'] }],
+      [{ name: 'primary', credential: 'secret', state: 'ACTIVE', models: ['m1'] }],
     )
     assert.equal(payload.credential, null)
     assert.deepEqual(payload.keys.map((key) => key.name), ['primary'])
@@ -360,7 +366,7 @@ describe('channelForm: 渠道保存请求体', () => {
 
   it('编辑已保存的密钥携带状态版本，避免覆盖同时发生的自动禁用', () => {
     const payload = buildChannelPayload(baseForm, ['m1'], {}, {}, [
-      { id: 'key-1', stateVersion: 0, name: 'primary', state: 'MANUAL_DISABLED', priority: 1, models: ['m1'] },
+      { id: 'key-1', stateVersion: 0, name: 'primary', state: 'MANUAL_DISABLED', models: ['m1'] },
     ])
     assert.equal(payload.keys[0].stateVersion, 0)
     assert.equal(payload.keys[0].state, 'MANUAL_DISABLED')
@@ -384,7 +390,6 @@ describe('channelForm: 渠道保存请求体', () => {
         name: 'primary',
         credential: '',
         state: 'ACTIVE',
-        priority: 1,
         models: ['m1'],
         rateLimit: { enabled: true, requestsPerMinute: 60, maxConcurrentRequests: 3, dailyRequestLimit: null, dailyTokenLimit: null, dailyUsdLimit: null, dailyResetTimezone: 'UTC', dailyResetTime: '00:00' },
       },
@@ -472,5 +477,70 @@ describe('channelForm: 渠道保存请求体', () => {
     assert.equal(channelRoutingHint({ enabled: false, keys: [] }), '')
     assert.equal(channelRoutingHint({ enabled: true, keys: [] }), '未配置密钥')
     assert.equal(channelRoutingHint({ enabled: true, keys: [{ state: 'MANUAL_DISABLED' }] }), '密钥全部停用')
+  })
+
+  it('模型级协议覆盖工具按渠道顺序归一化、切换与裁剪', () => {
+    const channelProtocols = ['chat_completions', 'responses', 'gemini']
+    assert.equal(normalizeModelProtocolList(null, channelProtocols), null)
+    assert.equal(normalizeModelProtocolList([], channelProtocols), null)
+    assert.deepEqual(
+      normalizeModelProtocolList(['gemini', 'messages', 'chat_completions', 'gemini'], channelProtocols),
+      ['gemini', 'chat_completions'],
+    )
+    assert.equal(normalizeModelProtocolList(['messages'], channelProtocols), null)
+
+    assert.deepEqual(toggleModelProtocolOverride(undefined, 'gemini', channelProtocols), ['gemini'])
+    assert.deepEqual(
+      toggleModelProtocolOverride(['gemini'], 'chat_completions', channelProtocols),
+      ['gemini', 'chat_completions'],
+    )
+    assert.deepEqual(toggleModelProtocolOverride(['chat_completions', 'gemini'], 'chat_completions', channelProtocols), ['gemini'])
+    assert.equal(toggleModelProtocolOverride(['gemini'], 'gemini', channelProtocols), null)
+
+    const overrides = {
+      'gemini-4-neon': ['gemini'],
+      'hybrid-model': ['chat_completions', 'gemini'],
+    }
+    const result = pruneModelProtocolsToChannel(overrides, ['chat_completions'])
+    assert.deepEqual(result, { prunedCount: 1, resetCount: 1 })
+    assert.equal('gemini-4-neon' in overrides, false)
+    assert.deepEqual(overrides['hybrid-model'], ['chat_completions'])
+
+    const orderedOverrides = { 'ordered-model': ['gemini', 'chat_completions'] }
+    assert.deepEqual(
+      pruneModelProtocolsToChannel(orderedOverrides, channelProtocols),
+      { prunedCount: 0, resetCount: 0 },
+    )
+    assert.deepEqual(orderedOverrides['ordered-model'], ['gemini', 'chat_completions'])
+
+    assert.deepEqual(
+      modelProtocolSnapshot(
+        { 'gpt-5': ['gemini', 'chat_completions'], 'orphan-model': ['gemini'] },
+        ['gpt-5'],
+        channelProtocols,
+      ),
+      [['gpt-5', ['gemini', 'chat_completions']]],
+    )
+  })
+
+  it('buildChannelPayload 提交每个模型的协议覆盖，继承模型提交空数组', () => {
+    const payload = buildChannelPayload(
+      {
+        name: 'AnyRouter',
+        baseUrl: 'https://anyrouter.top/v1',
+        protocolBaseUrls: { gemini: 'https://anyrouter.top/v1beta' },
+        protocols: ['chat_completions', 'gemini'],
+        enabled: true,
+      },
+      ['gemini-4-neon', 'gpt-5'],
+      {},
+      {},
+      [{ name: '默认密钥', credential: 'sk-test', models: ['gemini-4-neon', 'gpt-5'] }],
+      { 'gemini-4-neon': ['gemini', 'messages'] },
+    )
+    assert.deepEqual(payload.modelMappings, [
+      { upstreamModel: 'gemini-4-neon', canonicalModelId: null, mappingSource: null, protocols: ['gemini'] },
+      { upstreamModel: 'gpt-5', canonicalModelId: null, mappingSource: null, protocols: [] },
+    ])
   })
 })

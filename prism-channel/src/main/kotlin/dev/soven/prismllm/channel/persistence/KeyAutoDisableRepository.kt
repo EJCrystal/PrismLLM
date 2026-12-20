@@ -221,13 +221,11 @@ class KeyAutoDisableRepository(
                 (ChannelKeys.id eq key.id) and (ChannelKeys.stateVersion eq key.stateVersion)
             }
             .singleOrNull() ?: return@suspendTransaction false
-        when (ChannelKeyState.fromValue(row[ChannelKeys.state])) {
-            ChannelKeyState.ACTIVE -> true
-            ChannelKeyState.AUTO_TEMPORARY ->
-                row[ChannelKeys.autoDisableUntil]?.let { it <= now } == true &&
-                    (row[ChannelKeys.probeUntil]?.let { it <= now } ?: true)
-            ChannelKeyState.MANUAL_DISABLED, ChannelKeyState.AUTO_PERMANENT, null -> false
-        }
+        ChannelKeyState.fromValue(row[ChannelKeys.state])?.isRoutableAt(
+            autoDisableUntil = row[ChannelKeys.autoDisableUntil],
+            probeUntil = row[ChannelKeys.probeUntil],
+            now = now,
+        ) == true
     }
 
     /**

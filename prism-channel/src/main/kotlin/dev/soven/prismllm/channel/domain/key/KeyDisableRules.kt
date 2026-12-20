@@ -80,7 +80,7 @@ enum class ChannelKeyState(val value: String) {
      * 是否参与路由。临时停用到期即视为可用，不依赖后台清理任务；
      * 人工停用与永久停用永不自动放行。
      *
-     * 持久化层与健康概览都用这一份规则，避免两处判定漂移。
+     * 管理目录、健康概览、候选池和发送前复核共用这份规则。
      */
     fun isRoutableAt(autoDisableUntil: Long?, probeUntil: Long?, now: Long): Boolean = when (this) {
         ACTIVE -> true
@@ -376,11 +376,7 @@ data class KeyDisableStatus(
     }
 
     /** 恰好到期即视为可用，避免多等一个调度周期。 */
-    fun isAvailable(now: Long): Boolean = when (kind) {
-        KeyDisableKind.NONE -> true
-        KeyDisableKind.TEMPORARY -> until != null && now >= until
-        KeyDisableKind.MANUAL, KeyDisableKind.PERMANENT -> false
-    }
+    fun isAvailable(now: Long): Boolean = ChannelKeyState.fromKind(kind).isRoutableAt(until, probeUntil = null, now = now)
 
     val autoRecoverable: Boolean get() = kind == KeyDisableKind.TEMPORARY
 }

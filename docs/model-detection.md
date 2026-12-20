@@ -73,7 +73,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
   -d '{"channelId":"<channel-id>","model":"claude-haiku-4.5","protocol":"messages"}'
 ```
 
-`keyId` 与 `protocol` 可省略；省略 `keyId` 时按渠道凭据优先级选择，省略 `protocol` 时使用渠道的首选协议。
+`keyId` 与 `protocol` 可省略；省略 `keyId` 时按渠道凭据名称和 id 稳定选择，省略 `protocol` 时使用渠道的首选协议。
 POST 立即返回 HTTP 202 与 `{jobId,status,runId,error}`；每条后台采样最长等待 4 分钟，单条回答最多返回 50000 字符，输出上限为 8192 token。
 调用方可在首次提交前固定 `jobId`（16..64 位字母、数字、下划线或连字符），同一编号相同参数只执行一次，参数不同返回 409。
 前端保存任务编号，每 2 秒查询状态；提交响应、状态响应或详情读取中断时，只查询原任务，不重新发起检测。

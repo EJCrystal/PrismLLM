@@ -47,8 +47,6 @@ data class NewChannelKey(
     val name: String,
     val credential: EncryptedCredential,
     val state: ChannelKeyState = ChannelKeyState.ACTIVE,
-    val priority: Int = 1,
-    val weight: Int = 1,
     val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitPolicy = ChannelKeyRateLimitPolicy(),
     val egressProxyId: String? = null,
@@ -64,8 +62,6 @@ data class ChannelKeyUpdate(
     val name: String,
     val credential: EncryptedCredential? = null,
     val state: ChannelKeyState? = null,
-    val priority: Int = 1,
-    val weight: Int = 1,
     val models: List<String> = emptyList(),
     /** `null` 表示保留该密钥已有的限流规则。 */
     val rateLimit: ChannelKeyRateLimitPolicy? = null,
@@ -80,6 +76,7 @@ data class ChannelKeyUpdate(
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
 class ChannelModelsChangedException : RuntimeException("渠道模型已变化，请重新打开渠道编辑页面后再保存")
+class ChannelModelProtocolsInvalidException(message: String) : RuntimeException(message)
 
 /**
  * 渠道持久化。渠道密钥只以密文写入，读取时不自动解密。
@@ -96,7 +93,7 @@ class ChannelRepository(
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns -
-        setOf(Channels.egressProxies, Channels.tags, Channels.protocolBaseUrls)
+        setOf(Channels.egressProxies, Channels.protocolBaseUrls)
 
     private fun channelRows() = Channels.select(channelReadColumns).where { Channels.kind eq "custom" }
 
@@ -119,7 +116,7 @@ class ChannelRepository(
         requireTransaction()
         val rows = channelRows().orderBy(Channels.name).toList()
         val ids = rows.map { it[Channels.id] }
-        val modelsByChannel = loadChannelModelMappingsInTransaction(ids)
+        val modelsByChannel = loadChannelModelMappingsInTransaction(ids, includeProtocols = includeEgressConfiguration)
         val keysByChannel = loadChannelKeysInTransaction(ids, includeEgressConfiguration)
         val proxies = if (includeEgressConfiguration) loadEgressByChannel(ids.associateWith { keysByChannel[it].orEmpty() }) else emptyMap()
         return rows.map { row ->
@@ -159,14 +156,12 @@ class ChannelRepository(
         protocols: List<GatewayProtocol> = GatewayProtocol.default,
         enabled: Boolean,
         modelMappings: List<ChannelModelRecord> = emptyList(),
-        priority: Int = 1,
         requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
         quota: ChannelQuotaSettings = ChannelQuotaSettings(),
         quotaCredential: EncryptedCredential? = null,
         protocolAuthTypes: Map<String, String> = emptyMap(),
         protocolBaseUrls: Map<String, String> = emptyMap(),
         egressProxies: List<ChannelEgressProxy> = emptyList(),
-        tags: List<String> = emptyList(),
     ): ChannelRecord = suspendTransaction(database) {
         if (egressProxies.isNotEmpty()) validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
         val storedProtocols = protocols.distinct()
@@ -182,8 +177,6 @@ class ChannelRepository(
             it[Channels.protocolBaseUrls] = Json.encodeToString(protocolBaseUrls)
             it[Channels.protocols] = storedProtocols.joinToString(",") { protocol -> protocol.value }
             it[Channels.enabled] = enabled
-            it[Channels.priority] = priority
-            it[Channels.tags] = Json.encodeToString(tags)
             it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
             it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clear = false)
@@ -197,8 +190,6 @@ class ChannelRepository(
                 name = key.name,
                 credential = key.credential,
                 state = key.state,
-                priority = key.priority,
-                weight = key.weight,
                 models = key.models,
                 rateLimit = key.rateLimit,
                 egressProxyId = imported[key.egressProxyId] ?: key.egressProxyId,
@@ -220,7 +211,6 @@ class ChannelRepository(
         protocols: List<GatewayProtocol>? = null,
         enabled: Boolean,
         modelMappings: List<ChannelModelRecord>? = null,
-        priority: Int? = null,
         requestOverrides: UpstreamRequestOverrides? = null,
         quota: ChannelQuotaSettings? = null,
         quotaCredential: EncryptedCredential? = null,
@@ -228,7 +218,6 @@ class ChannelRepository(
         protocolAuthTypes: Map<String, String>? = null,
         protocolBaseUrls: Map<String, String>? = null,
         egressProxies: List<ChannelEgressProxy>? = null,
-        tags: List<String>? = null,
         expectedModelMappingRevision: Long? = null,
     ): ChannelRecord? = suspendTransaction(database) {
         val now = nowMs()
@@ -238,6 +227,19 @@ class ChannelRepository(
             .singleOrNull() ?: return@suspendTransaction null
         if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
             throw ChannelModelsChangedException()
+        }
+        val storedProtocols = protocols?.distinct()
+        if (storedProtocols != null) require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
+        val effectiveProtocols = storedProtocols ?: GatewayProtocol.parse(existingChannel[Channels.protocols])
+        val currentMappingsForProtocols = if (modelMappings == null && storedProtocols != null) {
+            modelsForInTransaction(id)
+        } else {
+            emptyList()
+        }
+        if (modelMappings != null) {
+            validateModelProtocols(modelMappings.filter { it.catalogActive }, effectiveProtocols)
+        } else if (storedProtocols != null) {
+            validateModelProtocols(currentMappingsForProtocols.filter { it.catalogActive }, effectiveProtocols)
         }
         val imported = if (egressProxies == null) emptyMap() else {
             val existingBindings = ChannelKeys.select(ChannelKeys.id, ChannelKeys.egressProxyId)
@@ -255,14 +257,10 @@ class ChannelRepository(
             if (authType != null) it[Channels.authType] = authType
             protocolAuthTypes?.let { value -> it[Channels.protocolAuthTypes] = Json.encodeToString(value) }
             protocolBaseUrls?.let { value -> it[Channels.protocolBaseUrls] = Json.encodeToString(value) }
-            protocols?.let { values ->
-                val storedProtocols = values.distinct()
-                require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
-                it[Channels.protocols] = storedProtocols.joinToString(",") { protocol -> protocol.value }
+            storedProtocols?.let { values ->
+                it[Channels.protocols] = values.joinToString(",") { protocol -> protocol.value }
             }
             it[Channels.enabled] = enabled
-            if (priority != null) it[Channels.priority] = priority
-            if (tags != null) it[Channels.tags] = Json.encodeToString(tags)
             if (requestOverrides != null) it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
             if (quota != null) it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clearQuotaCredential)
@@ -272,9 +270,21 @@ class ChannelRepository(
             null
         } else {
             if (modelMappings != null) {
-                val submitted = modelMappings.map { it.upstreamModel }.toSet()
-                val dormant = modelsForInTransaction(id).filter { !it.catalogActive && it.upstreamModel !in submitted }
-                saveModels(id, modelMappings + dormant, now)
+                val preparedMappings = modelMappings.map { mapping ->
+                    if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
+                }
+                val submitted = preparedMappings.map { it.upstreamModel }.toSet()
+                val dormant = modelsForInTransaction(id)
+                    .filter { !it.catalogActive && it.upstreamModel !in submitted }
+                    .map { pruneDormantProtocols(it, effectiveProtocols) }
+                saveModels(id, preparedMappings + dormant, now)
+            } else if (storedProtocols != null) {
+                val pruned = currentMappingsForProtocols.map { mapping ->
+                    if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
+                }
+                if (pruned != currentMappingsForProtocols) {
+                    saveModels(id, pruned, now)
+                }
             }
             if (keys != null) saveKeys(id, keys.map { key ->
                 imported[key.egressProxyId]?.let { key.copy(egressProxyId = it) } ?: key
@@ -314,7 +324,7 @@ class ChannelRepository(
                 when {
                     mapping.upstreamModel in fetchedModels -> mapping.copy(catalogActive = true)
                     mapping.upstreamModel !in removed -> mapping
-                    mapping.canonicalModelId != null || mapping.mappingSource != null -> mapping.copy(catalogActive = false)
+                    mapping.canonicalModelId != null || mapping.mappingSource != null || mapping.protocols != null -> mapping.copy(catalogActive = false)
                     else -> null
                 }
             } + (fetchedModels - previous.keys).map { ChannelModelRecord(it) }
@@ -424,6 +434,10 @@ class ChannelRepository(
                 this[ChannelModels.canonicalModelId] = mapping.canonicalModelId
                 this[ChannelModels.mappingSource] = mapping.mappingSource
                 this[ChannelModels.catalogActive] = mapping.catalogActive
+                this[ChannelModels.protocols] = mapping.protocols
+                    ?.distinct()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.joinToString(",") { it.value }
             }
             if (mapping.upstreamModel in previous) {
                 ChannelModels.update({
@@ -515,8 +529,6 @@ class ChannelRepository(
                         it[credentialKeyVersion] = credential.keyVersion
                     }
                     it[state] = targetState.value
-                    it[priority] = key.priority
-                    it[weight] = key.weight
                     it[updatedAt] = now
                     if (resetHealth) {
                         it[stateVersion] = previous[ChannelKeys.stateVersion] + 1
@@ -550,8 +562,6 @@ class ChannelRepository(
                     it[credentialNonce] = credential.nonce
                     it[credentialKeyVersion] = credential.keyVersion
                     it[state] = (key.state ?: ChannelKeyState.ACTIVE).value
-                    it[priority] = key.priority
-                    it[weight] = key.weight
                     it[autoSyncModels] = key.autoSyncModels ?: false
                     it[createdAt] = now
                     it[updatedAt] = now
@@ -626,7 +636,7 @@ class ChannelRepository(
     }
 
     private fun modelsForInTransaction(channelId: String): List<ChannelModelRecord> =
-        loadChannelModelMappingsInTransaction(listOf(channelId))[channelId].orEmpty()
+        loadChannelModelMappingsInTransaction(listOf(channelId), includeProtocols = includeEgressConfiguration)[channelId].orEmpty()
 
     private fun keysForInTransaction(channelId: String): List<ChannelKeyRecord> =
         loadChannelKeysInTransaction(listOf(channelId), includeEgressConfiguration)[channelId].orEmpty()
@@ -642,7 +652,6 @@ class ChannelRepository(
             .orEmpty(),
         protocols = GatewayProtocol.parse(row[Channels.protocols]),
         enabled = row[Channels.enabled],
-        priority = row[Channels.priority],
         createdAt = row[Channels.createdAt],
         updatedAt = row[Channels.updatedAt],
         requestOverrides = requestOverridesJson.decodeFromString<UpstreamRequestOverrides>(row[Channels.requestOverrides]),
@@ -652,7 +661,6 @@ class ChannelRepository(
         },
         keyDisableMode = ChannelKeyDisableMode.of(ChannelKeyDisablePolicyCodec.decode(row[Channels.keyDisablePolicy])),
         modelMappingRevision = row[Channels.modelMappingRevision],
-        tags = row.getOrNull(Channels.tags)?.let { Json.decodeFromString<List<String>>(it) }.orEmpty(),
     )
 
     private fun UpdateBuilder<*>.setQuotaCredential(credential: EncryptedCredential?, clear: Boolean) {
@@ -668,9 +676,11 @@ class ChannelRepository(
 /** Batch-loads channel model mappings inside the caller's transaction. */
 internal fun loadChannelModelMappingsInTransaction(
     channelIds: Collection<String>,
+    includeProtocols: Boolean = true,
 ): Map<String, List<ChannelModelRecord>> {
     if (channelIds.isEmpty()) return emptyMap()
-    return ChannelModels.selectAll()
+    val columns = if (includeProtocols) ChannelModels.columns else ChannelModels.columns - ChannelModels.protocols
+    return ChannelModels.select(columns)
         .where { ChannelModels.channelId inList channelIds }
         .groupBy { it[ChannelModels.channelId] }
         .mapValues { (_, rows) ->
@@ -680,6 +690,7 @@ internal fun loadChannelModelMappingsInTransaction(
                     canonicalModelId = it[ChannelModels.canonicalModelId],
                     mappingSource = it[ChannelModels.mappingSource],
                     catalogActive = it[ChannelModels.catalogActive],
+                    protocols = GatewayProtocol.parseOrNull(it.getOrNull(ChannelModels.protocols)),
                 )
             }.sortedBy { it.upstreamModel }
         }
@@ -692,10 +703,10 @@ internal fun loadChannelKeysInTransaction(
 ): Map<String, List<ChannelKeyRecord>> {
     if (channelIds.isEmpty()) return emptyMap()
     val columns = if (includeEgressConfiguration) ChannelKeys.columns else ChannelKeys.columns -
-        setOf(ChannelKeys.egressProxyId, ChannelKeys.autoSyncModels, ChannelKeys.modelsSyncedAt, ChannelKeys.weight)
+        setOf(ChannelKeys.egressProxyId, ChannelKeys.autoSyncModels, ChannelKeys.modelsSyncedAt)
     val keyRows = ChannelKeys.select(columns)
         .where { ChannelKeys.channelId inList channelIds }
-        .orderBy(ChannelKeys.priority to SortOrder.ASC, ChannelKeys.name to SortOrder.ASC)
+        .orderBy(ChannelKeys.name to SortOrder.ASC, ChannelKeys.id to SortOrder.ASC)
         .toList()
     if (keyRows.isEmpty()) return emptyMap()
     val modelsByKey = ChannelKeyModels.selectAll()
@@ -745,8 +756,6 @@ internal fun loadChannelKeysInTransaction(
                 credentialKeyVersion = row[ChannelKeys.credentialKeyVersion],
                 state = ChannelKeyState.fromValue(row[ChannelKeys.state])
                     ?: throw IllegalStateException("未知的渠道密钥状态: ${row[ChannelKeys.state]}"),
-                priority = row[ChannelKeys.priority],
-                weight = row.getOrNull(ChannelKeys.weight) ?: 1,
                 models = modelsByKey[row[ChannelKeys.id]].orEmpty(),
                 rateLimit = rateLimitsByKey[row[ChannelKeys.id]] ?: ChannelKeyRateLimitPolicy(),
                 egressProxyId = row.getOrNull(ChannelKeys.egressProxyId),
@@ -768,4 +777,30 @@ internal fun loadChannelKeysInTransaction(
             )
         }
     }
+}
+
+private fun validateModelProtocols(
+    mappings: List<ChannelModelRecord>,
+    allowedProtocols: List<GatewayProtocol>,
+) {
+    val allowed = allowedProtocols.toSet()
+    for (mapping in mappings) {
+        val override = mapping.protocols ?: continue
+        val unsupported = override.filterNot { it in allowed }
+        if (unsupported.isNotEmpty()) {
+            throw ChannelModelProtocolsInvalidException(
+                "模型「${mapping.upstreamModel}」的协议覆盖包含渠道未启用的协议: ${unsupported.joinToString(", ") { it.value }}",
+            )
+        }
+    }
+}
+
+private fun pruneDormantProtocols(
+    mapping: ChannelModelRecord,
+    allowedProtocols: List<GatewayProtocol>,
+): ChannelModelRecord {
+    val override = mapping.protocols ?: return mapping
+    val allowed = allowedProtocols.toSet()
+    val kept = override.filter { it in allowed }.distinct().takeIf { it.isNotEmpty() }
+    return mapping.copy(protocols = kept)
 }

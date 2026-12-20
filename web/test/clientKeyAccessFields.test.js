@@ -17,9 +17,9 @@ const catalog = [
   {id: 'channel-b',name: '渠道 B',enabled: false,keys: [{ id: 'key-1', name: '静态凭据 B', state: 'MANUAL_DISABLED', credentialSet: true, models: ['upstream-b', 'plain-model'] }],models: ['upstream-b', 'plain-model'],modelMappings: [{ upstreamModel: 'upstream-b', canonicalModelId: 'model-b' }, { upstreamModel: 'plain-model', canonicalModelId: null }]},
 ]
 for (const channel of catalog) {
-  Object.assign(channel, { baseUrl: 'https://fixture.invalid', authType: 'bearer', protocolAuthTypes: {}, protocols: ['chat_completions'], credentialSet: true, createdAt: 1, updatedAt: 1, priority: 0, requestOverrides: { inheritGlobal: true, headerProfile: null, userAgent: null, headers: {}, body: {}, protocols: {} }, quota: { providerId: '', config: {} } })
+  Object.assign(channel, { baseUrl: 'https://fixture.invalid', authType: 'bearer', protocolAuthTypes: {}, protocols: ['chat_completions'], credentialSet: true, createdAt: 1, updatedAt: 1, requestOverrides: { inheritGlobal: true, headerProfile: null, userAgent: null, headers: {}, body: {}, protocols: {} }, quota: { providerId: '', config: {} } })
   channel.modelMappings.forEach(mapping => { mapping.mappingSource = null })
-  channel.keys.forEach(key => Object.assign(key, { priority: 0, rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null }, stateVersion: 0, autoDisableUntil: null, probeUntil: null, autoDisableReason: null }))
+  channel.keys.forEach(key => Object.assign(key, { rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null }, stateVersion: 0, autoDisableUntil: null, probeUntil: null, autoDisableReason: null }))
 }
 
 const modelRoutes = {
@@ -43,13 +43,11 @@ const modelRoutes = {
 
 const modelRouteDetails = {
   'Model-A': {
-    modelId: 'Model-A', revision: 1, configured: true,
-    entries: [
+    modelId: 'Model-A', revision: 1, effectiveRevision: 1, pinnedChannelId: null,
+    availableCredentials: [
       { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-1', channelName: '渠道 A', credentialName: '静态凭据 A', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null },
-      { channelId: 'channel-b', credentialType: 'static', credentialId: 'key-1', channelName: '渠道 B', credentialName: '静态凭据 B', upstreamModels: ['upstream-b'], protocols: ['chat_completions'], selectable: false, reason: 'channel_disabled' },
       { channelId: 'channel-a', credentialType: 'static', credentialId: 'key-3', channelName: '渠道 A', credentialName: '静态凭据 A3', upstreamModels: ['upstream-a'], protocols: ['chat_completions'], selectable: true, reason: null },
     ],
-    availableCredentials: [],
   },
 }
 
@@ -261,7 +259,7 @@ describe('真实调用方访问范围配置组件', () => {
     await modelMode('allowlist')
     await chooseModel('Model-A')
     assert.deepEqual(state.value.models.ids, ['Model-A'])
-    assert.match(document.body.textContent, /渠道 A\s*·\s*路由 3 条\s*·\s*当前范围可用 3 个凭据/)
+    assert.match(document.body.textContent, /渠道 A\s*·\s*路由 3 条\s*·\s*渠道与密钥放行 3 个凭据/)
     await chooseChannel('渠道 A')
     assert.deepEqual(state.value.models.ids, ['Model-A'])
     const conflictRow = [...document.querySelectorAll('.access-option')].find(node => node.textContent.includes('Model-A'))
@@ -272,7 +270,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.deepEqual(state.value.models.ids, [])
   })
 
-  it('模型选项只来自已保存的模型路由，渠道里未建路由的模型不可选', async () => {
+  it('模型选项只来自自动候选池，未匹配密钥授权的模型不可选', async () => {
     const data = structuredClone(catalog)
     data[0].modelMappings.push({ upstreamModel: 'no-route', canonicalModelId: 'No-Route', mappingSource: null })
     await mount(unrestricted(), () => data)
@@ -281,10 +279,10 @@ describe('真实调用方访问范围配置组件', () => {
     assert.doesNotMatch(document.body.textContent, /No-Route/)
   })
 
-  it('没有已保存路由时提示先配置模型路由，且模型池为空', async () => {
+  it('没有自动生成的候选时说明渠道映射与密钥授权如何建池', async () => {
     await mount(unrestricted(), () => catalog, () => ({ models: [] }))
     await modelMode('allowlist')
-    assert.match(document.body.textContent, /还没有已保存的模型路由/)
+    assert.match(document.body.textContent, /没有自动生成的模型候选/)
     assert.match(document.body.textContent, /可调用模型池：0 个/)
     assert.equal(document.querySelectorAll('.access-option.is-model').length, 0)
   })
@@ -297,7 +295,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.match(document.body.textContent, /未配置模型路由或不存在/)
   })
 
-  it('已保存但空路由的模型标记无可用凭据', async () => {
+  it('自动候选池为空的模型标记无可用凭据', async () => {
     const emptyRoute = { models: [{ modelId: 'Model-A', revision: 1, entries: [] }] }
     await mount({ ...unrestricted(), models: { mode: 'allowlist', ids: ['Model-A'] } }, () => catalog, () => emptyRoute)
     const row = [...document.querySelectorAll('.access-option')].find(node => node.textContent.includes('Model-A'))
@@ -306,7 +304,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.match(row.textContent, /没有可用凭据/)
   })
 
-  it('展开模型后按保存顺序显示路由凭据与范围过滤结果', async () => {
+  it('展开模型后显示自动生成的凭据候选与范围过滤结果', async () => {
     await mount({ ...unrestricted(), models: { mode: 'allowlist', ids: ['Model-A'] } })
     const item = [...document.querySelectorAll('.access-model-item')].find(node => node.textContent.includes('Model-A'))
     assert.ok(item)
@@ -314,13 +312,11 @@ describe('真实调用方访问范围配置组件', () => {
     assert.ok(toggle)
     toggle.click(); await settle()
     const rows = [...item.querySelectorAll('.route-preview-list li')]
-    assert.equal(rows.length, 3)
+    assert.equal(rows.length, 2)
     assert.match(rows[0].textContent, /静态凭据 A/)
     assert.match(rows[0].textContent, /当前范围可用/)
-    assert.match(rows[1].textContent, /静态凭据 B/)
-    assert.match(rows[1].textContent, /渠道已停用/)
-    assert.match(rows[2].textContent, /静态凭据 A3/)
-    assert.match(rows[2].textContent, /当前范围可用/)
+    assert.match(rows[1].textContent, /静态凭据 A3/)
+    assert.match(rows[1].textContent, /当前范围可用/)
     assert.equal(requests.filter(url => url.startsWith('/admin/api/model-routes/detail?')).length, 1)
     toggle.click(); await settle()
     assert.equal(item.querySelector('.route-preview'), null)
@@ -338,10 +334,25 @@ describe('真实调用方访问范围配置组件', () => {
     assert.ok(toggle)
     toggle.click(); await settle()
     const rows = [...item.querySelectorAll('.route-preview-list li')]
-    assert.equal(rows.length, 3)
+    assert.equal(rows.length, 2)
     assert.match(rows[0].textContent, /调用方范围排除了渠道/)
-    assert.match(rows[1].textContent, /渠道已停用/)
-    assert.match(rows[2].textContent, /调用方范围排除了渠道/)
+    assert.match(rows[1].textContent, /调用方范围排除了渠道/)
+  })
+
+  it('模型黑名单会更新实际可调用模型数，也在凭据预览指出模型被排除', async () => {
+    await mount({ ...unrestricted(), models: { mode: 'denylist', ids: ['Model-A'] } })
+    assert.match(document.body.textContent, /可调用模型池：0 个/)
+    const item = [...document.querySelectorAll('.access-model-item')].find(node => node.textContent.includes('Model-A'))
+    assert.ok(item)
+    const toggle = [...item.querySelectorAll('button')].find(node => node.textContent.includes('查看路由'))
+    assert.ok(toggle)
+    toggle.click(); await settle()
+    const rows = [...item.querySelectorAll('.route-preview-list li')]
+    assert.equal(rows.length, 2)
+    for (const row of rows) assert.match(row.textContent, /调用方范围排除了模型/)
+    await chooseModel('Model-A')
+    assert.match(document.body.textContent, /可调用模型池：1 个/)
+    for (const row of rows) assert.match(row.textContent, /当前范围可用/)
   })
 
   it('模型黑名单失效 ID 保留展示，清空后触发空名单拦截', async () => {
@@ -356,6 +367,12 @@ describe('真实调用方访问范围配置组件', () => {
     assert.deepEqual(state.value.models.ids, [])
     assert.match(document.body.textContent, /模型黑名单不能为空/)
     assert.equal(state.value.models.mode, 'denylist')
+  })
+
+  it('可以把仅由停用渠道承载的模型预先加入模型黑名单', async () => {
+    await mount({ ...unrestricted(), models: { mode: 'denylist', ids: [] } })
+    await chooseModel('model-b')
+    assert.deepEqual(state.value.models, { mode: 'denylist', ids: ['model-b'] })
   })
 
   it('渠道与密钥混合模式挂载即统一为渠道模式并提示重新确认', async () => {
@@ -443,7 +460,7 @@ describe('真实调用方访问范围配置组件', () => {
     assert.equal(main.querySelector('.access-model-id code')?.textContent, 'deepseek-r1')
     const statText = main.querySelector('.access-model-stat')?.textContent || ''
     assert.match(statText, /AgentRouter、Grok、cssm、鱼鱼API、Bizdecipher、维云、A6API、哈基米、Unseeyou/)
-    assert.match(statText, /路由 9 条 · 当前范围可用 9 个凭据/)
+    assert.match(statText, /路由 9 条 · 渠道与密钥放行 9 个凭据/)
 
     const sfcSource = readFileSync(new URL('../src/components/ClientKeyAccessFields.vue', import.meta.url), 'utf8')
     assert.match(sfcSource, /\.access-options\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)[^}]*overflow-x:\s*hidden/s)

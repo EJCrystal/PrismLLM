@@ -461,7 +461,7 @@ class ModelConnectivityTestTest {
                 id = "key", channelId = "channel", name = "key", credentialCiphertext = "unused",
                 credentialNonce = "unused", credentialKeyVersion = 1,
                 state = dev.soven.prismllm.channel.domain.key.ChannelKeyState.ACTIVE,
-                priority = 0, createdAt = 0, updatedAt = 0,
+                createdAt = 0, updatedAt = 0,
             )
             val credentials = KeyCredentialResolver { "upstream-secret" }
             suspend fun test(c: ChannelRecord, isolated: Boolean = false) = testChannelModelConnectivity(
@@ -563,7 +563,7 @@ class ModelConnectivityTestTest {
         id = "key", channelId = "provider", name = "key", credentialCiphertext = "unused",
         credentialNonce = "unused", credentialKeyVersion = 1,
         state = dev.soven.prismllm.channel.domain.key.ChannelKeyState.ACTIVE,
-        priority = 0, createdAt = 0, updatedAt = 0,
+        createdAt = 0, updatedAt = 0,
     )
 
 }

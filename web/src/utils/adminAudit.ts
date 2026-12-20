@@ -13,6 +13,7 @@ const activeActionLabels: Record<string, string> = {
   'account.avatar.update': '更新管理员头像',
   'account.password.update': '修改管理员密码',
   'model_route.update': '更新模型路由',
+  'model_route.pin.update': '更新模型首选渠道',
   'model_routing_settings.update': '更新模型调度设置',
   'model_routing_policy.update': '更新模型调度策略',
   'model_route_profile.create': '创建路由规则组',

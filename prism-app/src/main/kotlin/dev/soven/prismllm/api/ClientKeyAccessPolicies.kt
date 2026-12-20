@@ -9,8 +9,8 @@ import dev.soven.prismllm.shared.error.badRequest
  * 规范化并校验完整访问范围；停用的配置对象仍可作为授权目标。
  *
  * 校验全部成功后才把策略交给仓储写入，非法对象不会产生部分更新。
- * 更新允许保留已有模型黑名单 ID，避免删除映射后丢失同 ID 重新配置时的排除规则。
- * 新增模型 ID 必须已有模型路由；已有选择即使路由后来失效也保留，避免阻止其他维度修改。
+ * 新增白名单模型必须已有候选；黑名单也可预先排除有有效映射但还没有候选的模型。
+ * 保留已有选择，避免映射移除后意外丢失限制或阻止其他编辑。
  *
  * @param request 完整的三维访问策略。
  * @param app 用于读取配置目录的应用服务。
@@ -59,11 +59,21 @@ suspend fun validateClientKeyAccessPolicy(
             throw badRequest("invalid_client_key_access_policy", "渠道凭据必须属于允许的渠道")
         }
     }
-    val routedModels = app.modelCredentialRouteRepository.list().mapTo(mutableSetOf()) { it.modelId }
-    val newModelIds = (policy.allowedModelIds.orEmpty() - existing?.allowedModelIds.orEmpty()) +
-        (policy.deniedModelIds.orEmpty() - existing?.deniedModelIds.orEmpty())
-    if (newModelIds.any { it !in routedModels }) {
-        throw badRequest("invalid_client_key_access_policy", "访问范围新增的对外模型 ID 没有已保存的模型路由")
+    val newAllowedModels = policy.allowedModelIds.orEmpty() - existing?.allowedModelIds.orEmpty()
+    if (newAllowedModels.isNotEmpty()) {
+        val routedModels = app.routingConfiguration.read(null).routes.asSequence()
+            .filter { it.entries.isNotEmpty() }.map { it.modelId }.toSet()
+        if (newAllowedModels.any { it !in routedModels }) {
+            throw badRequest("invalid_client_key_access_policy", "访问范围新增的对外模型 ID 没有自动生成的模型候选")
+        }
+    }
+    val newDeniedModels = policy.deniedModelIds.orEmpty() - existing?.deniedModelIds.orEmpty()
+    if (newDeniedModels.isNotEmpty()) {
+        val mappedModels = channels.values.asSequence().flatMap { it.modelMappings.asSequence() }
+            .filter { it.catalogActive }.map { it.publicModelId }.toSet()
+        if (newDeniedModels.any { it !in mappedModels }) {
+            throw badRequest("invalid_client_key_access_policy", "黑名单新增的对外模型 ID 没有有效的渠道模型映射")
+        }
     }
     return policy
 }

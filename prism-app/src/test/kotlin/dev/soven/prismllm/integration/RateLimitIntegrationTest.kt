@@ -134,14 +134,12 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
                     models = listOf("m1", "m2"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1),
                 ),
                 NewChannelKey(
-                    name = "backup",
+                    name = "secondary",
                     credential = app.credentialCipher.encrypt("backup-secret"),
-                    priority = 2,
                     models = listOf("m1", "m2"),
                 ),
             ),
@@ -168,7 +166,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
 
             val logs = app.requestLogRepository.list(10)
             val primaryLog = logs.single { it.channelKeyName == "primary" }
-            val backupLog = logs.single { it.channelKeyName == "backup" }
+            val backupLog = logs.single { it.channelKeyName == "secondary" }
             assertEquals("rpm-shared-a", primaryLog.alias)
             assertEquals("rpm-shared-b", backupLog.alias)
             assertEquals(1, primaryLog.upstreamAttempts)
@@ -189,7 +187,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
 
     @Tag("channel-key-rate-limit")
     @Test
-    fun `channel key concurrency fails over rejects immediately when full and resumes after release`() = runBlocking {
+    fun `channel key concurrency uses backup under load rejects when full and resumes after release`() = runBlocking {
         rebuildApp(config(totalTimeoutMs = 20_000, maxAttempts = 1))
         val channel = app.channelRepository.create(
             name = "concurrency-end-to-end",
@@ -198,14 +196,12 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
                     models = listOf("m1"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1),
                 ),
                 NewChannelKey(
-                    name = "backup",
+                    name = "secondary",
                     credential = app.credentialCipher.encrypt("backup-secret"),
-                    priority = 2,
                     models = listOf("m1"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, maxConcurrentRequests = 1),
                 ),
@@ -234,7 +230,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 }
                 val second = async { send() }
                 try {
-                    awaitCondition("second request to fail over to the backup key") {
+                    awaitCondition("second request to reach the backup key") {
                         fake.requests.any { it.authorization == "Bearer backup-secret" }
                     }
 
@@ -271,7 +267,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
             awaitRequestLogCount(4)
             val logs = app.requestLogRepository.list(10)
             val successfulLogs = logs.filter { it.statusCode == HttpStatusCode.OK.value }
-            assertEquals(setOf("primary", "backup"), successfulLogs.map { it.channelKeyName }.toSet())
+            assertEquals(setOf("primary", "secondary"), successfulLogs.map { it.channelKeyName }.toSet())
             assertTrue(successfulLogs.all { it.upstreamAttempts == 1 })
             assertEquals(3, successfulLogs.size)
             val rejectedLog = logs.single { it.statusCode == HttpStatusCode.TooManyRequests.value }
@@ -302,14 +298,12 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
                     models = listOf("m1"),
                     rateLimit = policy,
                 ),
                 NewChannelKey(
-                    name = "backup",
+                    name = "secondary",
                     credential = app.credentialCipher.encrypt("backup-secret"),
-                    priority = 2,
                     models = listOf("m1"),
                     rateLimit = policy,
                 ),
@@ -347,14 +341,12 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
                     models = listOf("m1"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1),
                 ),
                 NewChannelKey(
-                    name = "backup",
+                    name = "secondary",
                     credential = app.credentialCipher.encrypt("backup-secret"),
-                    priority = 2,
                     models = listOf("m1"),
                 ),
             ),
@@ -376,7 +368,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(HttpStatusCode.OK, response.status)
             val log = awaitRequestLog()
-            assertEquals("backup", log.channelKeyName)
+            assertEquals("secondary", log.channelKeyName)
             assertEquals(1, log.upstreamAttempts)
             assertEquals(2, log.attempts.size)
             val skipped = log.attempts.first()
@@ -385,7 +377,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("primary", skipped.channelKeyName)
             val attempted = log.attempts.last()
             assertFalse(attempted.skipped)
-            assertEquals("backup", attempted.channelKeyName)
+            assertEquals("secondary", attempted.channelKeyName)
             assertNull(attempted.failoverFromIndex)
             assertTrue(app.metrics.scrape().contains("gateway_upstream_key_rate_limit_skips_total"))
             assertEquals(0, scalarInt("select count(*) from channel_key_health"))
@@ -403,14 +395,12 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt("primary-secret"),
-                    priority = 1,
                     models = listOf("m1"),
                     rateLimit = ChannelKeyRateLimitPolicy(enabled = true, requestsPerMinute = 1),
                 ),
                 NewChannelKey(
-                    name = "backup",
+                    name = "secondary",
                     credential = app.credentialCipher.encrypt("backup-secret"),
-                    priority = 2,
                     models = listOf("m1"),
                 ),
             ),
@@ -422,7 +412,7 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
         exposeAsModel("partial-rate-limit", channel to "m1")
         val clientKey = createClientKey()
         val primary = channel.keys.first { it.name == "primary" }
-        val backup = channel.keys.first { it.name == "backup" }
+        val backup = channel.keys.first { it.name == "secondary" }
         app.channelKeyRateLimiter.acquire(primary)
 
         val gateHeld = CompletableDeferred<Unit>()
@@ -464,7 +454,6 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                             id = key.id,
                             name = key.name,
                             state = if (key.id != backup.id) ChannelKeyState.ACTIVE else ChannelKeyState.MANUAL_DISABLED,
-                            priority = key.priority,
                             models = key.models,
                             stateVersion = key.stateVersion,
                         )
@@ -1116,7 +1105,6 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                     id = channel.keys.single().id,
                     name = "group-a",
                     state = ChannelKeyState.ACTIVE,
-                    priority = 1,
                     models = listOf("m1"),
                     rateLimit = disabledPolicy,
                 ),
@@ -1137,7 +1125,6 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                     id = channel.keys.single().id,
                     name = "group-a",
                     state = ChannelKeyState.ACTIVE,
-                    priority = 1,
                     models = listOf("m1"),
                 ),
             ),

@@ -5,12 +5,11 @@ import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.resilience.persistence.CooldownStateRepository
-import dev.soven.prismllm.routing.domain.scheduling.RoutingPriorityMode
-import dev.soven.prismllm.routing.domain.scheduling.RoutingStrategy
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.resilience.CooldownStateSnapshot
 import dev.soven.prismllm.resilience.FailureKind
+import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import io.ktor.client.request.header
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -406,12 +405,13 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `direct routing follows configured order and skips a cooled first credential`() = runBlocking {
+    fun `pinned channel is tried before other candidates and skipped while cooled`() = runBlocking {
         app.close()
         app = GatewayApplication(config(cooldownTransientBaseMs = 60_000))
-        val preferred = createChannelWithBaseUrl("preferred", "${fake.baseUrl}/500/v1", priority = 100)
-        val backup = createChannelWithBaseUrl("backup", "${fake.baseUrl}/ok/v1", priority = 1)
-        configureModelRoute("gpt-4o-mini", preferred to preferred.keys.single(), backup to backup.keys.single())
+        val preferred = createChannelWithBaseUrl("preferred", "${fake.baseUrl}/500/v1")
+        val backup = createChannelWithBaseUrl("backup", "${fake.baseUrl}/ok/v1")
+        authorizeModelKeysFor("gpt-4o-mini", preferred to preferred.keys.single(), backup to backup.keys.single())
+        pinModelChannel("gpt-4o-mini", preferred)
         val key = createClientKey()
 
         testApplication {
@@ -422,13 +422,13 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 setBody("""{"model":"gpt-4o-mini","messages":[]}""")
             }
 
-            // 列表首项 500：当次请求内按保存顺序故障转移，忽略相反的渠道优先级。
+            // Pin 覆盖评分优先，但故障后仍回退到自动池中的其它候选。
             assertEquals(HttpStatusCode.OK, send().status)
             val firstLog = awaitRequestLog()
             assertEquals(backup.id, firstLog.channelId)
             assertEquals(2, firstLog.upstreamAttempts)
 
-            // 后续请求预分拣直接跳过列表首项的冷却凭据。
+            // 冷却中的 pin 不阻止健康候选承接请求。
             assertEquals(HttpStatusCode.OK, send().status)
             awaitRequestLogCount(2)
             val secondLog = app.requestLogRepository.list(10).first()
@@ -439,12 +439,13 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `direct routing keeps the first configured credential across repeated requests`() = runBlocking {
+    fun `pinned direct routing reuses the leading credential across repeated requests`() = runBlocking {
         app.close()
         app = GatewayApplication(config())
         val first = createChannelWithBaseUrl("first", "${fake.baseUrl}/ok/v1")
         val second = createChannelWithBaseUrl("second", "${fake.baseUrl}/ok/v1")
-        configureModelRoute("gpt-4o-mini", first to first.keys.single(), second to second.keys.single())
+        authorizeModelKeysFor("gpt-4o-mini", first to first.keys.single(), second to second.keys.single())
+        pinModelChannel("gpt-4o-mini", first)
         val key = createClientKey()
 
         testApplication {
@@ -470,10 +471,10 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     fun `cache affinity keeps a session on the fallback after the primary recovers`() = runBlocking {
         app.close()
         app = GatewayApplication(config(cooldownTransientBaseMs = 300))
-        val primary = createChannelWithBaseUrl("affinity-primary", "${fake.baseUrl}/500/v1")
-        val backup = createChannelWithBaseUrl("affinity-backup", "${fake.baseUrl}/ok/v1")
+        val primary = createChannelWithBaseUrl("affinity-a-primary", "${fake.baseUrl}/500/v1")
+        val backup = createChannelWithBaseUrl("affinity-z-backup", "${fake.baseUrl}/ok/v1")
         exposeAsModel("affinity-model", primary to "m1", backup to "m2")
-        configureModelRoute("affinity-model", primary to primary.keys.single(), backup to backup.keys.single())
+        authorizeModelKeysFor("affinity-model", primary to primary.keys.single(), backup to backup.keys.single())
         val key = createClientKey()
 
         testApplication {
@@ -506,10 +507,10 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     fun `cache affinity uses an explicit prompt cache key without a session header`() = runBlocking {
         app.close()
         app = GatewayApplication(config(cooldownTransientBaseMs = 300))
-        val primary = createChannelWithBaseUrl("affinity-key-primary", "${fake.baseUrl}/500/v1")
-        val backup = createChannelWithBaseUrl("affinity-key-backup", "${fake.baseUrl}/ok/v1")
+        val primary = createChannelWithBaseUrl("affinity-key-a-primary", "${fake.baseUrl}/500/v1")
+        val backup = createChannelWithBaseUrl("affinity-key-z-backup", "${fake.baseUrl}/ok/v1")
         exposeAsModel("affinity-key-model", primary to "m1", backup to "m2")
-        configureModelRoute("affinity-key-model", primary to primary.keys.single(), backup to backup.keys.single())
+        authorizeModelKeysFor("affinity-key-model", primary to primary.keys.single(), backup to backup.keys.single())
         val key = createClientKey()
 
         testApplication {
@@ -540,10 +541,9 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     fun `cache affinity resets when the route fingerprint changes`() = runBlocking {
         app.close()
         app = GatewayApplication(config())
-        val first = createChannelWithBaseUrl("affinity-first", "${fake.baseUrl}/ok/v1")
-        val second = createChannelWithBaseUrl("affinity-second", "${fake.baseUrl}/ok/v1")
-        exposeAsModel("affinity-revision", first to "m1", second to "m2")
-        configureModelRoute("affinity-revision", first to first.keys.single(), second to second.keys.single())
+        val first = createChannelWithBaseUrl("affinity-z-original", "${fake.baseUrl}/ok/v1")
+        val second = createChannelWithBaseUrl("affinity-a-new", "${fake.baseUrl}/ok/v1")
+        exposeAsModel("affinity-revision", first to "m1")
         val key = createClientKey()
 
         testApplication {
@@ -558,8 +558,9 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, send().status)
             assertEquals(first.id, awaitRequestLog().channelId)
 
-            // 管理员明确重排后，旧缓存键不能继续固定在旧首选。
-            configureModelRoute("affinity-revision", second to second.keys.single(), first to first.keys.single())
+            exposeAsModel("affinity-revision", second to "m2")
+            assertEquals(listOf(second.id, first.id),
+                app.modelCatalog.findCandidates("affinity-revision", GatewayProtocol.CHAT_COMPLETIONS).map { it.channel.id })
             assertEquals(HttpStatusCode.OK, send().status)
             awaitRequestLogCount(2)
             val secondLog = app.requestLogRepository.list(10).first()
@@ -588,9 +589,9 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             enabled = true,
             modelMappings = mappingsOf("m1"),
         )
-        val backup = createChannelWithBaseUrl("affinity-backup", "${fake.baseUrl}/ok/v1")
+        val backup = createChannelWithBaseUrl("affinity-z-backup", "${fake.baseUrl}/ok/v1")
         exposeAsModel("affinity-admission", home to "m1", backup to "m2")
-        configureModelRoute("affinity-admission", home to home.keys.single(), backup to backup.keys.single())
+        authorizeModelKeysFor("affinity-admission", home to home.keys.single(), backup to backup.keys.single())
         val key = createClientKey()
 
         testApplication {
@@ -626,37 +627,39 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
         app.close()
         app = GatewayApplication(config(cooldownTransientBaseMs = 300))
         val failing = createChannelWithBaseUrl(
-            "affinity-post-commit",
+            "affinity-post-commit-z-failing",
             "${fake.baseUrl}/responses-failed/v1",
             protocols = listOf(GatewayProtocol.RESPONSES),
             modelMappings = mappingsOf("m1"),
         )
         val backup = createChannelWithBaseUrl(
-            "affinity-post-commit-backup",
+            "affinity-post-commit-a-backup",
             "${fake.baseUrl}/ok/v1",
             protocols = listOf(GatewayProtocol.RESPONSES),
             modelMappings = mappingsOf("m1"),
         )
-        exposeAsModel("affinity-post-commit-model", failing to "m1", backup to "m1")
-        configureModelRoute(
-            "affinity-post-commit-model",
-            failing to failing.keys.single(),
-            backup to backup.keys.single(),
-        )
-        // 本用例验证亲和 home 失效后按负载改选，必须使用确定性的 ordered 调度；
-        // 默认 adaptive 会在 topK 内加权随机，无法断言固定的首选候选。
-        app.modelRoutingPolicyRepository.save(
-            "affinity-post-commit-model", RoutingStrategy.ORDERED, RoutingPriorityMode.HARD, topK = 0, expectedRevision = 0,
-        )
+        val model = "affinity-post-commit-model"
+        val session = "affinity-post-commit-session"
+        exposeAsModel(model, failing to "m1", backup to "m1")
         val key = createClientKey()
+        val route = app.modelCatalog.resolve(model, GatewayProtocol.RESPONSES)
+        assertEquals(listOf(backup.id, failing.id), route.candidates.map { it.channel.id })
+        val affinityKey = app.cacheAffinityRouter.affinityKey(
+            clientKeyId = app.clientKeyRepository.list().single().id,
+            model = model,
+            routeFingerprint = assertNotNull(route.routeFingerprint),
+            promptCacheKey = null,
+            sessionId = session,
+        )
+        app.cacheAffinityRouter.recordSuccess(assertNotNull(affinityKey), null, route.candidates.last())
 
         testApplication {
             application { app.install(this) }
             suspend fun send() = client.post("/v1/responses") {
                 header(HttpHeaders.Authorization, "Bearer $key")
-                header("x-session-id", "affinity-post-commit-session")
+                header("x-session-id", session)
                 contentType(ContentType.Application.Json)
-                setBody("""{"model":"affinity-post-commit-model","input":[],"stream":true}""")
+                setBody("""{"model":"$model","input":[],"stream":true}""")
             }
 
             // 原生 Responses 流先输出内容（已提交）再发送 response.failed：不故障转移，但 home 必须失效。
@@ -668,29 +671,23 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             awaitCondition("failing channel cooldown to expire", timeoutMs = 5_000) {
                 !app.candidateCooldown.isBlocked(failing.id, failing.keys.single().id, "m1")
             }
-            // 让原 home 的在途负载高于备用渠道：home 未失效时请求仍会先试它，失效后才会按负载改选备用。
-            val slot = app.upstreamOccupancy.begin(failing.id, failing.keys.single().id, "m1")
-            try {
-                assertEquals(HttpStatusCode.OK, send().status)
-                awaitRequestLogCount(2)
-                val second = app.requestLogRepository.list(10).first()
-                assertEquals(backup.id, second.channelId)
-                assertEquals(1, second.upstreamAttempts)
-            } finally {
-                app.upstreamOccupancy.end(slot)
-            }
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitRequestLogCount(2)
+            val second = app.requestLogRepository.list(10).first()
+            assertEquals(backup.id, second.channelId)
+            assertEquals(1, second.upstreamAttempts)
         }
     }
 
     @Test
-    fun `omitted credentials are never attempted during retries or fail open`() = runBlocking {
+    fun `keys without model grants are never attempted during retries or fail open`() = runBlocking {
         val selectedCredential = UUID.randomUUID().toString()
         val omittedKeyCredential = UUID.randomUUID().toString()
         val selected = app.channelRepository.create(
             name = "selected-identity", baseUrl = "${fake.baseUrl}/key-health/v1",
             keys = listOf(
-                NewChannelKey("selected", app.credentialCipher.encrypt(selectedCredential), priority = 100, models = listOf("selected-upstream")),
-                NewChannelKey("omitted-key", app.credentialCipher.encrypt(omittedKeyCredential), priority = 1, models = listOf("selected-upstream")),
+                NewChannelKey("selected", app.credentialCipher.encrypt(selectedCredential), models = listOf("selected-upstream")),
+                NewChannelKey("omitted-key", app.credentialCipher.encrypt(omittedKeyCredential), models = listOf("selected-upstream")),
             ),
             authType = "bearer", protocols = GatewayProtocol.default, enabled = true,
             modelMappings = listOf(ChannelModelRecord("selected-upstream", "selected-only")),
@@ -702,7 +699,7 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             modelMappings = listOf(ChannelModelRecord("omitted-upstream", "selected-only")),
         )
         val selectedKey = selected.keys.single { it.name == "selected" }
-        configureModelRoute("selected-only", selected to selectedKey)
+        authorizeModelKeysFor("selected-only", selected to selectedKey)
         fake.keyStatuses["Bearer $selectedCredential"] = 500
         val key = createClientKey()
 
@@ -727,7 +724,7 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `mapped models with absent or empty routes never forward to available credentials`() = runBlocking {
+    fun `mapped models route automatically only when a key grants the model`() = runBlocking {
         val models = listOf("unconfigured-route", "empty-route")
         app.channelRepository.create(
             name = "available-but-unselected", baseUrl = "${fake.baseUrl}/ok/v1",
@@ -735,9 +732,9 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             authType = "bearer", protocols = GatewayProtocol.default, enabled = true,
             modelMappings = mappingsOf(*models.toTypedArray()),
         )
-        configureModelRoute("empty-route")
-        assertNull(app.modelCredentialRouteRepository.find("unconfigured-route"))
-        assertTrue(assertNotNull(app.modelCredentialRouteRepository.find("empty-route")).entries.isEmpty())
+        authorizeModelKeysFor("empty-route")
+        assertEquals(1, app.modelCatalog.findCandidates("unconfigured-route", GatewayProtocol.CHAT_COMPLETIONS).size)
+        assertTrue(app.modelCatalog.findCandidates("empty-route", GatewayProtocol.CHAT_COMPLETIONS).isEmpty())
         val key = createClientKey()
 
         testApplication {
@@ -749,22 +746,29 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                         contentType(ContentType.Application.Json)
                         setBody("""{"model":"$model","stream":$stream,"messages":[]}""")
                     }
-                    assertEquals(HttpStatusCode.ServiceUnavailable, response.status, response.bodyAsText())
-                    assertTrue(response.bodyAsText().contains("model_credentials_unavailable"))
                     val log = awaitRequestLog()
-                    assertEquals(0, log.upstreamAttempts)
-                    assertTrue(log.attempts.isEmpty())
+                    if (model == "unconfigured-route") {
+                        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                        assertEquals(1, log.upstreamAttempts)
+                    } else {
+                        assertEquals(HttpStatusCode.ServiceUnavailable, response.status, response.bodyAsText())
+                        assertTrue(response.bodyAsText().contains("model_credentials_unavailable"))
+                        assertEquals(0, log.upstreamAttempts)
+                        assertTrue(log.attempts.isEmpty())
+                    }
                 }
             }
             val listing = client.get("/v1/models") { header(HttpHeaders.Authorization, "Bearer $key") }
             assertEquals(HttpStatusCode.OK, listing.status, listing.bodyAsText())
-            assertTrue(Json.parseToJsonElement(listing.bodyAsText()).jsonObject["data"]!!.jsonArray.isEmpty())
-            assertTrue(fake.requests.isEmpty())
+            assertEquals(listOf("unconfigured-route"), Json.parseToJsonElement(listing.bodyAsText()).jsonObject["data"]!!.jsonArray.map {
+                it.jsonObject.getValue("id").jsonPrimitive.content
+            })
+            assertEquals(2, fake.requests.size)
         }
     }
 
     @Test
-    fun `channel priority defaults to one and validates one to one thousand`() = runBlocking {
+    fun `admin channel responses omit removed routing fields`() = runBlocking {
         val session = app.sessions.create("admin")
 
         testApplication {
@@ -773,48 +777,34 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 header(HttpHeaders.Cookie, "gw_session=${session.token}")
                 header("X-CSRF-Token", session.session.csrf)
                 contentType(ContentType.Application.Json)
-                setBody("""{"name":"prio-default","baseUrl":"${fake.baseUrl}/ok/v1","credential":"sk-test"}""")
+                setBody("""{"name":"clean-channel","baseUrl":"${fake.baseUrl}/ok/v1","keys":[{"name":"primary","credential":"sk-test","models":["m1"]}],"modelMappings":[{"upstreamModel":"m1"}]}""")
             }
             assertEquals(HttpStatusCode.Created, created.status)
-            assertTrue(created.bodyAsText().contains("\"priority\":1"), created.bodyAsText())
-
-            val upper = client.post("/admin/api/channels") {
-                header(HttpHeaders.Cookie, "gw_session=${session.token}")
-                header("X-CSRF-Token", session.session.csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"name":"prio-upper","baseUrl":"${fake.baseUrl}/ok/v1","credential":"sk-test","priority":1000}""")
-            }
-            assertEquals(HttpStatusCode.Created, upper.status)
-
-            val rejected = client.post("/admin/api/channels") {
-                header(HttpHeaders.Cookie, "gw_session=${session.token}")
-                header("X-CSRF-Token", session.session.csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"name":"prio-invalid","baseUrl":"${fake.baseUrl}/ok/v1","credential":"sk-test","priority":0}""")
-            }
-            assertEquals(HttpStatusCode.BadRequest, rejected.status)
-            assertTrue(rejected.bodyAsText().contains("invalid_channel"))
+            val channel = Json.parseToJsonElement(created.bodyAsText()).jsonObject
+            assertFalse("priority" in channel)
+            assertFalse("tags" in channel)
+            val key = channel["keys"]!!.jsonArray.single().jsonObject
+            assertFalse("priority" in key)
+            assertFalse("weight" in key)
         }
     }
 
     @Test
-    fun `same channel keys fail over in configured order and record key name`() = runBlocking {
+    fun `same channel keys fail over in stable order and record key name`() = runBlocking {
         val primaryCredential = UUID.randomUUID().toString()
         val backupCredential = UUID.randomUUID().toString()
         val channel = app.channelRepository.create(
-            name = "key-priority",
+            name = "key-stable-order",
             baseUrl = "${fake.baseUrl}/key-health/v1",
             keys = listOf(
                 NewChannelKey(
                     name = "primary",
                     credential = app.credentialCipher.encrypt(primaryCredential),
-                    priority = 100,
                     models = listOf("gpt-4o-mini"),
                 ),
                 NewChannelKey(
-                    name = "backup",
+                    name = "secondary",
                     credential = app.credentialCipher.encrypt(backupCredential),
-                    priority = 1,
                     models = listOf("gpt-4o-mini"),
                 ),
             ),
@@ -822,12 +812,11 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             protocols = GatewayProtocol.default,
             enabled = true,
             modelMappings = mappingsOf("gpt-4o-mini"),
-            priority = 1,
         )
-        configureModelRoute(
+        authorizeModelKeysFor(
             "gpt-4o-mini",
             channel to channel.keys.single { it.name == "primary" },
-            channel to channel.keys.single { it.name == "backup" },
+            channel to channel.keys.single { it.name == "secondary" },
         )
         fake.keyStatuses["Bearer $primaryCredential"] = 401
         val key = createClientKey()
@@ -848,13 +837,13 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             )
             awaitRequestLogCount(2)
             val logs = app.requestLogRepository.list(10)
-            assertEquals(setOf("backup"), logs.map { it.channelKeyName }.toSet())
+            assertEquals(setOf("secondary"), logs.map { it.channelKeyName }.toSet())
             assertEquals(listOf(1, 2), logs.mapNotNull { it.upstreamAttempts }.sorted())
         }
     }
 
     @Test
-    fun `public models have independent configured credential orders`() = runBlocking {
+    fun `models use independent pools and a per-model pin`() = runBlocking {
         val ordinaryCredential = UUID.randomUUID().toString()
         val welfareCredential = UUID.randomUUID().toString()
         val ordinary = app.channelRepository.create(
@@ -863,7 +852,6 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             keys = listOf(NewChannelKey(
                 name = "ordinary",
                 credential = app.credentialCipher.encrypt(ordinaryCredential),
-                priority = 100,
                 models = listOf("ordinary-a", "ordinary-b"),
             )),
             authType = "bearer",
@@ -873,7 +861,6 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 ChannelModelRecord("ordinary-a", "model-a", "manual"),
                 ChannelModelRecord("ordinary-b", "model-b", "manual"),
             ),
-            priority = 1,
         )
         val welfare = app.channelRepository.create(
             name = "welfare-channel",
@@ -881,7 +868,6 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             keys = listOf(NewChannelKey(
                 name = "welfare",
                 credential = app.credentialCipher.encrypt(welfareCredential),
-                priority = 1,
                 models = listOf("welfare-a", "welfare-b"),
             )),
             authType = "bearer",
@@ -891,10 +877,10 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 ChannelModelRecord("welfare-a", "model-a", "manual"),
                 ChannelModelRecord("welfare-b", "model-b", "manual"),
             ),
-            priority = 20,
         )
-        configureModelRoute("model-a", ordinary to ordinary.keys.single(), welfare to welfare.keys.single())
-        configureModelRoute("model-b", welfare to welfare.keys.single(), ordinary to ordinary.keys.single())
+        authorizeModelKeysFor("model-a", ordinary to ordinary.keys.single(), welfare to welfare.keys.single())
+        authorizeModelKeysFor("model-b", welfare to welfare.keys.single(), ordinary to ordinary.keys.single())
+        pinModelChannel("model-b", welfare)
         val key = createClientKey()
 
         testApplication {
@@ -934,7 +920,7 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `retries credentials in the configured interleaved channel order`() = runBlocking {
+    fun `retries credentials in score order across channels`() = runBlocking {
         app.close()
         app = GatewayApplication(config(maxAttempts = 3))
         val firstCredential = UUID.randomUUID().toString()
@@ -944,35 +930,51 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             name = "channel-a",
             baseUrl = "${fake.baseUrl}/key-health/v1",
             keys = listOf(
-                NewChannelKey("key-1", app.credentialCipher.encrypt(firstCredential), priority = 100, models = listOf("upstream-a")),
-                NewChannelKey("key-100", app.credentialCipher.encrypt(lastCredential), priority = 1, models = listOf("upstream-a")),
+                NewChannelKey("key-1", app.credentialCipher.encrypt(firstCredential), models = listOf("upstream-a")),
+                NewChannelKey("key-100", app.credentialCipher.encrypt(lastCredential), models = listOf("upstream-a")),
             ),
             authType = "bearer",
             protocols = GatewayProtocol.default,
             enabled = true,
             modelMappings = mappingsOf("upstream-a"),
-            priority = 20,
         )
         val channelB = app.channelRepository.create(
             name = "channel-b",
             baseUrl = "${fake.baseUrl}/key-health/v1",
             keys = listOf(NewChannelKey(
-                "key-10", app.credentialCipher.encrypt(middleCredential), priority = 10, models = listOf("upstream-b"),
+                "key-10", app.credentialCipher.encrypt(middleCredential), models = listOf("upstream-b"),
             )),
             authType = "bearer",
             protocols = GatewayProtocol.default,
             enabled = true,
             modelMappings = mappingsOf("upstream-b"),
-            priority = 1,
         )
         exposeAsModel("global-key-retry", channelA to "upstream-a", channelB to "upstream-b")
-        // 通过显式路由交错两个渠道的所有密钥，验证失败重试只沿保存顺序推进。
-        configureModelRoute(
+        authorizeModelKeysFor(
             "global-key-retry",
             channelA to channelA.keys.first { it.name == "key-1" },
             channelB to channelB.keys.single(),
             channelA to channelA.keys.first { it.name == "key-100" },
         )
+        assertEquals(
+            setOf(channelA.keys.first { it.name == "key-1" }.id, channelA.keys.first { it.name == "key-100" }.id, channelB.keys.single().id),
+            app.modelCatalog.findCandidates("global-key-retry", GatewayProtocol.CHAT_COMPLETIONS).map { it.credential.id }.toSet(),
+        )
+        for ((channel, keyName, latencyMs) in listOf(
+            Triple(channelA, "key-1", 1_000L),
+            Triple(channelB, "key-10", 10_000L),
+            Triple(channelA, "key-100", 20_000L),
+        )) {
+            val key = channel.keys.first { it.name == keyName }
+            val upstreamModel = if (channel.id == channelA.id) "upstream-a" else "upstream-b"
+            repeat(5) {
+                app.routeCandidateStats.record(UpstreamAttemptRecord(
+                    index = 1, channelId = channel.id, channelKeyId = key.id,
+                    upstreamModel = upstreamModel, statusCode = 200,
+                    elapsedMs = latencyMs, firstTokenMs = latencyMs,
+                ), stream = true)
+            }
+        }
         fake.keyStatuses["Bearer $firstCredential"] = 429
         fake.keyStatuses["Bearer $middleCredential"] = 429
         val key = createClientKey()
@@ -1013,7 +1015,40 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `all cooled fail-open retries only in configured credential order`() = runBlocking {
+    fun `cooled credentials do not distort scoring of available credentials`() = runBlocking {
+        val faster = createChannelWithBaseUrl("z-fast", "${fake.baseUrl}/ok/v1")
+        val slower = createChannelWithBaseUrl("a-slow", "${fake.baseUrl}/ok/v1")
+        val cooled = createChannelWithBaseUrl("m-cooled", "${fake.baseUrl}/ok/v1")
+        val model = "gpt-4o-mini"
+        for ((channel, elapsedMs) in listOf(faster to 1_000L, slower to 11_000L)) {
+            repeat(5) {
+                app.routeCandidateStats.record(UpstreamAttemptRecord(
+                    index = 1, channelId = channel.id, channelKeyId = channel.keys.single().id,
+                    upstreamModel = model, statusCode = 200, elapsedMs = elapsedMs,
+                ))
+            }
+        }
+        val permit = app.candidateCooldown.forceAcquire(cooled.id, cooled.keys.single().id, model)
+        app.candidateCooldown.recordFailure(permit, FailureKind.RATE_LIMITED, retryAfterMs = 60_000)
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"$model","messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val log = awaitRequestLog()
+            assertEquals(faster.id, log.channelId)
+            assertEquals(1, log.upstreamAttempts)
+            assertTrue(log.attempts.any { it.channelId == cooled.id && it.skipped && it.skipReason == "cooldown" })
+        }
+    }
+
+    @Test
+    fun `all cooled fail-open retries in stable order`() = runBlocking {
         app.close()
         app = GatewayApplication(config(maxAttempts = 2))
         val ordinaryCredential = UUID.randomUUID().toString()
@@ -1022,30 +1057,27 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             name = "cooled-ordinary",
             baseUrl = "${fake.baseUrl}/key-health/v1",
             keys = listOf(NewChannelKey(
-                "ordinary", app.credentialCipher.encrypt(ordinaryCredential), priority = 100, models = listOf("ordinary-upstream"),
+                "ordinary", app.credentialCipher.encrypt(ordinaryCredential), models = listOf("ordinary-upstream"),
             )),
             authType = "bearer",
             protocols = GatewayProtocol.default,
             enabled = true,
             modelMappings = mappingsOf("ordinary-upstream"),
-            priority = 1,
         )
         val welfare = app.channelRepository.create(
             name = "cooled-welfare",
             baseUrl = "${fake.baseUrl}/key-health/v1",
             keys = listOf(NewChannelKey(
-                "welfare", app.credentialCipher.encrypt(welfareCredential), priority = 200, models = listOf("welfare-upstream"),
+                "welfare", app.credentialCipher.encrypt(welfareCredential), models = listOf("welfare-upstream"),
             )),
             authType = "bearer",
             protocols = GatewayProtocol.default,
             enabled = true,
             modelMappings = mappingsOf("welfare-upstream"),
-            priority = 20,
         )
-        exposeAsModel("cooled-key-priority", ordinary to "ordinary-upstream", welfare to "welfare-upstream")
-        // 路由顺序故意与渠道/密钥优先级相反；fail-open 仍只按已保存顺序尝试。
-        configureModelRoute("cooled-key-priority", welfare to welfare.keys.single(), ordinary to ordinary.keys.single())
-        fake.keyStatuses["Bearer $welfareCredential"] = 429
+        exposeAsModel("cooled-key-fail-open", ordinary to "ordinary-upstream", welfare to "welfare-upstream")
+        authorizeModelKeysFor("cooled-key-fail-open", welfare to welfare.keys.single(), ordinary to ordinary.keys.single())
+        fake.keyStatuses["Bearer $ordinaryCredential"] = 429
         for ((channel, model) in listOf(ordinary to "ordinary-upstream", welfare to "welfare-upstream")) {
             val channelKey = channel.keys.single()
             val permit = app.candidateCooldown.forceAcquire(channel.id, channelKey.id, model)
@@ -1059,20 +1091,23 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             val response = client.post("/v1/chat/completions") {
                 header(HttpHeaders.Authorization, "Bearer $key")
                 contentType(ContentType.Application.Json)
-                setBody("""{"model":"cooled-key-priority","stream":false,"messages":[]}""")
+                setBody("""{"model":"cooled-key-fail-open","stream":false,"messages":[]}""")
             }
-            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-            assertEquals(listOf("Bearer $welfareCredential", "Bearer $ordinaryCredential"), fake.requests.map { it.authorization })
-            assertEquals(listOf("welfare-upstream", "ordinary-upstream"), fake.requests.map {
+            assertEquals(
+                HttpStatusCode.OK, response.status,
+                "${response.bodyAsText()} / fake=${fake.requests.map { it.scenario to it.body }}",
+            )
+            assertEquals(listOf("Bearer $ordinaryCredential", "Bearer $welfareCredential"), fake.requests.map { it.authorization })
+            assertEquals(listOf("ordinary-upstream", "welfare-upstream"), fake.requests.map {
                 Json.parseToJsonElement(it.body).jsonObject["model"]!!.jsonPrimitive.content
             })
             val log = awaitRequestLog()
-            assertEquals(ordinary.id, log.channelId)
-            assertEquals(ordinary.keys.single().id, log.channelKeyId)
-            assertEquals("ordinary-upstream", log.upstreamModel)
+            assertEquals(welfare.id, log.channelId)
+            assertEquals(welfare.keys.single().id, log.channelKeyId)
+            assertEquals("welfare-upstream", log.upstreamModel)
             assertEquals(2, log.upstreamAttempts)
             val attempted = log.attempts.filterNot { it.skipped }
-            assertEquals(listOf(welfare.keys.single().id, ordinary.keys.single().id), attempted.map { it.channelKeyId })
+            assertEquals(listOf(ordinary.keys.single().id, welfare.keys.single().id), attempted.map { it.channelKeyId })
             assertEquals(listOf(429, 200), attempted.map { it.statusCode })
         }
     }
@@ -1108,10 +1143,10 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `same priority candidates remain in their configured order`() = runBlocking {
+    fun `model routing remains deterministic across repeated requests`() = runBlocking {
         val primary = createChannel("primary", "ok")
         val secondary = createChannel("secondary", "ok")
-        exposeUnderCanonicalIdInOrder("fast-chat", Triple(primary, "m1", 0), Triple(secondary, "m2", 0))
+        exposeAsModel("fast-chat", primary to "m1", secondary to "m2")
         val key = createClientKey()
 
         testApplication {
@@ -1152,7 +1187,6 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 ChannelModelRecord("alias-fail", "shared-model", "manual"),
                 ChannelModelRecord("alias-ok", "shared-model", "manual"),
             ),
-            priority = 1,
         )
         fake.failingModels.add("alias-fail")
         val key = createClientKey()
@@ -1208,7 +1242,6 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 ChannelModelRecord("alias-fail", "shared-500-model", "manual"),
                 ChannelModelRecord("alias-ok", "shared-500-model", "manual"),
             ),
-            priority = 1,
         )
         fake.failingModels.add("alias-fail")
         val key = createClientKey()
@@ -1221,15 +1254,19 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 setBody("""{"model":"shared-500-model","messages":[]}""")
             }
 
-            assertEquals(HttpStatusCode.OK, response.status)
             val log = awaitRequestLog()
+            assertEquals(
+                HttpStatusCode.OK, response.status,
+                "${response.bodyAsText()} / fake=${fake.requests.map { it.scenario to it.body }} / attempts=${log.attempts}",
+            )
             assertEquals(channel.id, log.channelId)
             assertEquals("alias-ok", log.upstreamModel)
             assertEquals(2, log.upstreamAttempts)
             val requestedModels = fake.requests.map {
                 Json.parseToJsonElement(it.body).jsonObject["model"]!!.jsonPrimitive.content
             }
-            assertEquals(listOf("alias-fail", "alias-ok"), requestedModels)
+            assertEquals(listOf("alias-fail", "alias-ok"), requestedModels,
+                "${response.bodyAsText()} / attempts=${log.attempts}")
         }
     }
 
@@ -1239,15 +1276,13 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             name = "shared-channel-a",
             baseUrl = "${fake.baseUrl}/ok/v1",
             modelMappings = listOf(ChannelModelRecord("upstream-a", "shared-channel-model", "manual")),
-            priority = 1,
         )
         val second = createChannelWithBaseUrl(
             name = "shared-channel-b",
             baseUrl = "${fake.baseUrl}/ok/v1",
             modelMappings = listOf(ChannelModelRecord("upstream-b", "shared-channel-model", "manual")),
-            priority = 1,
         )
-        configureModelRoute("shared-channel-model", first to first.keys.single(), second to second.keys.single())
+        authorizeModelKeysFor("shared-channel-model", first to first.keys.single(), second to second.keys.single())
         val key = createClientKey()
 
         testApplication {
@@ -1282,10 +1317,10 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 ttftSlowStreak = 2,
             ),
         )
-        // 把慢渠道显式配置在首位，以验证首 token 冷却后使用下一个凭据。
-        val primary = createChannelWithBaseUrl("slow", "${fake.baseUrl}/slow/v1", priority = 0)
-        val secondary = createChannelWithBaseUrl("secondary", "${fake.baseUrl}/ok/v1", priority = 10)
+        val primary = createChannelWithBaseUrl("slow", "${fake.baseUrl}/slow/v1")
+        val secondary = createChannelWithBaseUrl("secondary", "${fake.baseUrl}/ok/v1")
         exposeAsModel("fast-chat", primary to "m1", secondary to "m2")
+        pinModelChannel("fast-chat", primary)
         val key = createClientKey()
 
         testApplication {
@@ -1319,9 +1354,9 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
                 cooldownTransientBaseMs = 300,
             ),
         )
-        val primary = createChannelWithBaseUrl("primary", "${fake.baseUrl}/500/v1", priority = 0)
-        val secondary = createChannelWithBaseUrl("secondary", "${fake.baseUrl}/500/v1", priority = 10)
-        val tertiary = createChannelWithBaseUrl("tertiary", "${fake.baseUrl}/ok/v1", priority = 20)
+        val primary = createChannelWithBaseUrl("primary", "${fake.baseUrl}/500/v1")
+        val secondary = createChannelWithBaseUrl("secondary", "${fake.baseUrl}/500/v1")
+        val tertiary = createChannelWithBaseUrl("tertiary", "${fake.baseUrl}/ok/v1")
         exposeAsModel("fast-chat", primary to "m1", secondary to "m2", tertiary to "deepseek-chat")
         val key = createClientKey()
 

@@ -53,8 +53,8 @@ function makeSnapshot() {
     sampledAt: now,
     activityWindowMs: 60_000,
     routes: [{
-      modelId: 'deepseek-v4.1-flash', mode: 'manual', routeFingerprint: 'fedcba9876543210', strategy: 'adaptive', priorityMode: 'hard',
-      schedulerEnabled: true, activeRequests: 1, lastUsedAt: now - 800,
+      modelId: 'deepseek-v4.1-flash', routeFingerprint: 'fedcba9876543210',
+      activeRequests: 1, lastUsedAt: now - 800,
       candidates: [candidateA, candidateB, candidateC],
     }],
     traces: [
@@ -62,7 +62,7 @@ function makeSnapshot() {
         seq: 4, requestId: 'req-active', startedAt: now - 1200, updatedAt: now - 100, finishedAt: null,
         clientKeyId: 'key-cindy', clientKeyName: 'Cindy', modelId: 'deepseek-v4.1-flash', protocol: 'chat_completions', stream: true,
         state: 'streaming', statusCode: null, errorCode: null, failureStage: null,
-        routeMode: 'manual', routeFingerprint: 'fedcba9876543210', strategy: 'adaptive', priorityMode: 'hard', schedulerEnabled: true,
+        routeFingerprint: 'fedcba9876543210',
         elapsedMs: 1200, firstTokenMs: 180, inputTokens: 120, outputTokens: 448, totalTokens: 568, bytesOut: 56000,
         tokensPerSecond: null,
         candidates: [
@@ -85,7 +85,7 @@ function makeSnapshot() {
         seq: 3, requestId: 'req-recovered', startedAt: now - 5000, updatedAt: now - 3500, finishedAt: now - 3500,
         clientKeyId: 'key-cindy', clientKeyName: 'Cindy', modelId: 'deepseek-v4.1-flash', protocol: 'chat_completions', stream: false,
         state: 'succeeded', statusCode: 200, errorCode: null, failureStage: null,
-        routeMode: 'manual', routeFingerprint: 'fedcba9876543210', strategy: 'adaptive', priorityMode: 'hard', schedulerEnabled: true,
+        routeFingerprint: 'fedcba9876543210',
         elapsedMs: 1500, firstTokenMs: null, inputTokens: 100, outputTokens: 200, totalTokens: 300, bytesOut: 0, tokensPerSecond: 133.3,
         attempts: [
           {
@@ -107,7 +107,7 @@ function makeSnapshot() {
         seq: 2, requestId: 'req-failed', startedAt: now - 8000, updatedAt: now - 7800, finishedAt: now - 7800,
         clientKeyId: 'key-other', clientKeyName: 'workbuddy@example.com', modelId: 'other/model', protocol: 'responses', stream: true,
         state: 'failed', statusCode: 502, errorCode: 'no_candidate', failureStage: 'routing',
-        routeMode: 'manual', routeFingerprint: '0000000000000002', strategy: 'ordered', priorityMode: 'hard', schedulerEnabled: false,
+        routeFingerprint: '0000000000000002',
         elapsedMs: 200, firstTokenMs: null, inputTokens: null, outputTokens: null, totalTokens: null, bytesOut: 0, tokensPerSecond: null,
         attempts: [], skipped: [],
       },
@@ -218,10 +218,10 @@ describe('ModelRouteLiveView 实时路由页面', () => {
   }
 
   const makeScore = (overrides = {}) => ({
-    total: 0.86, success: 0.32, latency: 0.24, load: 0.20, weight: 0.10, priority: null,
+    total: 0.76, success: 0.32, latency: 0.24, load: 0.20,
     samples: 120, liveSamples: 8, successSource: 'live', latencySource: 'historical', groupSize: 1,
     applied: true, reason: null, sampledAt: Date.now() - 100, stream: true, protocol: 'chat_completions',
-    strategy: 'adaptive', priorityMode: 'hard', ...overrides,
+    ...overrides,
   })
 
   it('候选实时参考分更新，但历史决策分、展开状态和未变连线保持稳定', async () => {
@@ -229,7 +229,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     snapshot.traces[0].candidates[0].score = makeScore({ total: 0.71, sampledAt: Date.now() - 1200 })
     await mount()
     const score = host.querySelector('.routing-score[data-kind="current"]')
-    assert.match(text(score.querySelector('summary')), /当前参考分\s*86.0 \/ 100/)
+    assert.match(text(score.querySelector('summary')), /当前参考分\s*76.0 \/ 100/)
     assert.equal(score.querySelector('.routing-score-detail'), null, 'closed score details should not render hidden metric rows')
     score.open = true
     score.dispatchEvent(new Event('toggle'))
@@ -261,14 +261,37 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelector('.live-flight:not(.is-return)'), flight)
   })
 
-  it('兼容无评分的快照并说明冷启动、单候选和非流式评分', async () => {
+  it('区分冷却兜底参考分、全池兜底决策分与常规决策分', async () => {
+    const [, initiallyCooled] = snapshot.traces[0].candidates
+    const lateCooled = snapshot.traces[0].candidates[0]
+    lateCooled.score = makeScore({ total: 0.82 })
+    snapshot.traces[0].fallbackCandidates = [
+      { ...lateCooled, order: 0, score: makeScore({ total: 0.61, phase: 'cooldown_fallback' }) },
+      { ...initiallyCooled, order: 1, score: makeScore({ total: 0.77, phase: 'cooldown_fallback' }) },
+    ]
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.54, phase: 'cooldown_fallback' })
+
+    await mount()
+    const reference = host.querySelector('.routing-score[data-kind="current"]')
+    assert.match(text(reference.querySelector('summary')), /冷却兜底当前参考分\s*54.0/)
+    host.querySelector('.live-trace-button').click()
+    await settle()
+    assert.match(text(host.querySelector('[data-phase="regular"] summary')), /决策分\s*82.0/)
+    const fallback = host.querySelector('[data-phase="cooldown_fallback"]')
+    assert.match(text(fallback), /冷却兜底顺序/)
+    const summaries = [...fallback.querySelectorAll('summary')].map(text)
+    assert.match(summaries[0], /冷却兜底决策分\s*61.0/)
+    assert.match(summaries[1], /冷却兜底决策分\s*77.0/)
+  })
+
+  it('处理无评分快照并说明冷启动和非流式评分', async () => {
     snapshot.routes[0].candidates[2].attempts = 1
     snapshot.routes[0].candidates[0].score = makeScore({
       applied: false, reason: 'cold_start', samples: 2, liveSamples: 0,
       successSource: 'neutral', latencySource: 'neutral', stream: false,
     })
     snapshot.routes[0].candidates[1].score = makeScore({
-      applied: false, reason: 'single_candidate', priority: 0.25, groupSize: 2, priorityMode: 'soft',
+      applied: false, reason: 'single_candidate', groupSize: 2,
     })
     await mount()
     const scores = host.querySelectorAll('.routing-score[data-kind="current"]')
@@ -278,11 +301,11 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     }
     await settle()
     assert.match(text(scores[0]), /未参与排序/)
-    assert.match(text(scores[0]), /冷启动：样本不足且无在途负载/)
+    assert.match(text(scores[0]), /样本不足/)
     assert.match(text(scores[0]), /中性值/)
     assert.match(text(scores[0]), /非流式 · 总耗时/)
-    assert.match(text(scores[1]), /仅一个可用候选/)
-    assert.match(text(scores[1]), /优先级贡献25.0/)
+    assert.match(text(scores[1]), /空闲度贡献20.0/)
+    assert.doesNotMatch(text(scores[1]), /权重贡献/)
     assert.match(text(scores[1]), /2 个别名取均值/)
     assert.match(text(host.querySelector('.routing-score-unavailable')), /当前参考分 —/)
     host.querySelector('.live-trace-button').click()
@@ -309,10 +332,10 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     const candidate = [...host.querySelectorAll('.live-candidate')].find(node => text(node).includes('demo-user@example.com'))
     assert.equal(candidate.querySelector('.routing-score'), first)
-    assert.match(text(first.querySelector('summary')), /86.0/)
+    assert.match(text(first.querySelector('summary')), /76.0/)
   })
 
-  it('配置变更事件及时刷新参考分，关闭调度不会改变历史决策分', async () => {
+  it('配置变更事件及时刷新参考分，不会改变历史决策分', async () => {
     snapshot.routes[0].candidates[0].score = makeScore()
     snapshot.traces[0].candidates[0].score = makeScore({ total: 0.71 })
     await mount()
@@ -323,7 +346,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     const before = loadCalls
     snapshot.sampledAt += 1000
-    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.53, stream: false, strategy: 'weighted', priorityMode: 'soft', priority: 0.25 })
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.53, stream: false })
     fakeSources[0].dispatchEvent(new MessageEvent('providers', { data: '{}' }))
     await delay(170)
     await settle()
@@ -334,7 +357,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     assert.match(text(score), /53.0/)
     assert.match(text(score), /非流式 · 总耗时/)
-    assert.match(text(score), /优先级贡献25.0/)
+    assert.doesNotMatch(text(score), /权重贡献/)
     snapshot.sampledAt += 1000
     snapshot.routes[0].candidates[0].score = null
     for (let index = 0; index < 20; index++) {
@@ -376,7 +399,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(text(host.querySelector('.routing-score[data-kind="current"] summary')), /42.0/)
   })
 
-  it('单凭据组明确说明分数不参与竞争，多个别名不冒充多个候选组', async () => {
+  it('单凭据组明确说明参考分不参与排序，别名共用一份候选评分', async () => {
     snapshot.routes[0].candidates[0].score = makeScore({ applied: false, reason: 'single_group', groupSize: 3 })
     await mount()
     const score = host.querySelector('.routing-score[data-kind="current"]')
@@ -384,7 +407,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     score.dispatchEvent(new Event('toggle'))
     await settle()
     assert.match(text(score), /未参与排序/)
-    assert.match(text(score), /优先级桶只有一个凭据组/)
+    assert.match(text(score), /综合评分决定候选尝试顺序/)
     assert.match(text(score), /3 个别名取均值/)
   })
 
@@ -1637,7 +1660,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
       assert.equal(pendingSignal.aborted, true)
       assert.match(text(host), /实时路由刷新超时，正在显示上次结果/)
       assert.equal(refresh.disabled, false)
-      assert.match(text(host.querySelector('.routing-score[data-kind="current"] summary')), /86.0/)
+      assert.match(text(host.querySelector('.routing-score[data-kind="current"] summary')), /76.0/)
     } finally {
       mock.timers.reset()
     }
