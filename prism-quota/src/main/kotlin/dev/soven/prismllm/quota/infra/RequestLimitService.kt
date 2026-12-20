@@ -20,7 +20,7 @@ import java.math.BigDecimal
 class RequestLimitService(
     private val clientKeyQuotaService: ClientKeyQuotaService,
     private val rateLimiter: RequestRateLimiter = RequestRateLimiter(),
-    private val ensureSettled: suspend (String, Long) -> Boolean = { _, _ -> true },
+    private val ensureSettled: suspend (String, Long, Long) -> Boolean = { _, _, _ -> true },
 ) {
     suspend fun acquire(clientKey: ClientKeyRecord): RequestLimitLease {
         val rateLease = when (
@@ -35,8 +35,8 @@ class RequestLimitService(
             )
         }
         try {
-            val quotaLease = clientKeyQuotaService.acquire(clientKey) { clientKeyId, period ->
-                if (!ensureSettled(clientKeyId, period)) {
+            val quotaLease = clientKeyQuotaService.acquire(clientKey) { clientKeyId, resetRevision, period ->
+                if (!ensureSettled(clientKeyId, resetRevision, period)) {
                     throw serviceUnavailable(
                         "quota_settlement_pending", "用量结算正在恢复，请稍后重试",
                     )
@@ -64,8 +64,9 @@ class RequestLimitService(
     suspend fun clientKeyUsage(
         clientKeyId: String,
         resetSchedule: DailyResetSchedule = DailyResetSchedule(),
+        resetRevision: Long = 0,
     ): ClientKeyQuotaUsage {
-        val usage = clientKeyQuotaService.currentUsage(clientKeyId, resetSchedule)
+        val usage = clientKeyQuotaService.currentUsage(clientKeyId, resetSchedule, resetRevision)
         return usage.copy(currentMinuteRequests = rateLimiter.currentKeyUsage(clientKeyId))
     }
 

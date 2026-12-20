@@ -21,6 +21,14 @@ data class ChannelKeyDailyLease(
     val channelKeyId: String,
     val period: Long,
     val requestExhausted: Boolean = false,
+    val resetRevision: Long = 0,
+)
+
+/** 账本定位键：同一周期的不同重置规则代次互不影响。 */
+data class ChannelKeyDailyWindow(
+    val channelKeyId: String,
+    val period: Long,
+    val resetRevision: Long = 0,
 )
 
 sealed interface ChannelKeyDailyDecision {
@@ -37,11 +45,16 @@ sealed interface ChannelKeyDailyDecision {
 
 /** 渠道密钥每日额度账本的持久化端口。 */
 interface ChannelKeyDailyUsageStore {
-    suspend fun usage(channelKeyId: String, period: Long): ChannelKeyDailyUsage
+    suspend fun usage(channelKeyId: String, period: Long, resetRevision: Long = 0): ChannelKeyDailyUsage
 
-    suspend fun usages(targets: Map<String, Long>): Map<Pair<String, Long>, ChannelKeyDailyUsage>
+    suspend fun usages(targets: Collection<ChannelKeyDailyWindow>): Map<ChannelKeyDailyWindow, ChannelKeyDailyUsage>
 
-    suspend fun tryConsumeDailyRequest(channelKeyId: String, period: Long, limit: Long): ChannelKeyDailyRequestAdmission
+    suspend fun tryConsumeDailyRequest(
+        channelKeyId: String,
+        period: Long,
+        limit: Long,
+        resetRevision: Long = 0,
+    ): ChannelKeyDailyRequestAdmission
 
     /** 累计 token 与 USD；重复的 [eventId] 不重复累加，仍返回当前周期用量。 */
     suspend fun addUsage(
@@ -50,6 +63,7 @@ interface ChannelKeyDailyUsageStore {
         tokens: Long,
         usdCost: BigDecimal,
         eventId: String? = null,
+        resetRevision: Long = 0,
     ): ChannelKeyDailyUsage?
 
     suspend fun hasQuotaReceipt(eventId: String): Boolean

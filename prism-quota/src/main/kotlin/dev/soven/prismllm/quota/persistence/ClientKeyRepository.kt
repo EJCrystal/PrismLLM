@@ -80,6 +80,8 @@ class ClientKeyRepository(
             it[ClientKeys.dailyRequestLimit] = quotas.dailyRequestLimit
             it[ClientKeys.dailyResetTimezone] = quotas.resetSchedule.timezoneId
             it[ClientKeys.dailyResetTime] = quotas.resetSchedule.timeText
+            it[ClientKeys.quotaResetRevision] = quotas.resetRevision
+            it[ClientKeys.configVersion] = 0
             it[ClientKeys.maxConcurrentRequests] = quotas.maxConcurrentRequests
             it[ClientKeys.requestsPerMinute] = quotas.requestsPerMinute
             it[createdAt] = createdAtMillis
@@ -101,19 +103,36 @@ class ClientKeyRepository(
         quotas: ClientKeyQuotaLimits = ClientKeyQuotaLimits(),
         accessPolicy: ClientKeyAccessPolicy? = null,
         ipPolicy: ClientKeyIpPolicy? = null,
+        expectedConfigVersion: Long? = null,
     ): ClientKeyRecord? =
         suspendTransaction(database) {
             exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            val previousSchedule = ClientKeys.selectAll()
+            val previous = ClientKeys.selectAll()
                 .where { ClientKeys.id eq id }
+                .forUpdate()
                 .singleOrNull()
-                ?.let { row ->
-                    parseDailyResetSchedule(row[ClientKeys.dailyResetTimezone], row[ClientKeys.dailyResetTime])
-                }
+            if (previous == null) return@suspendTransaction null
+            if (previous[ClientKeys.revokedAt] != null) return@suspendTransaction null
+            if (expectedConfigVersion != null && previous[ClientKeys.configVersion] != expectedConfigVersion) {
+                return@suspendTransaction null
+            }
+            val previousSchedule = previous?.let { row ->
+                parseDailyResetSchedule(row[ClientKeys.dailyResetTimezone], row[ClientKeys.dailyResetTime])
+            }
+            val previousRevision = previous[ClientKeys.quotaResetRevision]
+            val nextConfigVersion = previous[ClientKeys.configVersion] + 1
+            val scheduleChanged = previousSchedule != null && previousSchedule != quotas.resetSchedule
+            val resetRevision = if (scheduleChanged) {
+                val current = now()
+                val previousPeriod = dailyQuotaPeriod(current, previousSchedule)
+                val nextPeriod = dailyQuotaPeriod(current, quotas.resetSchedule)
+                if (previousPeriod != nextPeriod) previousRevision + 1 else previousRevision
+            } else previousRevision
             val policy = accessPolicy?.normalized()
             val normalizedIpPolicy = ipPolicy?.normalized()
             val updated = ClientKeys.update({
-                (ClientKeys.id eq id) and ClientKeys.revokedAt.isNull()
+                (ClientKeys.id eq id) and ClientKeys.revokedAt.isNull() and
+                    (ClientKeys.configVersion eq previous[ClientKeys.configVersion])
             }) {
                 it[ClientKeys.name] = name
                 it[ClientKeys.enabled] = enabled
@@ -123,8 +142,10 @@ class ClientKeyRepository(
                 it[ClientKeys.dailyRequestLimit] = quotas.dailyRequestLimit
                 it[ClientKeys.dailyResetTimezone] = quotas.resetSchedule.timezoneId
                 it[ClientKeys.dailyResetTime] = quotas.resetSchedule.timeText
+                it[ClientKeys.quotaResetRevision] = resetRevision
                 it[ClientKeys.maxConcurrentRequests] = quotas.maxConcurrentRequests
                 it[ClientKeys.requestsPerMinute] = quotas.requestsPerMinute
+                it[ClientKeys.configVersion] = nextConfigVersion
                 if (policy != null) setAccessModes(it, policy)
                 if (normalizedIpPolicy != null) {
                     it[ipAllowlist] = Json.encodeToString(normalizedIpPolicy.allowlist)
@@ -134,21 +155,37 @@ class ClientKeyRepository(
             if (updated == 0) {
                 null
             } else {
-                if (previousSchedule != null && previousSchedule != quotas.resetSchedule) {
-                    val currentMillis = now()
-                    val previousPeriod = dailyQuotaPeriod(currentMillis, previousSchedule)
-                    val nextPeriod = dailyQuotaPeriod(currentMillis, quotas.resetSchedule)
-                    if (previousPeriod != nextPeriod) {
-                        ClientKeyQuotaUsages.deleteWhere {
-                            (ClientKeyQuotaUsages.clientKeyId eq id) and
-                                (ClientKeyQuotaUsages.period inList listOf(previousPeriod, nextPeriod))
-                        }
-                    }
-                }
                 if (policy != null) saveAccessPolicy(id, policy)
                 toRecords(ClientKeys.selectAll().where { ClientKeys.id eq id }.toList()).single()
             }
         }
+
+    /** 仅更新启用状态与过期时间，不触碰额度规则、重置规则、访问范围或 IP 策略。 */
+    suspend fun updateLifecycle(
+        id: String,
+        enabled: Boolean,
+        expiresAt: Long?,
+        expectedConfigVersion: Long? = null,
+    ): ClientKeyRecord? = suspendTransaction(database) {
+        exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        val previous = ClientKeys.selectAll()
+            .where { ClientKeys.id eq id }
+            .forUpdate()
+            .singleOrNull() ?: return@suspendTransaction null
+        if (previous[ClientKeys.revokedAt] != null) return@suspendTransaction null
+        if (expectedConfigVersion != null && previous[ClientKeys.configVersion] != expectedConfigVersion) {
+            return@suspendTransaction null
+        }
+        val updated = ClientKeys.update({
+            (ClientKeys.id eq id) and ClientKeys.revokedAt.isNull() and
+                (ClientKeys.configVersion eq previous[ClientKeys.configVersion])
+        }) {
+            it[ClientKeys.enabled] = enabled
+            it[ClientKeys.expiresAt] = expiresAt
+            it[ClientKeys.configVersion] = previous[ClientKeys.configVersion] + 1
+        }
+        if (updated == 0) null else toRecords(ClientKeys.selectAll().where { ClientKeys.id eq id }.toList()).single()
+    }
 
     /**
      * 原子替换密钥哈希和展示前缀。撤销后的密钥不能轮换。
@@ -312,6 +349,7 @@ class ClientKeyRepository(
                 row[ClientKeys.dailyResetTimezone],
                 row[ClientKeys.dailyResetTime],
             ),
+            resetRevision = row[ClientKeys.quotaResetRevision],
         ),
         createdAt = row[ClientKeys.createdAt],
         rotatedAt = row[ClientKeys.rotatedAt],
@@ -321,5 +359,6 @@ class ClientKeyRepository(
             allowlist = Json.decodeFromString<Set<String>>(row[ClientKeys.ipAllowlist]),
             denylist = Json.decodeFromString<Set<String>>(row[ClientKeys.ipDenylist]),
         ),
+        configVersion = row[ClientKeys.configVersion],
     )
 }

@@ -57,6 +57,8 @@ object ChannelKeys : Table("channel_keys") {
     val probeUntil = long("probe_until").nullable()
     val autoSyncModels = bool("auto_sync_models").default(false)
     val modelsSyncedAt = long("models_synced_at").nullable()
+    val quotaResetRevision = long("quota_reset_revision").default(0)
+    val configVersion = long("config_version").default(0)
     val createdAt = long("created_at")
     val updatedAt = long("updated_at")
 
@@ -120,12 +122,13 @@ object ChannelKeyRateLimits : Table("channel_key_rate_limits") {
 /** 渠道密钥按重置周期累计的每日请求数、token 与 USD 费用。 */
 object ChannelKeyDailyUsages : Table("channel_key_daily_usage") {
     val channelKeyId = varchar("channel_key_id", 36).references(ChannelKeys.id, onDelete = ReferenceOption.CASCADE)
+    val resetRevision = long("reset_revision")
     val period = long("period")
     val requests = long("requests").default(0)
     val tokens = long("tokens").default(0)
     val usdCost = decimal("usd_cost", 18, 8).default(java.math.BigDecimal.ZERO)
 
-    override val primaryKey = PrimaryKey(channelKeyId, period)
+    override val primaryKey = PrimaryKey(channelKeyId, resetRevision, period)
 }
 
 /** 自动禁用统计按密钥聚合，规则修改后通过 revision 开始新一轮计数。 */

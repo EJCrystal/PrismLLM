@@ -73,6 +73,7 @@ import dev.soven.prismllm.channel.persistence.UpstreamHeaderCatalogRepository
 import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
 import dev.soven.prismllm.channel.persistence.KeyStateAudit
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
+import dev.soven.prismllm.channel.persistence.ChannelKeyConfigChangedException
 import dev.soven.prismllm.channel.persistence.ChannelModelProtocolsInvalidException
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
 import dev.soven.prismllm.channel.persistence.ChannelKeyDailyUsageRepository
@@ -359,9 +360,15 @@ class GatewayApplication(
     val clientKeyRepository = ClientKeyRepository(databaseFactory.database)
     val clientKeyQuotaRepository = ClientKeyQuotaRepository(databaseFactory.database)
     val clientKeyQuotaService = ClientKeyQuotaService(
-        usageReader = clientKeyQuotaRepository::usage,
-        usageWriter = { keyId, period, tokens, cost -> clientKeyQuotaRepository.addUsage(keyId, period, tokens, cost) },
-        consumeDailyRequest = clientKeyQuotaRepository::tryConsumeDailyRequest,
+        usageReader = { keyId, resetRevision, period ->
+            clientKeyQuotaRepository.usage(keyId, period, resetRevision)
+        },
+        usageWriter = { keyId, resetRevision, period, tokens, cost ->
+            clientKeyQuotaRepository.addUsage(keyId, period, tokens, cost, resetRevision = resetRevision)
+        },
+        consumeDailyRequest = { keyId, resetRevision, period, limit ->
+            clientKeyQuotaRepository.tryConsumeDailyRequest(keyId, period, limit, resetRevision)
+        },
     )
     val requestLimitService = RequestLimitService(
         clientKeyQuotaService,
@@ -527,7 +534,13 @@ class GatewayApplication(
             var accepted = false
             try {
                 val payload = durableWriteOutbox.requestPayload(
-                    record, lease?.clientKeyId, lease?.quotaLease?.period, tokens, cost, channelQuotaLease,
+                    record,
+                    lease?.clientKeyId,
+                    lease?.quotaLease?.period,
+                    tokens,
+                    cost,
+                    channelQuotaLease,
+                    lease?.quotaLease?.resetRevision ?: 0,
                 )
                 try {
                     appendDurableWrite(payload)
@@ -691,6 +704,15 @@ class GatewayApplication(
                     HttpStatusCode.Conflict,
                     "channel_key_state_changed",
                     cause.message ?: "密钥状态已变化，请重新打开渠道编辑页面后再保存",
+                    "invalid_request_error",
+                )
+            }
+            exception<ChannelKeyConfigChangedException> { call, cause ->
+                call.markAdminAuditError("channel_key_config_changed")
+                call.respondGatewayError(
+                    HttpStatusCode.Conflict,
+                    "channel_key_config_changed",
+                    cause.message ?: "密钥配置已变化，请重新打开渠道编辑页面后再保存",
                     "invalid_request_error",
                 )
             }
@@ -985,9 +1007,9 @@ class GatewayApplication(
         }
     }
 
-    private suspend fun ensureQuotaSettled(clientKeyId: String, period: Long): Boolean {
+    private suspend fun ensureQuotaSettled(clientKeyId: String, resetRevision: Long, period: Long): Boolean {
         try {
-            for (event in durableWriteOutbox.pendingQuotaEvents(clientKeyId, period)) {
+            for (event in durableWriteOutbox.pendingQuotaEvents(clientKeyId, resetRevision, period)) {
                 if (!clientKeyQuotaRepository.hasQuotaReceipt(requireNotNull(event.quotaReceiptId))) {
                     settleDurableQuota(event)
                 }
@@ -1006,12 +1028,19 @@ class GatewayApplication(
         val period = payload.period ?: return
         val cost = BigDecimal(payload.usdCost)
         if (payload.tokens <= 0 && cost.signum() <= 0) return
-        clientKeyQuotaRepository.addUsage(clientKeyId, period, payload.tokens, cost, requireNotNull(payload.quotaReceiptId))
+        clientKeyQuotaRepository.addUsage(
+            clientKeyId,
+            period,
+            payload.tokens,
+            cost,
+            requireNotNull(payload.quotaReceiptId),
+            payload.quotaRevision,
+        )
     }
 
-    private suspend fun ensureChannelQuotaSettled(channelKeyId: String, period: Long): Boolean {
+    private suspend fun ensureChannelQuotaSettled(channelKeyId: String, resetRevision: Long, period: Long): Boolean {
         try {
-            for (event in durableWriteOutbox.pendingChannelQuotaEvents(channelKeyId, period)) {
+            for (event in durableWriteOutbox.pendingChannelQuotaEvents(channelKeyId, resetRevision, period)) {
                 val receiptId = event.channelQuotaReceiptId ?: continue
                 if (!channelKeyDailyUsageRepository.hasQuotaReceipt(receiptId)) {
                     settleDurableChannelQuota(event)
@@ -1030,11 +1059,17 @@ class GatewayApplication(
         val channelId = payload.channelQuotaChannelId ?: return
         val channelKeyId = payload.channelQuotaKeyId ?: return
         val period = payload.channelQuotaPeriod ?: return
+        val resetRevision = payload.channelQuotaRevision
         val receiptId = payload.channelQuotaReceiptId ?: return
         val cost = BigDecimal(payload.usdCost)
         if (payload.tokens <= 0 && cost.signum() <= 0) return
         channelKeyDailyQuotaService.settle(
-            ChannelKeyDailyLease(channelId, channelKeyId, period),
+            ChannelKeyDailyLease(
+                channelId = channelId,
+                channelKeyId = channelKeyId,
+                period = period,
+                resetRevision = resetRevision,
+            ),
             payload.tokens,
             cost,
             receiptId,

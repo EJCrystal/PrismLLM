@@ -119,4 +119,14 @@ describe('渠道密钥限流弹窗每日额度', () => {
     assert.equal(saved.length, 0)
     assert.match(document.body.textContent, /每日重置时区无效/)
   })
+
+  it('提交八位小数的每日费用上限', async () => {
+    await mount({ enabled: true }, null)
+    await input(field('每日费用上限 ($)'), '0.00000001')
+    button('应用规则').click()
+    await settle()
+
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].dailyUsdLimit, '0.00000001')
+  })
 })

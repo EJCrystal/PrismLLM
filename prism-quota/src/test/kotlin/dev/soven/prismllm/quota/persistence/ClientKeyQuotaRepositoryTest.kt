@@ -221,8 +221,27 @@ class ClientKeyQuotaRepositoryTest {
 
         assertNotNull(updated)
         assertEquals(newSchedule, updated.quotas.resetSchedule)
-        assertUsage(key.id, oldPeriod, ClientKeyQuotaUsage())
-        assertUsage(key.id, newPeriod, ClientKeyQuotaUsage())
+        assertEquals(1L, updated.quotas.resetRevision)
+        // 旧代次的账本行保留审计；新代次从空账本开始，不会继承旧用量。
+        assertUsage(key.id, oldPeriod, ClientKeyQuotaUsage(50, BigDecimal("0.50000000"), dailyRequests = 1), resetRevision = 0)
+        assertUsage(
+            key.id,
+            newPeriod,
+            ClientKeyQuotaUsage(30, BigDecimal("0.30000000"), dailyRequests = 1),
+            resetRevision = 0,
+        )
+        assertUsage(key.id, oldPeriod, ClientKeyQuotaUsage(), resetRevision = 1)
+        assertUsage(key.id, newPeriod, ClientKeyQuotaUsage(), resetRevision = 1)
+
+        // 旧规则下的迟到结算写入旧代次，不污染新窗口。
+        repository.addUsage(key.id, oldPeriod, tokens = 70, usdCost = BigDecimal("0.70"), resetRevision = 0)
+        assertUsage(
+            key.id,
+            oldPeriod,
+            ClientKeyQuotaUsage(120, BigDecimal("1.20000000"), dailyRequests = 1),
+            resetRevision = 0,
+        )
+        assertUsage(key.id, oldPeriod, ClientKeyQuotaUsage(), resetRevision = 1)
     }
 
     @Test
@@ -449,9 +468,18 @@ class ClientKeyQuotaRepositoryTest {
         workers.awaitAll()
     }
 
-    private suspend fun assertUsage(clientKeyId: String, day: Long, expected: ClientKeyQuotaUsage) {
+    private suspend fun assertUsage(
+        clientKeyId: String,
+        day: Long,
+        expected: ClientKeyQuotaUsage,
+        resetRevision: Long = 0,
+    ) {
         repositories.forEachIndexed { index, repository ->
-            assertEquals(expected, repository.usage(clientKeyId, day), "repository $index, key $clientKeyId, period $day")
+            assertEquals(
+                expected,
+                repository.usage(clientKeyId, day, resetRevision),
+                "repository $index, key $clientKeyId, revision $resetRevision, period $day",
+            )
         }
     }
 

@@ -1,4 +1,5 @@
 import type { ClientKey, ClientKeyRequest } from '../types/api'
+import { normalizeDecimalText } from './decimalInput'
 import { formatTokensCompact } from './format'
 
 export interface ClientKeyFormDraft {
@@ -19,7 +20,7 @@ export function buildClientKeyPayload(form: ClientKeyFormDraft, expiresAt: numbe
     enabled: form.enabled,
     expiresAt,
     dailyTokenLimit: optionalInteger(form.dailyTokenLimit),
-    dailyUsdLimit: optionalText(form.dailyUsdLimit),
+    dailyUsdLimit: normalizeDecimalText(form.dailyUsdLimit),
     dailyRequestLimit: optionalInteger(form.dailyRequestLimit),
     dailyResetTimezone: optionalText(form.dailyResetTimezone),
     dailyResetTime: optionalText(form.dailyResetTime),

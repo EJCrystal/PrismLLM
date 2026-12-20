@@ -2,7 +2,9 @@ package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.channel.domain.ChannelRecord
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
+import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
@@ -11,6 +13,7 @@ import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -30,8 +33,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
 import java.math.BigDecimal
+import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -117,6 +124,67 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun `legacy channel key updates preserve daily rules and stale config versions are rejected`() = runBlocking {
+        var createdChannelId = ""
+        var createdKeyId = ""
+        testApplication {
+            application { app.install(this) }
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val created = client.post("/admin/api/channels") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{
+                      "name":"legacy-daily-channel",
+                      "baseUrl":"${fake.baseUrl}/ok/v1",
+                      "authType":"bearer",
+                      "protocols":["chat_completions"],
+                      "enabled":true,
+                      "modelMappings":[{"upstreamModel":"m1"}],
+                      "keys":[{"name":"primary","credential":"secret","models":["m1"],"rateLimit":{"enabled":true,"dailyRequestLimit":10,"dailyTokenLimit":20,"dailyUsdLimit":"1.50","dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30"}}]
+                    }""".trimIndent(),
+                )
+            }
+            assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+            val createdJson = Json.parseToJsonElement(created.bodyAsText()).jsonObject
+            createdChannelId = createdJson["id"]!!.jsonPrimitive.content
+            val createdKey = createdJson["keys"]!!.jsonArray.single().jsonObject
+            createdKeyId = createdKey["id"]!!.jsonPrimitive.content
+
+            // 旧版管理台只提交 RPM/并发字段，不携带每日规则与 configVersion。
+            val legacy = client.put("/admin/api/channels/$createdChannelId") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"legacy-daily-channel","baseUrl":"${fake.baseUrl}/ok/v1","authType":"bearer","protocols":["chat_completions"],"enabled":true,"keys":[{"id":"$createdKeyId","name":"primary","models":["m1"],"rateLimit":{"enabled":true,"requestsPerMinute":60}}]}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, legacy.status, legacy.bodyAsText())
+            val preserved = app.channelRepository.find(createdChannelId)!!.keys.single().rateLimit
+            assertEquals(10, preserved.dailyRequestLimit)
+            assertEquals(20, preserved.dailyTokenLimit)
+            assertEquals(0, preserved.dailyUsdLimit?.compareTo(BigDecimal("1.50")))
+            assertEquals("Asia/Shanghai", preserved.resetSchedule.timezoneId)
+            assertEquals("08:30", preserved.resetSchedule.timeText)
+            assertEquals(60, preserved.requestsPerMinute)
+
+            val stale = client.put("/admin/api/channels/$createdChannelId") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"legacy-daily-channel","baseUrl":"${fake.baseUrl}/ok/v1","authType":"bearer","protocols":["chat_completions"],"enabled":true,"keys":[{"id":"$createdKeyId","name":"primary","models":["m1"],"configVersion":0,"rateLimit":{"enabled":true,"dailyRequestLimit":99}}]}""",
+                )
+            }
+            assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
+            assertTrue(stale.bodyAsText().contains("channel_key_config_changed"), stale.bodyAsText())
+            assertEquals(10, app.channelRepository.find(createdChannelId)!!.keys.single().rateLimit.dailyRequestLimit)
+        }
+    }
+
+    @Test
     fun `daily request limit temporarily disables the channel key until next reset`() = runBlocking {
         val channel = createDailyChannel(
             name = "daily-request-limit",
@@ -153,6 +221,98 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.ServiceUnavailable, rejected.status, rejected.bodyAsText())
             assertTrue(rejected.bodyAsText().contains("model_credentials_unavailable"))
             assertEquals(1, fake.requests.size)
+        }
+    }
+
+    @Test
+    fun `expired daily quota disable recovers on next request and resets in the new period`() = runBlocking {
+        val channel = createDailyChannel(
+            name = "daily-quota-recovery",
+            rateLimit = ChannelKeyRateLimitPolicy(
+                enabled = true,
+                dailyRequestLimit = 2,
+                resetSchedule = shanghaiSchedule,
+            ),
+        )
+        exposeAsModel("daily-recovery-model", channel to "m1")
+        val clientKey = createClientKey()
+        val keyId = channel.keys.single().id
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send() = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $clientKey")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"daily-recovery-model","messages":[]}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitCondition("第二个请求用尽每日请求后临时停用", timeoutMs = 5_000) {
+                app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
+            }
+
+            // 模拟停用到期：将到期时间与旧周期账本拨到上一个周期，新周期从空账本开始。
+            val previousPeriod = dailyQuotaPeriod(System.currentTimeMillis(), shanghaiSchedule) - 1
+            DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+                connection.prepareStatement("update channel_keys set auto_disable_until = ? where id = ?").use { statement ->
+                    statement.setLong(1, System.currentTimeMillis() - 1)
+                    statement.setString(2, keyId)
+                    statement.executeUpdate()
+                }
+                connection.prepareStatement("update channel_key_daily_usage set period = ? where channel_key_id = ?").use { statement ->
+                    statement.setLong(1, previousPeriod)
+                    statement.setString(2, keyId)
+                    statement.executeUpdate()
+                }
+            }
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            val recovered = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
+            assertEquals(ChannelKeyState.ACTIVE, recovered.state)
+            assertNull(recovered.autoDisableUntil)
+            assertNull(recovered.probeUntil)
+            assertEquals(3, fake.requests.size)
+        }
+    }
+
+    @Test
+    fun `expired daily quota disable recovers via background cleanup and updates status`() = runBlocking {
+        val channel = createDailyChannel(
+            name = "daily-quota-cleanup-recovery",
+            rateLimit = ChannelKeyRateLimitPolicy(
+                enabled = true,
+                dailyRequestLimit = 1,
+                resetSchedule = shanghaiSchedule,
+            ),
+        )
+        val keyId = channel.keys.single().id
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            assertEquals(
+                HttpStatusCode.OK,
+                client.put("/admin/api/channels/${channel.id}") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """{"name":"${channel.name}","baseUrl":"${channel.baseUrl}","enabled":true,"keys":[{"id":"$keyId","name":"primary","models":["m1"],"rateLimit":{"enabled":true,"dailyRequestLimit":1,"dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30"}}]}""",
+                    )
+                }.status,
+            )
+            val disabled = ChannelKeyState.AUTO_TEMPORARY
+            DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+                connection.prepareStatement("update channel_keys set state = ?, auto_disable_until = ? where id = ?").use { statement ->
+                    statement.setString(1, disabled.value)
+                    statement.setLong(2, System.currentTimeMillis() - 1)
+                    statement.setString(3, keyId)
+                    statement.executeUpdate()
+                }
+            }
+            val recovered = app.keyAutoDisableRepository.recoverExpired()
+            assertEquals(listOf(keyId), recovered.map { it.keyId })
+            assertEquals(ChannelKeyState.ACTIVE, app.channelRepository.find(channel.id)!!.keys.single().state)
         }
     }
 
@@ -284,6 +444,52 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(3, results.count { it.allowed })
         assertTrue(results.filter { !it.allowed }.all { it.exhausted })
         assertEquals(3L, app.channelKeyDailyUsageRepository.usage(keyId, period).requests)
+    }
+
+    @Test
+    fun `exhausted request lease does not disable after daily limit is raised`() = runBlocking {
+        val channel = createDailyChannel(
+            name = "daily-stale-rule",
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 1, resetSchedule = shanghaiSchedule),
+        )
+        val admissionKey = channel.keys.single()
+        val lease = assertIs<ChannelKeyDailyDecision.Allowed>(app.channelKeyDailyQuotaService.acquire(admissionKey)).lease!!
+        assertTrue(lease.requestExhausted)
+
+        val current = app.channelRepository.find(channel.id)!!
+        val currentKey = current.keys.single()
+        app.channelRepository.update(
+            id = current.id,
+            name = current.name,
+            baseUrl = current.baseUrl,
+            keys = listOf(
+                ChannelKeyUpdate(
+                    id = currentKey.id,
+                    name = currentKey.name,
+                    models = currentKey.models,
+                    rateLimit = currentKey.rateLimit.copy(dailyRequestLimit = 2),
+                    stateVersion = currentKey.stateVersion,
+                    configVersion = currentKey.configVersion,
+                ),
+            ),
+            authType = current.authType,
+            protocols = current.protocols,
+            enabled = true,
+            modelMappings = current.modelMappings,
+        )
+
+        assertFalse(
+            app.keyAutoDisableRepository.disableForDailyQuota(
+                admissionKey,
+                nextDailyQuotaReset(System.currentTimeMillis(), shanghaiSchedule),
+                "daily_request_limit",
+                "旧规则停用",
+            ),
+        )
+        app.channelKeyDailyQuotaService.disableAfterExhaustion(admissionKey, lease)
+        val updated = app.channelRepository.find(channel.id)!!.keys.single()
+        assertEquals(ChannelKeyState.ACTIVE, updated.state)
+        assertNull(updated.autoDisableUntil)
     }
 
     private suspend fun createDailyChannel(

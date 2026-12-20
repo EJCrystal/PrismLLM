@@ -129,7 +129,7 @@ data class ChannelModelMappingRequest(
  */
 @Serializable
 data class ChannelKeyRateLimitRequest(
-    val enabled: Boolean = true,
+    val enabled: Boolean? = null,
     val requestsPerMinute: Int? = null,
     val maxConcurrentRequests: Int? = null,
     val dailyRequestLimit: Long? = null,
@@ -154,6 +154,7 @@ data class ChannelKeyRequest(
     val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitRequest? = null,
     val stateVersion: Long? = null,
+    val configVersion: Long? = null,
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,
     val quota: ChannelQuotaSettingsRequest? = null,
@@ -311,6 +312,7 @@ data class ChannelKeyResponse(
     val rateLimit: ChannelKeyRateLimitResponse = ChannelKeyRateLimitResponse(),
     val dailyUsage: ChannelKeyDailyUsageResponse = ChannelKeyDailyUsageResponse(),
     val stateVersion: Long = 0,
+    val configVersion: Long = 0,
     val autoDisableUntil: Long? = null,
     /** 临时停用到期后的探测租约；未到期时这条密钥仍不参与路由，管理台据此与后端口径对齐。 */
     val probeUntil: Long? = null,
@@ -332,6 +334,7 @@ fun ChannelKeyRecord.toResponse(
     rateLimit = rateLimit.toResponse(),
     dailyUsage = dailyUsage,
     stateVersion = stateVersion,
+    configVersion = configVersion,
     autoDisableUntil = autoDisableUntil,
     probeUntil = probeUntil,
     autoDisableReason = autoDisableReason,
@@ -510,6 +513,7 @@ data class ClientKeyRequest(
     val name: String,
     val enabled: Boolean = true,
     val expiresAt: Long? = null,
+    val configVersion: Long? = null,
     val dailyTokenLimit: Long? = null,
     val dailyUsdLimit: String? = null,
     val dailyRequestLimit: Long? = null,
@@ -547,6 +551,7 @@ data class ClientKeyResponse(
     val revokedAt: Long?,
     val accessPolicy: ClientKeyAccessPolicyDto,
     val ipPolicy: ClientKeyIpPolicyDto,
+    val configVersion: Long,
 )
 
 /** 映射调用方密钥的完整管理读响应，尚未加载额度时使用默认用量。 */
@@ -569,6 +574,7 @@ fun ClientKeyRecord.toResponse() = ClientKeyResponse(
     revokedAt = revokedAt,
     accessPolicy = accessPolicy.toDto(),
     ipPolicy = ipPolicy.toDto(),
+    configVersion = configVersion,
 )
 
 /** 映射调用方密钥的完整管理读响应及已加载的额度用量。 */
@@ -591,6 +597,7 @@ fun ClientKeyRecord.toResponse(usage: ClientKeyQuotaUsageResponse) = ClientKeyRe
     revokedAt = revokedAt,
     accessPolicy = accessPolicy.toDto(),
     ipPolicy = ipPolicy.toDto(),
+    configVersion = configVersion,
 )
 
 fun quotaUsageResponse(usage: ClientKeyQuotaUsage) = ClientKeyQuotaUsageResponse(
@@ -845,6 +852,7 @@ data class ClientKeyCreatedResponse(
     val revokedAt: Long?,
     val accessPolicy: ClientKeyAccessPolicyDto,
     val ipPolicy: ClientKeyIpPolicyDto,
+    val configVersion: Long,
 )
 
 /** 创建或轮换时一次性回显凭据与完整访问范围。 */
@@ -867,6 +875,7 @@ fun ClientKeyRecord.toCreatedResponse(rawKey: String) = ClientKeyCreatedResponse
     revokedAt = revokedAt,
     accessPolicy = accessPolicy.toDto(),
     ipPolicy = ipPolicy.toDto(),
+    configVersion = configVersion,
 )
 
 /**

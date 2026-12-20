@@ -134,4 +134,17 @@ describe('clientKeyQuota: 调用方密钥额度配置', () => {
     assert.equal(payload.dailyResetTimezone, null)
     assert.equal(payload.dailyResetTime, null)
   })
+
+  it('费用上限将科学计数法规范为普通小数', () => {
+    const payload = buildClientKeyPayload({
+      name: 'tiny-usd',
+      enabled: true,
+      dailyUsdLimit: 1e-8,
+      dailyRequestLimit: '',
+      dailyResetTimezone: '',
+      dailyResetTime: '',
+    }, null)
+
+    assert.equal(payload.dailyUsdLimit, '0.00000001')
+  })
 })

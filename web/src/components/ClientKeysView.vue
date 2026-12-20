@@ -60,6 +60,7 @@ async function loadOccupancy(): Promise<void> {
 const showForm = ref(false)
 const saving = ref(false)
 const editingId = ref<string | null>(null)
+const editingConfigVersion = ref<number | null>(null)
 const { secret, secretMode, showSecret, closeSecret } = useSecretReveal()
 const { pendingKeyId, pendingAction, rotate, revoke } = useClientKeyActions({
   confirmAction: (message) => window.confirm(message),
@@ -132,6 +133,7 @@ async function load() {
 
 function openCreate() {
   editingId.value = null
+  editingConfigVersion.value = null
   Object.assign(form, {
     name: '',
     enabled: true,
@@ -153,6 +155,7 @@ function openCreate() {
 function openEdit(key: ClientKey) {
   if (pendingKeyId.value != null || key.revokedAt != null) return
   editingId.value = key.id
+  editingConfigVersion.value = key.configVersion ?? null
   Object.assign(form, {
     name: key.name,
     enabled: key.enabled,
@@ -192,7 +195,10 @@ async function save() {
       ipPolicy: buildClientKeyIpPolicy(form.ipAllowlist, form.ipDenylist),
     }
     if (editingId.value) {
-      await api.updateClientKey(editingId.value, payload)
+      await api.updateClientKey(editingId.value, {
+        ...payload,
+        ...(editingConfigVersion.value != null ? { configVersion: editingConfigVersion.value } : {}),
+      })
       notify('调用方密钥已更新')
     } else {
       const created = await api.createClientKey(payload)
@@ -211,17 +217,12 @@ async function save() {
 async function toggle(key: ClientKey) {
   if (pendingKeyId.value != null || key.revokedAt != null) return
   try {
+    // 启停只提交生命周期字段与配置版本，不携带额度/重置规则快照，避免旧页面回滚他人修改。
     await api.updateClientKey(key.id, {
       name: key.name,
       enabled: !key.enabled,
       expiresAt: key.expiresAt,
-      dailyTokenLimit: key.dailyTokenLimit,
-      dailyUsdLimit: key.dailyUsdLimit,
-      dailyRequestLimit: key.dailyRequestLimit,
-      dailyResetTimezone: key.dailyResetTimezone || 'UTC',
-      dailyResetTime: key.dailyResetTime || '00:00',
-      maxConcurrentRequests: key.maxConcurrentRequests,
-      requestsPerMinute: key.requestsPerMinute,
+      configVersion: key.configVersion,
     })
     notify(key.enabled ? '密钥已停用' : '密钥已启用')
     await load()

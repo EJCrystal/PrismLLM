@@ -208,6 +208,7 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         tokens: Long,
         usdCost: BigDecimal,
         channelQuotaLease: ChannelKeyDailyLease? = null,
+        clientKeyRevision: Long = 0,
     ) =
         DurableWritePayload(
             kind = "request", quotaReceiptId = UUID.randomUUID().toString(),
@@ -216,7 +217,9 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
             channelQuotaChannelId = channelQuotaLease?.channelId,
             channelQuotaKeyId = channelQuotaLease?.channelKeyId,
             channelQuotaPeriod = channelQuotaLease?.period,
+            channelQuotaRevision = channelQuotaLease?.resetRevision ?: 0,
             channelQuotaReceiptId = channelQuotaLease?.let { UUID.randomUUID().toString() },
+            quotaRevision = clientKeyRevision,
         )
 
     fun appendRequest(
@@ -226,7 +229,8 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         tokens: Long,
         usdCost: BigDecimal,
         channelQuotaLease: ChannelKeyDailyLease? = null,
-    ) = requestPayload(record, clientKeyId, period, tokens, usdCost, channelQuotaLease).also { append(it) }
+        clientKeyRevision: Long = 0,
+    ) = requestPayload(record, clientKeyId, period, tokens, usdCost, channelQuotaLease, clientKeyRevision).also { append(it) }
 
     fun outcomePayload(key: ChannelKeyRecord, signal: KeyAttemptSignal, requestId: String, probeLease: KeyProbeLease?) =
         DurableWritePayload(
@@ -284,21 +288,22 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         }
     }
 
-    fun pendingQuotaEvents(clientKeyId: String, period: Long): List<DurableWritePayload> =
-        events.values.filter { it.hasPendingQuotaFor(clientKeyId, period) }
+    fun pendingQuotaEvents(clientKeyId: String, resetRevision: Long, period: Long): List<DurableWritePayload> =
+        events.values.filter { it.hasPendingQuotaFor(clientKeyId, resetRevision, period) }
 
-    fun hasPendingQuota(clientKeyId: String, period: Long): Boolean =
-        events.values.any { it.hasPendingQuotaFor(clientKeyId, period) }
+    fun hasPendingQuota(clientKeyId: String, resetRevision: Long, period: Long): Boolean =
+        events.values.any { it.hasPendingQuotaFor(clientKeyId, resetRevision, period) }
 
-    private fun DurableWritePayload.hasPendingQuotaFor(clientKeyId: String, period: Long): Boolean =
-        kind == "request" && this.clientKeyId == clientKeyId && this.period == period &&
+    private fun DurableWritePayload.hasPendingQuotaFor(clientKeyId: String, resetRevision: Long, period: Long): Boolean =
+        kind == "request" && this.clientKeyId == clientKeyId && this.quotaRevision == resetRevision && this.period == period &&
             (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
 
-    fun pendingChannelQuotaEvents(channelKeyId: String, period: Long): List<DurableWritePayload> =
-        events.values.filter { it.hasPendingChannelQuotaFor(channelKeyId, period) }
+    fun pendingChannelQuotaEvents(channelKeyId: String, resetRevision: Long, period: Long): List<DurableWritePayload> =
+        events.values.filter { it.hasPendingChannelQuotaFor(channelKeyId, resetRevision, period) }
 
-    private fun DurableWritePayload.hasPendingChannelQuotaFor(channelKeyId: String, period: Long): Boolean =
-        kind == "request" && this.channelQuotaKeyId == channelKeyId && this.channelQuotaPeriod == period &&
+    private fun DurableWritePayload.hasPendingChannelQuotaFor(channelKeyId: String, resetRevision: Long, period: Long): Boolean =
+        kind == "request" && this.channelQuotaKeyId == channelKeyId &&
+            this.channelQuotaRevision == resetRevision && this.channelQuotaPeriod == period &&
             (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
 
     fun hasPendingOutcome(keyId: String): Boolean = events.values.any { it.kind == "outcome" && it.keyId == keyId }
@@ -352,9 +357,11 @@ internal data class DurableWritePayload(
     val outcomeReceiptId: String? = null,
     val clientKeyId: String? = null,
     val period: Long? = null,
+    val quotaRevision: Long = 0,
     val channelQuotaChannelId: String? = null,
     val channelQuotaKeyId: String? = null,
     val channelQuotaPeriod: Long? = null,
+    val channelQuotaRevision: Long = 0,
     val channelQuotaReceiptId: String? = null,
     val tokens: Long = 0,
     val usdCost: String = "0",

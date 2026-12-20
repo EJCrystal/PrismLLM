@@ -149,7 +149,7 @@ describe('调用方密钥页面 IP 规则交互', () => {
     assert.equal(update.dailyResetTime, '12:15')
   })
 
-  it('启停保留每日请求上限与重置规则', async () => {
+  it('启停不提交额度与重置快照，避免覆盖其他管理员修改', async () => {
     await mount([{
       ...fixture(),
       dailyRequestLimit: 50,
@@ -159,9 +159,9 @@ describe('调用方密钥页面 IP 规则交互', () => {
     await click('停用')
     const update = requests.find(request => request.method === 'PUT').body
     assert.equal(update.enabled, false)
-    assert.equal(update.dailyRequestLimit, 50)
-    assert.equal(update.dailyResetTimezone, 'Asia/Tokyo')
-    assert.equal(update.dailyResetTime, '09:00')
+    assert.equal(Object.hasOwn(update, 'dailyRequestLimit'), false)
+    assert.equal(Object.hasOwn(update, 'dailyResetTimezone'), false)
+    assert.equal(Object.hasOwn(update, 'dailyResetTime'), false)
   })
 
   it('新建密钥重置为 UTC 00:00 并清空上次编辑的每日配置', async () => {

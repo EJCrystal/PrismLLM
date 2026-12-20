@@ -326,6 +326,9 @@ class KeyAutoDisableRepository(
             .where { (ChannelKeys.id eq key.id) and (ChannelKeys.channelId eq key.channelId) }
             .forUpdate()
             .singleOrNull() ?: return@suspendTransaction false
+        // 配置在准入或结算期间被修改时，旧规则快照不能继续决定是否停用及停用到何时。
+        if (row[ChannelKeys.configVersion] != key.configVersion) return@suspendTransaction false
+        if (row[ChannelKeys.quotaResetRevision] != key.rateLimit.resetRevision) return@suspendTransaction false
         val currentState = ChannelKeyState.fromValue(row[ChannelKeys.state]) ?: return@suspendTransaction false
         if (currentState == ChannelKeyState.MANUAL_DISABLED || currentState == ChannelKeyState.AUTO_PERMANENT) {
             return@suspendTransaction false

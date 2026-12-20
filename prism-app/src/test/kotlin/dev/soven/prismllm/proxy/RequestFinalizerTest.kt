@@ -212,8 +212,8 @@ class RequestFinalizerTest {
     @Test
     fun `failed settlement releases only its own concurrency lease`() = runBlocking {
         val quota = ClientKeyQuotaService(
-            usageReader = { _, _ -> ClientKeyQuotaUsage() },
-            usageWriter = { _, _, _, _ -> error("database unavailable") },
+            usageReader = { _, _, _ -> ClientKeyQuotaUsage() },
+            usageWriter = { _, _, _, _, _ -> error("database unavailable") },
         )
         val limits = RequestLimitService(quota)
         val key = ClientKeyRecord(
@@ -337,7 +337,7 @@ class RequestFinalizerTest {
 
     private fun lease() = RequestLimitLease(
         rateLease = RequestRateLease("client", 0),
-        quotaLease = QuotaLease("client", 0),
+        quotaLease = QuotaLease("client", 0, 0),
     )
 
     private fun record() = RequestLogRecord(

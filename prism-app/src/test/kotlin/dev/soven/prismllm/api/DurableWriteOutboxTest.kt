@@ -61,7 +61,7 @@ class DurableWriteOutboxTest {
             assertFailsWith<IOException> { first.append(event) }
             assertFalse(first.storageReady)
             assertEquals(1, first.pendingCount())
-            assertTrue(first.hasPendingQuota("client", 42))
+            assertTrue(first.hasPendingQuota("client", 0, 42))
             assertEquals(1, first.unpersistedCount())
             Files.move(moved, location)
             first.start(this, { false }) { error("database unavailable") }
@@ -192,9 +192,9 @@ class DurableWriteOutboxTest {
                     quotaReceiptId = "quota-receipt-1",
                 ),
             )
-            assertEquals(listOf("quota-receipt-1"), outbox.pendingQuotaEvents("client", 7).map { it.quotaReceiptId })
-            assertTrue(outbox.pendingQuotaEvents("client", 8).isEmpty())
-            assertTrue(outbox.pendingQuotaEvents("other", 7).isEmpty())
+            assertEquals(listOf("quota-receipt-1"), outbox.pendingQuotaEvents("client", 0, 7).map { it.quotaReceiptId })
+            assertTrue(outbox.pendingQuotaEvents("client", 0, 8).isEmpty())
+            assertTrue(outbox.pendingQuotaEvents("other", 0, 7).isEmpty())
         } finally {
             outbox.close()
         }

@@ -78,7 +78,7 @@ interface RequestOverridesEditorExpose {
   getSnapshot: () => string
 }
 
-type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'stateVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt' | 'dailyUsage'>> & {
+type NewKeyOverrides = Partial<Pick<ChannelKeyEditorDraft, 'id' | 'name' | 'state' | 'stateVersion' | 'configVersion' | 'autoDisableReason' | 'autoDisableUntil' | 'probeUntil' | 'models' | 'egressProxyId' | 'autoSyncModels' | 'modelsSyncedAt' | 'dailyUsage'>> & {
   enabled?: boolean
   rateLimit?: unknown
   quota?: ChannelQuotaSettings | null
@@ -423,7 +423,7 @@ function channelFormSnapshot(useEditor = true): string {
 function keyDirtySnapshot(key: ChannelKeyEditorDraft) {
   return {
     id: key.id, name: key.name, credential: key.credential, state: key.state,
-    stateVersion: key.stateVersion, models: key.models, rateLimit: key.rateLimit,
+    stateVersion: key.stateVersion, configVersion: key.configVersion, models: key.models, rateLimit: key.rateLimit,
     autoSyncModels: key.autoSyncModels,
     egressProxyId: key.egressProxyId,
     quota: key.quota,
@@ -854,6 +854,7 @@ function newKeyDraft(overrides: NewKeyOverrides = {}): ChannelKeyEditorDraft {
     state,
     originalState: overrides.state || state,
     stateVersion: overrides.stateVersion ?? null,
+    configVersion: overrides.configVersion ?? null,
     egressProxyId: overrides.egressProxyId ?? null,
     autoDisableReason: overrides.autoDisableReason ?? null,
     autoDisableUntil: overrides.autoDisableUntil ?? null,
@@ -1612,7 +1613,7 @@ async function save(): Promise<void> {
     }
   } catch (cause) {
     notify(errorMessage(cause), 'error')
-    if (cause instanceof ApiError && (cause.code === 'channel_key_state_changed' || cause.code === 'channel_models_changed')) {
+    if (cause instanceof ApiError && (cause.code === 'channel_key_state_changed' || cause.code === 'channel_key_config_changed' || cause.code === 'channel_models_changed')) {
       await refreshUntilCurrent(load, () => listDisposed)
     }
   } finally {

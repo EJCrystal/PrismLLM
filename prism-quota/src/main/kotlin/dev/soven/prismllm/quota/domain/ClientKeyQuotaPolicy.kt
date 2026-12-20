@@ -14,6 +14,8 @@ data class ClientKeyQuotaLimits(
     val requestsPerMinute: Int? = null,
     val dailyRequestLimit: Long? = null,
     val resetSchedule: DailyResetSchedule = DailyResetSchedule(),
+    /** 重置规则代次；规则变更时递增，用于隔离切换前后的账本与结算。 */
+    val resetRevision: Long = 0,
 )
 
 /**

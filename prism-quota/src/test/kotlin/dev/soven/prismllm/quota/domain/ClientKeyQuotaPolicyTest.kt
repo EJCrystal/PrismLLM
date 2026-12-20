@@ -191,6 +191,32 @@ class ClientKeyQuotaPolicyTest {
     }
 
     @Test
+    fun `late reset time crossing DST gap does not move the window forward early`() {
+        // America/Nuuk 在 2026-03-29T01:00Z 由本地 03-28 23:00 跳至 03-29 00:00；
+        // 03-28 的 23:30 落在缺口内，解析边界为 03-29T01:30Z，不能按固定回退一天提前切窗。
+        val schedule = parseDailyResetSchedule("America/Nuuk", "23:30")
+        val beforeGapResolution = Instant.parse("2026-03-29T01:00:00Z").toEpochMilli()
+        val boundary = Instant.parse("2026-03-29T01:30:00Z").toEpochMilli()
+        assertEquals(
+            LocalDate.of(2026, 3, 27).toEpochDay(),
+            dailyQuotaPeriod(beforeGapResolution, schedule),
+        )
+        assertEquals(
+            LocalDate.of(2026, 3, 27).toEpochDay(),
+            dailyQuotaPeriod(boundary - 1, schedule),
+        )
+        assertEquals(
+            LocalDate.of(2026, 3, 28).toEpochDay(),
+            dailyQuotaPeriod(boundary, schedule),
+        )
+        assertEquals(boundary, nextDailyQuotaReset(boundary - 1, schedule))
+        assertEquals(
+            Instant.parse("2026-03-30T00:30:00Z").toEpochMilli(),
+            nextDailyQuotaReset(boundary, schedule),
+        )
+    }
+
+    @Test
     fun `cost limits accept optional values and strip trailing zeros`() {
         assertNull(parseDailyCostLimit(null))
         assertNull(parseDailyCostLimit("  "))

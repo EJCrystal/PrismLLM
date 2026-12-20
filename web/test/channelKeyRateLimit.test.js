@@ -176,6 +176,21 @@ describe('channelKeyRateLimit: 渠道密钥限流规则', () => {
     )
   })
 
+  it('将数字输入产生的科学计数法规范为普通小数，保留八位精度', () => {
+    assert.equal(
+      buildChannelKeyRateLimitPayload({ enabled: true, dailyUsdLimit: 1e-8 }).dailyUsdLimit,
+      '0.00000001',
+    )
+    assert.equal(
+      buildChannelKeyRateLimitPayload({ enabled: true, dailyUsdLimit: '1e-8' }).dailyUsdLimit,
+      '0.00000001',
+    )
+    assert.throws(
+      () => buildChannelKeyRateLimitPayload({ enabled: true, dailyUsdLimit: 1e-9 }),
+      /每日费用上限必须是非负数字/,
+    )
+  })
+
   it('校验重置时区与时刻，空白回落默认值', () => {
     assert.throws(
       () => validateChannelKeyRateLimit({ enabled: true, dailyRequestLimit: 1, dailyResetTimezone: 'Mars/Olympus' }),

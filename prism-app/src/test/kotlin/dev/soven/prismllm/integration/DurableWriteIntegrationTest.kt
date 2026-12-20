@@ -298,7 +298,7 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         try {
             app.replayPendingWrites()
             assertEquals(1, app.durableWriteOutbox.pendingCount())
-            assertTrue(app.durableWriteOutbox.hasPendingQuota(clientKey.id, period))
+            assertTrue(app.durableWriteOutbox.hasPendingQuota(clientKey.id, 0, period))
             // 额度收据已落库、只有日志待重试时，后续请求必须正常准入，而不是持续返回 503。
             val lease = app.requestLimitService.acquire(clientKey)
             app.requestLimitService.release(lease)

@@ -21,6 +21,8 @@ object ClientKeys : Table("client_keys") {
     val dailyRequestLimit = long("daily_request_limit").nullable()
     val dailyResetTimezone = varchar("daily_reset_timezone", 64).nullable()
     val dailyResetTime = varchar("daily_reset_time", 5).nullable()
+    val quotaResetRevision = long("quota_reset_revision").default(0)
+    val configVersion = long("config_version").default(0)
     val maxConcurrentRequests = integer("max_concurrent_requests").nullable()
     val requestsPerMinute = integer("requests_per_minute").nullable()
     val createdAt = long("created_at")
@@ -43,10 +45,11 @@ object ClientKeys : Table("client_keys") {
  */
 object ClientKeyQuotaUsages : Table("client_key_quota_usage") {
     val clientKeyId = varchar("client_key_id", 36).references(ClientKeys.id, onDelete = ReferenceOption.CASCADE)
+    val resetRevision = long("reset_revision")
     val period = long("period")
     val tokens = long("tokens").default(0)
     val usdCost = decimal("usd_cost", 18, 8).default(java.math.BigDecimal.ZERO)
     val requests = long("requests").default(0)
 
-    override val primaryKey = PrimaryKey(clientKeyId, period)
+    override val primaryKey = PrimaryKey(clientKeyId, resetRevision, period)
 }

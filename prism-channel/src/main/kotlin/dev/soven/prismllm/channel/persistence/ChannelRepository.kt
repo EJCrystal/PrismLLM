@@ -66,6 +66,7 @@ data class ChannelKeyUpdate(
     /** `null` 表示保留该密钥已有的限流规则。 */
     val rateLimit: ChannelKeyRateLimitPolicy? = null,
     val stateVersion: Long? = null,
+    val configVersion: Long? = null,
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,
     val quota: ChannelQuotaSettings? = null,
@@ -75,6 +76,7 @@ data class ChannelKeyUpdate(
 )
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
+class ChannelKeyConfigChangedException : RuntimeException("密钥配置已变化，请重新打开渠道编辑页面后再保存")
 class ChannelModelsChangedException : RuntimeException("渠道模型已变化，请重新打开渠道编辑页面后再保存")
 class ChannelModelProtocolsInvalidException(message: String) : RuntimeException(message)
 
@@ -505,6 +507,9 @@ class ChannelRepository(
                 if (key.stateVersion != null && key.stateVersion != previous[ChannelKeys.stateVersion]) {
                     throw ChannelKeyStateChangedException()
                 }
+                if (key.configVersion != null && key.configVersion != previous[ChannelKeys.configVersion]) {
+                    throw ChannelKeyConfigChangedException()
+                }
                 val previousState = ChannelKeyState.fromValue(previous[ChannelKeys.state])
                     ?: throw IllegalStateException("未知的渠道密钥状态: ${previous[ChannelKeys.state]}")
                 // 自动停用状态只能由系统写入；保留 AUTO_PERMANENT 来源，人工恢复直接提交 ACTIVE。
@@ -516,7 +521,9 @@ class ChannelRepository(
                 val stateChanged = targetState != previousState
                 val resetHealth = key.credential != null || stateChanged
                 val nextProxyId = if (key.clearEgressProxy) null else key.egressProxyId ?: previous[ChannelKeys.egressProxyId]
-                ChannelKeys.update({ ChannelKeys.id eq keyId }) {
+                ChannelKeys.update({
+                    (ChannelKeys.id eq keyId) and (ChannelKeys.configVersion eq previous[ChannelKeys.configVersion])
+                }) {
                     it[name] = key.name
                     it[egressProxyId] = nextProxyId
                     key.autoSyncModels?.let { value -> it[autoSyncModels] = value }
@@ -530,6 +537,7 @@ class ChannelRepository(
                     }
                     it[state] = targetState.value
                     it[updatedAt] = now
+                    it[configVersion] = previous[ChannelKeys.configVersion] + 1
                     if (resetHealth) {
                         it[stateVersion] = previous[ChannelKeys.stateVersion] + 1
                         if (stateChanged) {
@@ -563,6 +571,7 @@ class ChannelRepository(
                     it[credentialKeyVersion] = credential.keyVersion
                     it[state] = (key.state ?: ChannelKeyState.ACTIVE).value
                     it[autoSyncModels] = key.autoSyncModels ?: false
+                    it[configVersion] = 0
                     it[createdAt] = now
                     it[updatedAt] = now
                 }
@@ -598,6 +607,19 @@ class ChannelRepository(
             ?.let { row ->
                 parseDailyResetSchedule(row[ChannelKeyRateLimits.dailyResetTimezone], row[ChannelKeyRateLimits.dailyResetTime])
             }
+        val previousRevision = ChannelKeys.select(ChannelKeys.quotaResetRevision)
+            .where { ChannelKeys.id eq keyId }
+            .single()[ChannelKeys.quotaResetRevision]
+        val resetRevision = if (previousSchedule != null && previousSchedule != policy.resetSchedule) {
+            val previousPeriod = dailyQuotaPeriod(now, previousSchedule)
+            val nextPeriod = dailyQuotaPeriod(now, policy.resetSchedule)
+            if (previousPeriod != nextPeriod) previousRevision + 1 else previousRevision
+        } else {
+            previousRevision
+        }
+        ChannelKeys.update({ ChannelKeys.id eq keyId }) {
+            it[quotaResetRevision] = resetRevision
+        }
         ChannelKeyRateLimits.deleteWhere { ChannelKeyRateLimits.keyId eq keyId }
         if (policy.enabled || policy.hasAnyLimit) {
             ChannelKeyRateLimits.insert {
@@ -611,16 +633,6 @@ class ChannelRepository(
                 it[dailyResetTimezone] = policy.resetSchedule.timezoneId
                 it[dailyResetTime] = policy.resetSchedule.timeText
                 it[updatedAt] = now
-            }
-        }
-        if (previousSchedule != null && previousSchedule != policy.resetSchedule) {
-            val previousPeriod = dailyQuotaPeriod(now, previousSchedule)
-            val currentPeriod = dailyQuotaPeriod(now, policy.resetSchedule)
-            if (previousPeriod != currentPeriod) {
-                ChannelKeyDailyUsages.deleteWhere {
-                    (ChannelKeyDailyUsages.channelKeyId eq keyId) and
-                        (ChannelKeyDailyUsages.period inList listOf(previousPeriod, currentPeriod))
-                }
             }
         }
     }
@@ -703,12 +715,21 @@ internal fun loadChannelKeysInTransaction(
 ): Map<String, List<ChannelKeyRecord>> {
     if (channelIds.isEmpty()) return emptyMap()
     val columns = if (includeEgressConfiguration) ChannelKeys.columns else ChannelKeys.columns -
-        setOf(ChannelKeys.egressProxyId, ChannelKeys.autoSyncModels, ChannelKeys.modelsSyncedAt)
+        setOf(
+            ChannelKeys.egressProxyId,
+            ChannelKeys.autoSyncModels,
+            ChannelKeys.modelsSyncedAt,
+            ChannelKeys.quotaResetRevision,
+            ChannelKeys.configVersion,
+        )
     val keyRows = ChannelKeys.select(columns)
         .where { ChannelKeys.channelId inList channelIds }
         .orderBy(ChannelKeys.name to SortOrder.ASC, ChannelKeys.id to SortOrder.ASC)
         .toList()
     if (keyRows.isEmpty()) return emptyMap()
+    val resetRevisions = keyRows.associate {
+        it[ChannelKeys.id] to (it.getOrNull(ChannelKeys.quotaResetRevision) ?: 0L)
+    }
     val modelsByKey = ChannelKeyModels.selectAll()
         .where { ChannelKeyModels.keyId inList keyRows.map { it[ChannelKeys.id] } }
         .groupBy { it[ChannelKeyModels.keyId] }
@@ -739,6 +760,7 @@ internal fun loadChannelKeysInTransaction(
                     row.getOrNull(ChannelKeyRateLimits.dailyResetTimezone),
                     row.getOrNull(ChannelKeyRateLimits.dailyResetTime),
                 ),
+                resetRevision = resetRevisions[row[ChannelKeyRateLimits.keyId]] ?: 0,
             )
         }
     val quotasByKey = ChannelKeyQuotaSettings.selectAll()
@@ -768,6 +790,7 @@ internal fun loadChannelKeysInTransaction(
                 autoDisableReason = row[ChannelKeys.autoDisableReason],
                 autoDisableUntil = row[ChannelKeys.autoDisableUntil],
                 probeUntil = row[ChannelKeys.probeUntil],
+                configVersion = row.getOrNull(ChannelKeys.configVersion) ?: 0,
                 quota = quotaRow?.let { Json.decodeFromString<ChannelQuotaSettings>(it[ChannelKeyQuotaSettings.settings]) },
                 quotaCredential = quotaRow?.let { entry ->
                     entry[ChannelKeyQuotaSettings.credentialCiphertext].takeIf { it.isNotEmpty() }?.let { ciphertext ->

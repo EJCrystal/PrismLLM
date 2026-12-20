@@ -1,4 +1,5 @@
 import type { ChannelKeyDailyUsage, ChannelKeyRateLimit, ChannelKeyRateLimitRequest } from '../types/api'
+import { normalizeDecimalText } from './decimalInput'
 import { formatTokensCompact } from './format'
 
 export const DEFAULT_CHANNEL_KEY_RATE_LIMIT: Readonly<ChannelKeyRateLimit> = Object.freeze({
@@ -151,9 +152,7 @@ function optionalNumber(value: unknown): number | string | null {
 }
 
 function optionalDecimal(value: unknown): number | string | null {
-  if (value === '' || value === null || value === undefined) return null
-  const text = String(value).trim()
-  return text || null
+  return normalizeDecimalText(value)
 }
 
 function optionalResetText(value: unknown, fallback: string): string {
@@ -181,9 +180,8 @@ function validateOptionalCount(value: number | string | null, label: string): nu
 }
 
 function validateOptionalDecimal(value: number | string | null): string | null {
-  if (value === null) return null
-  const text = String(value).trim()
-  if (!text) return null
+  const text = normalizeDecimalText(value)
+  if (text === null) return null
   if (!/^\d+(?:\.\d{1,8})?$/.test(text)) throw new Error('每日费用上限必须是非负数字，最多 8 位小数')
   return text
 }

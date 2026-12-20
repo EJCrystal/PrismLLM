@@ -18,6 +18,7 @@ export interface ChannelKeyEditorDraft {
   state: ChannelKeyState
   originalState: ChannelKeyState
   stateVersion: number | null
+  configVersion: number | null
   egressProxyId: string | null
   autoDisableReason: string | null
   autoDisableUntil: number | null

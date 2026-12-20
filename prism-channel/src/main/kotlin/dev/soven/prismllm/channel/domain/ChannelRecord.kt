@@ -49,6 +49,8 @@ data class ChannelKeyRateLimitPolicy(
     val dailyTokenLimit: Long? = null,
     val dailyUsdLimit: BigDecimal? = null,
     val resetSchedule: DailyResetSchedule = DailyResetSchedule(),
+    /** 重置规则代次；规则变更时递增，用于隔离切换前后的账本与结算。 */
+    val resetRevision: Long = 0,
 ) {
     init {
         require(requestsPerMinute == null || requestsPerMinute in 1..1_000_000) {
@@ -109,6 +111,8 @@ data class ChannelKeyRecord(
     val egressProxyId: String? = null,
     val autoSyncModels: Boolean = false,
     val modelsSyncedAt: Long? = null,
+    /** 密钥配置版本；规则/授权/状态变更递增，用于拒绝旧配置快照覆盖。 */
+    val configVersion: Long = 0,
 ) : UpstreamCredential {
 
     override val enabled: Boolean get() = state == ChannelKeyState.ACTIVE

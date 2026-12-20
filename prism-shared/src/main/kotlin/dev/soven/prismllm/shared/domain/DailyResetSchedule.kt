@@ -3,6 +3,7 @@ package dev.soven.prismllm.shared.domain
 import java.math.BigDecimal
 import java.time.DateTimeException
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -50,13 +51,7 @@ fun parseDailyResetSchedule(timezone: String?, time: String?): DailyResetSchedul
 fun dailyQuotaPeriod(
     epochMillis: Long,
     schedule: DailyResetSchedule = DailyResetSchedule(),
-): Long {
-    val zone = schedule.timezone
-    val localDate = Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate()
-    val boundary = localDate.atTime(schedule.time).atZone(zone).toInstant().toEpochMilli()
-    val startDate = if (epochMillis < boundary) localDate.minusDays(1) else localDate
-    return startDate.toEpochDay()
-}
+): Long = quotaWindowStartDate(epochMillis, schedule).toEpochDay()
 
 /** 下一次重置的毫秒时间戳；与 [dailyQuotaPeriod] 使用同一窗口边界。 */
 fun nextDailyQuotaReset(
@@ -64,10 +59,26 @@ fun nextDailyQuotaReset(
     schedule: DailyResetSchedule = DailyResetSchedule(),
 ): Long {
     val zone = schedule.timezone
-    val localDate = Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate()
-    val boundary = localDate.atTime(schedule.time).atZone(zone).toInstant().toEpochMilli()
-    val startDate = if (epochMillis < boundary) localDate.minusDays(1) else localDate
-    return startDate.plusDays(1).atTime(schedule.time).atZone(zone).toInstant().toEpochMilli()
+    var nextDate = quotaWindowStartDate(epochMillis, schedule).plusDays(1)
+    while (true) {
+        val boundary = nextDate.atTime(schedule.time).atZone(zone).toInstant().toEpochMilli()
+        if (boundary > epochMillis) return boundary
+        nextDate = nextDate.plusDays(1)
+    }
+}
+
+/**
+ * 找到不晚于当前时刻的最近一次窗口开始日期。
+ * 夏令时缺口可能把某日的 23:30 解析到次日 00:30，不能固定只回退一天。
+ */
+private fun quotaWindowStartDate(epochMillis: Long, schedule: DailyResetSchedule): LocalDate {
+    val zone = schedule.timezone
+    var candidate = Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate()
+    while (true) {
+        val boundary = candidate.atTime(schedule.time).atZone(zone).toInstant().toEpochMilli()
+        if (boundary <= epochMillis) return candidate
+        candidate = candidate.minusDays(1)
+    }
 }
 
 /**

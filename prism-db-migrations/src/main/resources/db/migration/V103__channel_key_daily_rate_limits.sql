@@ -1,3 +1,7 @@
+alter table channel_keys
+    add column quota_reset_revision bigint not null default 0,
+    add column config_version bigint not null default 0;
+
 alter table channel_key_rate_limits
     add column daily_request_limit bigint,
     add column daily_token_limit bigint,
@@ -29,11 +33,12 @@ alter table channel_key_rate_limits
 
 create table channel_key_daily_usage (
     channel_key_id varchar(36) not null references channel_keys (id) on delete cascade,
+    reset_revision bigint not null default 0,
     period bigint not null,
     requests bigint not null default 0,
     tokens bigint not null default 0,
     usd_cost numeric(18, 8) not null default 0,
-    primary key (channel_key_id, period)
+    primary key (channel_key_id, reset_revision, period)
 );
 
 alter table channel_key_daily_usage

@@ -308,6 +308,7 @@ export interface ChannelKey {
   rateLimit: ChannelKeyRateLimit
   dailyUsage?: ChannelKeyDailyUsage
   stateVersion: number
+  configVersion?: number
   autoDisableUntil: number | null
   probeUntil: number | null
   autoDisableReason: string | null
@@ -472,6 +473,7 @@ export interface ChannelKeyRequest {
   autoSyncModels?: boolean
   rateLimit?: ChannelKeyRateLimitRequest | null
   stateVersion?: number
+  configVersion?: number
   egressProxyId?: string | null
   clearEgressProxy?: boolean
   quota?: ChannelQuotaSettingsRequest | null
@@ -702,12 +704,14 @@ export interface ClientKey {
   revokedAt: number | null
   accessPolicy: ClientKeyAccessPolicy
   ipPolicy: ClientKeyIpPolicy
+  configVersion?: number
 }
 
 export interface ClientKeyRequest {
   name: string
   enabled?: boolean
   expiresAt?: number | null
+  configVersion?: number | null
   dailyTokenLimit?: number | null
   dailyUsdLimit?: string | null
   dailyRequestLimit?: number | null

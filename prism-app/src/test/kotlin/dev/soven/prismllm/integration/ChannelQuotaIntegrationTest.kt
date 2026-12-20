@@ -714,4 +714,70 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             )
         }
     }
+
+    @Test
+    fun `client key legacy toggles preserve daily rules and stale config version is rejected`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val created = client.post("/admin/api/client-keys") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"daily-client","dailyTokenLimit":100,"dailyRequestLimit":20,"dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30","requestsPerMinute":30}""",
+                )
+            }
+            assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+            val createdJson = Json.parseToJsonElement(created.bodyAsText()).jsonObject
+            val id = createdJson["id"]!!.jsonPrimitive.content
+            assertEquals("0", createdJson["configVersion"]!!.jsonPrimitive.content)
+
+            // 旧版管理台启停请求不携带新字段和 configVersion。
+            val legacyToggle = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"daily-client","enabled":false}""")
+            }
+            assertEquals(HttpStatusCode.OK, legacyToggle.status, legacyToggle.bodyAsText())
+            val afterToggle = assertNotNull(app.clientKeyRepository.find(id))
+            assertEquals(false, afterToggle.enabled)
+            assertEquals(100L, afterToggle.quotas.dailyTokens)
+            assertEquals(20L, afterToggle.quotas.dailyRequestLimit)
+            assertEquals("Asia/Shanghai", afterToggle.quotas.resetSchedule.timezoneId)
+            assertEquals("08:30", afterToggle.quotas.resetSchedule.timeText)
+            assertEquals(30, afterToggle.quotas.requestsPerMinute)
+            assertEquals(1L, afterToggle.configVersion)
+
+            // 基于旧 configVersion 的编辑必须被拒绝，不能覆盖新规则。
+            val stale = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"daily-client","enabled":true,"configVersion":0,"dailyTokenLimit":50,"requestsPerMinute":60}""",
+                )
+            }
+            assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
+            assertTrue(stale.bodyAsText().contains("client_key_update_conflict"), stale.bodyAsText())
+            assertEquals(100L, app.clientKeyRepository.find(id)!!.quotas.dailyTokens)
+
+            // 新版显式提交 configVersion 与空值字段时仍可正常清除每日规则。
+            val cleared = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"daily-client","enabled":true,"configVersion":1,"dailyTokenLimit":null,"dailyRequestLimit":null,"dailyResetTimezone":"UTC","dailyResetTime":"00:00","requestsPerMinute":30}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, cleared.status, cleared.bodyAsText())
+            val afterClear = assertNotNull(app.clientKeyRepository.find(id))
+            assertEquals(null, afterClear.quotas.dailyTokens)
+            assertEquals(null, afterClear.quotas.dailyRequestLimit)
+            assertEquals("UTC", afterClear.quotas.resetSchedule.timezoneId)
+            assertEquals("00:00", afterClear.quotas.resetSchedule.timeText)
+        }
+    }
 }
