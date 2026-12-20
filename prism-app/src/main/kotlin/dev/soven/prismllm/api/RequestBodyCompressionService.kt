@@ -72,8 +72,15 @@ internal class RequestBodyCompressionService(
         stateRepository.markRunningAsInterrupted(System.currentTimeMillis())
     }
 
-    suspend fun status(): RequestBodyCompressionStatus =
-        stateRepository.load().toStatus(requestLogRepository.countLegacyRequestBodyRows())
+    suspend fun status(): RequestBodyCompressionStatus = startLock.withLock {
+        val state = stateRepository.load()
+        val normalized = if (state.status == "running" && activeJob.get()?.isActive != true) {
+            state.copy(status = "paused", error = "任务未在运行，可手动继续")
+        } else {
+            state
+        }
+        normalized.toStatus(requestLogRepository.countLegacyRequestBodyRows())
+    }
 
     suspend fun start(
         mode: RequestBodyCompressionMode,
@@ -138,7 +145,8 @@ internal class RequestBodyCompressionService(
             throw GatewayError(HttpStatusCode.Conflict, "request_body_compression_running", "正文压缩任务正在运行")
         }
         val current = stateRepository.load()
-        if (current.status != "paused" && current.status != "failed") {
+        val staleRunning = current.status == "running" && activeJob.get()?.isActive != true
+        if (current.status != "paused" && current.status != "failed" && !staleRunning) {
             throw GatewayError(HttpStatusCode.BadRequest, "request_body_compression_not_resumable", "没有可继续的正文压缩任务")
         }
         val mode = current.mode?.let(RequestBodyCompressionMode::fromValue)
@@ -163,8 +171,10 @@ internal class RequestBodyCompressionService(
     }
 
     private suspend fun runJob(mode: RequestBodyCompressionMode, batchSize: Int, pauseMs: Long) {
-        var state = stateRepository.load()
+        var lastState: RequestBodyCompressionStateRecord? = null
         try {
+            var state = stateRepository.load()
+            lastState = state
             while (true) {
                 if (stopRequested.get()) {
                     pause(state)
@@ -182,29 +192,33 @@ internal class RequestBodyCompressionService(
                     }
                     state = processRow(mode, state, row)
                     stateRepository.save(state)
+                    lastState = state
                     if (pauseMs > 0) delay(pauseMs)
                 }
             }
         } catch (cause: CancellationException) {
             withContext(NonCancellable) {
                 runCatching {
-                    stateRepository.save(
-                        state.copy(
-                            status = "paused",
-                            error = "任务已中断，可手动继续",
-                            updatedAt = System.currentTimeMillis(),
-                        ),
-                    )
+                    lastState?.let {
+                        stateRepository.save(
+                            it.copy(
+                                status = "paused",
+                                error = "任务已中断，可手动继续",
+                                updatedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
                 }
             }
             throw cause
         } catch (cause: Throwable) {
-            logger.error("request body compression task failed at log id {}", state.cursorLogId, cause)
+            logger.error("request body compression task failed at log id {}", lastState?.cursorLogId, cause)
             runCatching {
+                val current = lastState ?: stateRepository.load()
                 stateRepository.save(
-                    state.copy(
-                        status = "failed",
-                        failedRows = state.failedRows + 1,
+                    current.copy(
+                        status = if (lastState == null) "paused" else "failed",
+                        failedRows = if (lastState == null) current.failedRows else current.failedRows + 1,
                         error = (cause.message ?: cause::class.simpleName ?: "未知错误").take(500),
                         updatedAt = System.currentTimeMillis(),
                     ),

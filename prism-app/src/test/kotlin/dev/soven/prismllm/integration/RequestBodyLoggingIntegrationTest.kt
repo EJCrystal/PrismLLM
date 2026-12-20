@@ -405,6 +405,44 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
+    @Test
+    fun staleRunningCompressionStateCanBeResumed() = runBlocking {
+        val now = System.currentTimeMillis()
+        val body = "stale-running-body-中文-" + "x".repeat(1024)
+        val logId = app.requestLogRepository.insertWithId(requestLog("stale-running", now))!!
+        executeSql(
+            "insert into request_log_bodies (log_id, body_base64) values (?, ?)",
+            logId,
+            Base64.getEncoder().encodeToString(body.toByteArray(Charsets.UTF_8)),
+        )
+        app.startRequestBodyCompression(RequestBodyCompressionMode.VERIFY, batchSize = 1, pauseMs = 0)
+        awaitCompression { it.state == "completed" && it.mode == "verify" }
+
+        val verified = app.requestBodyCompressionStateRepository.load()
+        app.requestBodyCompressionStateRepository.save(
+            verified.copy(
+                mode = "compress",
+                status = "running",
+                cursorLogId = 0,
+                scannedRows = 0,
+                processedRows = 0,
+                failedRows = 0,
+                bytesBefore = 0,
+                bytesAfter = 0,
+                error = null,
+                startedAt = now,
+                updatedAt = now,
+                completedAt = null,
+            ),
+        )
+
+        assertEquals("paused", app.requestBodyCompressionService.status().state)
+        app.resumeRequestBodyCompression(batchSize = 1, pauseMs = 0)
+        val completed = awaitCompression { it.state == "completed" && it.mode == "compress" }
+        assertEquals(1, completed.processedRows)
+        assertEquals(body, app.requestLogRepository.findRequestBody(logId))
+    }
+
     private suspend fun awaitCompression(
         timeoutMs: Long = 10_000,
         predicate: (RequestBodyCompressionStatus) -> Boolean,
