@@ -1365,6 +1365,7 @@ data class ChannelModelDiscoveryRequest(
     val requestOverrides: UpstreamRequestOverrides? = null,
     val protocolAuthTypes: Map<String, String>? = null,
     val protocolBaseUrls: Map<String, String>? = null,
+    // 保留字段以便显式拒绝旧版临时代理草稿，避免 ignoreUnknownKeys 静默忽略后回退直连。
     val egressProxy: ChannelEgressProxyRequest? = null,
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,

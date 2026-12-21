@@ -231,7 +231,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 | `DELETE /admin/api/egress-proxies/{id}` | 删除无绑定的代理，成功返回 `204`。仍有关联密钥时返回 `400 invalid_channel_proxy`。 |
 | `POST /admin/api/egress-proxies/{id}/test` | 通过代理向 `https://example.com/` 发送 HEAD 请求，无需上游密钥。成功返回 `204`，连接测试失败返回 `502 proxy_test_failed`。 |
 
-名称长度为 1..100，地址最多 500 个字符，支持 HTTP 与 SOCKS5。主机未获放行时返回 `400 channel_proxy_host_not_allowed`。使用 `GET /admin/api/channel-egress-settings` 查询白名单，使用 `PUT` 提交 `hosts` 和 `expectedRevision` 更新。
+名称长度为 1..100，地址最多 500 个字符，支持 HTTP 与 SOCKS5。出口代理池本身即为信任边界，加入代理池的代理保存后立即可供绑定，不再需要单独的主机白名单或 `channel-egress-settings` 接口。
 
 认证字段 `username`、`password` 单独提交，不能嵌入 URL。账号和密码各为 1..255 个 UTF-8 字节，不允许控制字符，HTTP 代理账号不能包含冒号。密码保留原始首尾空格。开启认证须同时提供账号和密码。更新同一端点时省略账号可保留原账号，省略密码或留空可保留原密码。更换协议、主机或有效端口后须重新填写密码或提交 `clearAuthentication: true` 关闭认证。清除时不能同时提交非空账号或密码。密码加密保存，响应不返回明文或密文。HTTP Basic 和 SOCKS5 认证本身不提供链路加密，请使用可信代理或安全隧道。
 
@@ -240,7 +240,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 - 创建或更新渠道时在 `keys[]` 中指定 `egressProxyId`，不要随渠道提交代理池列表。每个密钥最多绑定一个代理，不同渠道的密钥可共用。未绑定的新密钥沿用网关原出口，池内代理不会自动轮换。
 - 更新已有密钥时，省略 `egressProxyId` 或传 `null` 保留原绑定。提交 `clearEgressProxy: true` 显式解绑，不能同时指定非空 ID。绑定不存在的代理会返回 `400 invalid_channel_proxy`，渠道写入整体回滚。
 - 流式及非流式转发、模型目录读取、模型发现、连通性测试和协议探测都使用所选密钥的出口。代理配置无效或连接失败时，该密钥不会回退直连。转发仍可按当前路由顺序尝试自动池内的其他合格凭据。
-- `POST /admin/api/channels/model-discovery` 支持 `egressProxyId`、旧版草稿对象 `egressProxy` 或 `clearEgressProxy: true`，三者互斥。都省略时沿用已选密钥的绑定。草稿测试不保存代理或绑定。
+- `POST /admin/api/channels/model-discovery` 仅支持 `egressProxyId` 或 `clearEgressProxy: true`（两者互斥）。都省略时沿用已选密钥的绑定。提交旧版临时草稿 `egressProxy` 会返回 `400 invalid_channel_proxy`。详见 [V106 移除渠道出口代理主机白名单](configuration.md#v106-移除渠道出口代理主机白名单)。
 
 **旧版兼容**
 

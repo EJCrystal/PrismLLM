@@ -4,7 +4,6 @@ import dev.soven.prismllm.channel.domain.ChannelEgressConfigurationException
 import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelEgressProxy
 import dev.soven.prismllm.channel.domain.ChannelProxyAuthentication
-import dev.soven.prismllm.channel.domain.ChannelProxyHostNotAllowedException
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.channelProxyUri
 import dev.soven.prismllm.channel.domain.validateChannelEgress
@@ -15,7 +14,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
 
-internal fun validateChannelProxyHosts(app: GatewayApplication, request: ChannelRequest) {
+internal fun validateChannelProxies(app: GatewayApplication, request: ChannelRequest) {
     val proxies = request.egressProxies ?: return
     validateChannelEgress(proxies.map { ChannelEgressProxy(it.id, it.name, it.url) })
     proxies.forEach { parseChannelProxy(app, it.url) }
@@ -76,9 +75,6 @@ internal fun parseChannelProxy(app: GatewayApplication, url: String): ChannelPro
 
 internal fun parseChannelProxy(app: GatewayApplication, proxy: ChannelEgressProxy): ChannelProxy {
     val uri = channelProxyUri(proxy.url)
-    if (!app.channelProxyHostAllowlist.allows(uri.host)) {
-        throw ChannelProxyHostNotAllowedException(uri.host?.removePrefix("[")?.removeSuffix("]") ?: proxy.url)
-    }
     val address = InetSocketAddress.createUnresolved(uri.host.removePrefix("[").removeSuffix("]"), uri.channelProxyPort())
     val type = if (uri.scheme == "socks5") Proxy.Type.SOCKS else Proxy.Type.HTTP
     val credentials = proxy.authentication?.let { authentication ->

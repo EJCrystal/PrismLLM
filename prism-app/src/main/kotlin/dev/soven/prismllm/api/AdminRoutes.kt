@@ -17,7 +17,6 @@ import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
-import dev.soven.prismllm.channel.domain.ChannelProxyHosts
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.redaction.RedactionSession
 import dev.soven.prismllm.shared.redaction.normalizeRedactionSettings
@@ -297,34 +296,6 @@ fun Route.adminRoutes(app: GatewayApplication) {
             app.webSearchSettingsRepository.save(record, preserveApiKey)
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(webSearchSettingsResponse(app.webSearchSettingsRepository.load(), app.config.webSearch))
-        }
-
-        get("/channel-egress-settings") {
-            call.requireAdmin(app)
-            app.channelProxyHostAllowlist.refresh()
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(app.channelProxyHostAllowlist.toResponse())
-        }
-
-        put("/channel-egress-settings") {
-            call.requireAdmin(app)
-            val request = call.receive<ChannelEgressSettingsRequest>()
-            val hosts = try {
-                ChannelProxyHosts.parse(request.hosts, "渠道出口代理白名单")
-            } catch (cause: IllegalArgumentException) {
-                throw badRequest("invalid_channel_egress_settings", cause.message ?: "渠道出口代理白名单无效")
-            }
-            try {
-                app.channelProxyHostAllowlist.replace(hosts, request.expectedRevision)
-            } catch (cause: ChannelEgressSettingsConflictException) {
-                throw conflict(
-                    "channel_egress_settings_conflict",
-                    cause.message ?: "出口代理白名单已被其他管理员修改，请重新读取后再保存",
-                )
-            }
-            call.markAdminAuditDetails(buildJsonObject { put("hosts", hosts.size) })
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(app.channelProxyHostAllowlist.toResponse())
         }
 
         post("/model-suggestions") {
@@ -718,14 +689,14 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val authorizationCredential = savedCredential.takeIf { request.credential.isNullOrBlank() }
             val authorized = authorizationCredential?.models?.toSet().orEmpty()
             val mappingByUpstream = saved?.modelMappings?.associateBy { it.upstreamModel }.orEmpty()
-            if (listOf(request.clearEgressProxy, request.egressProxy != null, request.egressProxyId != null).count { it } > 1) {
-                throw badRequest("invalid_channel_proxy", "不能同时指定多个出口代理或清除绑定")
+            if (request.egressProxy != null) {
+                throw badRequest("invalid_channel_proxy", "模型发现不再支持临时出口代理，请先在出口代理池中添加后通过 egressProxyId 指定")
+            }
+            if (request.clearEgressProxy && request.egressProxyId != null) {
+                throw badRequest("invalid_channel_proxy", "不能同时指定出口代理和清除绑定")
             }
             val egressProxy = request.egressProxyId?.let { id ->
                 val proxy = app.egressProxyPool.find(id) ?: throw badRequest("invalid_channel_proxy", "密钥绑定的出口代理不存在，请重新选择")
-                parseChannelProxy(app, proxy)
-            } ?: request.egressProxy?.let {
-                val proxy = normalizeChannelProxies(app, listOf(it), saved?.egressProxies.orEmpty()).single()
                 parseChannelProxy(app, proxy)
             } ?: if (!request.clearEgressProxy && saved != null && savedCredential != null) {
                 channelEgressProxy(app, saved, savedCredential)
@@ -1145,7 +1116,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             val request = call.receive<ChannelRequest>()
             validateChannel(request, credentialRequired = false)
-            validateChannelProxyHosts(app, request)
+            validateChannelProxies(app, request)
             val protocols = parseProtocols(request.protocols ?: GatewayProtocol.default.map { it.value })
             if (app.channelRepository.findByName(request.name) != null) {
                 throw conflict("channel_name_exists", "渠道名称已存在")
@@ -1177,7 +1148,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val presentFields = raw.keys
             val rateLimitPresence = parseKeyRateLimitPresence(raw)
             validateChannel(request, credentialRequired = false)
-            validateChannelProxyHosts(app, request)
+            validateChannelProxies(app, request)
             val protocols = request.protocols?.let(::parseProtocols)
             val updated = channelUpdateMutex.withLock {
                 val existing = app.channelRepository.find(id)

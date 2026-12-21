@@ -72,6 +72,7 @@ describe('系统提示词配置弹窗', () => {
       ModelSyncSettingsModal: { render: () => null },
       UpstreamRequestSettingsModal: upstreamModal,
       WebSearchSettingsModal: { render: () => null },
+      EgressProxyPoolModal: { render: () => null },
       KeyAutoDisableSettingsModal: { render: () => null },
       NotificationSettingsModal: { render: () => null },
       RetentionSettingsModal: { render: () => null },
@@ -105,6 +106,7 @@ describe('系统提示词配置弹窗', () => {
         '/notification-settings': { enabled: false, consecutiveFailureThreshold: 5, updatedAt: 0 },
         '/request-log-retention': { cleanupEnabled: false, updatedAt: 0 },
       }
+      if (path === '/egress-proxies' || path.startsWith('/egress-proxies?')) return response([])
       if (path in fixtures) return response(fixtures[path])
       assert.ok(String(url).endsWith('/system-prompt-settings'))
       if (method === 'GET') return failLoad ? response({ error: { message: '加载失败测试' } }, 500) : response(configuration)

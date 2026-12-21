@@ -2,9 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
-import { ApiError, type EgressPoolEntry, type ProxyBinding } from '../types/api'
+import type { EgressPoolEntry, ProxyBinding } from '../types/api'
 import { clearAllUpstreamModelCache } from '../upstreamModelCache'
-import { blockedChannelProxyHosts } from '../utils/channelEgress'
 import { buildChannelProxyPayload, proxyAuthenticationEnabled, type ChannelEgressProxyDraft } from '../utils/channelForm'
 import { keyStateBadge } from '../utils/channelKey'
 import { errorMessage } from '../utils/errorMessage'
@@ -13,7 +12,7 @@ import SecretInput from './SecretInput.vue'
 
 const emit = defineEmits<{
   (event: 'close'): void
-  (event: 'hosts-changed'): void
+  (event: 'changed'): void
   (event: 'edit-binding', binding: ProxyBinding): void
 }>()
 const entries = ref<EgressPoolEntry[]>([])
@@ -53,18 +52,8 @@ async function save() {
   try {
     const payload = buildChannelProxyPayload(draft.value)
     payload.expectedRevision = editing.value?.revision
-    try {
-      await api.saveEgressProxy(payload)
-    } catch (cause) {
-      if (!(cause instanceof ApiError) || cause.code !== 'channel_proxy_host_not_allowed') throw cause
-      const settings = await api.getChannelEgressSettings()
-      const missing = blockedChannelProxyHosts([payload.url], settings.effectiveHosts)
-      if (!missing.length) throw cause
-      if (!window.confirm('是否将 ' + missing[0] + ' 加入全局代理白名单并重试保存？')) return
-      await api.updateChannelEgressSettings({ hosts: [...settings.hosts, ...missing], expectedRevision: settings.revision })
-      emit('hosts-changed')
-      await api.saveEgressProxy(payload)
-    }
+    await api.saveEgressProxy(payload)
+    emit('changed')
     clearAllUpstreamModelCache()
     notify(payload.id ? '出口代理已更新' : '已添加出口代理')
     draft.value = null
@@ -82,6 +71,7 @@ async function remove(entry: EgressPoolEntry) {
   busy.value = true
   try {
     await api.deleteEgressProxy(entry.id)
+    emit('changed')
     notify('已删除出口代理')
   } catch (cause) {
     notify(errorMessage(cause), 'error')
@@ -124,7 +114,7 @@ onMounted(load)
       <label class="field">
         <span>代理地址</span>
         <textarea v-model="draft.url" required rows="2" maxlength="500" placeholder="http://主机:端口 或 socks5://主机:端口" autocomplete="off" spellcheck="false" :disabled="busy"></textarea>
-        <small>账号密码请单独填写。非回环主机需要在代理白名单中放行。</small>
+        <small>账号密码请单独填写。支持任意 http:// 或 socks5:// 代理地址，保存后即可供渠道密钥绑定。</small>
       </label>
       <label class="pool-auth">
         <input v-model="draft.authenticationEnabled" type="checkbox" :disabled="busy" />账号密码认证

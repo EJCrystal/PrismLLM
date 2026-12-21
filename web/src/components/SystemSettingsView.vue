@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import type {
-  ChannelEgressSettings,
+  EgressPoolEntry,
   ProxyBinding,
   KeyAutoDisableSettingsResponse,
   ModelTestSettings,
@@ -19,7 +19,6 @@ import { countUpstreamOverrides } from '../utils/systemConfig'
 import { clearAllUpstreamModelCache } from '../upstreamModelCache'
 import Icon from './Icon.vue'
 
-const ChannelEgressSettingsModal = defineAsyncComponent(() => import('./ChannelEgressSettingsModal.vue'))
 const EgressProxyPoolModal = defineAsyncComponent(() => import('./EgressProxyPoolModal.vue'))
 const KeyAutoDisableSettingsModal = defineAsyncComponent(() => import('./KeyAutoDisableSettingsModal.vue'))
 const ModelTestSettingsModal = defineAsyncComponent(() => import('./ModelTestSettingsModal.vue'))
@@ -38,7 +37,7 @@ const cards = reactive({
   upstream: { loading: true, error: '', data: null as UpstreamRequestSettings | null },
   systemPrompt: { loading: true, error: '', data: null as SystemPromptSettings | null },
   webSearch: { loading: true, error: '', data: null as WebSearchSettings | null },
-  channelEgress: { loading: true, error: '', data: null as ChannelEgressSettings | null },
+  egressPool: { loading: true, error: '', data: null as EgressPoolEntry[] | null },
   autoDisable: { loading: true, error: '', data: null as KeyAutoDisableSettingsResponse | null },
   notification: { loading: true, error: '', data: null as NotificationSettings | null },
   retention: { loading: true, error: '', data: null as RetentionPolicy | null },
@@ -48,7 +47,6 @@ const showModelTest = ref(false)
 const showModelSync = ref(false)
 const showUpstream = ref(false)
 const showWebSearch = ref(false)
-const showChannelEgress = ref(false)
 const showProxyPool = ref(false)
 const showAutoDisable = ref(false)
 const showNotification = ref(false)
@@ -127,15 +125,23 @@ async function loadWebSearch() {
   }
 }
 
-async function loadChannelEgress() {
-  cards.channelEgress.loading = true
-  cards.channelEgress.error = ''
+let egressPoolRequestId = 0
+
+async function loadEgressPool() {
+  const requestId = ++egressPoolRequestId
+  cards.egressPool.loading = true
+  cards.egressPool.error = ''
   try {
-    cards.channelEgress.data = await api.getChannelEgressSettings()
+    const data = await api.listEgressProxies(true)
+    if (requestId !== egressPoolRequestId) return
+    cards.egressPool.data = data
   } catch (cause) {
-    cards.channelEgress.error = errorMessage(cause)
+    if (requestId !== egressPoolRequestId) return
+    cards.egressPool.error = errorMessage(cause)
   } finally {
-    cards.channelEgress.loading = false
+    if (requestId === egressPoolRequestId) {
+      cards.egressPool.loading = false
+    }
   }
 }
 
@@ -195,7 +201,7 @@ async function loadAll(refresh = false) {
     loadUpstream(),
     loadSystemPrompt(),
     loadWebSearch(),
-    loadChannelEgress(),
+    loadEgressPool(),
     loadAutoDisable(),
     loadNotification(),
     loadRetention(),
@@ -233,7 +239,7 @@ const settingRows = computed<SettingRow[]>(() => {
   const upstream = cards.upstream
   const systemPrompt = cards.systemPrompt
   const webSearch = cards.webSearch
-  const channelEgress = cards.channelEgress
+  const egressPool = cards.egressPool
   const autoDisable = cards.autoDisable
   const notification = cards.notification
   const retention = cards.retention
@@ -329,37 +335,27 @@ const settingRows = computed<SettingRow[]>(() => {
     {
       id: 'egress-pool',
       title: '出口代理池',
-      description: '管理共享代理，查看关联的提供商和密钥',
+      description: '管理跨渠道共享出口代理及关联密钥，入池即可使用',
       icon: 'layers',
       group: 'channel',
-      loading: false,
-      error: '',
-      value: '管理代理',
-      valueTitle: '',
-      meta: 'HTTP / SOCKS5',
-      alert: '',
-      onAction: () => { showProxyPool.value = true },
-      onRetry: () => { showProxyPool.value = true },
-    },
-    {
-      id: 'channel-egress',
-      title: '渠道出口代理白名单',
-      description: '非回环代理主机的放行名单，保存后立即生效',
-      icon: 'layers',
-      group: 'channel',
-      loading: channelEgress.loading,
-      error: channelEgress.error,
-      value: channelEgress.data
-        ? `${channelEgress.data.hosts.length} 个管理台主机 · ${channelEgress.data.effectiveHosts.length} 个生效`
+      loading: egressPool.loading,
+      error: egressPool.error,
+      value: egressPool.data
+        ? egressPool.data.length > 0
+          ? `${egressPool.data.length} 个代理 · ${egressPool.data.reduce((total, item) => total + item.bindings.length, 0)} 个绑定密钥`
+          : '尚未配置代理'
         : '',
-      valueTitle: channelEgress.data?.effectiveHosts.join('\n') || '',
-      meta: channelEgress.data?.updatedAt
-        ? updatedLabel(channelEgress.data.updatedAt)
-        : (channelEgress.data?.hosts.length ? '管理台名单已配置' : '尚未放行非回环主机'),
+      valueTitle: egressPool.data?.map(item => `${item.name} (${item.url})`).join('\n') || '',
+      meta: egressPool.data
+        ? (() => {
+            const boundChannelCount = new Set(egressPool.data.flatMap(item => item.bindings.map(binding => binding.channelId))).size
+            return boundChannelCount > 0 ? `已关联 ${boundChannelCount} 个提供商 · HTTP / SOCKS5` : 'HTTP / SOCKS5'
+          })()
+        : 'HTTP / SOCKS5',
       alert: '',
-      tone: channelEgress.data ? (channelEgress.data.effectiveHosts.length > 0 ? 'success' : 'muted') : undefined,
-      onAction: () => { showChannelEgress.value = true },
-      onRetry: loadChannelEgress,
+      tone: egressPool.data ? (egressPool.data.length > 0 ? 'success' : 'muted') : undefined,
+      onAction: () => { showProxyPool.value = true },
+      onRetry: loadEgressPool,
     },
     {
       id: 'auto-disable',
@@ -525,12 +521,7 @@ onMounted(() => { void loadAll() })
       v-if="showProxyPool"
       @close="showProxyPool = false"
       @edit-binding="emit('edit-binding', $event)"
-      @hosts-changed="loadChannelEgress"
-    />
-    <ChannelEgressSettingsModal
-      v-if="showChannelEgress"
-      @close="showChannelEgress = false"
-      @saved="loadChannelEgress"
+      @changed="loadEgressPool"
     />
     <KeyAutoDisableSettingsModal v-if="showAutoDisable" @close="showAutoDisable = false" @saved="loadAutoDisable" />
     <NotificationSettingsModal
