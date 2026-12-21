@@ -260,4 +260,7 @@ V104/V105 为调用方密钥与渠道密钥增加每日额度、每个密钥独�
 
 ### V106 移除渠道出口代理主机白名单
 
-V106 删除 `channel_egress_settings` 表，移除独立的渠道出口代理主机白名单及 `/admin/api/channel-egress-settings` 接口。管理台「系统配置 → 出口代理池」本身作为信任边界：管理员添加到代理池的任意合法 `http://` 或 `socks5://` 代理保存后立即可供绑定；`POST /admin/api/channels/model-discovery` 不再接受临时草稿 `egressProxy`，统一改用 `egressProxyId`。旧版不能使用已执行 V106 的数据库，回退需停止新版并恢复升级前的数据库备份。
+V106 删除 `channel_egress_settings` 表，移除独立的渠道出口代理主机白名单及 `/admin/api/channel-egress-settings` 接口。管理台「系统配置 → 出口代理池」本身作为信任边界：管理员添加到代理池的任意合法 `http://` 或 `socks5://` 代理保存后立即可供绑定；`POST /admin/api/channels/model-discovery` 不再接受临时草稿 `egressProxy`，统一改用 `egressProxyId`。
+
+- **升级前核查（保留既有撤销决定）**：在停止旧版并启动新版（以及转发和定时模型同步恢复）之前，先比对 `channel_egress_settings.allowed_hosts` 与 `channel_egress_proxies` / `channel_keys.egress_proxy_id`。若存在曾从白名单移出、但代理记录及密钥绑定仍保留的非回环主机，请先解绑、停用相关密钥，或安全替换/删除对应代理后再执行升级，避免新版启动后重新启用已撤销的出口。
+- **验证与回退**：升级前备份数据库及配套主密钥，并在升级验证窗口内暂停管理台代理池与密钥绑定写入。旧版不能使用已执行 V106 的数据库；若新版已接受代理池或密钥绑定变更后需要回退，须先停止新版并导出、核对切换后的变更，恢复升级前快照后仅重放符合旧版主机白名单规则的变更（必要时先更新 `channel_egress_settings`），并在恢复流量前验证实际出口。

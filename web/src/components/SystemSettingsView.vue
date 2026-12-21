@@ -125,15 +125,23 @@ async function loadWebSearch() {
   }
 }
 
+let egressPoolRequestId = 0
+
 async function loadEgressPool() {
+  const requestId = ++egressPoolRequestId
   cards.egressPool.loading = true
   cards.egressPool.error = ''
   try {
-    cards.egressPool.data = await api.listEgressProxies(true)
+    const data = await api.listEgressProxies(true)
+    if (requestId !== egressPoolRequestId) return
+    cards.egressPool.data = data
   } catch (cause) {
+    if (requestId !== egressPoolRequestId) return
     cards.egressPool.error = errorMessage(cause)
   } finally {
-    cards.egressPool.loading = false
+    if (requestId === egressPoolRequestId) {
+      cards.egressPool.loading = false
+    }
   }
 }
 

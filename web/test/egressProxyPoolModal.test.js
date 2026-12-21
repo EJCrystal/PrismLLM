@@ -168,4 +168,80 @@ describe('出口代理池合并白名单后的交互', () => {
     assert.match(document.body.textContent, /2 个代理 · 1 个绑定密钥/)
     assert.equal(calls.some(call => call.path === '/channel-egress-settings'), false)
   })
+
+  it('连续刷新重叠时仅由最新请求更新代理池卡片统计', async () => {
+    const resolvers = []
+    let getCount = 0
+    globalThis.fetch = async (url, init = {}) => {
+      const method = init.method || 'GET'
+      const parsed = new URL(String(url), 'http://localhost')
+      const path = parsed.pathname.replace('/admin/api', '')
+      if (path === '/egress-proxies' && method === 'GET') {
+        const index = ++getCount
+        if (index === 1) return response(proxies)
+        return await new Promise(resolve => {
+          resolvers.push(resolve)
+        })
+      }
+      if (path === '/egress-proxies' && method === 'POST') {
+        const payload = JSON.parse(init.body)
+        const created = { id: 'proxy-' + Math.random().toString(16).slice(2, 10), name: payload.name, url: payload.url, username: null, passwordSet: false, revision: 0, bindings: [] }
+        proxies = [...proxies, created]
+        return response(created, 201)
+      }
+      const fixtures = {
+        '/model-test-settings': { defaultPrompt: 'test', updatedAt: 0 },
+        '/upstream-model-sync-settings': { cronExpression: '*/5 * * * *', timeZone: 'Asia/Shanghai', updatedAt: 0 },
+        '/upstream-request-settings': { overrides: { headers: {}, body: {}, protocols: {} }, profiles: [], updatedAt: 0, headerCatalog: {} },
+        '/system-prompt-settings': { enabled: false, rules: [], updatedAt: 0 },
+        '/web-search-settings': { enabled: false, provider: 'tavily', apiKeySource: 'none', source: 'settings', maxResults: 3, maxRounds: 2, updatedAt: 0 },
+        '/key-auto-disable-settings': { enabled: false, rules: [], updatedAt: 0 },
+        '/notification-settings': { enabled: false, consecutiveFailureThreshold: 5, updatedAt: 0 },
+        '/request-log-retention': { cleanupEnabled: false, updatedAt: 0 },
+      }
+      if (path in fixtures) return response(fixtures[path])
+      throw new Error('Unexpected request: ' + method + ' ' + url)
+    }
+
+    await mount(systemView)
+    assert.match(document.body.textContent, /1 个代理 · 1 个绑定密钥/)
+
+    document.querySelector('[aria-label="编辑：出口代理池"]').click()
+    await settle()
+    const stalePopupLoad = resolvers.shift()
+    stalePopupLoad(response(proxies))
+    await settle()
+
+    button('添加代理').click()
+    await settle()
+    await input(field('代理名称'), '新加坡出口')
+    await input(field('代理地址'), 'http://sg.example.com:8080')
+    document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle()
+    const firstCardRefresh = resolvers.shift()
+    const firstPopupRefresh = resolvers.shift()
+    firstPopupRefresh(response(proxies))
+    await settle()
+
+    button('添加代理').click()
+    await settle()
+    await input(field('代理名称'), '美西出口')
+    await input(field('代理地址'), 'socks5://us.example.com:1080')
+    document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle()
+    const secondCardRefresh = resolvers.shift()
+    const secondPopupRefresh = resolvers.shift()
+
+    // 第二次刷新先返回（3 个代理），第一次刷新后返回（2 个代理），卡片不得回退。
+    secondCardRefresh(response([
+      ...proxies,
+    ]))
+    secondPopupRefresh(response(proxies))
+    await settle()
+    assert.match(document.body.textContent, /3 个代理 · 1 个绑定密钥/)
+
+    firstCardRefresh(response(proxies.slice(0, 2)))
+    await settle()
+    assert.match(document.body.textContent, /3 个代理 · 1 个绑定密钥/)
+  })
 })
