@@ -730,17 +730,17 @@ onBeforeUnmount(() => {
 
   .route-pool-filter.is-all.is-active {
     background: color-mix(in srgb, var(--brand) 14%, var(--panel));
-    border-color: color-mix(in srgb, var(--brand) 48%, var(--line));
+    border-color: color-mix(in srgb, var(--brand) 48%, var(--panel));
   }
 
   .route-pool-filter.is-available.is-active {
     background: color-mix(in srgb, var(--success) 14%, var(--panel));
-    border-color: color-mix(in srgb, var(--success) 48%, var(--line));
+    border-color: color-mix(in srgb, var(--success) 48%, var(--panel));
   }
 
   .route-pool-filter.is-unavailable.is-active {
     background: color-mix(in srgb, var(--warning) 16%, var(--panel));
-    border-color: color-mix(in srgb, var(--warning) 48%, var(--line));
+    border-color: color-mix(in srgb, var(--warning) 48%, var(--panel));
   }
 }
 </style>

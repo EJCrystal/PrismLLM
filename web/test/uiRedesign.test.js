@@ -161,8 +161,8 @@ describe('UI 重构：桌面与移动端结构及无障碍回退约束', () => {
     for (const cls of ['is-all', 'is-available', 'is-unavailable']) {
       assert.match(
         reduced,
-        new RegExp(`\\.route-pool-filter\\.${cls}\\.is-active\\s*\\{[^}]*var\\(--panel\\)`),
-        `${cls} 选中态缺少 --panel 实色回退`,
+        new RegExp(`\\.route-pool-filter\\.${cls}\\.is-active\\s*\\{[^}]*background:[^;]*var\\(--panel\\)[^}]*border-color:[^;]*var\\(--panel\\)`),
+        `${cls} 选中态背景与边框均应混合不透明 --panel`,
       )
     }
   })
