@@ -705,4 +705,114 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-a')
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
   })
+
+  it('sorts available credentials before unavailable ones by channel name and supports availability filtering', async () => {
+    const pooled = makeFixture()
+    pooled.details.set(modelA, {
+      modelId: modelA,
+      revision: 0,
+      effectiveRevision: 23,
+      pinnedChannelId: null,
+      availableCredentials: [
+        credential('ch-zeta', 'key-z', 'Zeta', true, null),
+        credential('ch-gamma', 'key-g', 'Gamma', false, 'credential_disabled'),
+        credential('ch-alpha', 'key-a', 'Alpha', true, null),
+        credential('ch-beta', 'key-b', 'Beta', false, 'credential_disabled'),
+      ],
+    })
+    pooled.details.set(modelB, {
+      modelId: modelB,
+      revision: 0,
+      effectiveRevision: 29,
+      pinnedChannelId: null,
+      availableCredentials: [
+        credential('ch-delta', 'key-d', 'Delta', true, null),
+      ],
+    })
+    await mount(pooled)
+
+    const renderedChannels = () => [...host.querySelectorAll('.route-credential-title strong')].map(text)
+    const filterButton = label => {
+      const found = [...host.querySelectorAll('.route-pool-filter')].find(node => text(node).startsWith(label))
+      assert.ok(found, 'Expected filter button ' + label)
+      return found
+    }
+
+    assert.deepEqual(renderedChannels(), ['Alpha', 'Zeta', 'Beta', 'Gamma'])
+    assert.equal(filterButton('全部').getAttribute('aria-pressed'), 'true')
+
+    filterButton('可用').click()
+    await nextTick()
+    assert.deepEqual(renderedChannels(), ['Alpha', 'Zeta'])
+    assert.equal(filterButton('可用').getAttribute('aria-pressed'), 'true')
+
+    filterButton('不可用').click()
+    await nextTick()
+    assert.deepEqual(renderedChannels(), ['Beta', 'Gamma'])
+    assert.equal(filterButton('不可用').getAttribute('aria-pressed'), 'true')
+
+    filterButton('全部').click()
+    await nextTick()
+    assert.deepEqual(renderedChannels(), ['Alpha', 'Zeta', 'Beta', 'Gamma'])
+
+    filterButton('不可用').click()
+    await nextTick()
+    assert.deepEqual(renderedChannels(), ['Beta', 'Gamma'])
+
+    host.querySelectorAll('.route-model-item')[1].click()
+    await settle()
+    assert.equal(filterButton('全部').getAttribute('aria-pressed'), 'true')
+    assert.deepEqual(renderedChannels(), ['Delta'])
+    assert.equal(filterButton('不可用').disabled, true)
+  })
+
+  it('preserves the active pool filter when retrying the same model after a failed refresh', async () => {
+    const pooled = makeFixture()
+    pooled.details.set(modelA, {
+      modelId: modelA,
+      revision: 0,
+      effectiveRevision: 23,
+      pinnedChannelId: null,
+      availableCredentials: [
+        credential('ch-zeta', 'key-z', 'Zeta', true, null),
+        credential('ch-gamma', 'key-g', 'Gamma', false, 'credential_disabled'),
+        credential('ch-alpha', 'key-a', 'Alpha', true, null),
+        credential('ch-beta', 'key-b', 'Beta', false, 'credential_disabled'),
+      ],
+    })
+    let detailCalls = 0
+    pooled.detailOverrides.set(modelA, async () => {
+      detailCalls++
+      if (detailCalls === 2) {
+        return new Response(JSON.stringify({ error: { message: 'boom' } }), { status: 500 })
+      }
+      return null
+    })
+    await mount(pooled)
+
+    const renderedChannels = () => [...host.querySelectorAll('.route-credential-title strong')].map(text)
+    const filterButton = label => {
+      const found = [...host.querySelectorAll('.route-pool-filter')].find(node => text(node).startsWith(label))
+      assert.ok(found, 'Expected filter button ' + label)
+      return found
+    }
+
+    filterButton('不可用').click()
+    await nextTick()
+    assert.deepEqual(renderedChannels(), ['Beta', 'Gamma'])
+
+    const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+    search.value = modelA
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    await settle()
+    assert.equal(detailCalls, 2)
+    assert.equal(host.querySelector('.route-pool-filter'), null)
+
+    button('重试').click()
+    await settle()
+    assert.equal(detailCalls, 3)
+    assert.equal(filterButton('不可用').getAttribute('aria-pressed'), 'true')
+    assert.deepEqual(renderedChannels(), ['Beta', 'Gamma'])
+  })
 })

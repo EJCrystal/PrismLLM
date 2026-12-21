@@ -26,6 +26,9 @@ const total = ref(0)
 const limit = 100
 const mobileDetailOpen = ref(false)
 const copiedModelId = ref('')
+type CredentialFilter = 'all' | 'available' | 'unavailable'
+const credentialFilter = ref<CredentialFilter>('all')
+let credentialFilterModelId = ''
 let copyRequest = 0
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let listRequest = 0
@@ -58,6 +61,23 @@ const savedPinLabel = computed(() => {
 })
 const availableCount = computed(() => detail.value?.availableCredentials.filter(item => item.selectable).length ?? 0)
 const unavailableCount = computed(() => Math.max(0, (detail.value?.availableCredentials.length ?? 0) - availableCount.value))
+function compareCredentials(left: ModelRouteCredential, right: ModelRouteCredential): number {
+  if (left.selectable !== right.selectable) return left.selectable ? -1 : 1
+  return (
+    left.channelName.localeCompare(right.channelName) ||
+    left.channelId.localeCompare(right.channelId) ||
+    left.credentialName.localeCompare(right.credentialName) ||
+    left.credentialId.localeCompare(right.credentialId)
+  )
+}
+const sortedCredentials = computed(() =>
+  [...(detail.value?.availableCredentials ?? [])].sort(compareCredentials),
+)
+const filteredCredentials = computed(() => {
+  if (credentialFilter.value === 'available') return sortedCredentials.value.filter(item => item.selectable)
+  if (credentialFilter.value === 'unavailable') return sortedCredentials.value.filter(item => !item.selectable)
+  return sortedCredentials.value
+})
 const pinnedOnPageCount = computed(() => models.value.filter(model => Boolean(model.pinnedChannelId)).length)
 const isCurrentModelCopied = computed(() => Boolean(detail.value && copiedModelId.value === detail.value.modelId))
 
@@ -141,6 +161,10 @@ function updatePinSummary(result: ModelRouteDetail): void {
 async function loadDetail(modelId: string, preserveDraft = false): Promise<void> {
   const requestId = ++detailRequest
   if (!preserveDraft) {
+    if (credentialFilterModelId !== modelId) {
+      credentialFilter.value = 'all'
+    }
+    credentialFilterModelId = modelId
     clearCopiedModelId()
     detail.value = null
     pinDraft.value = ''
@@ -478,19 +502,49 @@ onBeforeUnmount(() => {
                 <h3 id="pool-title">自动候选密钥</h3>
                 <p>候选根据启用渠道的模型映射和密钥模型授权实时更新。</p>
               </div>
-              <div class="route-pool-counts">
-                <span class="badge success">可用 {{ availableCount }}</span>
-                <span v-if="unavailableCount > 0" class="badge warning">不可用 {{ unavailableCount }}</span>
-                <span class="route-count">{{ detail.availableCredentials.length }}</span>
+              <div v-if="detail.availableCredentials.length" class="route-pool-filters" role="group" aria-label="按可用状态筛选候选密钥">
+                <button
+                  type="button"
+                  class="route-pool-filter is-all"
+                  :class="{ 'is-active': credentialFilter === 'all' }"
+                  :aria-pressed="credentialFilter === 'all'"
+                  @click="credentialFilter = 'all'"
+                >
+                  全部 <span class="route-pool-filter-count">{{ detail.availableCredentials.length }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="route-pool-filter is-available"
+                  :class="{ 'is-active': credentialFilter === 'available' }"
+                  :aria-pressed="credentialFilter === 'available'"
+                  :disabled="availableCount === 0 && credentialFilter !== 'available'"
+                  @click="credentialFilter = 'available'"
+                >
+                  可用 <span class="route-pool-filter-count">{{ availableCount }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="route-pool-filter is-unavailable"
+                  :class="{ 'is-active': credentialFilter === 'unavailable' }"
+                  :aria-pressed="credentialFilter === 'unavailable'"
+                  :disabled="unavailableCount === 0 && credentialFilter !== 'unavailable'"
+                  @click="credentialFilter = 'unavailable'"
+                >
+                  不可用 <span class="route-pool-filter-count">{{ unavailableCount }}</span>
+                </button>
               </div>
             </div>
 
             <div v-if="!detail.availableCredentials.length" class="route-empty">
               目前没有渠道密钥映射到这个模型。到渠道设置中启用模型映射并授权密钥后，候选会自动出现。
             </div>
+            <div v-else-if="!filteredCredentials.length" class="route-empty route-filter-empty">
+              <span>当前筛选条件下没有候选密钥。</span>
+              <button type="button" class="button ghost mini" @click="credentialFilter = 'all'">查看全部</button>
+            </div>
             <div v-else class="route-credential-list">
               <article
-                v-for="credential in detail.availableCredentials"
+                v-for="credential in filteredCredentials"
                 :key="[credential.channelId, credential.credentialId].join(':')"
                 class="route-credential"
                 :class="{ unavailable: !credential.selectable, pinned: credential.channelId === detail.pinnedChannelId }"
@@ -589,8 +643,17 @@ onBeforeUnmount(() => {
 .route-pin-conflict { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .route-pool-section { display: grid; gap: 12px; padding-top: 18px; }
 .route-section-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
-.route-pool-counts { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.route-count { display: inline-grid; place-items: center; min-width: 28px; height: 24px; padding: 0 8px; border: 1px solid var(--glass-line); border-radius: var(--radius-pill); background: var(--glass-field); color: var(--ink-soft); font-size: 11.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.route-pool-filters { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.route-pool-filter { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 3px 10px; border: 1px solid var(--glass-line); border-radius: var(--radius-pill); background: var(--glass-field); color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease; }
+.route-pool-filter:hover:not(:disabled) { border-color: var(--glass-highlight); color: var(--ink); }
+.route-pool-filter:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.route-pool-filter:disabled { opacity: 0.48; cursor: not-allowed; }
+.route-pool-filter-count { font-variant-numeric: tabular-nums; font-weight: 650; opacity: 0.85; }
+.route-pool-filter.is-all.is-active { border-color: color-mix(in srgb, var(--brand) 38%, var(--glass-border)); background: var(--brand-soft); color: var(--brand-deep); }
+[data-theme="dark"] .route-pool-filter.is-all.is-active { color: var(--brand); }
+.route-pool-filter.is-available.is-active { border-color: color-mix(in srgb, var(--success) 32%, transparent); background: var(--success-soft); color: var(--success); }
+.route-pool-filter.is-unavailable.is-active { border-color: color-mix(in srgb, var(--warning) 34%, transparent); background: var(--warning-soft); color: var(--warning); }
+.route-filter-empty { display: grid; justify-items: center; gap: 10px; }
 .route-credential-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .route-credential { min-width: 0; padding: 13px 14px; border: 1px solid var(--glass-line); border-left: 3px solid var(--success-fill); border-radius: var(--radius-md); background: var(--glass-field); box-shadow: var(--glass-inset); transition: border-color 0.14s ease, background 0.14s ease; }
 .route-credential:hover { border-color: color-mix(in srgb, var(--brand) 28%, var(--glass-line)); }
@@ -647,6 +710,7 @@ onBeforeUnmount(() => {
   .route-pin-control select { min-height: 44px; font-size: 16px; }
   .route-pin-control .button { min-height: 44px; }
   .route-credential-list { grid-template-columns: 1fr; }
+  .route-pool-filter { min-height: 36px; padding: 4px 11px; }
   .route-detail-badges { justify-content: flex-start; }
   .route-copy-btn { width: 34px; height: 34px; flex-basis: 34px; }
 }
@@ -654,6 +718,7 @@ onBeforeUnmount(() => {
   .route-model-list,
   .route-model-detail,
   .route-pin-section,
+  .route-pool-filter,
   .route-credential,
   .route-credential.pinned,
   .route-message {
@@ -661,6 +726,21 @@ onBeforeUnmount(() => {
     border-color: var(--line);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+  }
+
+  .route-pool-filter.is-all.is-active {
+    background: color-mix(in srgb, var(--brand) 14%, var(--panel));
+    border-color: color-mix(in srgb, var(--brand) 48%, var(--panel));
+  }
+
+  .route-pool-filter.is-available.is-active {
+    background: color-mix(in srgb, var(--success) 14%, var(--panel));
+    border-color: color-mix(in srgb, var(--success) 48%, var(--panel));
+  }
+
+  .route-pool-filter.is-unavailable.is-active {
+    background: color-mix(in srgb, var(--warning) 16%, var(--panel));
+    border-color: color-mix(in srgb, var(--warning) 48%, var(--panel));
   }
 }
 </style>
