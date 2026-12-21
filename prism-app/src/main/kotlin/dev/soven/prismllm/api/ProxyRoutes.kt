@@ -986,6 +986,7 @@ private suspend fun handleProxyRequest(
             } finally {
                 val attemptUsage = state.attemptUsage
                 if (attemptUsage != null) {
+                    // 保留各上游尝试已上报的用量，与搜索多轮重试口径一致；失败尝试的用量仍归属产生它的渠道密钥租约。
                     state.usage = addUsage(state.usage, attemptUsage)
                 }
                 val lease = dailyLease
@@ -994,7 +995,7 @@ private suspend fun handleProxyRequest(
                         quotaTokensFromUsage(it.total, it.input, it.output)
                     } ?: 0L
                     val cost = calculateAttemptCost(attemptUsage, resolvedPricing, attemptSucceeded)
-                    // 即使没有 usage，成功请求的按次价格仍要计入渠道 USD 额度。
+                    // 按次价格只在成功尝试产生；失败尝试无 usage 时费用为 0，成功请求即使无 usage 也计入按次价格。
                     if (tokens > 0 || cost.signum() > 0) {
                         channelQuotaCharges += ChannelQuotaCharge(lease, tokens, cost)
                     }

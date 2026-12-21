@@ -11,7 +11,7 @@ import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -32,12 +32,15 @@ class ChannelKeyDailyUsageRepository(private val database: Database) : ChannelKe
         if (targets.isEmpty()) return emptyMap()
         val wanted = targets.toSet()
         return suspendTransaction(database) {
-            ChannelKeyDailyUsages.selectAll()
-                .where {
-                    (ChannelKeyDailyUsages.channelKeyId inList wanted.map { it.channelKeyId }.distinct()) and
-                        (ChannelKeyDailyUsages.period inList wanted.map { it.period }.distinct()) and
-                        (ChannelKeyDailyUsages.resetRevision inList wanted.map { it.resetRevision }.distinct())
+            val predicate = wanted
+                .map { window ->
+                    (ChannelKeyDailyUsages.channelKeyId eq window.channelKeyId) and
+                        (ChannelKeyDailyUsages.period eq window.period) and
+                        (ChannelKeyDailyUsages.resetRevision eq window.resetRevision)
                 }
+                .reduce { left, right -> left or right }
+            ChannelKeyDailyUsages.selectAll()
+                .where { predicate }
                 .associate { row ->
                     val window = ChannelKeyDailyWindow(
                         channelKeyId = row[ChannelKeyDailyUsages.channelKeyId],
@@ -46,7 +49,6 @@ class ChannelKeyDailyUsageRepository(private val database: Database) : ChannelKe
                     )
                     window to toUsage(row)
                 }
-                .filterKeys { it in wanted }
         }
     }
 

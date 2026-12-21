@@ -8,6 +8,7 @@ import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitReason
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyWindow
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.proxy.ChannelQuotaCharge
@@ -143,6 +144,48 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
                 assertTrue(response.bodyAsText().contains("invalid_channel"), response.bodyAsText())
             }
         }
+    }
+
+    @Test
+    fun `daily usage batch lookup matches exact composite windows`() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "daily-usage-batch",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            keys = listOf(
+                NewChannelKey(
+                    name = "a",
+                    credential = app.credentialCipher.encrypt("a-secret"),
+                    models = listOf("m1"),
+                    rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 100),
+                ),
+                NewChannelKey(
+                    name = "b",
+                    credential = app.credentialCipher.encrypt("b-secret"),
+                    models = listOf("m1"),
+                    rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 100),
+                ),
+            ),
+            authType = "bearer",
+            protocols = GatewayProtocol.default,
+            enabled = true,
+            modelMappings = mappingsOf("m1"),
+        )
+        val keyA = channel.keys.first { it.name == "a" }
+        val keyB = channel.keys.first { it.name == "b" }
+        app.channelKeyDailyUsageRepository.addUsage(keyA.id, 101L, tokens = 11, usdCost = BigDecimal("0.11"), resetRevision = 0L)
+        app.channelKeyDailyUsageRepository.addUsage(keyB.id, 202L, tokens = 22, usdCost = BigDecimal("0.22"), resetRevision = 1L)
+        app.channelKeyDailyUsageRepository.addUsage(keyA.id, 202L, tokens = 33, usdCost = BigDecimal("0.33"), resetRevision = 1L)
+        app.channelKeyDailyUsageRepository.addUsage(keyB.id, 101L, tokens = 44, usdCost = BigDecimal("0.44"), resetRevision = 0L)
+
+        val wanted = setOf(
+            ChannelKeyDailyWindow(keyA.id, 101L, 0L),
+            ChannelKeyDailyWindow(keyB.id, 202L, 1L),
+        )
+        val usages = app.channelKeyDailyUsageRepository.usages(wanted)
+
+        assertEquals(wanted, usages.keys)
+        assertEquals(11L, usages.getValue(ChannelKeyDailyWindow(keyA.id, 101L, 0L)).tokens)
+        assertEquals(22L, usages.getValue(ChannelKeyDailyWindow(keyB.id, 202L, 1L)).tokens)
     }
 
     @Test
