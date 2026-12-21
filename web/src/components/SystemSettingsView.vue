@@ -561,7 +561,7 @@ onMounted(() => { void loadAll() })
 .system-config-group {
   display: grid;
   gap: 14px;
-  padding: 16px 18px 18px;
+  padding: 18px 20px 20px;
 }
 
 .system-config-group-head {
@@ -592,16 +592,23 @@ onMounted(() => { void loadAll() })
   position: relative;
   display: grid;
   gap: 10px;
-  padding: 14px 16px;
+  padding: 15px 16px;
   border: 1px solid var(--glass-line);
-  border-radius: 12px;
+  border-radius: var(--radius-md);
+  background: var(--glass-field);
+  box-shadow: var(--glass-inset);
   cursor: pointer;
-  transition: background .14s ease, border-color .14s ease;
+  transition: background .15s ease, border-color .15s ease, box-shadow .15s ease, transform .1s ease;
 }
 
 .system-config-setting:hover {
-  background: color-mix(in srgb, var(--brand) 4%, transparent);
-  border-color: color-mix(in srgb, var(--brand) 22%, var(--glass-line));
+  background: var(--glass-field-strong);
+  border-color: color-mix(in srgb, var(--brand) 28%, var(--glass-line));
+  box-shadow: var(--shadow-soft), var(--glass-inset);
+}
+
+.system-config-setting:active {
+  transform: scale(0.992);
 }
 
 .system-config-setting-trigger {
@@ -632,13 +639,18 @@ onMounted(() => { void loadAll() })
 
 .system-config-icon {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid color-mix(in srgb, var(--brand) 12%, var(--glass-line));
+  border: 1px solid color-mix(in srgb, var(--brand) 16%, var(--glass-border));
   border-radius: 11px;
-  background: var(--info-soft);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--brand) 16%, transparent), color-mix(in srgb, var(--brand) 6%, transparent));
+  color: var(--brand-deep);
+  box-shadow: var(--glass-inset);
+}
+
+[data-theme="dark"] .system-config-icon {
   color: var(--brand);
 }
 

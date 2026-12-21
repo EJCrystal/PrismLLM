@@ -804,7 +804,7 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(300px, 0.95fr);
   gap: 24px;
-  padding: 22px 24px;
+  padding: 24px 26px;
 }
 
 .hero-copy {
@@ -968,8 +968,13 @@ onBeforeUnmount(() => {
   display: block;
   width: 100%;
   min-height: 3px;
-  border-radius: 3px 3px 1px 1px;
-  background: linear-gradient(180deg, var(--brand), color-mix(in srgb, var(--brand) 55%, transparent));
+  border-radius: 4px 4px 1px 1px;
+  background: linear-gradient(180deg, var(--brand), color-mix(in srgb, var(--brand) 48%, transparent));
+  transition: filter 0.14s ease, opacity 0.14s ease;
+}
+
+.daily-bar:hover span {
+  filter: brightness(1.12);
 }
 
 .daily-axis {
@@ -1566,8 +1571,53 @@ onBeforeUnmount(() => {
     grid-column: 1 / -1;
   }
 
-  .search-box input {
-    width: 140px;
+  .list-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 8px;
+  }
+
+  .list-filters select {
+    width: 100%;
+    min-width: 0;
+    height: 40px;
+    font-size: 14px;
+  }
+
+  .list-filters .search-box {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 40px;
+  }
+
+  .list-filters .search-box input {
+    flex: 1 1 auto;
+    width: 0;
+    min-width: 0;
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .list-filters > .button {
+    grid-column: 1 / -1;
+    justify-self: end;
+    min-height: 38px;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .redaction-hero,
+  .preview-panel,
+  .config-summary,
+  .redaction-list,
+  .request-item,
+  .value-row,
+  .privacy-note {
+    background: var(--panel);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }
 </style>

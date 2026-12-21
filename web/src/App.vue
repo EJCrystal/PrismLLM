@@ -19,17 +19,44 @@ const AdminAuditLogsView = defineAsyncComponent(() => import('./components/Admin
 const SystemSettingsView = defineAsyncComponent(() => import('./components/SystemSettingsView.vue'))
 const AccountSettingsModal = defineAsyncComponent(() => import('./components/AccountSettingsModal.vue'))
 
-const navItems = [
-  { id: 'channels', label: '提供商', icon: 'channels' },
-  { id: 'model-routes', label: '模型路由', icon: 'list' },
-  { id: 'live-routing', label: '实时路由', icon: 'activity' },
-  { id: 'client-keys', label: '调用方密钥', icon: 'keys' },
-  { id: 'logs', label: '请求日志', icon: 'logs' },
-  { id: 'redaction', label: '脱敏', icon: 'shield-check' },
-  { id: 'usage-reports', label: '用量报表', icon: 'chart' },
-  { id: 'audit-logs', label: '操作审计', icon: 'shield' },
-  { id: 'system-config', label: '系统配置', icon: 'settings' },
+const navGroups = [
+  {
+    id: 'routing',
+    label: '接入与路由',
+    items: [
+      { id: 'channels', label: '提供商', icon: 'channels' },
+      { id: 'model-routes', label: '模型路由', icon: 'list' },
+      { id: 'live-routing', label: '实时路由', icon: 'activity' },
+    ],
+  },
+  {
+    id: 'security',
+    label: '访问与安全',
+    items: [
+      { id: 'client-keys', label: '调用方密钥', icon: 'keys' },
+      { id: 'redaction', label: '脱敏', icon: 'shield-check' },
+      { id: 'audit-logs', label: '操作审计', icon: 'shield' },
+    ],
+  },
+  {
+    id: 'ops',
+    label: '观测与配置',
+    items: [
+      { id: 'logs', label: '请求日志', icon: 'logs' },
+      { id: 'usage-reports', label: '用量报表', icon: 'chart' },
+      { id: 'system-config', label: '系统配置', icon: 'settings' },
+    ],
+  },
 ] as const
+
+const primaryMobileTabs = [
+  { id: 'channels', label: '提供商', icon: 'channels' },
+  { id: 'model-routes', label: '路由', icon: 'list' },
+  { id: 'logs', label: '日志', icon: 'logs' },
+  { id: 'usage-reports', label: '报表', icon: 'chart' },
+] as const
+
+const secondaryMobileViews = new Set(['live-routing', 'client-keys', 'redaction', 'audit-logs', 'system-config'])
 
 const meta = {
   channels: {
@@ -154,13 +181,23 @@ function onPasswordChanged() {
   user.value = null
 }
 
+const isMoreTabActive = computed(() => navOpen.value || secondaryMobileViews.has(view.value))
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && navOpen.value) {
+    navOpen.value = false
+  }
+}
+
 onMounted(() => {
   restoreSession()
   window.addEventListener('gateway:unauthorized', handleUnauthorized)
+  window.addEventListener('keydown', onGlobalKeydown)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('gateway:unauthorized', handleUnauthorized)
+  window.removeEventListener('keydown', onGlobalKeydown)
 })
 </script>
 
@@ -179,8 +216,11 @@ onBeforeUnmount(() => {
       <div class="brand">
         <div class="brand-mark">
           <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 3l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z" />
-            <path d="M9 12l2 2 4-4" />
+            <path d="M12 3L4 19h16L12 3z" />
+            <path d="M12 3l3.2 16" />
+            <path d="M2 13l7.4-2.2" />
+            <path d="M14.6 10.8L22 9" />
+            <path d="M15.4 13.5L22 14.5" />
           </svg>
         </div>
         <div>
@@ -193,18 +233,21 @@ onBeforeUnmount(() => {
       </div>
 
       <nav class="nav" aria-label="管理导航">
-        <button
-          v-for="item in navItems"
-          :key="item.id"
-          type="button"
-          class="nav-item"
-          :class="{ active: view === item.id }"
-          @click="selectView(item.id)"
-        >
-          <Icon :name="item.icon" :size="19" />
-          <span>{{ item.label }}</span>
-          <span v-if="view === item.id" class="nav-indicator"></span>
-        </button>
+        <div v-for="group in navGroups" :key="group.id" class="nav-group">
+          <span class="nav-group-label">{{ group.label }}</span>
+          <button
+            v-for="item in group.items"
+            :key="item.id"
+            type="button"
+            class="nav-item"
+            :class="{ active: view === item.id }"
+            @click="selectView(item.id)"
+          >
+            <Icon :name="item.icon" :size="18" />
+            <span>{{ item.label }}</span>
+            <span v-if="view === item.id" class="nav-indicator"></span>
+          </button>
+        </div>
       </nav>
 
       <div class="sidebar-foot">
@@ -275,6 +318,32 @@ onBeforeUnmount(() => {
         <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />
       </main>
     </div>
+
+    <nav class="mobile-tabbar" aria-label="快捷导航">
+      <button
+        v-for="tab in primaryMobileTabs"
+        :key="tab.id"
+        type="button"
+        class="mobile-tab-item"
+        :class="{ active: view === tab.id }"
+        :aria-current="view === tab.id ? 'page' : undefined"
+        @click="selectView(tab.id)"
+      >
+        <Icon :name="tab.icon" :size="19" />
+        <span>{{ tab.label }}</span>
+      </button>
+      <button
+        type="button"
+        class="mobile-tab-item"
+        :class="{ active: isMoreTabActive }"
+        :aria-expanded="navOpen"
+        aria-label="展开全部导航"
+        @click="navOpen = true"
+      >
+        <Icon name="menu" :size="19" />
+        <span>更多</span>
+      </button>
+    </nav>
   </div>
 
   <AccountSettingsModal

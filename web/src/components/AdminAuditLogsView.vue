@@ -224,7 +224,7 @@ onMounted(load)
         :title="hasAppliedFilters ? '没有符合条件的审计记录' : '还没有管理操作记录'"
         :desc="hasAppliedFilters ? '调整时间范围或其他筛选条件后重试。' : '登录、配置变更和密钥生命周期操作会出现在这里。'"
       />
-      <div v-else ref="tableScroll" v-scroll-hint class="table-scroll table-scroll-paged">
+      <div v-else ref="tableScroll" v-scroll-hint class="table-scroll table-scroll-paged audit-table-view">
         <table class="data-table audit-table">
           <thead>
             <tr>
@@ -308,6 +308,64 @@ onMounted(load)
           </tbody>
         </table>
       </div>
+      <div v-if="!loading && logs.length" class="audit-mobile-list" aria-label="操作审计列表">
+        <template v-for="row in auditRows" :key="'m-' + row.key">
+          <div v-if="row.kind === 'day'" class="audit-mobile-day">
+            <span class="audit-day-marker"></span>{{ row.label }}
+          </div>
+          <article v-else-if="row.kind === 'login-group'" class="audit-mobile-card audit-mobile-login-group">
+            <div class="audit-login-group">
+              <span class="badge" :class="auditResultClass(row.result)">{{ auditResultLabel(row.result) }}</span>
+              <strong>{{ row.actor }}</strong>
+              <span>连续登录 {{ row.entries.length }} 次，已折叠</span>
+              <details>
+                <summary>展开记录</summary>
+                <ul><li v-for="entry in row.entries" :key="entry.id">{{ formatTime(entry.createdAt) }} · {{ entry.sourceIp || '—' }} · HTTP {{ entry.statusCode }}<template v-if="entry.errorCode"> · {{ entry.errorCode }}</template> · {{ entry.method }} {{ entry.path }} · {{ entry.requestId }}</li></ul>
+              </details>
+            </div>
+          </article>
+          <article v-else class="audit-mobile-card" :class="{ 'is-expanded': isEntryExpanded(row.entry.id) }">
+            <header class="audit-mobile-head">
+              <div class="audit-mobile-title">
+                <strong>{{ auditActionLabel(row.entry.action) }}</strong>
+                <span v-if="auditActionLabel(row.entry.action) !== row.entry.action" class="mono muted small">{{ row.entry.action }}</span>
+              </div>
+              <span class="badge" :class="auditResultClass(row.entry.result)">{{ auditResultLabel(row.entry.result) }}</span>
+            </header>
+            <div class="audit-mobile-meta muted small">
+              <span>{{ formatTime(row.entry.createdAt) }}</span>
+              <span>{{ auditActorLabel(row.entry) }}</span>
+              <span>{{ isSystemAuditEntry(row.entry) ? '系统执行' : `HTTP ${row.entry.statusCode}` }}</span>
+            </div>
+            <div v-if="auditDetailsSummary(row.entry)" class="audit-details-summary small">{{ auditDetailsSummary(row.entry) }}</div>
+            <div v-if="row.entry.errorCode" class="mono text-danger small">{{ row.entry.errorCode }}</div>
+            <div class="audit-mobile-path mono">{{ row.entry.method }} {{ row.entry.path }}</div>
+            <div class="audit-mobile-foot">
+              <div class="audit-request-id-cell">
+                <span class="mono muted small" :title="row.entry.requestId">{{ row.entry.requestId.length > 14 ? row.entry.requestId.slice(0, 12) + '…' : row.entry.requestId }}</span>
+                <CopyButton :text="row.entry.requestId" title="复制请求 ID" :size="12" />
+              </div>
+              <span class="mono muted small audit-mobile-ip">{{ row.entry.sourceIp || '—' }}</span>
+            </div>
+            <button
+              v-if="auditDetailsRows(row.entry).length"
+              type="button"
+              class="audit-details-toggle"
+              :aria-expanded="isEntryExpanded(row.entry.id)"
+              @click="toggleEntryDetails(row.entry.id)"
+            >
+              <Icon name="chevron" :size="13" class="audit-details-chevron" :class="{ 'is-open': isEntryExpanded(row.entry.id) }" />
+              {{ isEntryExpanded(row.entry.id) ? '收起详情' : '查看详情' }}
+            </button>
+            <dl v-if="isEntryExpanded(row.entry.id) && auditDetailsRows(row.entry).length" class="audit-mobile-detail-grid">
+              <div v-for="[label, value] in auditDetailsRows(row.entry)" :key="label" class="audit-detail-item">
+                <dt>{{ label }}</dt>
+                <dd>{{ value }}</dd>
+              </div>
+            </dl>
+          </article>
+        </template>
+      </div>
       <CursorLoadMore
         :loaded="logs.length"
         :has-more="hasMore"
@@ -353,7 +411,50 @@ onMounted(load)
 .audit-login-group details { margin-left: auto; }
 .audit-login-group summary { color: var(--info); cursor: pointer; }
 .audit-login-group ul { margin: 8px 0 0; padding-left: 18px; font-size: 11px; line-height: 1.7; }
+.audit-mobile-list { display: none; }
 @media (max-width: 640px) {
+  .audit-table-view { display: none; }
+  :deep(.table-scroll-hint) { display: none !important; }
+  .audit-mobile-list {
+    display: grid;
+    flex: 1 1 auto;
+    align-content: start;
+    gap: 10px;
+    min-height: 0;
+    padding: 12px;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .audit-mobile-day {
+    display: flex;
+    align-items: center;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--brand) 9%, transparent);
+    color: var(--brand-deep);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  [data-theme="dark"] .audit-mobile-day { color: var(--brand); }
+  .audit-mobile-card {
+    display: grid;
+    gap: 7px;
+    padding: 12px 13px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    background: var(--glass-surface-strong);
+    box-shadow: var(--shadow-soft), var(--glass-inset);
+  }
+  .audit-mobile-login-group { background: color-mix(in srgb, var(--info) 6%, var(--glass-surface-strong)); }
+  .audit-mobile-login-group .audit-login-group details { margin-left: 0; flex-basis: 100%; }
+  .audit-mobile-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-width: 0; }
+  .audit-mobile-title { display: grid; gap: 2px; min-width: 0; }
+  .audit-mobile-title strong { font-size: 13.5px; font-weight: 650; overflow-wrap: anywhere; }
+  .audit-mobile-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-variant-numeric: tabular-nums; }
+  .audit-mobile-path { padding: 6px 8px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--glass-field); color: var(--ink-soft); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+  .audit-mobile-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .audit-mobile-ip { overflow-wrap: anywhere; }
+  .audit-mobile-detail-grid { display: grid; grid-template-columns: 1fr; gap: 8px; margin: 4px 0 0; padding-top: 10px; border-top: 1px solid var(--glass-line); font-size: 12px; }
   .audit-filters { gap: 10px; padding: 10px 0 0; }
   .audit-filters .field { flex-basis: 100%; max-width: none; }
   .audit-filters input { min-height: 40px; font-size: 16px; }
@@ -362,9 +463,17 @@ onMounted(load)
   .audit-filters > .filter-chip-group :deep(.filter-select-trigger) { width: 100%; min-height: 38px; justify-content: flex-start; }
   .audit-filter-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; margin-left: 0; }
   .audit-filter-actions .button { min-height: 38px; }
-  .audit-details-toggle { min-height: 36px; padding: 6px 2px; font-size: 12px; }
+  .audit-details-toggle { min-height: 36px; padding: 6px 2px; font-size: 12px; justify-self: start; }
   .audit-request-id-cell :deep(.icon-button) { width: 34px; min-width: 34px; height: 34px; opacity: .9; }
   .audit-row-detail > td.audit-detail-cell { padding: 10px 12px 12px; }
   .audit-detail-grid { position: sticky; left: 12px; width: min(100%, calc(100vw - 64px)); max-width: calc(100vw - 64px); grid-template-columns: 1fr; gap: 8px; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .audit-mobile-card {
+    background: var(--panel);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 </style>

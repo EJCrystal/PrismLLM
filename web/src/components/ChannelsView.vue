@@ -2806,7 +2806,17 @@ onMounted(() => {
     overflow: auto;
   }
   .channel-mobile-empty { display: block; padding: 28px 12px; text-align: center; }
-  .channel-mobile-card { display: grid; gap: 10px; padding: 13px; border: 1px solid var(--glass-line); border-radius: 12px; background: var(--glass-field); }
+  .channel-mobile-card {
+    display: grid;
+    gap: 11px;
+    padding: 14px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    background: var(--glass-surface-strong);
+    box-shadow: var(--shadow-soft), var(--glass-inset);
+    transition: border-color 0.15s ease;
+  }
+  .channel-mobile-card:hover { border-color: color-mix(in srgb, var(--brand) 26%, var(--glass-border)); }
   .channel-mobile-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
   .channel-mobile-identity { display: grid; flex: 1 1 auto; gap: 3px; min-width: 0; }
   .channel-mobile-name { min-width: 0; color: var(--ink); font-size: 14px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; text-decoration: none; }
@@ -2823,7 +2833,7 @@ onMounted(() => {
   .channel-mobile-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .channel-mobile-meta .channel-protocol-matrix { gap: 4px; }
   .channel-mobile-updated { margin-left: auto; color: var(--muted); font-size: 11px; }
-  .channel-mobile-actions { display: flex; align-items: center; gap: 4px; }
+  .channel-mobile-actions { display: flex; align-items: center; gap: 6px; padding-top: 9px; border-top: 1px solid var(--glass-line); }
   .channel-mobile-actions .button,
   .channel-mobile-actions .icon-button,
   .channel-mobile-actions :deep(.icon-button) { min-height: 40px; }
