@@ -815,4 +815,75 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.equal(filterButton('不可用').getAttribute('aria-pressed'), 'true')
     assert.deepEqual(renderedChannels(), ['Beta', 'Gamma'])
   })
+
+  it('places the saved preferred channel first within available and unavailable groups', async () => {
+    const pooled = makeFixture()
+    pooled.list[0] = { ...pooled.list[0], pinnedChannelId: 'ch-zeta' }
+    pooled.details.set(modelA, {
+      modelId: modelA,
+      revision: 0,
+      effectiveRevision: 23,
+      pinnedChannelId: 'ch-zeta',
+      availableCredentials: [
+        credential('ch-beta', 'key-b', 'Beta', false, 'credential_disabled'),
+        credential('ch-alpha', 'key-a', 'Alpha', true, null),
+        credential('ch-zeta', 'key-z-disabled', 'Zeta', false, 'credential_disabled'),
+        credential('ch-zeta', 'key-z-enabled', 'Zeta', true, null),
+      ],
+    })
+    await mount(pooled)
+
+    const renderedRows = () => [...host.querySelectorAll('.route-credential')].map(card => [
+      text(card.querySelector('.route-credential-title strong')),
+      card.classList.contains('unavailable') ? 'unavailable' : 'available',
+    ])
+    const filterButton = label => {
+      const found = [...host.querySelectorAll('.route-pool-filter')].find(node => text(node).startsWith(label))
+      assert.ok(found, 'Expected filter button ' + label)
+      return found
+    }
+
+    assert.deepEqual(renderedRows(), [
+      ['Zeta', 'available'],
+      ['Alpha', 'available'],
+      ['Zeta', 'unavailable'],
+      ['Beta', 'unavailable'],
+    ])
+
+    filterButton('可用').click()
+    await nextTick()
+    assert.deepEqual(renderedRows(), [
+      ['Zeta', 'available'],
+      ['Alpha', 'available'],
+    ])
+
+    filterButton('不可用').click()
+    await nextTick()
+    assert.deepEqual(renderedRows(), [
+      ['Zeta', 'unavailable'],
+      ['Beta', 'unavailable'],
+    ])
+
+    filterButton('全部').click()
+    await nextTick()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'ch-alpha'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.deepEqual(renderedRows(), [
+      ['Zeta', 'available'],
+      ['Alpha', 'available'],
+      ['Zeta', 'unavailable'],
+      ['Beta', 'unavailable'],
+    ])
+
+    button('保存首选渠道').click()
+    await settle()
+    assert.deepEqual(renderedRows(), [
+      ['Alpha', 'available'],
+      ['Zeta', 'available'],
+      ['Beta', 'unavailable'],
+      ['Zeta', 'unavailable'],
+    ])
+  })
 })
