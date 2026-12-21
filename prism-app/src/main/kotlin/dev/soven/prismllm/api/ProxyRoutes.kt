@@ -1923,8 +1923,6 @@ private suspend fun runSearchConversation(
             )
         }
         throw error
-    } catch (e: GatewayError) {
-        throw e
     } catch (e: dev.soven.prismllm.proxy.search.WebSearchException) {
         throw GatewayError(
             HttpStatusCode.BadGateway, "upstream_invalid_response",

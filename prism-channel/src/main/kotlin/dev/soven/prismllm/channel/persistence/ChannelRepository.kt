@@ -732,8 +732,10 @@ internal fun loadChannelKeysInTransaction(
         .orderBy(ChannelKeys.name to SortOrder.ASC, ChannelKeys.id to SortOrder.ASC)
         .toList()
     if (keyRows.isEmpty()) return emptyMap()
-    val resetRevisions = keyRows.associate {
-        it[ChannelKeys.id] to (it.getOrNull(ChannelKeys.quotaResetRevision) ?: 0L)
+    val resetRevisions = if (includeEgressConfiguration) {
+        keyRows.associate { it[ChannelKeys.id] to it[ChannelKeys.quotaResetRevision] }
+    } else {
+        emptyMap()
     }
     val modelsByKey = ChannelKeyModels.selectAll()
         .where { ChannelKeyModels.keyId inList keyRows.map { it[ChannelKeys.id] } }
