@@ -1975,6 +1975,16 @@ onMounted(() => {
             </div>
             <ChannelModelPreview v-if="item.channel.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-mobile-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
             <span v-else class="badge warning">未授权模型</span>
+            <button
+              v-if="priceSummary(item.channel).count > 0"
+              type="button"
+              class="channel-price-warning channel-mobile-price-warning"
+              title="点击配置模型计费单价"
+              @click="configureChannelPrices(item.channel)"
+            >
+              <Icon name="price" :size="12" />
+              {{ priceSummary(item.channel).count }} 个上游模型未定价
+            </button>
 
             <div class="channel-mobile-actions">
               <button type="button" class="icon-button" title="模型测试：检查上游响应，可能产生调用费用" :aria-label="'模型测试：' + item.channel.name" @click="openTestDrawer(item.channel)">
@@ -2426,18 +2436,20 @@ onMounted(() => {
                       @click="toggleBatchProtocol(option.value)"
                     >{{ option.shortLabel }}</button>
                   </div>
-                  <button
-                    type="button"
-                    class="button subtle mini"
-                    :disabled="!selectedMappingCount || !batchProtocols.length"
-                    @click="applyBatchProtocols"
-                  >应用到已选</button>
-                  <button
-                    type="button"
-                    class="button ghost mini"
-                    :disabled="!selectedMappingCount"
-                    @click="resetBatchProtocols"
-                  >恢复继承</button>
+                  <div class="channel-mapping-batch-actions">
+                    <button
+                      type="button"
+                      class="button subtle mini"
+                      :disabled="!selectedMappingCount || !batchProtocols.length"
+                      @click="applyBatchProtocols"
+                    >应用到已选</button>
+                    <button
+                      type="button"
+                      class="button ghost mini"
+                      :disabled="!selectedMappingCount"
+                      @click="resetBatchProtocols"
+                    >恢复继承</button>
+                  </div>
                 </div>
               </div>
 
@@ -2557,22 +2569,24 @@ onMounted(() => {
               <div><h3>路由状态</h3><p>停用后不参与路由。凭据顺序在「模型路由」页统一配置。</p></div>
             </div>
             <div class="channel-form-row">
-              <div class="field channel-enabled-field">
-                <span>渠道状态</span>
-                <button
-                  type="button"
-                  class="channel-status-toggle"
-                  role="switch"
-                  :class="form.enabled ? 'is-enabled' : 'is-disabled'"
-                  :aria-checked="form.enabled"
-                  :aria-label="form.enabled ? '渠道已启用' : '渠道已停用'"
-                  :title="form.enabled ? '点击停用该渠道' : '点击启用该渠道'"
-                  @click="form.enabled = !form.enabled"
-                >
-                  <span class="channel-status-track" aria-hidden="true"><span></span></span>
-                  <span class="channel-status-label">{{ form.enabled ? '启用' : '停用' }}</span>
-                </button>
-                <small>停用后不会参与模型路由。</small>
+              <div class="channel-routing-card">
+                <div class="field channel-enabled-field">
+                  <span>渠道状态</span>
+                  <button
+                    type="button"
+                    class="channel-status-toggle"
+                    role="switch"
+                    :class="form.enabled ? 'is-enabled' : 'is-disabled'"
+                    :aria-checked="form.enabled"
+                    :aria-label="form.enabled ? '渠道已启用' : '渠道已停用'"
+                    :title="form.enabled ? '点击停用该渠道' : '点击启用该渠道'"
+                    @click="form.enabled = !form.enabled"
+                  >
+                    <span class="channel-status-track" aria-hidden="true"><span></span></span>
+                    <span class="channel-status-label">{{ form.enabled ? '启用' : '停用' }}</span>
+                  </button>
+                  <small>停用后不会参与模型路由。</small>
+                </div>
               </div>
             </div>
           </section>
@@ -2629,13 +2643,15 @@ onMounted(() => {
 
 <style scoped>
 .channel-enabled-field { align-items: flex-start; }
+.channel-routing-card { padding: 16px; border: 1px solid var(--glass-line); border-radius: 12px; background: var(--glass-field-strong); }
 .channel-status-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; max-width: 100%; }
 .channel-status-stack > .channel-status-toggle,
 .channel-status-stack > .channel-occupancy,
 .channel-status-stack > .channel-cooldown,
 .channel-status-stack > .channel-health-probe { margin-top: 0; }
 .channel-name-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px 6px; min-width: 0; margin-bottom: 3px; }
-.channel-name-head .primary-cell { flex: 0 1 auto; min-width: 0; }
+.channel-name-head .primary-cell { flex: 1 1 auto; min-width: 0; }
+.provider-kind-badge { flex: 0 0 auto; }
 .channel-name-head .channel-status-toggle { flex: 0 0 auto; gap: 4px; margin-left: auto; }
 .channel-name-head .channel-status-track { width: 28px; height: 16px; }
 .channel-name-head .channel-status-track > span { left: 2px; width: 10px; height: 10px; }
@@ -2677,10 +2693,11 @@ onMounted(() => {
 .channel-form-empty .button.subtle { color: var(--brand-deep); }
 .channel-form-empty-inline { margin: 0; padding: 16px; color: var(--form-muted); font-size: 12px; text-align: center; }
 
-.protocol-table { display: grid; gap: 6px; }
-.protocol-table-head { display: grid; grid-template-columns: 30px minmax(0, .85fr) minmax(0, 1.05fr) minmax(0, 1.7fr) 70px 96px; align-items: center; gap: 10px; padding: 0 10px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .02em; }
-.protocol-row { display: grid; grid-template-columns: 30px minmax(0, .85fr) minmax(0, 1.05fr) minmax(0, 1.7fr) 70px 96px; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); transition: border-color .14s ease, opacity .14s ease; }
-.protocol-row:not(.is-disabled):hover { border-color: var(--glass-highlight); }
+.protocol-table { display: grid; gap: 7px; }
+.protocol-table-head { display: grid; grid-template-columns: 30px minmax(118px, .95fr) minmax(136px, 1.1fr) minmax(168px, 1.65fr) 68px 92px; align-items: center; gap: 10px; padding: 0 10px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .02em; }
+.protocol-row { display: grid; grid-template-columns: 30px minmax(118px, .95fr) minmax(136px, 1.1fr) minmax(168px, 1.65fr) 68px 92px; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); transition: border-color .14s ease, background-color .14s ease, opacity .14s ease; }
+.protocol-row:not(.is-disabled) { background: var(--glass-field-strong); }
+.protocol-row:not(.is-disabled):hover { border-color: color-mix(in srgb, var(--brand) 28%, var(--glass-border)); }
 .protocol-row.is-disabled { opacity: .58; background: var(--glass-field); }
 .protocol-check { display: grid; place-items: center; }
 .protocol-check input { width: 16px; min-height: auto; height: 16px; margin: 0; }
@@ -2700,10 +2717,10 @@ onMounted(() => {
 
 .channel-key-workspace { display: grid; grid-template-columns: 210px minmax(0, 1fr); align-items: start; gap: 18px; min-width: 0; }
 .channel-key-nav { display: grid; align-content: start; gap: 3px; min-width: 0; }
-.channel-key-tabs { display: grid; gap: 3px; min-width: 0; }
-.channel-key-nav-item { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; font: inherit; transition: background .14s ease, border-color .14s ease; }
+.channel-key-tabs { display: grid; gap: 3px; min-width: 0; margin-top: 0; padding: 0; overflow: visible; }
+.channel-key-nav-item { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; font: inherit; transition: background .14s ease, border-color .14s ease, box-shadow .14s ease; }
 .channel-key-nav-item:hover { background: var(--glass-field); }
-.channel-key-nav-item.is-active { border-color: var(--glass-line); background: var(--glass-field-strong); }
+.channel-key-nav-item.is-active { border-color: color-mix(in srgb, var(--brand) 34%, var(--glass-line)); background: var(--glass-field-strong); box-shadow: var(--shadow-soft); }
 .channel-key-nav-item:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 .channel-key-nav-dot { width: 8px; height: 8px; flex: 0 0 auto; margin-top: 5px; border-radius: 50%; background: var(--line-strong); }
 .channel-key-nav-dot.is-success { background: var(--success-fill); box-shadow: 0 0 0 3px var(--success-soft); }
@@ -2733,25 +2750,27 @@ onMounted(() => {
 .channel-mapping-select-all { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; color: var(--ink); cursor: pointer; }
 .channel-mapping-select-all input,
 .channel-mapping-row-check input { width: 15px; height: 15px; accent-color: var(--brand); cursor: pointer; }
-.channel-mapping-batch-protocols { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.channel-mapping-batch-protocols { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.channel-mapping-batch-actions { display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; border-left: 1px solid var(--glass-line); }
 .channel-mapping-batch-label { color: var(--form-muted); font-size: 11px; font-weight: 600; }
 .channel-canonical-section { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--glass-line); border-radius: 12px; background: var(--glass-field); }
-.channel-canonical-header { display: grid; grid-template-columns: 20px minmax(200px, 1.2fr) 24px minmax(220px, 1.8fr); align-items: center; gap: 10px; padding: 0 10px; color: var(--form-muted); font-size: 10px; font-weight: 650; letter-spacing: .02em; }
-.channel-canonical-row { display: grid; gap: 7px; padding: 8px 10px; border: 1px solid var(--glass-line); border-radius: 9px; background: var(--glass-field); transition: border-color .14s ease, background-color .14s ease; }
-.channel-canonical-row:hover { border-color: var(--glass-highlight); }
-.channel-canonical-row.is-selected { border-color: color-mix(in srgb, var(--brand) 55%, var(--glass-line)); }
-.channel-canonical-row.has-protocol-override { border-left: 2px solid var(--brand); }
-.channel-canonical-main { display: grid; grid-template-columns: 20px minmax(200px, 1.2fr) 28px minmax(220px, 1.8fr); align-items: center; gap: 10px; }
+.channel-canonical-header,
+.channel-canonical-main { display: grid; grid-template-columns: 20px minmax(0, 1.15fr) 28px minmax(0, 1.85fr); align-items: center; gap: 10px; min-width: 0; }
+.channel-canonical-header { padding: 0 12px; color: var(--form-muted); font-size: 10.5px; font-weight: 650; letter-spacing: .02em; }
+.channel-canonical-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 9px; padding: 10px 12px; border: 1px solid var(--glass-line); border-radius: 11px; background: var(--glass-field-strong); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03); transition: border-color .14s ease, background-color .14s ease, box-shadow .14s ease; }
+.channel-canonical-row:hover { border-color: color-mix(in srgb, var(--brand) 28%, var(--glass-border)); }
+.channel-canonical-row.is-selected { border-color: color-mix(in srgb, var(--brand) 52%, var(--glass-line)); background: color-mix(in srgb, var(--brand) 5%, var(--glass-field-strong)); }
+.channel-canonical-row.has-protocol-override { border-left: 3px solid var(--brand); }
 .channel-mapping-row-check { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
-.channel-canonical-protocols { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-left: 30px; }
+.channel-canonical-protocols { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 8px; padding-left: 30px; border-top: 1px dashed var(--glass-line); }
 .channel-canonical-protocols-label { color: var(--form-muted); font-size: 10.5px; font-weight: 600; flex: 0 0 auto; }
-.model-protocol-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.model-protocol-priority { color: var(--form-muted); font-size: 11px; font-weight: 550; }
-.model-protocol-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; padding: 2px 8px; border: 1px solid var(--glass-line); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; font-weight: 550; line-height: 1.2; cursor: pointer; transition: border-color .14s ease, background-color .14s ease, color .14s ease; }
+.model-protocol-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.model-protocol-priority { padding: 2px 8px; border-radius: 999px; background: var(--info-soft); color: var(--brand-deep); font-size: 10.5px; font-weight: 600; }
+.model-protocol-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; padding: 3px 10px; border: 1px solid var(--glass-line); border-radius: 999px; background: var(--glass-field); color: var(--muted); font: inherit; font-size: 11px; font-weight: 550; line-height: 1.2; cursor: pointer; transition: border-color .14s ease, background-color .14s ease, color .14s ease; }
 .model-protocol-pill:hover { border-color: var(--glass-highlight); color: var(--ink); }
 .model-protocol-pill:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-.model-protocol-pill.is-active { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 14%, transparent); color: var(--brand); font-weight: 650; }
-.model-protocol-pill.is-inherit.is-active { border-color: var(--line-strong); background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); }
+.model-protocol-pill.is-active { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 14%, var(--glass-field-strong)); color: var(--brand-deep); font-weight: 650; }
+.model-protocol-pill.is-inherit.is-active { border-color: var(--line-strong); background: color-mix(in srgb, var(--ink) 8%, var(--glass-field-strong)); color: var(--ink); }
 .channel-canonical-model { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .channel-canonical-model .channel-canonical-upstream { min-width: 0; flex: 1 1 auto; }
 .channel-canonical-input-wrap input { min-height: 34px; height: 34px; background: var(--glass-field); font-size: 12px; }
@@ -2832,6 +2851,7 @@ onMounted(() => {
   .channel-mobile-card .channel-cooldown { margin: 0; }
   .channel-mobile-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .channel-mobile-meta .channel-protocol-matrix { gap: 4px; }
+  .channel-mobile-price-warning { justify-self: start; margin-top: 0; min-height: 32px; padding: 4px 8px; }
   .channel-mobile-updated { margin-left: auto; color: var(--muted); font-size: 11px; }
   .channel-mobile-actions { display: flex; align-items: center; gap: 6px; padding-top: 9px; border-top: 1px solid var(--glass-line); }
   .channel-mobile-actions .button,
@@ -2859,6 +2879,28 @@ onMounted(() => {
   .channel-mobile-detail-grid { grid-template-columns: 1fr; }
 }
 
+@media (max-width: 820px) {
+  .protocol-table-head { display: none; }
+  .protocol-row {
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "check name order"
+      "auth auth auth"
+      "base base base"
+      "probe probe probe";
+    gap: 8px;
+    padding: 10px;
+  }
+  .protocol-check { grid-area: check; }
+  .protocol-name { grid-area: name; }
+  .protocol-row select { grid-area: auth; width: 100%; }
+  .protocol-row .protocol-base-url { grid-area: base; width: 100%; }
+  .protocol-order-actions { grid-area: order; }
+  .protocol-probe-cell { grid-area: probe; }
+  .channel-key-workspace { grid-template-columns: minmax(168px, 196px) minmax(0, 1fr); gap: 14px; }
+  .channel-mapping-batch-actions { padding-left: 0; border-left: 0; }
+}
+
 @media (max-width: 640px) {
   .channel-form-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; overflow: visible; }
   .channel-form-tab { min-height: 44px; padding: 0 2px; font-size: 12px; }
@@ -2876,25 +2918,11 @@ onMounted(() => {
   .channel-form .field small { font-size: 12px; }
   .channel-form .button.mini { min-height: 40px; }
 
-  .protocol-table-head { display: none; }
-  .protocol-row {
-    grid-template-columns: 32px minmax(0, 1fr) auto;
-    grid-template-areas:
-      "check name order"
-      "auth auth auth"
-      "base base base"
-      "probe probe probe";
-    gap: 8px;
-    padding: 10px;
-  }
-  .protocol-check { grid-area: check; min-height: 44px; }
+  .protocol-check { min-height: 44px; }
   .protocol-check input { width: 18px; height: 18px; }
-  .protocol-name { grid-area: name; }
-  .protocol-row select { grid-area: auth; width: 100%; min-height: 44px; font-size: 16px; }
-  .protocol-row .protocol-base-url { grid-area: base; width: 100%; min-height: 44px; font-size: 16px; }
-  .protocol-order-actions { grid-area: order; }
+  .protocol-row select { min-height: 44px; font-size: 16px; }
+  .protocol-row .protocol-base-url { min-height: 44px; font-size: 16px; }
   .protocol-order-actions .icon-button { width: 40px; height: 40px; }
-  .protocol-probe-cell { grid-area: probe; }
   .protocol-probe-row { align-items: flex-start; flex-direction: column; gap: 7px; }
 
   .channel-key-accordion { gap: 7px; }
@@ -2928,6 +2956,7 @@ onMounted(() => {
 /* 降低透明度时，渠道表单与密钥区的玻璃表面回退到实色。 */
 @media (prefers-reduced-transparency: reduce) {
   .channel-form-empty,
+  .channel-routing-card,
   .channel-key-nav-item.is-active,
   .channel-key-detail,
   .channel-key-accordion-item,

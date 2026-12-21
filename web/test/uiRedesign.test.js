@@ -126,4 +126,32 @@ describe('UI 重构：桌面与移动端结构及无障碍回退约束', () => {
     assert.equal(narrow.includes('.live-route-count { display: none; }'), false, '移动端不应隐藏模型在途计数角标')
     assert.match(source, /@media \(prefers-reduced-transparency: reduce\)/)
   })
+
+  it('style.css 移除旧版冲突的渠道映射与密钥页签规则，并提供全局 .check-row 样式', () => {
+    const css = read('../src/style.css')
+    assert.equal(css.includes('.channel-canonical-row {'), false, 'style.css 不应残留旧版 3 列 .channel-canonical-row 规则')
+    assert.equal(css.includes('.channel-key-tabs {'), false, 'style.css 不应残留旧版横向 .channel-key-tabs 规则')
+    assert.match(css, /\.check-row\s*\{[^}]*display:\s*flex/)
+    assert.match(css, /\.request-overrides-details\s*\{[^}]*border:/)
+  })
+
+  it('ChannelsView.vue 修复模型映射重叠、对齐列宽、820px 协议换行并补齐移动端未定价提示', () => {
+    const source = read('../src/components/ChannelsView.vue')
+    assert.match(source, /\.channel-canonical-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/)
+    assert.match(source, /\.channel-canonical-header,\s*\.channel-canonical-main\s*\{[^}]*grid-template-columns:\s*20px minmax\(0, 1\.15fr\) 28px minmax\(0, 1\.85fr\)/)
+    assert.match(source, /@media \(max-width: 820px\)[\s\S]*?\.protocol-row\s*\{/)
+    assert.match(source, /channel-mobile-price-warning/)
+    assert.match(source, /channel-routing-card/)
+  })
+
+  it('ChannelKeyDisablePolicyModal.vue 与 ChannelKeyEditor.vue 修复警示类名、失效响应式规则与透明降级', () => {
+    const policy = read('../src/components/ChannelKeyDisablePolicyModal.vue')
+    assert.equal(policy.includes('callout warn"'), false, '不应使用未定义的 .callout.warn 类名')
+    assert.match(policy, /callout warning/)
+    assert.match(policy, /@media \(prefers-reduced-transparency: reduce\)/)
+
+    const editor = read('../src/components/ChannelKeyEditor.vue')
+    assert.doesNotMatch(editor, /\.channel-key-editor-head\s*\{[^}]*grid-template-columns/)
+    assert.match(editor, /\.channel-key-quota,\s*\.channel-key-models-panel/)
+  })
 })

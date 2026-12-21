@@ -147,11 +147,26 @@ onMounted(loadProviders)
 .quota-panel { display: grid; gap: 16px; min-width: 0; }
 .quota-panel p { margin: 0; overflow-wrap: anywhere; }
 .quota-unsaved { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.quota-result { border-top: 1px solid var(--glass-line); padding-top: 18px; display: grid; gap: 14px; }
+.quota-result {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--glass-line);
+  border-radius: 12px;
+  background: var(--glass-field);
+}
 .quota-result-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .quota-balance { font-size: 28px; line-height: 1.3; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .quota-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 20px; margin: 0; font-size: 13px; }
 .quota-facts dt { color: var(--muted); }
 .quota-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .quota-key-id { display: block; margin-top: 4px; font-size: 11px; line-height: 1.5; }
+@media (prefers-reduced-transparency: reduce) {
+  .quota-result {
+    background: var(--panel);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
 </style>

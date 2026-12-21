@@ -306,7 +306,13 @@ function addManualModels(): void {
 <style scoped>
 .key-proxy, .key-proxy .field { grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .key-proxy-url { overflow-wrap: anywhere; user-select: all; }
-.channel-key-quota { min-width: 0; border-top: 1px solid var(--glass-line); padding-top: 16px; }
+.channel-key-quota {
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--glass-line);
+  border-radius: 10px;
+  background: var(--glass-field);
+}
 .channel-key-quota > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .channel-key-quota > summary .badge { margin-left: 8px; }
 .channel-key-quota > p { margin: 12px 0; overflow-wrap: anywhere; }
@@ -470,14 +476,14 @@ function addManualModels(): void {
 }
 
 .channel-key-delete {
+  height: auto;
   min-height: 34px;
   color: var(--danger);
 }
 
-@media (max-width: 900px) {
-  .channel-key-editor-head {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.channel-key-delete:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger-fill) 42%, var(--glass-line));
+  background: var(--danger-soft);
 }
 
 @media (max-width: 760px) {
@@ -492,8 +498,13 @@ function addManualModels(): void {
   }
 
   .channel-key-editor-head {
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
+    align-items: stretch;
     gap: 12px;
+  }
+
+  .channel-key-editor-head > .field:first-child {
+    flex: none;
   }
 
   .channel-key-status-row {
@@ -545,6 +556,7 @@ function addManualModels(): void {
 /* 降低透明度时，编辑器内部的玻璃卡片回退到实色。 */
 @media (prefers-reduced-transparency: reduce) {
   .channel-key-editor,
+  .channel-key-quota,
   .channel-key-models-panel,
   .channel-key-rate-limit-row {
     background: var(--panel);
