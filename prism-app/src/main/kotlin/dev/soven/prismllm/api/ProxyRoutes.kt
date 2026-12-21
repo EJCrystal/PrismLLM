@@ -1932,6 +1932,7 @@ private suspend fun runSearchConversation(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        if (e is GatewayError) throw e
         throw GatewayError(
             HttpStatusCode.BadGateway, "web_search_failed",
             "web_search 代理失败: ${e.message ?: e::class.simpleName}", "api_error",

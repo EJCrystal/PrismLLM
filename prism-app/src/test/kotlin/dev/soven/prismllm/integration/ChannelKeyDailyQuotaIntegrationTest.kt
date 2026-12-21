@@ -1054,6 +1054,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
                     setBody("""{"model":"search-failed-round-model","input":"latest go","tools":[{"type":"web_search"}]}""")
                 }
                 assertEquals(HttpStatusCode.BadGateway, response.status, response.bodyAsText())
+                assertTrue(response.bodyAsText().contains("upstream_error"), response.bodyAsText())
                 assertEquals(1, fake.requests.size)
                 awaitCondition("失败搜索轮次仍结算已产生用量并停用", timeoutMs = 5_000) {
                     val usage = app.channelKeyDailyUsageRepository.usage(key.id, period, key.rateLimit.resetRevision)
