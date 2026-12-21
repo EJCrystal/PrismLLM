@@ -15,7 +15,11 @@ import dev.soven.prismllm.shared.redaction.SseRestoreWriter
 import dev.soven.prismllm.proxy.search.ConversationPart
 
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
+import dev.soven.prismllm.quota.domain.quotaTokensFromUsage
+import dev.soven.prismllm.pricing.domain.BillingRequest
+import dev.soven.prismllm.pricing.domain.PricingCalculator
 import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
+import dev.soven.prismllm.proxy.ChannelQuotaCharge
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
@@ -65,6 +69,8 @@ import dev.soven.prismllm.proxy.trackResponse
 import dev.soven.prismllm.resilience.CandidateCooldown
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitReason
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.resilience.CooldownPermit
 import dev.soven.prismllm.resilience.FailureKind
@@ -140,6 +146,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import java.math.BigDecimal
 import java.util.UUID
 import org.slf4j.LoggerFactory
 
@@ -268,6 +275,8 @@ private suspend fun handleProxyRequest(
     var redactionComparisonCacheKey: String? = null
     var clientKey: ClientKeyRecord? = null
     var requestLimitLease: RequestLimitLease? = null
+    val channelQuotaCharges = mutableListOf<ChannelQuotaCharge>()
+    var quotaSettlementPending = false
     var alias = "unknown"
     var channelId: String? = null
     var channelName: String? = null
@@ -467,12 +476,20 @@ private suspend fun handleProxyRequest(
         var rateLimitRetryAfterMs: Long? = null
         var rateLimitReason: ChannelKeyRateLimitReason? = null
         val rateLimitedCandidates = mutableSetOf<RouteCandidate>()
-        fun rememberRateLimitDenial(candidate: RouteCandidate, decision: ChannelKeyRateLimitDecision.Denied) {
+        fun rememberRateLimitDenial(candidate: RouteCandidate, reason: ChannelKeyRateLimitReason, retryAfterMs: Long) {
             rateLimitedCandidates += candidate
             val current = rateLimitRetryAfterMs
-            if (current == null || decision.retryAfterMs < current) {
-                rateLimitRetryAfterMs = decision.retryAfterMs
-                rateLimitReason = decision.reason
+            if (current == null || retryAfterMs < current) {
+                rateLimitRetryAfterMs = retryAfterMs
+                rateLimitReason = reason
+            }
+        }
+        fun rememberQuotaDenial(candidate: RouteCandidate, state: ProxyState) {
+            state.quotaDeniedReason?.let { reason ->
+                app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, reason.metricValue)
+                rememberRateLimitDenial(candidate, reason, state.quotaDeniedRetryAfterMs)
+            } ?: run {
+                quotaSettlementPending = true
             }
         }
 
@@ -534,6 +551,10 @@ private suspend fun handleProxyRequest(
             if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
             // 首 token 软阈值按本次尝试计时，不继承前面候选消耗掉的时间。
             val attemptStartedNanos = System.nanoTime()
+            state.attemptUsage = null
+            state.quotaDenied = false
+            state.quotaDeniedReason = null
+            state.quotaDeniedRetryAfterMs = 0
             state.attemptFirstTokenMs = null
             state.upstreamStatus = null
             state.upstreamReportedModel = null
@@ -578,6 +599,10 @@ private suspend fun handleProxyRequest(
             if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
             pricingModelId = candidate.pricingModelId
             pricingSnapshot = resolvedPricing
+            var dailyLease: ChannelKeyDailyLease? = null
+            var searchQuotaHooks: SearchQuotaHooks? = null
+            var attemptSucceeded = false
+            var quotaError: GatewayError? = null
             upstreamAttempts += 1
             phase = FailureStage.UPSTREAM
             val pendingRetryFrom = retryFrom
@@ -628,7 +653,7 @@ private suspend fun handleProxyRequest(
                     failoverReason = failoverReason,
                 )
                 attemptEvents += attempt
-                state.liveTrace?.attemptFinished(attempt, state.usage)
+                state.liveTrace?.attemptFinished(attempt, addUsage(state.usage, state.attemptUsage))
                 app.routeCandidateStats.record(attempt, stream)
                 app.notificationRuntime.observe(attempt)
             }
@@ -642,42 +667,101 @@ private suspend fun handleProxyRequest(
                         if (!app.keyAutoDisableRepository.isAvailable(channelKey)) {
                             throw CandidateUnavailableException(RouteSkipReasons.KEY_DISABLED)
                         }
-                        // 到期临时密钥先原子抢探测租约；抢不到说明已有并发探测，直接换候选。
-                        if (channelKey.state == ChannelKeyState.AUTO_TEMPORARY) {
-                            val leaseMs = maxOf(
-                                KeyAutoDisableRepository.PROBE_LEASE_MS,
-                                app.config.firstTokenTimeoutMs + 5_000,
-                                app.config.totalTimeoutMs + 5_000,
-                            )
-                            // 请求转换在抢租约前完成，避免转换失败留下未释放的探测租约。
-                            // 搜索代理会先把内置 web_search 改写成普通函数工具，探测也必须用改写后的请求。
-                            val probeRequest = if (webSearchProxy) {
-                                prepareResponsesSearchRequest(requestJson, syntheticWebSearchName(requestJson))
-                            } else {
-                                requestJson
+                    }
+                    // 定价、可用性和请求转换都在本地预检完成后再占用每日请求名额。
+                    val preparedRequest = if (searchRuntime == null) {
+                        prepareUpstreamRequest(
+                            app, call, requestJson, candidate, alias, state, protocol, attemptProtocol ?: protocol,
+                            globalOverrides, headerProfiles, clientKey?.id, stream = stream,
+                        )
+                    } else {
+                        val probeRequest = prepareResponsesSearchRequest(requestJson, syntheticWebSearchName(requestJson))
+                        ProtocolConversion.convertRequest(
+                            protocol,
+                            attemptProtocol ?: protocol,
+                            probeRequest,
+                            candidate.upstreamModel,
+                        )
+                        null
+                    }
+                    if (channelKey != null && channelKey.state == ChannelKeyState.AUTO_TEMPORARY) {
+                        val leaseMs = maxOf(
+                            KeyAutoDisableRepository.PROBE_LEASE_MS,
+                            app.config.firstTokenTimeoutMs + 5_000,
+                            app.config.totalTimeoutMs + 5_000,
+                        )
+                        val probeLease = resources.claimProbe {
+                            app.keyAutoDisableRepository.claimProbe(channelKey, leaseMs = leaseMs)
+                        }
+                        if (probeLease == null) throw CandidateUnavailableException(RouteSkipReasons.KEY_PROBE_BUSY)
+                    }
+                    if (channelKey != null) {
+                        when (val dailyDecision = app.channelKeyDailyQuotaService.acquire(channelKey)) {
+                            ChannelKeyDailyDecision.SettlementPending -> {
+                                quotaSettlementPending = true
+                                markSkipped(candidate, RouteSkipReasons.KEY_QUOTA_SETTLEMENT_PENDING)
+                                quotaError = GatewayError(
+                                    HttpStatusCode.BadGateway,
+                                    "no_candidate",
+                                    "密钥用量结算待恢复，请尝试其他候选",
+                                    "api_error",
+                                    retryable = true,
+                                )
+                                return@withReader
                             }
-                            ProtocolConversion.convertRequest(
-                                protocol,
-                                attemptProtocol ?: protocol,
-                                probeRequest,
-                                candidate.upstreamModel,
-                            )
-                            val probeLease = resources.claimProbe {
-                                app.keyAutoDisableRepository.claimProbe(channelKey, leaseMs = leaseMs)
+                            is ChannelKeyDailyDecision.Denied -> {
+                                app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, dailyDecision.reason.metricValue)
+                                rememberRateLimitDenial(candidate, dailyDecision.reason, dailyDecision.retryAfterMs)
+                                markSkipped(candidate, rateLimitSkipReason(dailyDecision.reason))
+                                quotaError = GatewayError(
+                                    HttpStatusCode.BadGateway,
+                                    "no_candidate",
+                                    "密钥准入被限流，请尝试其他候选",
+                                    "api_error",
+                                    retryable = true,
+                                )
+                                return@withReader
                             }
-                            if (probeLease == null) throw CandidateUnavailableException(RouteSkipReasons.KEY_PROBE_BUSY)
+                            is ChannelKeyDailyDecision.Allowed -> dailyLease = dailyDecision.lease
                         }
                     }
                     if (searchRuntime != null) {
+                        val searchQuota = if (candidate.channelKey?.rateLimit?.hasDailyLimit == true) SearchQuotaHooks(
+                            initialLease = dailyLease,
+                            acquire = {
+                                val key = candidate.channelKey
+                                if (key == null) null else when (
+                                    val decision = app.channelKeyDailyQuotaService.acquire(key)
+                                ) {
+                                    ChannelKeyDailyDecision.SettlementPending ->
+                                        throw SearchQuotaDeniedException(settlementPending = true)
+                                    is ChannelKeyDailyDecision.Denied -> throw SearchQuotaDeniedException(
+                                        reason = decision.reason,
+                                        retryAfterMs = decision.retryAfterMs,
+                                    )
+                                    is ChannelKeyDailyDecision.Allowed -> decision.lease
+                                }
+                            },
+                            settleCharge = { lease, usage, succeeded ->
+                                val tokens = usage?.let {
+                                    quotaTokensFromUsage(it.total, it.input, it.output)
+                                } ?: 0L
+                                val cost = calculateAttemptCost(usage, resolvedPricing, succeeded)
+                                if (tokens > 0 || cost.signum() > 0) {
+                                    channelQuotaCharges += ChannelQuotaCharge(lease, tokens, cost)
+                                }
+                            },
+                        ) else null
+                        searchQuotaHooks = searchQuota
                         if (stream) {
                             proxySearchStream(
                                 app, call, requestJson, candidate, alias, deadlineNanos, state,
-                                traceContext.traceparent, globalOverrides, headerProfiles, searchRuntime,
+                                traceContext.traceparent, globalOverrides, headerProfiles, searchRuntime, searchQuota,
                             )
                         } else {
                             proxySearchJson(
                                 app, call, requestJson, candidate, alias, deadlineNanos, state,
-                                traceContext.traceparent, globalOverrides, headerProfiles, searchRuntime,
+                                traceContext.traceparent, globalOverrides, headerProfiles, searchRuntime, searchQuota,
                             )
                         }
                     } else if (stream) {
@@ -699,16 +783,28 @@ private suspend fun handleProxyRequest(
                             globalOverrides = globalOverrides,
                             headerProfiles = headerProfiles,
                             clientKeyId = clientKey?.id,
+                            preparedInput = preparedRequest,
                         )
                     } else {
                         proxyJson(
                             app, call, requestJson, alias, candidate, deadlineNanos, state, protocol,
                             attemptProtocol ?: protocol, traceContext.traceparent, globalOverrides, headerProfiles,
                             clientKey?.id,
+                            preparedInput = preparedRequest,
                         )
                     }
                 }
+                val pendingQuotaError = quotaError
+                if (pendingQuotaError != null) {
+                    upstreamAttempts -= 1
+                    return pendingQuotaError
+                }
+                if (state.quotaDenied) {
+                    // 流式搜索的后续轮次被拒：响应已提交，无法故障转移；仍记录限流统计与停用结果。
+                    rememberQuotaDenial(candidate, state)
+                }
                 statusCode = state.statusCode
+                attemptSucceeded = state.errorCode == null && (state.committed || state.upstreamStatus in 200..299)
                 app.metrics.upstreamAttempt(
                     candidate.channel.name,
                     state.statusCode < 400 && state.errorCode == null,
@@ -717,6 +813,8 @@ private suspend fun handleProxyRequest(
                 if (state.errorCode == null) {
                     resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     recordKeyOutcome(app, candidate, KeyAttemptSignal.Success, requestId, resources.probeLease)
+                } else if (state.quotaDenied) {
+                    // 搜索后续轮次被每日额度拒绝：前序用量已记录，不计入密钥故障冷却。
                 } else {
                     // 首 token 之后才出现的流异常不算凭据失效，只进入渠道冷却；
                     // 若未在提交前记账（如 200 流内错误不重试并原样透传给调用方），仍需按规则记一次密钥结果。
@@ -742,10 +840,55 @@ private suspend fun handleProxyRequest(
                     HttpStatusCode.BadGateway, "no_candidate", "密钥已停用，请尝试其他候选", "api_error",
                     retryable = true,
                 )
+            } catch (e: SearchQuotaDeniedException) {
+                if (state.upstreamCallStarted) {
+                    recordAttempt(state.upstreamStatus ?: state.statusCode, null, state.committed, e.errorCode)
+                } else {
+                    upstreamAttempts -= 1
+                }
+                if (e.settlementPending) {
+                    quotaSettlementPending = true
+                    if (!state.upstreamCallStarted) markSkipped(candidate, RouteSkipReasons.KEY_QUOTA_SETTLEMENT_PENDING)
+                    GatewayError(
+                        HttpStatusCode.BadGateway,
+                        "no_candidate",
+                        "密钥用量结算待恢复，请尝试其他候选",
+                        "api_error",
+                        retryable = true,
+                    )
+                } else {
+                    val reason = checkNotNull(e.reason)
+                    app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, reason.metricValue)
+                    rememberRateLimitDenial(candidate, reason, e.retryAfterMs)
+                    if (!state.upstreamCallStarted) markSkipped(candidate, rateLimitSkipReason(reason))
+                    GatewayError(
+                        HttpStatusCode.BadGateway,
+                        "no_candidate",
+                        "密钥准入被限流，请尝试其他候选",
+                        "api_error",
+                        retryable = true,
+                    )
+                }
             } catch (e: GatewayError) {
                 if (e.code == "client_disconnect") {
                     recordAttempt(state.statusCode.takeIf { state.committed }, e, state.committed)
                     throw e
+                }
+                if (state.quotaDenied) {
+                    rememberQuotaDenial(candidate, state)
+                    recordAttempt(
+                        state.upstreamStatus ?: state.statusCode.takeIf { state.committed },
+                        e,
+                        state.committed,
+                        e.code,
+                    )
+                    return GatewayError(
+                        HttpStatusCode.BadGateway,
+                        "no_candidate",
+                        "密钥准入被限流，请尝试其他候选",
+                        "api_error",
+                        retryable = true,
+                    )
                 }
                 try {
                     currentCoroutineContext().ensureActive()
@@ -756,7 +899,7 @@ private suspend fun handleProxyRequest(
                 val resolvedError = applyRequestRuleAction(app, candidate, e, state)
                 app.metrics.upstreamError(candidate.channel.name, resolvedError.code)
                 val kind = classifyFailure(resolvedError)
-                if (kind != null) {
+                if (kind != null && !state.quotaDenied) {
                     resources.recordCooldown { app.candidateCooldown.recordFailure(it, kind, resolvedError.retryAfterMs) }
                         ?.let { trigger ->
                             app.metrics.upstreamCooldownStarted(candidate.channel.name, trigger.reason)
@@ -840,6 +983,42 @@ private suspend fun handleProxyRequest(
                     state.committed,
                 )
                 throw e
+            } finally {
+                val attemptUsage = state.attemptUsage
+                if (attemptUsage != null) {
+                    // 保留各上游尝试已上报的用量，与搜索多轮重试口径一致；失败尝试的用量仍归属产生它的渠道密钥租约。
+                    state.usage = addUsage(state.usage, attemptUsage)
+                }
+                val lease = dailyLease
+                if (searchRuntime == null && lease != null) {
+                    val tokens = attemptUsage?.let {
+                        quotaTokensFromUsage(it.total, it.input, it.output)
+                    } ?: 0L
+                    val cost = calculateAttemptCost(attemptUsage, resolvedPricing, attemptSucceeded)
+                    // 按次价格只在成功尝试产生；失败尝试无 usage 时费用为 0，成功请求即使无 usage 也计入按次价格。
+                    if (tokens > 0 || cost.signum() > 0) {
+                        channelQuotaCharges += ChannelQuotaCharge(lease, tokens, cost)
+                    }
+                }
+                val channelKey = candidate.channelKey
+                val exhaustedLeases = if (searchRuntime == null) {
+                    listOfNotNull(dailyLease?.takeIf { it.requestExhausted })
+                } else {
+                    searchQuotaHooks?.exhaustedLeases().orEmpty()
+                }
+                if (channelKey != null) {
+                    for (exhaustedLease in exhaustedLeases) {
+                        withContext(NonCancellable) {
+                            runCatching { app.channelKeyDailyQuotaService.disableAfterExhaustion(channelKey, exhaustedLease) }
+                                .onFailure { cause ->
+                                    proxyLogger.warn(
+                                        "每日请求额度用尽后停用密钥失败，keyId={}, exceptionType={}",
+                                        channelKey.id, cause.javaClass.simpleName,
+                                    )
+                                }
+                        }
+                    }
+                }
             }
         }
 
@@ -886,12 +1065,8 @@ private suspend fun handleProxyRequest(
                 }
                 if (rateDecision is ChannelKeyRateLimitDecision.Denied) {
                     app.metrics.upstreamKeyRateLimitSkipped(candidate.channel.name, rateDecision.reason.metricValue)
-                    rememberRateLimitDenial(candidate, rateDecision)
-                    val skipReason = when (rateDecision.reason) {
-                        ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> RouteSkipReasons.KEY_RATE_LIMIT_RPM
-                        ChannelKeyRateLimitReason.CONCURRENCY -> RouteSkipReasons.KEY_RATE_LIMIT_CONCURRENCY
-                    }
-                    markSkipped(candidate, skipReason)
+                    rememberRateLimitDenial(candidate, rateDecision.reason, rateDecision.retryAfterMs)
+                    markSkipped(candidate, rateLimitSkipReason(rateDecision.reason))
                     return@use GatewayError(
                         HttpStatusCode.BadGateway, "no_candidate", "密钥准入被限流，请尝试其他候选", "api_error",
                         retryable = true,
@@ -958,6 +1133,9 @@ private suspend fun handleProxyRequest(
             retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
             retryReason = error.code
         }
+        if (lastError == null && quotaSettlementPending) {
+            throw serviceUnavailable("quota_settlement_pending", "用量结算正在恢复，请稍后重试")
+        }
         if (
             lastError == null &&
             rateLimitRetryAfterMs != null &&
@@ -968,6 +1146,9 @@ private suspend fun handleProxyRequest(
                 "upstream_key_rate_limit_exceeded",
                 when {
                     rateLimitReason == ChannelKeyRateLimitReason.CONCURRENCY -> "上游密钥分组并发请求数已达上限"
+                    rateLimitReason == ChannelKeyRateLimitReason.DAILY_REQUESTS -> "上游密钥每日请求数已达上限"
+                    rateLimitReason == ChannelKeyRateLimitReason.DAILY_TOKENS -> "上游密钥每日 token 上限已达上限"
+                    rateLimitReason == ChannelKeyRateLimitReason.DAILY_USD -> "上游密钥每日 USD 费用已达上限"
                     else -> "上游密钥分组每分钟请求数已达上限"
                 },
                 "rate_limit_error",
@@ -1122,6 +1303,7 @@ private suspend fun handleProxyRequest(
                 redactionComparisonCacheKey = redactionComparisonCacheKey,
             ),
             lease = requestLimitLease,
+            channelQuotaCharges = channelQuotaCharges.toList(),
             elapsedMs = { (System.nanoTime() - startedAt) / 1_000_000 },
             priceSnapshot = pricingSnapshot,
             priceSnapshotCaptured = pricingSnapshotCaptured,
@@ -1250,10 +1432,22 @@ private object RouteSkipReasons {
     const val COOLDOWN = "cooldown"
     const val KEY_RATE_LIMIT_RPM = "key_rate_limit_rpm"
     const val KEY_RATE_LIMIT_CONCURRENCY = "key_rate_limit_concurrency"
+    const val KEY_RATE_LIMIT_DAILY_REQUESTS = "key_rate_limit_daily_requests"
+    const val KEY_RATE_LIMIT_DAILY_TOKENS = "key_rate_limit_daily_tokens"
+    const val KEY_RATE_LIMIT_DAILY_USD = "key_rate_limit_daily_usd"
     const val KEY_DISABLED = "key_disabled"
     const val KEY_PENDING_OUTCOME = "key_pending_outcome"
     const val KEY_PROBE_BUSY = "key_probe_busy"
+    const val KEY_QUOTA_SETTLEMENT_PENDING = "key_quota_settlement_pending"
     const val PROTOCOL_CONVERSION_UNSUPPORTED = "protocol_conversion_unsupported"
+}
+
+private fun rateLimitSkipReason(reason: ChannelKeyRateLimitReason): String = when (reason) {
+    ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> RouteSkipReasons.KEY_RATE_LIMIT_RPM
+    ChannelKeyRateLimitReason.CONCURRENCY -> RouteSkipReasons.KEY_RATE_LIMIT_CONCURRENCY
+    ChannelKeyRateLimitReason.DAILY_REQUESTS -> RouteSkipReasons.KEY_RATE_LIMIT_DAILY_REQUESTS
+    ChannelKeyRateLimitReason.DAILY_TOKENS -> RouteSkipReasons.KEY_RATE_LIMIT_DAILY_TOKENS
+    ChannelKeyRateLimitReason.DAILY_USD -> RouteSkipReasons.KEY_RATE_LIMIT_DAILY_USD
 }
 
 private fun safeTraceErrorCode(value: String?): String? = value
@@ -1284,6 +1478,7 @@ private fun classifyFailure(e: GatewayError): FailureKind? = when (e.code) {
 
 private val QUOTA_REJECTION_CODES = setOf(
     "daily_token_quota_exceeded",
+    "daily_request_quota_exceeded",
     "daily_cost_quota_exceeded",
     "concurrency_limit_exceeded",
     "key_rate_limit_exceeded",
@@ -1294,6 +1489,8 @@ private class ProxyState {
     var committed = false
     var statusCode = HttpStatusCode.OK.value
     var usage: Usage? = null
+    /** 当前候选尝试自身的用量；请求总用量在尝试结束时累加。 */
+    var attemptUsage: Usage? = null
     var firstTokenMs: Long? = null
     /** 本次尝试的首 token 耗时，每次尝试开始时重置。 */
     var attemptFirstTokenMs: Long? = null
@@ -1304,6 +1501,10 @@ private class ProxyState {
     var upstreamCallStarted = false
     var streamError: GatewayError? = null
     var errorCode: String? = null
+    /** 搜索代理后续轮次被每日额度拒绝，用于避免将额度拒绝记入密钥故障冷却。 */
+    var quotaDenied = false
+    var quotaDeniedReason: ChannelKeyRateLimitReason? = null
+    var quotaDeniedRetryAfterMs: Long = 0
     var upstreamErrorBody: String? = null
     var liveTrace: RoutingLiveTraceHandle? = null
     var redaction: RedactionSession? = null
@@ -1438,6 +1639,45 @@ private data class WebSearchRuntime(
     val available: Boolean get() = service.available
 }
 
+/** 搜索代理每轮上游调用都会占用并结算一次每日额度；首轮复用路由阶段已取得的租约。 */
+private class SearchQuotaHooks(
+    private val initialLease: ChannelKeyDailyLease?,
+    private val acquire: suspend () -> ChannelKeyDailyLease?,
+    private val settleCharge: suspend (ChannelKeyDailyLease, Usage?, Boolean) -> Unit,
+) {
+    private var nextLease: ChannelKeyDailyLease? = initialLease
+    private val leases = mutableListOf<ChannelKeyDailyLease>()
+
+    suspend fun acquireForCall(): ChannelKeyDailyLease? {
+        val lease = nextLease
+        if (lease != null) {
+            nextLease = null
+            leases += lease
+            return lease
+        }
+        val acquired = acquire()
+        if (acquired != null) leases += acquired
+        return acquired
+    }
+
+    suspend fun settle(lease: ChannelKeyDailyLease, usage: Usage?, succeeded: Boolean) {
+        settleCharge(lease, usage, succeeded)
+    }
+
+    fun exhaustedLeases(): List<ChannelKeyDailyLease> {
+        val all = if (initialLease != null && leases.none { it === initialLease }) leases + initialLease else leases
+        return all.filter { it.requestExhausted }
+    }
+}
+
+private class SearchQuotaDeniedException(
+    val settlementPending: Boolean = false,
+    val reason: ChannelKeyRateLimitReason? = null,
+    val retryAfterMs: Long = 0,
+) : RuntimeException(null, null, false, false) {
+    val errorCode: String get() = if (settlementPending) "quota_settlement_pending" else "key_rate_limit_exceeded"
+}
+
 /**
  * Responses 内置 web_search 的代理路径：把请求转成 Chat，注入普通 web_search
  * 函数工具，由网关代跑搜索并多轮续写，最后再编码回 Responses。
@@ -1454,6 +1694,7 @@ private suspend fun proxySearchStream(
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
     webSearch: WebSearchRuntime,
+    quotaHooks: SearchQuotaHooks? = null,
 ) {
     val responseId = "resp_" + UUID.randomUUID().toString().replace("-", "").take(24)
     val createdAt = System.currentTimeMillis() / 1000
@@ -1479,7 +1720,7 @@ private suspend fun proxySearchStream(
             val result = try {
                 runSearchConversation(
                     app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides,
-                    headerProfiles, webSearch,
+                    headerProfiles, webSearch, quotaHooks,
                 ) { part ->
                     emitParts(restorer?.accept(part) ?: listOf(part), markStreaming = true)
                 }
@@ -1510,9 +1751,11 @@ private suspend fun proxySearchJson(
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
     webSearch: WebSearchRuntime,
+    quotaHooks: SearchQuotaHooks? = null,
 ) {
     val result = runSearchConversation(
-        app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides, headerProfiles, webSearch,
+        app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides, headerProfiles,
+        webSearch, quotaHooks,
     )
     val responseId = "resp_" + UUID.randomUUID().toString().replace("-", "").take(24)
     val createdAt = System.currentTimeMillis() / 1000
@@ -1606,6 +1849,7 @@ private suspend fun runSearchConversation(
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
     webSearch: WebSearchRuntime,
+    quotaHooks: SearchQuotaHooks? = null,
     onPart: suspend (dev.soven.prismllm.proxy.search.ConversationPart) -> Unit = {},
 ): dev.soven.prismllm.proxy.search.SearchConversationResult {
     val toolName = syntheticWebSearchName(requestJson)
@@ -1615,15 +1859,16 @@ private suspend fun runSearchConversation(
         .mapNotNull { it as? JsonObject }
     val startedAt = System.nanoTime()
     val caller = searchChatCaller(
-        app, call, candidate, chatRequest, state, startedAt, traceparent, globalOverrides, headerProfiles,
+        app, call, candidate, chatRequest, state, startedAt, traceparent, globalOverrides, headerProfiles, quotaHooks,
     )
     // 第一轮之后不再强制调用工具，避免 tool_choice=required 让每一轮都被迫搜索。
     val followUpCaller = searchChatCaller(
-        app, call, candidate, withAutoToolChoice(chatRequest, toolName), state, startedAt, traceparent, globalOverrides, headerProfiles,
+        app, call, candidate, withAutoToolChoice(chatRequest, toolName), state, startedAt, traceparent, globalOverrides,
+        headerProfiles, quotaHooks,
     )
     val finalRequest = withoutSyntheticTool(chatRequest, toolName)
     val finalCaller = searchChatCaller(
-        app, call, candidate, finalRequest, state, startedAt, traceparent, globalOverrides, headerProfiles,
+        app, call, candidate, finalRequest, state, startedAt, traceparent, globalOverrides, headerProfiles, quotaHooks,
     )
     // 重试时保留前一候选已产生的用量：token 已经消耗，不能因为换候选而丢失。
     val previousUsage = state.usage
@@ -1638,12 +1883,12 @@ private suspend fun runSearchConversation(
             )
                 .run(messages, caller, followUpCaller, finalCaller, onPart) { roundUsage ->
                     attemptUsage = addUsage(attemptUsage, roundUsage)
-                    state.usage = addUsage(previousUsage, attemptUsage)
-                    state.liveTrace?.updateUsage(state.usage)
+                    state.attemptUsage = attemptUsage
+                    state.liveTrace?.updateUsage(addUsage(previousUsage, attemptUsage))
                 }
                 .also { result ->
-                    state.usage = addUsage(previousUsage, result.usage)
-                    state.liveTrace?.updateUsage(state.usage)
+                    state.attemptUsage = result.usage
+                    state.liveTrace?.updateUsage(addUsage(previousUsage, result.usage))
                 }
         }
     } catch (e: TimeoutCancellationException) {
@@ -1651,8 +1896,37 @@ private suspend fun runSearchConversation(
             HttpStatusCode.GatewayTimeout, "upstream_timeout", "上游响应超时", "timeout_error",
             retryable = true,
         )
-    } catch (e: GatewayError) {
-        throw e
+    } catch (e: SearchQuotaDeniedException) {
+        state.quotaDenied = true
+        state.quotaDeniedReason = e.reason
+        state.quotaDeniedRetryAfterMs = e.retryAfterMs
+        val error = if (e.settlementPending) {
+            GatewayError(
+                HttpStatusCode.ServiceUnavailable,
+                "quota_settlement_pending",
+                "用量结算正在恢复，请稍后重试",
+                "api_error",
+                retryable = true,
+            )
+        } else {
+            val reason = checkNotNull(e.reason)
+            val (code, message) = when (reason) {
+                ChannelKeyRateLimitReason.DAILY_REQUESTS -> "daily_request_quota_exceeded" to "上游密钥每日请求数已达上限"
+                ChannelKeyRateLimitReason.DAILY_TOKENS -> "daily_token_quota_exceeded" to "上游密钥每日 token 上限已达上限"
+                ChannelKeyRateLimitReason.DAILY_USD -> "daily_cost_quota_exceeded" to "上游密钥每日 USD 费用已达上限"
+                ChannelKeyRateLimitReason.CONCURRENCY -> "upstream_key_rate_limit_exceeded" to "上游密钥并发已达上限"
+                ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> "upstream_key_rate_limit_exceeded" to "上游密钥每分钟请求数已达上限"
+            }
+            GatewayError(
+                HttpStatusCode.TooManyRequests,
+                code,
+                message,
+                "rate_limit_error",
+                retryable = true,
+                retryAfterMs = e.retryAfterMs,
+            )
+        }
+        throw error
     } catch (e: dev.soven.prismllm.proxy.search.WebSearchException) {
         throw GatewayError(
             HttpStatusCode.BadGateway, "upstream_invalid_response",
@@ -1662,6 +1936,7 @@ private suspend fun runSearchConversation(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        if (e is GatewayError) throw e
         throw GatewayError(
             HttpStatusCode.BadGateway, "web_search_failed",
             "web_search 代理失败: ${e.message ?: e::class.simpleName}", "api_error",
@@ -1741,6 +2016,7 @@ private suspend fun searchChatCaller(
     traceparent: String,
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
+    quotaHooks: SearchQuotaHooks? = null,
 ): ChatCaller {
     val upstreamProtocol = GatewayProtocol.CHAT_COMPLETIONS
     val upstreamUrl = upstreamRequestUrl(candidate.channel.baseUrlFor(upstreamProtocol), upstreamProtocol, candidate.upstreamModel)
@@ -1751,56 +2027,75 @@ private suspend fun searchChatCaller(
         call, candidate, upstreamProtocol, authType, globalOverrides, headerProfiles, state.systemPromptSettings,
     )
     return ChatCaller { messages ->
-        withUpstreamClient(app, egressProxy) { egressClient ->
-            val body = buildJsonObject {
-                baseRequest.forEach { (key, value) ->
-                    if (key !in setOf("messages", "stream", "stream_options")) put(key, value)
-                }
-                put("messages", JsonArray(messages))
-                put("stream", false)
+        val body = buildJsonObject {
+            baseRequest.forEach { (key, value) ->
+                if (key !in setOf("messages", "stream", "stream_options")) put(key, value)
             }
-            val requestBody = policy.body(body, candidate.upstreamModel, app.config.requestBodyLimitBytes).toString()
-            app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
-                state.upstreamCallStarted = true
-                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, state.usage)
-                val response = egressClient.post(upstreamUrl) {
-                    applyUpstreamAuthentication(
-                        credential = credential,
-                        authType = authType,
-                        protocol = upstreamProtocol,
-                        anthropicVersion = call.request.headers["anthropic-version"],
-                        anthropicBeta = call.request.headers["anthropic-beta"],
-                    )
-                    header("traceparent", traceparent)
-                    header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                    policy.applyHeaders(this)
-                    setBody(TextContent(requestBody, ContentType.Application.Json))
+            put("messages", JsonArray(messages))
+            put("stream", false)
+        }
+        val requestBody = policy.body(body, candidate.upstreamModel, app.config.requestBodyLimitBytes).toString()
+        val quotaLease = quotaHooks?.acquireForCall()
+        var succeeded = false
+        var parsedUsage: Usage? = null
+        try {
+            withUpstreamClient(app, egressProxy) { egressClient ->
+                app.upstreamOccupancy.track(candidate.channel.id, candidate.credential.id, candidate.upstreamModel) {
+                    state.upstreamCallStarted = true
+                    state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, state.usage)
+                    val response = egressClient.post(upstreamUrl) {
+                        applyUpstreamAuthentication(
+                            credential = credential,
+                            authType = authType,
+                            protocol = upstreamProtocol,
+                            anthropicVersion = call.request.headers["anthropic-version"],
+                            anthropicBeta = call.request.headers["anthropic-beta"],
+                        )
+                        header("traceparent", traceparent)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        policy.applyHeaders(this)
+                        setBody(TextContent(requestBody, ContentType.Application.Json))
+                    }
+                    state.upstreamStatus = response.status.value
+                    if (state.attemptFirstTokenMs == null) {
+                        val firstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
+                        state.attemptFirstTokenMs = firstTokenMs
+                        state.firstTokenMs = firstTokenMs
+                        state.liveTrace?.firstToken(firstTokenMs)
+                    }
+                    val text = readSearchResponseBody(response)
+                    if (!response.status.isSuccess()) {
+                        // 失败响应也可能携带已产生的用量；解析后仍要按原租约结算。
+                        runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()?.let { errorJson ->
+                            parsedUsage = UsageParser.fromJson(errorJson)
+                            parsedUsage?.let { usage ->
+                                state.attemptUsage = addUsage(state.attemptUsage, usage)
+                                state.liveTrace?.updateUsage(addUsage(state.usage, state.attemptUsage))
+                            }
+                        }
+                        val rawError = upstreamException(
+                            response.status,
+                            text,
+                            retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
+                            upstreamProtocol,
+                            allowNativeMessagesError = false,
+                        )
+                        throw applyRequestRuleAction(app, candidate, rawError, state)
+                    }
+                    val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+                        ?: throw GatewayError(
+                            HttpStatusCode.BadGateway, "upstream_invalid_response", "上游返回了无效 JSON", "api_error",
+                            retryable = true,
+                        )
+                    state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
+                    parsedUsage = UsageParser.fromJson(json)
+                    succeeded = true
+                    json
                 }
-                state.upstreamStatus = response.status.value
-                if (state.attemptFirstTokenMs == null) {
-                    val firstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
-                    state.attemptFirstTokenMs = firstTokenMs
-                    state.firstTokenMs = firstTokenMs
-                    state.liveTrace?.firstToken(firstTokenMs)
-                }
-                val text = readSearchResponseBody(response)
-                if (!response.status.isSuccess()) {
-                    val rawError = upstreamException(
-                        response.status,
-                        text,
-                        retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
-                        upstreamProtocol,
-                        allowNativeMessagesError = false,
-                    )
-                    throw applyRequestRuleAction(app, candidate, rawError, state)
-                }
-                val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
-                    ?: throw GatewayError(
-                        HttpStatusCode.BadGateway, "upstream_invalid_response", "上游返回了无效 JSON", "api_error",
-                        retryable = true,
-                    )
-                state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
-                json
+            }
+        } finally {
+            if (quotaLease != null) {
+                quotaHooks?.settle(quotaLease, parsedUsage, succeeded)
             }
         }
     }
@@ -1916,8 +2211,9 @@ private suspend fun proxyStream(
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
     clientKeyId: String? = null,
+    preparedInput: PreparedUpstreamRequest? = null,
 ) {
-    val prepared = prepareUpstreamRequest(
+    val prepared = preparedInput ?: prepareUpstreamRequest(
         app, call, requestJson, candidate, alias, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = true,
     )
@@ -2220,8 +2516,9 @@ private suspend fun proxyJson(
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
     clientKeyId: String? = null,
+    preparedInput: PreparedUpstreamRequest? = null,
 ) {
-    val prepared = prepareUpstreamRequest(
+    val prepared = preparedInput ?: prepareUpstreamRequest(
         app, call, requestJson, candidate, alias, state, protocol, upstreamProtocol,
         globalOverrides, headerProfiles, clientKeyId, stream = false,
     )
@@ -2260,7 +2557,7 @@ private suspend fun proxyJson(
                 val rawJson = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                 val json = rawJson
                 state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
-                state.usage = runCatching {
+                val parsedUsage = runCatching {
                     json ?: return@runCatching null
                     when (upstreamProtocol) {
                         GatewayProtocol.CHAT_COMPLETIONS -> UsageParser.fromJson(json)
@@ -2269,6 +2566,8 @@ private suspend fun proxyJson(
                         GatewayProtocol.GEMINI -> UsageParser.fromGeminiJson(json)
                     }
                 }.getOrNull()
+                state.attemptUsage = parsedUsage
+                state.liveTrace?.updateUsage(addUsage(state.usage, parsedUsage))
                 val clientBody = if (protocol == upstreamProtocol) {
                     text
                 } else {
@@ -2606,8 +2905,8 @@ private fun recordUsage(line: String, state: ProxyState, protocol: GatewayProtoc
         GatewayProtocol.GEMINI -> UsageParser.fromGeminiJson(json)
     }
     if (usage != null) {
-        state.usage = state.usage?.mergeWith(usage, protocol) ?: usage
-        state.liveTrace?.updateUsage(state.usage)
+        state.attemptUsage = state.attemptUsage?.mergeWith(usage, protocol) ?: usage
+        state.liveTrace?.updateUsage(addUsage(state.usage, state.attemptUsage))
     }
 }
 
@@ -2806,6 +3105,25 @@ private fun Usage.mergeWith(next: Usage, protocol: GatewayProtocol): Usage {
         reasoning = next.reasoning ?: reasoning,
         total = total,
     )
+}
+
+private fun calculateAttemptCost(
+    usage: Usage?,
+    price: ResolvedModelPrice?,
+    succeeded: Boolean,
+): BigDecimal {
+    if (price == null) return BigDecimal.ZERO
+    return PricingCalculator.calculate(
+        BillingRequest(
+            usageKnown = usage?.known ?: false,
+            inputTokens = usage?.input,
+            outputTokens = usage?.output,
+            cachedTokens = usage?.cached,
+            cachedWriteTokens = usage?.cacheWrite,
+            succeeded = succeeded,
+        ),
+        price,
+    )?.amount ?: BigDecimal.ZERO
 }
 
 private fun ssePayload(line: String): String? {

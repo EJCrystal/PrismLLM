@@ -329,6 +329,15 @@ class FakeUpstream {
                 }
                 return
             }
+            "web-search-fail-with-usage" -> {
+                // 搜索首轮携带用量的失败响应：失败轮次同样应把已产生用量结算到渠道租约。
+                call.respondText(
+                    """{"error":{"message":"upstream failed","type":"api_error","code":"upstream_failed"},"usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}}""",
+                    ContentType.Application.Json,
+                    HttpStatusCode.InternalServerError,
+                )
+                return
+            }
             "oversized-search-response" -> {
                 call.respondText(oversizedPayload(9 * 1024 * 1024), ContentType.Application.Json)
                 return

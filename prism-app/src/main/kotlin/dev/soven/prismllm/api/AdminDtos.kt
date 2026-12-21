@@ -12,6 +12,7 @@ import dev.soven.prismllm.admin.domain.AdminAuditRecord
 import dev.soven.prismllm.admin.domain.UpstreamModelSyncSettingsRecord
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyUsage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.admin.domain.RedactionRequestRecord
 import dev.soven.prismllm.admin.domain.RedactionStatsRecord
@@ -128,9 +129,14 @@ data class ChannelModelMappingRequest(
  */
 @Serializable
 data class ChannelKeyRateLimitRequest(
-    val enabled: Boolean = true,
+    val enabled: Boolean? = null,
     val requestsPerMinute: Int? = null,
     val maxConcurrentRequests: Int? = null,
+    val dailyRequestLimit: Long? = null,
+    val dailyTokenLimit: Long? = null,
+    val dailyUsdLimit: String? = null,
+    val dailyResetTimezone: String? = null,
+    val dailyResetTime: String? = null,
 )
 
 /**
@@ -148,6 +154,7 @@ data class ChannelKeyRequest(
     val models: List<String> = emptyList(),
     val rateLimit: ChannelKeyRateLimitRequest? = null,
     val stateVersion: Long? = null,
+    val configVersion: Long? = null,
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,
     val quota: ChannelQuotaSettingsRequest? = null,
@@ -263,12 +270,35 @@ data class ChannelKeyRateLimitResponse(
     val enabled: Boolean = false,
     val requestsPerMinute: Int? = null,
     val maxConcurrentRequests: Int? = null,
+    val dailyRequestLimit: Long? = null,
+    val dailyTokenLimit: Long? = null,
+    val dailyUsdLimit: String? = null,
+    val dailyResetTimezone: String = "UTC",
+    val dailyResetTime: String = "00:00",
 )
 
 fun ChannelKeyRateLimitPolicy.toResponse() = ChannelKeyRateLimitResponse(
     enabled = enabled,
     requestsPerMinute = requestsPerMinute,
     maxConcurrentRequests = maxConcurrentRequests,
+    dailyRequestLimit = dailyRequestLimit,
+    dailyTokenLimit = dailyTokenLimit,
+    dailyUsdLimit = dailyUsdLimit?.stripTrailingZeros()?.toPlainString(),
+    dailyResetTimezone = resetSchedule.timezoneId,
+    dailyResetTime = resetSchedule.timeText,
+)
+
+@Serializable
+data class ChannelKeyDailyUsageResponse(
+    val requests: Long = 0,
+    val tokens: Long = 0,
+    val usdCost: String = "0",
+)
+
+fun ChannelKeyDailyUsage.toResponse() = ChannelKeyDailyUsageResponse(
+    requests = requests,
+    tokens = tokens,
+    usdCost = usdCost.stripTrailingZeros().toPlainString(),
 )
 
 @Serializable
@@ -280,7 +310,9 @@ data class ChannelKeyResponse(
     val credentialSet: Boolean,
     val models: List<String>,
     val rateLimit: ChannelKeyRateLimitResponse = ChannelKeyRateLimitResponse(),
+    val dailyUsage: ChannelKeyDailyUsageResponse = ChannelKeyDailyUsageResponse(),
     val stateVersion: Long = 0,
+    val configVersion: Long = 0,
     val autoDisableUntil: Long? = null,
     /** 临时停用到期后的探测租约；未到期时这条密钥仍不参与路由，管理台据此与后端口径对齐。 */
     val probeUntil: Long? = null,
@@ -290,7 +322,9 @@ data class ChannelKeyResponse(
     val modelsSyncedAt: Long? = null,
 )
 
-fun ChannelKeyRecord.toResponse() = ChannelKeyResponse(
+fun ChannelKeyRecord.toResponse(
+    dailyUsage: ChannelKeyDailyUsageResponse = ChannelKeyDailyUsageResponse(),
+) = ChannelKeyResponse(
     id = id,
     name = name,
     egressProxyId = egressProxyId,
@@ -298,7 +332,9 @@ fun ChannelKeyRecord.toResponse() = ChannelKeyResponse(
     credentialSet = credentialSet,
     models = models,
     rateLimit = rateLimit.toResponse(),
+    dailyUsage = dailyUsage,
     stateVersion = stateVersion,
+    configVersion = configVersion,
     autoDisableUntil = autoDisableUntil,
     probeUntil = probeUntil,
     autoDisableReason = autoDisableReason,
@@ -381,7 +417,9 @@ data class ChannelModelMappingResponse(
     val protocols: List<String>? = null,
 )
 
-fun ChannelRecord.toResponse() = ChannelResponse(
+fun ChannelRecord.toResponse(
+    dailyUsage: Map<String, ChannelKeyDailyUsage> = emptyMap(),
+) = ChannelResponse(
     id = id,
     name = name,
     baseUrl = baseUrl,
@@ -402,7 +440,9 @@ fun ChannelRecord.toResponse() = ChannelResponse(
             protocols = it.protocols?.map { protocol -> protocol.value },
         )
     },
-    keys = keys.map { it.toResponse() },
+    keys = keys.map { key ->
+        key.toResponse(dailyUsage[key.id]?.toResponse() ?: ChannelKeyDailyUsageResponse())
+    },
     egressProxies = egressProxies.map { it.toResponse() },
     modelMappingRevision = modelMappingRevision,
     requestOverrides = requestOverrides,
@@ -473,8 +513,12 @@ data class ClientKeyRequest(
     val name: String,
     val enabled: Boolean = true,
     val expiresAt: Long? = null,
+    val configVersion: Long? = null,
     val dailyTokenLimit: Long? = null,
     val dailyUsdLimit: String? = null,
+    val dailyRequestLimit: Long? = null,
+    val dailyResetTimezone: String? = null,
+    val dailyResetTime: String? = null,
     val maxConcurrentRequests: Int? = null,
     val requestsPerMinute: Int? = null,
     val accessPolicy: ClientKeyAccessPolicyDto? = null,
@@ -496,6 +540,9 @@ data class ClientKeyResponse(
     val expiresAt: Long?,
     val dailyTokenLimit: Long?,
     val dailyUsdLimit: String?,
+    val dailyRequestLimit: Long?,
+    val dailyResetTimezone: String,
+    val dailyResetTime: String,
     val maxConcurrentRequests: Int?,
     val requestsPerMinute: Int?,
     val quotaUsage: ClientKeyQuotaUsageResponse,
@@ -504,6 +551,7 @@ data class ClientKeyResponse(
     val revokedAt: Long?,
     val accessPolicy: ClientKeyAccessPolicyDto,
     val ipPolicy: ClientKeyIpPolicyDto,
+    val configVersion: Long,
 )
 
 /** 映射调用方密钥的完整管理读响应，尚未加载额度时使用默认用量。 */
@@ -515,6 +563,9 @@ fun ClientKeyRecord.toResponse() = ClientKeyResponse(
     expiresAt = expiresAt,
     dailyTokenLimit = quotas.dailyTokens,
     dailyUsdLimit = quotas.dailyUsdLimit?.stripTrailingZeros()?.toPlainString(),
+    dailyRequestLimit = quotas.dailyRequestLimit,
+    dailyResetTimezone = quotas.resetSchedule.timezoneId,
+    dailyResetTime = quotas.resetSchedule.timeText,
     maxConcurrentRequests = quotas.maxConcurrentRequests,
     requestsPerMinute = quotas.requestsPerMinute,
     quotaUsage = ClientKeyQuotaUsageResponse(),
@@ -523,6 +574,7 @@ fun ClientKeyRecord.toResponse() = ClientKeyResponse(
     revokedAt = revokedAt,
     accessPolicy = accessPolicy.toDto(),
     ipPolicy = ipPolicy.toDto(),
+    configVersion = configVersion,
 )
 
 /** 映射调用方密钥的完整管理读响应及已加载的额度用量。 */
@@ -534,6 +586,9 @@ fun ClientKeyRecord.toResponse(usage: ClientKeyQuotaUsageResponse) = ClientKeyRe
     expiresAt = expiresAt,
     dailyTokenLimit = quotas.dailyTokens,
     dailyUsdLimit = quotas.dailyUsdLimit?.stripTrailingZeros()?.toPlainString(),
+    dailyRequestLimit = quotas.dailyRequestLimit,
+    dailyResetTimezone = quotas.resetSchedule.timezoneId,
+    dailyResetTime = quotas.resetSchedule.timeText,
     maxConcurrentRequests = quotas.maxConcurrentRequests,
     requestsPerMinute = quotas.requestsPerMinute,
     quotaUsage = usage,
@@ -542,11 +597,13 @@ fun ClientKeyRecord.toResponse(usage: ClientKeyQuotaUsageResponse) = ClientKeyRe
     revokedAt = revokedAt,
     accessPolicy = accessPolicy.toDto(),
     ipPolicy = ipPolicy.toDto(),
+    configVersion = configVersion,
 )
 
 fun quotaUsageResponse(usage: ClientKeyQuotaUsage) = ClientKeyQuotaUsageResponse(
     dailyTokens = usage.dailyTokens,
     dailyUsdCost = usage.dailyUsdCost.stripTrailingZeros().toPlainString(),
+    dailyRequests = usage.dailyRequests,
     concurrentRequests = usage.concurrentRequests,
     currentMinuteRequests = usage.currentMinuteRequests,
 )
@@ -555,6 +612,7 @@ fun quotaUsageResponse(usage: ClientKeyQuotaUsage) = ClientKeyQuotaUsageResponse
 data class ClientKeyQuotaUsageResponse(
     val dailyTokens: Long = 0,
     val dailyUsdCost: String = "0",
+    val dailyRequests: Long = 0,
     val concurrentRequests: Int = 0,
     val currentMinuteRequests: Int = 0,
 )
@@ -819,6 +877,9 @@ data class ClientKeyCreatedResponse(
     val expiresAt: Long?,
     val dailyTokenLimit: Long?,
     val dailyUsdLimit: String?,
+    val dailyRequestLimit: Long?,
+    val dailyResetTimezone: String,
+    val dailyResetTime: String,
     val maxConcurrentRequests: Int?,
     val requestsPerMinute: Int?,
     val createdAt: Long,
@@ -826,6 +887,7 @@ data class ClientKeyCreatedResponse(
     val revokedAt: Long?,
     val accessPolicy: ClientKeyAccessPolicyDto,
     val ipPolicy: ClientKeyIpPolicyDto,
+    val configVersion: Long,
 )
 
 /** 创建或轮换时一次性回显凭据与完整访问范围。 */
@@ -838,6 +900,9 @@ fun ClientKeyRecord.toCreatedResponse(rawKey: String) = ClientKeyCreatedResponse
     expiresAt = expiresAt,
     dailyTokenLimit = quotas.dailyTokens,
     dailyUsdLimit = quotas.dailyUsdLimit?.stripTrailingZeros()?.toPlainString(),
+    dailyRequestLimit = quotas.dailyRequestLimit,
+    dailyResetTimezone = quotas.resetSchedule.timezoneId,
+    dailyResetTime = quotas.resetSchedule.timeText,
     maxConcurrentRequests = quotas.maxConcurrentRequests,
     requestsPerMinute = quotas.requestsPerMinute,
     createdAt = createdAt,
@@ -845,6 +910,7 @@ fun ClientKeyRecord.toCreatedResponse(rawKey: String) = ClientKeyCreatedResponse
     revokedAt = revokedAt,
     accessPolicy = accessPolicy.toDto(),
     ipPolicy = ipPolicy.toDto(),
+    configVersion = configVersion,
 )
 
 /**

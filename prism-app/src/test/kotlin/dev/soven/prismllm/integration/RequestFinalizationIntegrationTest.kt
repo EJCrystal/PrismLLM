@@ -3,7 +3,7 @@ package dev.soven.prismllm.integration
 import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
-import dev.soven.prismllm.quota.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol

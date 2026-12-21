@@ -282,6 +282,17 @@ export interface ChannelKeyRateLimit {
   enabled: boolean
   requestsPerMinute: number | null
   maxConcurrentRequests: number | null
+  dailyRequestLimit: number | null
+  dailyTokenLimit: number | null
+  dailyUsdLimit: string | null
+  dailyResetTimezone: string
+  dailyResetTime: string
+}
+
+export interface ChannelKeyDailyUsage {
+  requests: number
+  tokens: number
+  usdCost: string
 }
 
 export interface ChannelKey {
@@ -295,7 +306,9 @@ export interface ChannelKey {
   autoSyncModels?: boolean
   modelsSyncedAt?: number | null
   rateLimit: ChannelKeyRateLimit
+  dailyUsage?: ChannelKeyDailyUsage
   stateVersion: number
+  configVersion?: number
   autoDisableUntil: number | null
   probeUntil: number | null
   autoDisableReason: string | null
@@ -444,6 +457,11 @@ export interface ChannelKeyRateLimitRequest {
   enabled?: boolean
   requestsPerMinute?: number | null
   maxConcurrentRequests?: number | null
+  dailyRequestLimit?: number | null
+  dailyTokenLimit?: number | null
+  dailyUsdLimit?: string | null
+  dailyResetTimezone?: string | null
+  dailyResetTime?: string | null
 }
 
 export interface ChannelKeyRequest {
@@ -455,6 +473,7 @@ export interface ChannelKeyRequest {
   autoSyncModels?: boolean
   rateLimit?: ChannelKeyRateLimitRequest | null
   stateVersion?: number
+  configVersion?: number
   egressProxyId?: string | null
   clearEgressProxy?: boolean
   quota?: ChannelQuotaSettingsRequest | null
@@ -599,6 +618,7 @@ export type SystemPromptSettingsRequest = Omit<SystemPromptSettings, 'updatedAt'
 export interface ClientKeyQuotaUsage {
   dailyTokens: number
   dailyUsdCost: string
+  dailyRequests: number
   concurrentRequests: number
   currentMinuteRequests: number
 }
@@ -673,6 +693,9 @@ export interface ClientKey {
   expiresAt: number | null
   dailyTokenLimit: number | null
   dailyUsdLimit: string | null
+  dailyRequestLimit: number | null
+  dailyResetTimezone: string
+  dailyResetTime: string
   maxConcurrentRequests: number | null
   requestsPerMinute: number | null
   quotaUsage: ClientKeyQuotaUsage
@@ -681,14 +704,19 @@ export interface ClientKey {
   revokedAt: number | null
   accessPolicy: ClientKeyAccessPolicy
   ipPolicy: ClientKeyIpPolicy
+  configVersion?: number
 }
 
 export interface ClientKeyRequest {
   name: string
   enabled?: boolean
   expiresAt?: number | null
+  configVersion?: number | null
   dailyTokenLimit?: number | null
   dailyUsdLimit?: string | null
+  dailyRequestLimit?: number | null
+  dailyResetTimezone?: string | null
+  dailyResetTime?: string | null
   maxConcurrentRequests?: number | null
   requestsPerMinute?: number | null
   /** 更新省略或传 null 时保留已有范围；完整对象原子替换三个维度。 */

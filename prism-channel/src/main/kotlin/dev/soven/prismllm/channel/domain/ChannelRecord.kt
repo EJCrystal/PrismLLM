@@ -3,10 +3,13 @@ package dev.soven.prismllm.channel.domain
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDisableMode
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.shared.crypto.EncryptedCredential
+import dev.soven.prismllm.shared.domain.DailyResetSchedule
+import dev.soven.prismllm.shared.domain.MAX_DAILY_COST_LIMIT
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamCredential
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.effectiveBaseUrl
+import java.math.BigDecimal
 
 /**
  * 渠道记录。上游凭据只以密文形式存在，读取时按需解密。
@@ -43,6 +46,12 @@ data class ChannelKeyRateLimitPolicy(
     val enabled: Boolean = false,
     val requestsPerMinute: Int? = null,
     val maxConcurrentRequests: Int? = null,
+    val dailyRequestLimit: Long? = null,
+    val dailyTokenLimit: Long? = null,
+    val dailyUsdLimit: BigDecimal? = null,
+    val resetSchedule: DailyResetSchedule = DailyResetSchedule(),
+    /** 重置规则代次；规则变更时递增，用于隔离切换前后的账本与结算。 */
+    val resetRevision: Long = 0,
 ) {
     init {
         require(requestsPerMinute == null || requestsPerMinute in 1..1_000_000) {
@@ -51,13 +60,32 @@ data class ChannelKeyRateLimitPolicy(
         require(maxConcurrentRequests == null || maxConcurrentRequests in 1..100_000) {
             "最大并发请求数必须在 1..100000 之间"
         }
-        require(!enabled || requestsPerMinute != null || maxConcurrentRequests != null) {
-            "启用限流时至少需要配置每分钟请求数或最大并发请求数"
+        require(dailyRequestLimit == null || dailyRequestLimit >= 0) {
+            "每日请求数上限必须是非负整数"
+        }
+        require(dailyTokenLimit == null || dailyTokenLimit >= 0) {
+            "每日 token 上限必须是非负整数"
+        }
+        require(
+            dailyUsdLimit == null ||
+                (dailyUsdLimit.signum() >= 0 && dailyUsdLimit.scale() <= 8 && dailyUsdLimit < MAX_DAILY_COST_LIMIT),
+        ) {
+            "每日费用上限必须是非负数字，最多 8 位小数且小于 10000000000"
+        }
+        require(!enabled || hasAnyLimit) {
+            "启用限流时至少需要配置每分钟请求数、最大并发请求数或任一每日上限"
         }
     }
 
+    val hasAnyLimit: Boolean
+        get() = requestsPerMinute != null || maxConcurrentRequests != null ||
+            dailyRequestLimit != null || dailyTokenLimit != null || dailyUsdLimit != null
+
+    val hasDailyLimit: Boolean
+        get() = dailyRequestLimit != null || dailyTokenLimit != null || dailyUsdLimit != null
+
     val configured: Boolean
-        get() = enabled && (requestsPerMinute != null || maxConcurrentRequests != null)
+        get() = enabled && hasAnyLimit
 }
 
 /**
@@ -87,6 +115,8 @@ data class ChannelKeyRecord(
     val egressProxyId: String? = null,
     val autoSyncModels: Boolean = false,
     val modelsSyncedAt: Long? = null,
+    /** 密钥配置版本；规则/授权/状态变更递增，用于拒绝旧配置快照覆盖。 */
+    val configVersion: Long = 0,
 ) : UpstreamCredential {
 
     override val enabled: Boolean get() = state == ChannelKeyState.ACTIVE

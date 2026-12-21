@@ -162,7 +162,12 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
       "rateLimit": {
         "enabled": true,
         "requestsPerMinute": 60,
-        "maxConcurrentRequests": 3
+        "maxConcurrentRequests": 3,
+        "dailyRequestLimit": 1000,
+        "dailyTokenLimit": 2000000,
+        "dailyUsdLimit": "5.00",
+        "dailyResetTimezone": "Asia/Shanghai",
+        "dailyResetTime": "08:30"
       }
     },
     {
@@ -180,6 +185,8 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   - **接口可返回的状态**：包含上述人工状态，以及由网关容灾规则自动触发的 `AUTO_TEMPORARY`（自动临时停用，到期后通过单探测抢占租约自愈）与 `AUTO_PERMANENT`（自动永久停用，需管理员人工重新启用）。客户端提交 `AUTO_*` 自动状态会被拒绝。
 - 凭据加密：网关入库前使用 `GATEWAY_MASTER_KEY` 进行 AES-256-GCM 加密，前端界面和读取接口永不回显明文。
 - `protocolBaseUrls`：可选的按协议基础地址覆盖，键为 `chat_completions`、`responses`、`messages` 或 `gemini`。未配置的协议继续使用渠道 `baseUrl`；模型发现、协议探测、连通性测试和数据面都使用解析后的地址。值必须以 `http://` 或 `https://` 开头，最长 500 个字符。更新时省略该字段保留原配置，传 `{}` 清除。
+- `keys[].rateLimit`：可选的渠道密钥主动限流规则，字段与调用方密钥的每日规则保持一致：`requestsPerMinute`、`maxConcurrentRequests`、`dailyRequestLimit`、`dailyTokenLimit`、`dailyUsdLimit`、`dailyResetTimezone`、`dailyResetTime`。`enabled=true` 时至少配置一项；默认时区 `UTC`、重置时刻 `00:00`，非法时区/时刻、负数或超过 `numeric(18,8)` 范围的金额返回 400 `invalid_channel`。每日请求数按实际上游尝试准入时原子占用；每日 token 与 USD 在响应结束后按准入周期结算。任一每日上限耗尽时密钥临时停用至下一次重置时间（`AUTO_TEMPORARY`，`autoDisableReason` 标明具体上限）。响应中的 `dailyUsage` 返回当前周期已用 `{requests, tokens, usdCost}`，渠道列表接口按各密钥重置规则计算周期。
+- 渠道密钥响应包含 `configVersion`；更新时提交该版本可拒绝基于旧快照覆盖规则（不匹配返回 409 `channel_key_config_changed`）。更新时省略 `rateLimit` 或其中的子字段沿用已有值；显式提交 `rateLimit: null` 需同时提交匹配的 `configVersion` 才会清除整条规则（旧客户端未带版本时仍保留原规则）；在已提交的 `rateLimit` 对象中显式将某子字段设为 `null` 会清空该限额；只提交 `dailyResetTimezone` 或 `dailyResetTime` 中的一项时，另一项沿用已有重置计划。
 - `modelMappings[].protocols`：可选的渠道模型级协议覆盖。省略或传 `null` 时，创建渠道继承渠道 `protocols`，更新渠道保留该模型原有覆盖（兼容旧管理台）；传 `[]` 明确恢复继承；传非空数组时，每项都必须是渠道已启用的协议，数组顺序即跨协议转换优先级。数据面转发、路由候选与连通性/智商/指纹测试都会遵循该模型的有效协议列表。
 
 #### 定时同步上游模型
@@ -430,9 +437,16 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 `POST /admin/api/client-keys` 支持配置精细化限制：
 - `requestsPerMinute`：按 UTC 固定分钟窗口限制单密钥每分钟请求数。
 - `maxConcurrentRequests`：单密钥同时处理并发上限。
-- `dailyTokenLimit`：按 UTC 自然日限制总 Token 数。
-- `dailyUsdLimit`：每日费用上限（USD）。
+- `dailyTokenLimit`：按密钥每日重置周期限制总 Token 数（软预算，请求结束后结算）。
+- `dailyUsdLimit`：按密钥每日重置周期限制 USD 费用（软预算）。
+- `dailyRequestLimit`：按密钥每日重置周期限制准入请求数；准入时原子占用名额，超限直接返回 429 `daily_request_quota_exceeded`，被其他准入条件拒绝的请求不消耗名额。
+- `dailyResetTimezone`：每日重置时区，IANA 时区名（如 `Asia/Shanghai`）；留空或 `null` 默认 `UTC`。
+- `dailyResetTime`：每日重置时刻，`HH:mm`（00:00–23:59）；留空或 `null` 默认 `00:00`。
 - `ipPolicy`：调用来源 IP 白名单和黑名单，支持 IPv4、IPv6 单个地址及 CIDR 网段，每份名单最多 256 条。
+
+每日重置规则按密钥单独生效：`dailyTokenLimit`、`dailyUsdLimit` 与 `dailyRequestLimit` 共享 `dailyResetTimezone` + `dailyResetTime` 计算的本地日窗口。响应始终回显规范化后的 `dailyResetTimezone` 与 `dailyResetTime`（未配置时为 `UTC` 与 `00:00`）；`quotaUsage` 增加 `dailyRequests`，仅在配置 `dailyRequestLimit` 时随准入累加。修改时区或时刻立即按新规则计算当前周期；若新旧规则对应当前周期不同，则递增该密钥的重置规则代次，旧代次账本保留审计、新窗口从空账本开始，旧请求的迟到结算仍写入原代次，不会污染新窗口。非法时区或时刻返回 400 `invalid_client_key`。
+
+调用方密钥响应包含 `configVersion`；更新时提交读取到的 `configVersion` 可防止旧页面快照覆盖并发修改（版本不匹配返回 409 `client_key_update_conflict`）。省略 `configVersion` 的旧版客户端在启停或编辑时，未提交的额度与重置字段保留原值；新版客户端提交 `configVersion` 后可显式置空以清除对应每日规则。
 
 创建和 `PUT /admin/api/client-keys/<id>` 更新示例：
 

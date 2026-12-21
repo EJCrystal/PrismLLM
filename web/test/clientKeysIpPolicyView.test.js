@@ -22,14 +22,16 @@ const unrestricted = () => ({ channels: { mode: 'unrestricted', ids: [] }, chann
 function fixture(ipPolicy = { allowlist: ['203.0.113.0/24', '2001:db8::/32'], denylist: ['203.0.113.9'] }) {
   return {
     id: 'key-1', name: 'scoped-client', keyPrefix: 'sk-gw-test', enabled: true, expiresAt: null,
-    dailyTokenLimit: null, dailyUsdLimit: null, maxConcurrentRequests: null, requestsPerMinute: null,
-    quotaUsage: { period: 0, tokens: 0, usdCost: '0', concurrentRequests: 0 },
+    dailyTokenLimit: null, dailyUsdLimit: null, dailyRequestLimit: null,
+    dailyResetTimezone: 'UTC', dailyResetTime: '00:00',
+    maxConcurrentRequests: null, requestsPerMinute: null,
+    quotaUsage: { dailyTokens: 0, dailyUsdCost: '0', dailyRequests: 0, concurrentRequests: 0, currentMinuteRequests: 0 },
     createdAt: 0, rotatedAt: null, revokedAt: null, accessPolicy: unrestricted(), ipPolicy,
   }
 }
 
 describe('调用方密钥页面 IP 规则交互', () => {
-  let server, component, app, requests, records
+  let server, component, app, requests, records, toasts
   const settle = async () => { await nextTick(); await delay(35); await nextTick() }
   const button = label => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === label || node.getAttribute('aria-label') === label || node.getAttribute('title') === label)
   async function click(label) {
@@ -47,6 +49,7 @@ describe('调用方密钥页面 IP 规则交互', () => {
   before(async () => {
     server = await createServer({ root: new URL('..', import.meta.url).pathname, configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' })
     const loaded = (await server.ssrLoadModule('/src/components/ClientKeysView.vue')).default
+    toasts = (await server.ssrLoadModule('/src/toast.ts')).toasts
     const { descriptor } = parse(readFileSync(new URL('../src/components/ClientKeysView.vue', import.meta.url), 'utf8'))
     const compiled = compile(descriptor.template.content, { mode: 'function', prefixIdentifiers: true, expressionPlugins: ['typescript'] })
     const { code } = await transform(compiled.code, { loader: 'ts' })
@@ -58,7 +61,13 @@ describe('调用方密钥页面 IP 规则交互', () => {
     }
     component = { ...loaded, ssrRender: undefined, render: new Function('Vue', code)(runtime), components, setup(props, context) { return { ...loaded.setup(props, context), ...components } } }
   })
-  afterEach(() => { app?.unmount(); app = null; document.body.innerHTML = ''; globalThis.fetch = originalFetch })
+  afterEach(() => {
+    app?.unmount()
+    app = null
+    document.body.innerHTML = ''
+    globalThis.fetch = originalFetch
+    if (toasts) toasts.splice(0)
+  })
   after(async () => { await server?.close(); dom.window.close() })
 
   async function mount(keys = [fixture()]) {
@@ -124,5 +133,106 @@ describe('调用方密钥页面 IP 规则交互', () => {
     await click('编辑')
     assert.equal(document.querySelector('#client-key-ip-allowlist').value, '')
     assert.equal(document.querySelector('#client-key-ip-denylist').value, '')
+  })
+
+  it('编辑时回显并提交每日请求上限与重置规则', async () => {
+    await mount([{
+      ...fixture(),
+      dailyRequestLimit: 120,
+      dailyResetTimezone: 'Asia/Shanghai',
+      dailyResetTime: '08:30',
+    }])
+    await click('编辑')
+    assert.equal(document.querySelector('#client-key-daily-request-limit').value, '120')
+    assert.equal(document.querySelector('#client-key-daily-reset-timezone').value, 'Asia/Shanghai')
+    assert.equal(document.querySelector('#client-key-daily-reset-time').value, '08:30')
+    await input('#client-key-daily-request-limit', '300')
+    await input('#client-key-daily-reset-timezone', 'America/New_York')
+    await input('#client-key-daily-reset-time', '12:15')
+    await click('保存修改')
+    const update = requests.find(request => request.method === 'PUT').body
+    assert.equal(update.dailyRequestLimit, 300)
+    assert.equal(update.dailyResetTimezone, 'America/New_York')
+    assert.equal(update.dailyResetTime, '12:15')
+  })
+
+  it('编辑时保留并提交大额每日费用上限的小数精度', async () => {
+    await mount([{ ...fixture(), dailyUsdLimit: '9999999999.99999999' }])
+    await click('编辑')
+    assert.equal(document.querySelector('#client-key-daily-usd-limit').value, '9999999999.99999999')
+    await click('保存修改')
+    const update = requests.find(request => request.method === 'PUT').body
+    assert.equal(update.dailyUsdLimit, '9999999999.99999999')
+  })
+
+  it('启停不提交额度与重置快照，避免覆盖其他管理员修改', async () => {
+    await mount([{
+      ...fixture(),
+      dailyRequestLimit: 50,
+      dailyResetTimezone: 'Asia/Tokyo',
+      dailyResetTime: '09:00',
+    }])
+    await click('停用')
+    const update = requests.find(request => request.method === 'PUT').body
+    assert.equal(update.enabled, false)
+    assert.equal(Object.hasOwn(update, 'dailyRequestLimit'), false)
+    assert.equal(Object.hasOwn(update, 'dailyResetTimezone'), false)
+    assert.equal(Object.hasOwn(update, 'dailyResetTime'), false)
+  })
+
+  it('新建密钥重置为 UTC 00:00 并清空上次编辑的每日配置', async () => {
+    await mount([{
+      ...fixture(),
+      dailyRequestLimit: 50,
+      dailyResetTimezone: 'Asia/Tokyo',
+      dailyResetTime: '09:00',
+    }])
+    await click('编辑')
+    await click('取消')
+    await click('新建密钥')
+    assert.equal(document.querySelector('#client-key-daily-request-limit').value, '')
+    assert.equal(document.querySelector('#client-key-daily-reset-timezone').value, 'UTC')
+    assert.equal(document.querySelector('#client-key-daily-reset-time').value, '00:00')
+  })
+
+  it('启停遇到配置版本冲突时刷新列表并提示重新操作', async () => {
+    await mount()
+    const baseFetch = globalThis.fetch
+    let getCount = 0
+    globalThis.fetch = async (url, options = {}) => {
+      const method = options.method ?? 'GET'
+      if (method === 'GET') getCount++
+      if (method === 'PUT') {
+        return new Response(
+          JSON.stringify({ error: { code: 'client_key_update_conflict', message: '配置已变化' } }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return baseFetch(url, options)
+    }
+    await click('停用')
+    assert.equal(getCount, 1)
+    assert.ok(toasts.some((item) => item.message.includes('密钥配置已变化，已刷新列表，请重新操作')))
+  })
+
+  it('保存遇到配置版本冲突时刷新列表并提示重新打开编辑', async () => {
+    await mount()
+    await click('编辑')
+    const baseFetch = globalThis.fetch
+    let getCount = 0
+    globalThis.fetch = async (url, options = {}) => {
+      const method = options.method ?? 'GET'
+      if (method === 'GET') getCount++
+      if (method === 'PUT') {
+        return new Response(
+          JSON.stringify({ error: { code: 'client_key_update_conflict', message: '配置已变化' } }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return baseFetch(url, options)
+    }
+    await click('保存修改')
+    assert.equal(getCount, 1)
+    assert.ok(toasts.some((item) => item.message.includes('密钥配置已变化，已刷新列表，请重新打开编辑后再保存')))
   })
 })

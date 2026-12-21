@@ -94,7 +94,7 @@ class RequestFinalizerTest {
             recordMetrics = {},
             submitRecord = logs::add,
             onFailure = { _, _, cause -> throw cause },
-            persistRequest = { _, _, _, _ -> persistCalls++ },
+            persistRequest = { _, _, _, _, _ -> persistCalls++ },
         ).finish(record(), lease())
 
         assertEquals(1, persistCalls)
@@ -117,7 +117,7 @@ class RequestFinalizerTest {
             recordMetrics = {},
             submitRecord = logs::add,
             onFailure = { _, stage, _ -> failures += stage },
-            persistRequest = { _, _, _, _ -> error("outbox closed") },
+            persistRequest = { _, _, _, _, _ -> error("outbox closed") },
         ).finish(record(), lease())
 
         assertEquals(1, settlements)
@@ -212,8 +212,8 @@ class RequestFinalizerTest {
     @Test
     fun `failed settlement releases only its own concurrency lease`() = runBlocking {
         val quota = ClientKeyQuotaService(
-            usageReader = { _, _ -> ClientKeyQuotaUsage() },
-            usageWriter = { _, _, _, _ -> error("database unavailable") },
+            usageReader = { _, _, _ -> ClientKeyQuotaUsage() },
+            usageWriter = { _, _, _, _, _ -> error("database unavailable") },
         )
         val limits = RequestLimitService(quota)
         val key = ClientKeyRecord(
@@ -337,7 +337,7 @@ class RequestFinalizerTest {
 
     private fun lease() = RequestLimitLease(
         rateLease = RequestRateLease("client", 0),
-        quotaLease = QuotaLease("client", 0),
+        quotaLease = QuotaLease("client", 0, 0),
     )
 
     private fun record() = RequestLogRecord(

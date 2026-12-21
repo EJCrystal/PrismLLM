@@ -73,7 +73,8 @@ import dev.soven.prismllm.channel.domain.key.KeyAutoDisablePolicy
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyIpPolicy
-import dev.soven.prismllm.quota.domain.parseDailyCostLimit
+import dev.soven.prismllm.shared.domain.parseDailyCostLimit
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import dev.soven.prismllm.requestlog.domain.ChannelCooldownSummary
 import dev.soven.prismllm.requestlog.domain.healthWindows
 import dev.soven.prismllm.requestlog.domain.UsageReportQuery
@@ -115,9 +116,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -407,8 +411,10 @@ fun Route.adminRoutes(app: GatewayApplication) {
 
         get("/channels") {
             call.requireAdmin(app)
-            call.respond(app.channelRepository.list().map { channel ->
-                channel.toResponse()
+            val channels = app.channelRepository.list()
+            val dailyUsage = app.channelKeyDailyQuotaService.currentUsages(channels.flatMap { it.keys })
+            call.respond(channels.map { channel ->
+                channel.toResponse(dailyUsage)
             })
         }
 
@@ -446,7 +452,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val credential = settings.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt)
             val updated = app.channelRepository.updateKeyQuota(id, keyId, settings.toSettings(), credential, settings.clearCredential)
                 ?: throw notFound("channel_key_not_found", "渠道或该渠道下的密钥不存在")
-            call.respond(updated.toResponse())
+            call.respond(channelResponse(app, updated))
         }
 
         put("/channels/{id}/quota-settings") {
@@ -457,7 +463,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val credential = settings.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt)
             val updated = app.channelRepository.updateQuota(id, settings.toSettings(), credential, settings.clearCredential)
                 ?: throw notFound("channel_not_found", "渠道不存在")
-            call.respond(updated.toResponse())
+            call.respond(channelResponse(app, updated))
         }
 
         get("/system-prompt-settings") {
@@ -649,7 +655,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 put("keyId", keyId)
                 put("modelCount", models.size)
             })
-            call.respond(refreshed.toResponse())
+            call.respond(channelResponse(app, refreshed))
         }
 
         post("/channels/model-discovery") {
@@ -1161,13 +1167,15 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 quotaCredential = request.quota?.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt),
                 egressProxies = normalizeChannelProxies(app, request.egressProxies.orEmpty()),
             )
-            call.respond(HttpStatusCode.Created, record.toResponse())
+            call.respond(HttpStatusCode.Created, channelResponse(app, record))
         }
 
         put("/channels/{id}") {
             call.requireAdmin(app)
             val id = call.requiredParam("id", "缺少渠道 id")
-            val request = call.receive<ChannelRequest>()
+            val (raw, request) = call.receiveJsonWithFields(ChannelRequest.serializer())
+            val presentFields = raw.keys
+            val rateLimitPresence = parseKeyRateLimitPresence(raw)
             validateChannel(request, credentialRequired = false)
             validateChannelProxyHosts(app, request)
             val protocols = request.protocols?.let(::parseProtocols)
@@ -1192,14 +1200,29 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     modelMappings ?: existing.modelMappings.filter { it.catalogActive },
                     effectiveProtocols,
                 )
-                val keys = normalizeUpdatedKeys(app, existing, request, modelMappings, encrypted)
+                val keys = normalizeUpdatedKeys(
+                    app, existing, request, modelMappings, encrypted, rateLimitPresence,
+                )
+                // 仅启停渠道时，旧管理台不会回传密钥规则；保留原值，避免覆盖正在生效的限流与重置规则。
+                val toggleOnly = request.enabled != existing.enabled && request.keys == null
+                val preserveModels = "models" !in presentFields && "modelMappings" !in presentFields
+                val effectiveKeys = if (toggleOnly && keys != null) keys.map { update ->
+                    val current = existing.keys.firstOrNull { it.id == update.id }
+                    if (current == null) update else update.copy(
+                        rateLimit = null,
+                        models = if (preserveModels) current.models else update.models,
+                        quota = null,
+                        quotaCredential = null,
+                        clearQuotaCredential = false,
+                    )
+                } else keys
                 val autoSyncKeyIds = existing.keys.filter { it.autoSyncModels }.map { it.id }.toSet()
                 withContext(NonCancellable) {
                     val updated = app.channelRepository.update(
                         id = existing.id,
                         name = request.name,
                         baseUrl = request.baseUrl,
-                        keys = keys,
+                        keys = effectiveKeys,
                         authType = request.authType,
                         protocols = protocols,
                         protocolAuthTypes = request.protocolAuthTypes,
@@ -1228,7 +1251,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     updated
                 }
             }
-            call.respond(updated.toResponse())
+            call.respond(channelResponse(app, updated))
         }
 
         post("/channels/{id}/cooldown/clear") {
@@ -1291,7 +1314,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
             val keys = app.clientKeyRepository.list().map { key ->
-                key.toResponse(quotaUsageResponse(app.requestLimitService.clientKeyUsage(key.id)))
+                key.toResponse(
+                    quotaUsageResponse(
+                        app.requestLimitService.clientKeyUsage(
+                            key.id, key.quotas.resetSchedule, key.quotas.resetRevision,
+                        ),
+                    ),
+                )
             }
             call.respond(keys)
         }
@@ -1327,26 +1356,54 @@ fun Route.adminRoutes(app: GatewayApplication) {
         put("/client-keys/{id}") {
             call.requireAdmin(app)
             val id = call.requiredParam("id", "缺少密钥 id")
-            val request = call.receive<ClientKeyRequest>()
-            if (request.name.isBlank()) throw badRequest("invalid_client_key", "密钥名称不能为空")
-            if (request.expiresAt != null && request.expiresAt <= System.currentTimeMillis()) {
-                throw badRequest("invalid_client_key", "过期时间必须晚于当前时间")
-            }
-            val quotas = validateClientKeyQuotas(request)
+            val (raw, request) = call.receiveJsonWithFields(ClientKeyRequest.serializer())
+            val presentFields = raw.keys
             val existing = app.clientKeyRepository.find(id)
                 ?: throw notFound("client_key_not_found", "调用方密钥不存在")
             if (existing.revokedAt != null) {
                 throw conflict("client_key_revoked", "调用方密钥已撤销，不能重新启用或修改")
             }
+            if (request.configVersion != null && request.configVersion != existing.configVersion) {
+                throw conflict("client_key_update_conflict", "调用方密钥配置已变化，请刷新后重试")
+            }
+            val expiresAt = if ("expiresAt" in presentFields) request.expiresAt else existing.expiresAt
+            if ("expiresAt" in presentFields && request.expiresAt != null && request.expiresAt <= System.currentTimeMillis()) {
+                throw badRequest("invalid_client_key", "过期时间必须晚于当前时间")
+            }
+            // 仅启停/过期时间变更时走生命周期更新，避免旧页面快照覆盖额度规则与重置规则。
+            val lifecycleOnly = presentFields.none { it in CLIENT_KEY_CONFIG_FIELDS } &&
+                request.configVersion != null && request.name == existing.name
+            if (lifecycleOnly) {
+                val updated = app.clientKeyRepository.updateLifecycle(
+                    id = id,
+                    enabled = request.enabled,
+                    expiresAt = expiresAt,
+                    expectedConfigVersion = request.configVersion,
+                ) ?: throw conflict("client_key_update_conflict", "调用方密钥配置已变化，请刷新后重试")
+                call.response.headers.append("Cache-Control", "no-store")
+                call.respond(
+                    updated.toResponse(
+                        quotaUsageResponse(
+                            app.requestLimitService.clientKeyUsage(
+                                updated.id, updated.quotas.resetSchedule, updated.quotas.resetRevision,
+                            ),
+                        ),
+                    ),
+                )
+                return@put
+            }
+            if (request.name.isBlank()) throw badRequest("invalid_client_key", "密钥名称不能为空")
+            val quotas = validateClientKeyQuotas(request, existing.quotas, presentFields)
             val accessPolicy = request.accessPolicy?.let { validateClientKeyAccessPolicy(it, app, existing.accessPolicy) }
             val record = app.clientKeyRepository.update(
                 id = id,
                 name = request.name,
                 enabled = request.enabled,
-                expiresAt = request.expiresAt,
+                expiresAt = expiresAt,
                 quotas = quotas,
                 accessPolicy = accessPolicy,
                 ipPolicy = request.ipPolicy?.toPolicy(),
+                expectedConfigVersion = request.configVersion,
             ) ?: run {
                 val current = app.clientKeyRepository.find(id)
                     ?: throw notFound("client_key_not_found", "调用方密钥不存在")
@@ -1357,7 +1414,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
             }
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(
-                record.toResponse(quotaUsageResponse(app.requestLimitService.clientKeyUsage(record.id))),
+                record.toResponse(
+                    quotaUsageResponse(
+                        app.requestLimitService.clientKeyUsage(
+                            record.id, record.quotas.resetSchedule, record.quotas.resetRevision,
+                        ),
+                    ),
+                ),
             )
         }
 
@@ -1385,7 +1448,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 ?: throw notFound("client_key_not_found", "调用方密钥不存在")
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(
-                record.toResponse(quotaUsageResponse(app.requestLimitService.clientKeyUsage(record.id))),
+                record.toResponse(
+                    quotaUsageResponse(
+                        app.requestLimitService.clientKeyUsage(
+                            record.id, record.quotas.resetSchedule, record.quotas.resetRevision,
+                        ),
+                    ),
+                ),
             )
         }
 
@@ -2244,27 +2313,48 @@ private fun normalizeUpdatedKeys(
     request: ChannelRequest,
     modelMappings: List<ChannelModelRecord>?,
     encryptedCredential: dev.soven.prismllm.shared.crypto.EncryptedCredential?,
+    rateLimitPresence: List<KeyRateLimitPresence> = emptyList(),
 ): List<ChannelKeyUpdate>? {
     val channelModels = modelMappings?.map { it.upstreamModel }?.toSet() ?: existing.models.toSet()
     val requested = request.keys
     if (requested != null) {
         val existingIds = existing.keys.map { it.id }.toSet()
         val autoSyncKeyIds = existing.keys.filter { it.autoSyncModels }.map { it.id }.toSet()
-        return normalizeKeys(requested, channelModels, app, autoSyncKeyIds, existingIds).map { key ->
+        val existingByKeyId = existing.keys.associateBy { it.id }
+        return normalizeKeys(
+            requested,
+            channelModels,
+            app,
+            autoSyncKeyIds = autoSyncKeyIds,
+            existingKeyIds = existingIds,
+            existingByKeyId = existingByKeyId,
+            rateLimitPresence = rateLimitPresence,
+        ).mapIndexed { index, key ->
             if (key.id != null && key.id !in existingIds) {
                 throw badRequest("invalid_channel", "密钥不存在: ${key.id}")
             }
             if (key.id == null && key.credential == null) {
                 throw badRequest("invalid_channel", "新建密钥「${key.name}」必须提供上游凭据")
             }
+            val existingKey = key.id?.let(existingByKeyId::get)
+            // 旧版控制台未提交任何每日规则字段时保留原规则；显式提交字段则按新值处理。
+            val preservedRateLimit = if (existingKey != null && key.rateLimit == null) {
+                val presence = rateLimitPresence.getOrNull(index)
+                if (presence?.present == true && key.configVersion != null) {
+                    ChannelKeyRateLimitPolicy()
+                } else {
+                    existingKey.rateLimit
+                }
+            } else null
             ChannelKeyUpdate(
                 id = key.id,
                 name = key.name,
                 credential = key.credential,
                 state = key.state,
                 models = key.models,
-                rateLimit = key.rateLimit,
+                rateLimit = key.rateLimit ?: preservedRateLimit,
                 stateVersion = key.stateVersion,
+                configVersion = key.configVersion,
                 egressProxyId = key.egressProxyId,
                 clearEgressProxy = key.clearEgressProxy,
                 quota = key.quota,
@@ -2312,6 +2402,7 @@ private data class NormalizedKey(
     val models: List<String>,
     val rateLimit: ChannelKeyRateLimitPolicy?,
     val stateVersion: Long?,
+    val configVersion: Long?,
     val egressProxyId: String?,
     val clearEgressProxy: Boolean,
     val quota: ChannelQuotaSettings?,
@@ -2320,17 +2411,36 @@ private data class NormalizedKey(
     val autoSyncModels: Boolean?,
 )
 
+private data class KeyRateLimitPresence(
+    val present: Boolean,
+    val fields: Set<String>?,
+)
+
+private fun parseKeyRateLimitPresence(raw: JsonObject): List<KeyRateLimitPresence> {
+    val rawKeys = raw["keys"] as? JsonArray ?: return emptyList()
+    return rawKeys.map { element ->
+        val keyObject = element as? JsonObject
+        val rateLimitElement = keyObject?.get("rateLimit")
+        KeyRateLimitPresence(
+            present = keyObject?.containsKey("rateLimit") == true,
+            fields = (rateLimitElement as? JsonObject)?.keys,
+        )
+    }
+}
+
 private fun normalizeKeys(
     keys: List<ChannelKeyRequest>,
     channelModels: Set<String>,
     app: GatewayApplication,
     autoSyncKeyIds: Set<String> = emptySet(),
     existingKeyIds: Set<String> = emptySet(),
+    existingByKeyId: Map<String, ChannelKeyRecord> = emptyMap(),
+    rateLimitPresence: List<KeyRateLimitPresence> = emptyList(),
 ): List<NormalizedKey> {
     if (keys.isEmpty()) throw badRequest("invalid_channel", "渠道至少需要一个密钥")
     val names = mutableSetOf<String>()
     val ids = mutableSetOf<String>()
-    return keys.map { key ->
+    return keys.mapIndexed { index, key ->
         if (key.clearEgressProxy && key.egressProxyId != null) {
             throw badRequest("invalid_channel_proxy", "不能同时绑定和清除密钥出口代理")
         }
@@ -2363,7 +2473,14 @@ private fun normalizeKeys(
         if (models.isEmpty() && !autoSync && keyId !in existingKeyIds) {
             throw badRequest("invalid_channel", "密钥「$name」至少需要授权一个模型")
         }
-        val rateLimit = key.rateLimit?.let { normalizeChannelKeyRateLimit(it, name) }
+        val rateLimit = key.rateLimit?.let {
+            normalizeChannelKeyRateLimit(
+                it,
+                name,
+                existingByKeyId[keyId]?.rateLimit,
+                rateLimitPresence.getOrNull(index)?.fields,
+            )
+        }
         NormalizedKey(
             id = keyId,
             name = name,
@@ -2372,6 +2489,7 @@ private fun normalizeKeys(
             models = models,
             rateLimit = rateLimit,
             stateVersion = key.stateVersion,
+            configVersion = key.configVersion,
             egressProxyId = key.egressProxyId,
             clearEgressProxy = key.clearEgressProxy,
             quota = key.quota?.toSettings(),
@@ -2385,9 +2503,47 @@ private fun normalizeKeys(
 private fun normalizeChannelKeyRateLimit(
     request: ChannelKeyRateLimitRequest,
     keyName: String,
+    existing: ChannelKeyRateLimitPolicy? = null,
+    presentFields: Set<String>? = null,
 ): ChannelKeyRateLimitPolicy {
-    val requestsPerMinute = request.requestsPerMinute
-    val maxConcurrentRequests = request.maxConcurrentRequests
+    // 省略字段沿用已有规则；旧版管理台整表单提交时不会携带新字段。
+    fun fieldPresent(name: String): Boolean = presentFields == null || name in presentFields
+    val requestsPerMinute = if (fieldPresent("requestsPerMinute")) request.requestsPerMinute else existing?.requestsPerMinute
+    val maxConcurrentRequests = if (fieldPresent("maxConcurrentRequests")) {
+        request.maxConcurrentRequests
+    } else {
+        existing?.maxConcurrentRequests
+    }
+    val dailyRequestLimit = if (fieldPresent("dailyRequestLimit")) request.dailyRequestLimit else existing?.dailyRequestLimit
+    val dailyTokenLimit = if (fieldPresent("dailyTokenLimit")) request.dailyTokenLimit else existing?.dailyTokenLimit
+    val dailyUsdLimit = if (fieldPresent("dailyUsdLimit")) {
+        try {
+            parseDailyCostLimit(request.dailyUsdLimit)
+        } catch (cause: IllegalArgumentException) {
+            throw badRequest("invalid_channel", "密钥「$keyName」限流规则无效：${cause.message ?: "每日费用上限无效"}")
+        }
+    } else existing?.dailyUsdLimit
+    val resetInputPresent = fieldPresent("dailyResetTimezone") || fieldPresent("dailyResetTime")
+    val resetSchedule = if (existing != null && !resetInputPresent) {
+        existing.resetSchedule
+    } else {
+        val timezone = if (fieldPresent("dailyResetTimezone")) {
+            request.dailyResetTimezone
+        } else {
+            existing?.resetSchedule?.timezoneId
+        }
+        val time = if (fieldPresent("dailyResetTime")) {
+            request.dailyResetTime
+        } else {
+            existing?.resetSchedule?.timeText
+        }
+        try {
+            parseDailyResetSchedule(timezone, time)
+        } catch (cause: IllegalArgumentException) {
+            throw badRequest("invalid_channel", "密钥「$keyName」限流规则无效：${cause.message ?: "每日重置规则无效"}")
+        }
+    }
+    val enabled = if (fieldPresent("enabled")) request.enabled ?: existing?.enabled ?: true else existing?.enabled ?: true
     when {
         requestsPerMinute != null && requestsPerMinute !in 1..1_000_000 -> throw badRequest(
             "invalid_channel",
@@ -2397,15 +2553,30 @@ private fun normalizeChannelKeyRateLimit(
             "invalid_channel",
             "密钥「$keyName」限流规则无效：最大并发请求数必须在 1..100000 之间",
         )
-        request.enabled && requestsPerMinute == null && maxConcurrentRequests == null -> throw badRequest(
+    }
+    if (dailyRequestLimit != null && dailyRequestLimit < 0) {
+        throw badRequest("invalid_channel", "密钥「$keyName」限流规则无效：每日请求数上限必须是非负整数")
+    }
+    if (dailyTokenLimit != null && dailyTokenLimit < 0) {
+        throw badRequest("invalid_channel", "密钥「$keyName」限流规则无效：每日 token 上限必须是非负整数")
+    }
+    if (
+        enabled && requestsPerMinute == null && maxConcurrentRequests == null &&
+        dailyRequestLimit == null && dailyTokenLimit == null && dailyUsdLimit == null
+    ) {
+        throw badRequest(
             "invalid_channel",
-            "密钥「$keyName」限流规则无效：启用时至少需要配置每分钟请求数或最大并发请求数",
+            "密钥「$keyName」限流规则无效：启用时至少需要配置每分钟请求数、最大并发请求数或任一每日上限",
         )
     }
     return ChannelKeyRateLimitPolicy(
-        enabled = request.enabled,
+        enabled = enabled,
         requestsPerMinute = requestsPerMinute,
         maxConcurrentRequests = maxConcurrentRequests,
+        dailyRequestLimit = dailyRequestLimit,
+        dailyTokenLimit = dailyTokenLimit,
+        dailyUsdLimit = dailyUsdLimit,
+        resetSchedule = resetSchedule,
     )
 }
 
@@ -2714,26 +2885,98 @@ private const val FINGERPRINT_MAX_OUTPUT_TOKENS = 8_192
 private const val FINGERPRINT_MAX_RESPONSE_CHARS = 50_000
 private const val FINGERPRINT_MAX_STORED_SAMPLE_CHARS = 20_000
 
-private fun validateClientKeyQuotas(request: ClientKeyRequest): ClientKeyQuotaLimits {
-    if (request.dailyTokenLimit != null && request.dailyTokenLimit < 0) {
+private suspend fun <T> ApplicationCall.receiveJsonWithFields(
+    serializer: KSerializer<T>,
+): Pair<JsonObject, T> {
+    val raw = receive<JsonObject>()
+    val value = try {
+        GatewayApplication.gatewayJson.decodeFromJsonElement(serializer, raw)
+    } catch (_: SerializationException) {
+        throw badRequest("invalid_json", "请求 JSON 格式无效")
+    }
+    return raw to value
+}
+
+private suspend fun channelResponse(app: GatewayApplication, channel: ChannelRecord): ChannelResponse {
+    val dailyUsage = app.channelKeyDailyQuotaService.currentUsages(channel.keys)
+    return channel.toResponse(dailyUsage)
+}
+
+private val CLIENT_KEY_CONFIG_FIELDS = setOf(
+    "dailyTokenLimit",
+    "dailyUsdLimit",
+    "dailyRequestLimit",
+    "dailyResetTimezone",
+    "dailyResetTime",
+    "maxConcurrentRequests",
+    "requestsPerMinute",
+    "accessPolicy",
+    "ipPolicy",
+)
+
+private fun validateClientKeyQuotas(
+    request: ClientKeyRequest,
+    existing: ClientKeyQuotaLimits = ClientKeyQuotaLimits(),
+    presentFields: Set<String>? = null,
+): ClientKeyQuotaLimits {
+    fun <T> resolved(field: String, requested: T, current: T): T =
+        if (presentFields == null || field in presentFields) requested else current
+
+    val dailyTokenLimit = resolved("dailyTokenLimit", request.dailyTokenLimit, existing.dailyTokens)
+    val dailyRequestLimit = resolved("dailyRequestLimit", request.dailyRequestLimit, existing.dailyRequestLimit)
+    val maxConcurrentRequests = resolved("maxConcurrentRequests", request.maxConcurrentRequests, existing.maxConcurrentRequests)
+    val requestsPerMinute = resolved("requestsPerMinute", request.requestsPerMinute, existing.requestsPerMinute)
+    if (dailyTokenLimit != null && dailyTokenLimit < 0) {
         throw badRequest("invalid_client_key", "每日 token 上限必须是非负整数")
     }
-    if (request.maxConcurrentRequests != null && request.maxConcurrentRequests <= 0) {
+    if (dailyRequestLimit != null && dailyRequestLimit < 0) {
+        throw badRequest("invalid_client_key", "每日请求数上限必须是非负整数")
+    }
+    if (maxConcurrentRequests != null && maxConcurrentRequests <= 0) {
         throw badRequest("invalid_client_key", "最大并发请求数必须是正整数")
     }
-    if (request.requestsPerMinute != null && request.requestsPerMinute < 0) {
+    if (requestsPerMinute != null && requestsPerMinute < 0) {
         throw badRequest("invalid_client_key", "每分钟请求数必须是非负整数")
     }
-    val usdLimit = try {
-        parseDailyCostLimit(request.dailyUsdLimit)
-    } catch (cause: IllegalArgumentException) {
-        throw badRequest("invalid_client_key", cause.message ?: "每日费用上限无效")
+    val usdLimit = if (presentFields == null || "dailyUsdLimit" in presentFields) {
+        try {
+            parseDailyCostLimit(request.dailyUsdLimit)
+        } catch (cause: IllegalArgumentException) {
+            throw badRequest("invalid_client_key", cause.message ?: "每日费用上限无效")
+        }
+    } else {
+        existing.dailyUsdLimit
+    }
+    val resetSchedule = if (
+        presentFields == null ||
+        "dailyResetTimezone" in presentFields ||
+        "dailyResetTime" in presentFields
+    ) {
+        val timezone = if (presentFields == null || "dailyResetTimezone" in presentFields) {
+            request.dailyResetTimezone
+        } else {
+            existing.resetSchedule.timezoneId
+        }
+        val time = if (presentFields == null || "dailyResetTime" in presentFields) {
+            request.dailyResetTime
+        } else {
+            existing.resetSchedule.timeText
+        }
+        try {
+            parseDailyResetSchedule(timezone, time)
+        } catch (cause: IllegalArgumentException) {
+            throw badRequest("invalid_client_key", cause.message ?: "每日重置规则无效")
+        }
+    } else {
+        existing.resetSchedule
     }
     return ClientKeyQuotaLimits(
-        dailyTokens = request.dailyTokenLimit,
+        dailyTokens = dailyTokenLimit,
         dailyUsdLimit = usdLimit,
-        maxConcurrentRequests = request.maxConcurrentRequests,
-        requestsPerMinute = request.requestsPerMinute,
+        maxConcurrentRequests = maxConcurrentRequests,
+        requestsPerMinute = requestsPerMinute,
+        dailyRequestLimit = dailyRequestLimit,
+        resetSchedule = resetSchedule,
     )
 }
 

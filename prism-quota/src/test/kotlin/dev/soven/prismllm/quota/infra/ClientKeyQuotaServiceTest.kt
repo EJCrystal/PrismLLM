@@ -3,6 +3,7 @@ package dev.soven.prismllm.quota.infra
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import dev.soven.prismllm.shared.error.GatewayError
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -12,6 +13,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.math.BigDecimal
+import java.time.Instant
+import java.time.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -103,13 +106,145 @@ class ClientKeyQuotaServiceTest {
     }
 
     @Test
+    fun `consumes daily request at admission and rejects beyond limit`() = runBlocking {
+        var consumed = 0L
+        val service = ClientKeyQuotaService(
+            usageReader = { _, _, _ -> ClientKeyQuotaUsage(dailyRequests = consumed) },
+            usageWriter = { _, _, _, _, _ -> },
+            now = { 1L },
+            consumeDailyRequest = { _, _, _, limit ->
+                if (consumed >= limit) {
+                    false
+                } else {
+                    consumed++
+                    true
+                }
+            },
+        )
+        val key = key(ClientKeyQuotaLimits(dailyRequestLimit = 2))
+
+        val first = service.acquire(key)
+        val second = service.acquire(key)
+        val rejected = assertFailsWith<GatewayError> { service.acquire(key) }
+        assertEquals(429, rejected.status.value)
+        assertEquals("daily_request_quota_exceeded", rejected.code)
+        assertEquals(2L, consumed)
+        assertEquals(2, service.currentUsage(key.id).concurrentRequests)
+
+        service.settle(first, tokens = 0, usdCost = BigDecimal.ZERO)
+        service.release(second)
+        assertEquals(2L, consumed)
+        assertEquals(0, service.currentUsage(key.id).concurrentRequests)
+        assertEquals(2L, service.currentUsage(key.id).dailyRequests)
+    }
+
+    @Test
+    fun `does not consume daily request when another quota rejects admission`() = runBlocking {
+        var consumed = 0
+        val service = ClientKeyQuotaService(
+            usageReader = { _, _, _ -> ClientKeyQuotaUsage(dailyTokens = 10) },
+            usageWriter = { _, _, _, _, _ -> },
+            consumeDailyRequest = { _, _, _, _ ->
+                consumed++
+                true
+            },
+        )
+        val key = key(ClientKeyQuotaLimits(dailyTokens = 10, dailyRequestLimit = 5))
+
+        val error = assertFailsWith<GatewayError> { service.acquire(key) }
+
+        assertEquals("daily_token_quota_exceeded", error.code)
+        assertEquals(0, consumed)
+        assertEquals(0, service.currentUsage(key.id).concurrentRequests)
+    }
+
+    @Test
+    fun `daily request counter failure leaves no concurrency behind`() = runBlocking {
+        val service = ClientKeyQuotaService(
+            usageReader = { _, _, _ -> ClientKeyQuotaUsage() },
+            usageWriter = { _, _, _, _, _ -> },
+            consumeDailyRequest = { _, _, _, _ -> false },
+        )
+        val key = key(ClientKeyQuotaLimits(dailyRequestLimit = 1))
+
+        val error = assertFailsWith<GatewayError> { service.acquire(key) }
+
+        assertEquals("daily_request_quota_exceeded", error.code)
+        assertEquals(0, service.currentUsage(key.id).concurrentRequests)
+    }
+
+    @Test
+    fun `concurrent release during daily request database wait is not overwritten`() = runBlocking {
+        val writeStarted = CompletableDeferred<Unit>()
+        val allowWrite = CompletableDeferred<Unit>()
+        var dailyRequests = 0
+        val service = ClientKeyQuotaService(
+            usageReader = { _, _, _ -> ClientKeyQuotaUsage() },
+            usageWriter = { _, _, _, _, _ -> },
+            consumeDailyRequest = { _, _, _, limit ->
+                dailyRequests++
+                if (dailyRequests == 2) {
+                    writeStarted.complete(Unit)
+                    allowWrite.await()
+                }
+                true
+            },
+        )
+        val key = key(ClientKeyQuotaLimits(maxConcurrentRequests = 2, dailyRequestLimit = 10))
+        val first = service.acquire(key)
+        val pending = async { service.acquire(key) }
+        writeStarted.await()
+        service.release(first)
+        assertEquals(0, service.currentUsage(key.id).concurrentRequests)
+
+        allowWrite.complete(Unit)
+        val second = pending.await()
+        assertEquals(1, service.currentUsage(key.id).concurrentRequests)
+        service.release(second)
+        assertEquals(0, service.currentUsage(key.id).concurrentRequests)
+    }
+
+    @Test
+    fun `uses key reset schedule for daily period and current usage`() = runBlocking {
+        val boundary = Instant.parse("2026-12-19T00:30:00Z").toEpochMilli()
+        var current = boundary - 1
+        val usage = mutableMapOf<Pair<String, Long>, ClientKeyQuotaUsage>()
+        val service = ClientKeyQuotaService(
+            usageReader = { id, _, period -> usage[id to period] ?: ClientKeyQuotaUsage() },
+            usageWriter = { _, _, _, _, _ -> },
+            now = { current },
+            consumeDailyRequest = { id, _, period, _ ->
+                val previous = usage[id to period] ?: ClientKeyQuotaUsage()
+                usage[id to period] = previous.copy(dailyRequests = previous.dailyRequests + 1)
+                true
+            },
+        )
+        val key = key(
+            ClientKeyQuotaLimits(
+                dailyRequestLimit = 5,
+                resetSchedule = parseDailyResetSchedule("Asia/Shanghai", "08:30"),
+            ),
+        )
+
+        val beforeBoundary = service.acquire(key)
+        assertEquals(LocalDate.of(2026, 12, 18).toEpochDay(), beforeBoundary.period)
+        assertEquals(1L, service.currentUsage(key.id, key.quotas.resetSchedule).dailyRequests)
+
+        current = boundary
+        val atBoundary = service.acquire(key)
+        assertEquals(LocalDate.of(2026, 12, 19).toEpochDay(), atBoundary.period)
+        assertEquals(1L, service.currentUsage(key.id, key.quotas.resetSchedule).dailyRequests)
+        assertEquals(2, service.currentUsage(key.id, key.quotas.resetSchedule).concurrentRequests)
+    }
+
+    @Test
     fun `settlement after UTC midnight uses the acquisition lease period`() = runBlocking {
         val midnight = 86_400_000L * 20_011
         var current = midnight - 1
         val usage = mutableMapOf<Pair<String, Long>, ClientKeyQuotaUsage>()
         val service = ClientKeyQuotaService(
-            usageReader = { id, period -> usage[id to period] ?: ClientKeyQuotaUsage() },
-            usageWriter = { id, period, tokens, usdCost ->
+            usageReader = { id, _, period -> usage[id to period] ?: ClientKeyQuotaUsage() },
+            usageWriter = { id, _, period, tokens, usdCost ->
                 val previous = usage[id to period] ?: ClientKeyQuotaUsage()
                 usage[id to period] = ClientKeyQuotaUsage(
                     dailyTokens = previous.dailyTokens + tokens,
@@ -140,8 +275,8 @@ class ClientKeyQuotaServiceTest {
         val writing = CompletableDeferred<Unit>()
         var writes = 0
         val service = ClientKeyQuotaService(
-            usageReader = { _, _ -> ClientKeyQuotaUsage() },
-            usageWriter = { _, _, _, _ ->
+            usageReader = { _, _, _ -> ClientKeyQuotaUsage() },
+            usageWriter = { _, _, _, _, _ ->
                 writes++
                 writing.complete(Unit)
                 awaitCancellation()
@@ -168,8 +303,8 @@ class ClientKeyQuotaServiceTest {
     fun `releases concurrency when usage write fails`() = runBlocking {
         var shouldFail = true
         val service = ClientKeyQuotaService(
-            usageReader = { _, _ -> ClientKeyQuotaUsage() },
-            usageWriter = { _, _, _, _ ->
+            usageReader = { _, _, _ -> ClientKeyQuotaUsage() },
+            usageWriter = { _, _, _, _, _ ->
                 if (shouldFail) throw IllegalStateException("database unavailable")
             },
             now = { 1L },
@@ -204,8 +339,8 @@ class ClientKeyQuotaServiceTest {
         val usage = mutableMapOf<String, ClientKeyQuotaUsage>()
 
         fun service(now: () -> Long = { 1L }) = ClientKeyQuotaService(
-            usageReader = { id, _ -> usage[id] ?: ClientKeyQuotaUsage() },
-            usageWriter = { id, _, tokens, usdCost ->
+            usageReader = { id, _, _ -> usage[id] ?: ClientKeyQuotaUsage() },
+            usageWriter = { id, _, _, tokens, usdCost ->
                 val previous = usage[id] ?: ClientKeyQuotaUsage()
                 usage[id] = ClientKeyQuotaUsage(
                     dailyTokens = previous.dailyTokens + tokens,

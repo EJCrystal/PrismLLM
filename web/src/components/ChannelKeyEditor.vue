@@ -4,7 +4,7 @@ import SecretInput from './SecretInput.vue'
 import ChannelQuotaFields from './ChannelQuotaFields.vue'
 import { filterKeyModels } from '../utils/keyModels'
 import { parseManualModelIds } from '../utils/channelForm'
-import { channelKeyRateLimitSummary } from '../utils/channelKeyRateLimit'
+import { channelKeyDailyUsageSummary, channelKeyRateLimitSummary } from '../utils/channelKeyRateLimit'
 import { formatTime } from '../utils/format'
 import { errorMessage } from '../utils/errorMessage'
 import { keyStateBadge, keyStateTone } from '../utils/channelKey'
@@ -164,6 +164,9 @@ function addManualModels(): void {
       <div>
         <strong>上游分组限流</strong>
         <small>{{ channelKeyRateLimitSummary(channelKey.rateLimit) }}</small>
+        <small v-if="channelKeyDailyUsageSummary(channelKey.rateLimit, channelKey.dailyUsage)">
+          {{ channelKeyDailyUsageSummary(channelKey.rateLimit, channelKey.dailyUsage) }}
+        </small>
         <small v-if="channelKey.id && concurrent > 0" class="channel-key-live is-active">
           在途 {{ concurrent }} 个请求
         </small>

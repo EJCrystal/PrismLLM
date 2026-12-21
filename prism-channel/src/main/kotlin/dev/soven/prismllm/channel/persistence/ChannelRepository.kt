@@ -15,6 +15,9 @@ import dev.soven.prismllm.shared.crypto.CredentialCipher
 import dev.soven.prismllm.shared.crypto.EncryptedCredential
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.DailyResetSchedule
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -64,6 +67,7 @@ data class ChannelKeyUpdate(
     /** `null` 表示保留该密钥已有的限流规则。 */
     val rateLimit: ChannelKeyRateLimitPolicy? = null,
     val stateVersion: Long? = null,
+    val configVersion: Long? = null,
     val egressProxyId: String? = null,
     val clearEgressProxy: Boolean = false,
     val quota: ChannelQuotaSettings? = null,
@@ -73,6 +77,7 @@ data class ChannelKeyUpdate(
 )
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
+class ChannelKeyConfigChangedException : RuntimeException("密钥配置已变化，请重新打开渠道编辑页面后再保存")
 class ChannelModelsChangedException : RuntimeException("渠道模型已变化，请重新打开渠道编辑页面后再保存")
 class ChannelModelProtocolsInvalidException(message: String) : RuntimeException(message)
 
@@ -88,6 +93,7 @@ class ChannelRepository(
     private val keyStateObserver: KeyStateObserver = KeyStateObserver {},
     private val includeEgressConfiguration: Boolean = true,
     private val validateEgressUrl: (String) -> Unit = {},
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns -
         setOf(Channels.egressProxies, Channels.protocolBaseUrls)
@@ -163,7 +169,7 @@ class ChannelRepository(
         if (egressProxies.isNotEmpty()) validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
         val storedProtocols = protocols.distinct()
         require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
-        val now = System.currentTimeMillis()
+        val now = nowMs()
         val id = UUID.randomUUID().toString()
         Channels.insert {
             it[Channels.id] = id
@@ -217,7 +223,7 @@ class ChannelRepository(
         egressProxies: List<ChannelEgressProxy>? = null,
         expectedModelMappingRevision: Long? = null,
     ): ChannelRecord? = suspendTransaction(database) {
-        val now = System.currentTimeMillis()
+        val now = nowMs()
         val existingChannel = channelRows()
             .andWhere { Channels.id eq id }
             .forUpdate()
@@ -502,6 +508,9 @@ class ChannelRepository(
                 if (key.stateVersion != null && key.stateVersion != previous[ChannelKeys.stateVersion]) {
                     throw ChannelKeyStateChangedException()
                 }
+                if (key.configVersion != null && key.configVersion != previous[ChannelKeys.configVersion]) {
+                    throw ChannelKeyConfigChangedException()
+                }
                 val previousState = ChannelKeyState.fromValue(previous[ChannelKeys.state])
                     ?: throw IllegalStateException("未知的渠道密钥状态: ${previous[ChannelKeys.state]}")
                 // 自动停用状态只能由系统写入；保留 AUTO_PERMANENT 来源，人工恢复直接提交 ACTIVE。
@@ -513,7 +522,9 @@ class ChannelRepository(
                 val stateChanged = targetState != previousState
                 val resetHealth = key.credential != null || stateChanged
                 val nextProxyId = if (key.clearEgressProxy) null else key.egressProxyId ?: previous[ChannelKeys.egressProxyId]
-                ChannelKeys.update({ ChannelKeys.id eq keyId }) {
+                ChannelKeys.update({
+                    (ChannelKeys.id eq keyId) and (ChannelKeys.configVersion eq previous[ChannelKeys.configVersion])
+                }) {
                     it[name] = key.name
                     it[egressProxyId] = nextProxyId
                     key.autoSyncModels?.let { value -> it[autoSyncModels] = value }
@@ -527,6 +538,7 @@ class ChannelRepository(
                     }
                     it[state] = targetState.value
                     it[updatedAt] = now
+                    it[configVersion] = previous[ChannelKeys.configVersion] + 1
                     if (resetHealth) {
                         it[stateVersion] = previous[ChannelKeys.stateVersion] + 1
                         if (stateChanged) {
@@ -560,6 +572,7 @@ class ChannelRepository(
                     it[credentialKeyVersion] = credential.keyVersion
                     it[state] = (key.state ?: ChannelKeyState.ACTIVE).value
                     it[autoSyncModels] = key.autoSyncModels ?: false
+                    it[configVersion] = 0
                     it[createdAt] = now
                     it[updatedAt] = now
                 }
@@ -589,14 +602,39 @@ class ChannelRepository(
     }
 
     private fun saveRateLimit(keyId: String, policy: ChannelKeyRateLimitPolicy, now: Long) {
+        val previousSchedule = ChannelKeyRateLimits.selectAll()
+            .where { ChannelKeyRateLimits.keyId eq keyId }
+            .singleOrNull()
+            ?.let { row ->
+                parseDailyResetSchedule(row[ChannelKeyRateLimits.dailyResetTimezone], row[ChannelKeyRateLimits.dailyResetTime])
+            }
+        val previousRevision = ChannelKeys.select(ChannelKeys.quotaResetRevision)
+            .where { ChannelKeys.id eq keyId }
+            .single()[ChannelKeys.quotaResetRevision]
+        val resetRevision = if (previousSchedule != null && previousSchedule != policy.resetSchedule) {
+            val previousPeriod = dailyQuotaPeriod(now, previousSchedule)
+            val nextPeriod = dailyQuotaPeriod(now, policy.resetSchedule)
+            if (previousPeriod != nextPeriod) previousRevision + 1 else previousRevision
+        } else {
+            previousRevision
+        }
+        ChannelKeys.update({ ChannelKeys.id eq keyId }) {
+            it[quotaResetRevision] = resetRevision
+        }
         ChannelKeyRateLimits.deleteWhere { ChannelKeyRateLimits.keyId eq keyId }
-        if (!policy.enabled && policy.requestsPerMinute == null && policy.maxConcurrentRequests == null) return
-        ChannelKeyRateLimits.insert {
-            it[ChannelKeyRateLimits.keyId] = keyId
-            it[enabled] = policy.enabled
-            it[requestsPerMinute] = policy.requestsPerMinute
-            it[maxConcurrentRequests] = policy.maxConcurrentRequests
-            it[updatedAt] = now
+        if (policy.enabled || policy.hasAnyLimit || policy.resetSchedule != DailyResetSchedule()) {
+            ChannelKeyRateLimits.insert {
+                it[ChannelKeyRateLimits.keyId] = keyId
+                it[enabled] = policy.enabled
+                it[requestsPerMinute] = policy.requestsPerMinute
+                it[maxConcurrentRequests] = policy.maxConcurrentRequests
+                it[dailyRequestLimit] = policy.dailyRequestLimit
+                it[dailyTokenLimit] = policy.dailyTokenLimit
+                it[dailyUsdLimit] = policy.dailyUsdLimit
+                it[dailyResetTimezone] = policy.resetSchedule.timezoneId
+                it[dailyResetTime] = policy.resetSchedule.timeText
+                it[updatedAt] = now
+            }
         }
     }
 
@@ -677,24 +715,59 @@ internal fun loadChannelKeysInTransaction(
     includeEgressConfiguration: Boolean = true,
 ): Map<String, List<ChannelKeyRecord>> {
     if (channelIds.isEmpty()) return emptyMap()
-    val columns = if (includeEgressConfiguration) ChannelKeys.columns else ChannelKeys.columns -
-        setOf(ChannelKeys.egressProxyId, ChannelKeys.autoSyncModels, ChannelKeys.modelsSyncedAt)
+    val columns = if (includeEgressConfiguration) {
+        ChannelKeys.columns
+    } else {
+        // 旧迁移库（V73 回归）尚无 egress、每日额度重置代次与配置版本列；兼容读取时剔除。
+        ChannelKeys.columns - setOf(
+            ChannelKeys.egressProxyId,
+            ChannelKeys.autoSyncModels,
+            ChannelKeys.modelsSyncedAt,
+            ChannelKeys.quotaResetRevision,
+            ChannelKeys.configVersion,
+        )
+    }
     val keyRows = ChannelKeys.select(columns)
         .where { ChannelKeys.channelId inList channelIds }
         .orderBy(ChannelKeys.name to SortOrder.ASC, ChannelKeys.id to SortOrder.ASC)
         .toList()
     if (keyRows.isEmpty()) return emptyMap()
+    val resetRevisions = if (includeEgressConfiguration) {
+        keyRows.associate { it[ChannelKeys.id] to it[ChannelKeys.quotaResetRevision] }
+    } else {
+        emptyMap()
+    }
     val modelsByKey = ChannelKeyModels.selectAll()
         .where { ChannelKeyModels.keyId inList keyRows.map { it[ChannelKeys.id] } }
         .groupBy { it[ChannelKeyModels.keyId] }
         .mapValues { (_, rows) -> rows.map { it[ChannelKeyModels.upstreamModel] }.sorted() }
-    val rateLimitsByKey = ChannelKeyRateLimits.selectAll()
+    val rateLimitColumns = if (includeEgressConfiguration) {
+        ChannelKeyRateLimits.columns
+    } else {
+        // 旧版本迁移库（V73 回归）尚无每日额度列，保持仅读原始 RPM/并发字段。
+        ChannelKeyRateLimits.columns - setOf(
+            ChannelKeyRateLimits.dailyRequestLimit,
+            ChannelKeyRateLimits.dailyTokenLimit,
+            ChannelKeyRateLimits.dailyUsdLimit,
+            ChannelKeyRateLimits.dailyResetTimezone,
+            ChannelKeyRateLimits.dailyResetTime,
+        )
+    }
+    val rateLimitsByKey = ChannelKeyRateLimits.select(rateLimitColumns)
         .where { ChannelKeyRateLimits.keyId inList keyRows.map { it[ChannelKeys.id] } }
         .associate { row ->
             row[ChannelKeyRateLimits.keyId] to ChannelKeyRateLimitPolicy(
                 enabled = row[ChannelKeyRateLimits.enabled],
                 requestsPerMinute = row[ChannelKeyRateLimits.requestsPerMinute],
                 maxConcurrentRequests = row[ChannelKeyRateLimits.maxConcurrentRequests],
+                dailyRequestLimit = row.getOrNull(ChannelKeyRateLimits.dailyRequestLimit),
+                dailyTokenLimit = row.getOrNull(ChannelKeyRateLimits.dailyTokenLimit),
+                dailyUsdLimit = row.getOrNull(ChannelKeyRateLimits.dailyUsdLimit),
+                resetSchedule = parseDailyResetSchedule(
+                    row.getOrNull(ChannelKeyRateLimits.dailyResetTimezone),
+                    row.getOrNull(ChannelKeyRateLimits.dailyResetTime),
+                ),
+                resetRevision = resetRevisions[row[ChannelKeyRateLimits.keyId]] ?: 0,
             )
         }
     val quotasByKey = ChannelKeyQuotaSettings.selectAll()
@@ -724,6 +797,7 @@ internal fun loadChannelKeysInTransaction(
                 autoDisableReason = row[ChannelKeys.autoDisableReason],
                 autoDisableUntil = row[ChannelKeys.autoDisableUntil],
                 probeUntil = row[ChannelKeys.probeUntil],
+                configVersion = row.getOrNull(ChannelKeys.configVersion) ?: 0,
                 quota = quotaRow?.let { Json.decodeFromString<ChannelQuotaSettings>(it[ChannelKeyQuotaSettings.settings]) },
                 quotaCredential = quotaRow?.let { entry ->
                     entry[ChannelKeyQuotaSettings.credentialCiphertext].takeIf { it.isNotEmpty() }?.let { ciphertext ->

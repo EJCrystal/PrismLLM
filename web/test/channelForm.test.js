@@ -343,11 +343,11 @@ describe('channelForm: 渠道保存请求体', () => {
     assert.deepEqual(payload.keys, [
       {
         id: 'key-1', name: 'primary', credential: null, state: 'ACTIVE', models: ['m1'],
-        rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null },
+        rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null, dailyRequestLimit: null, dailyTokenLimit: null, dailyUsdLimit: null, dailyResetTimezone: 'UTC', dailyResetTime: '00:00' },
       },
       {
         id: null, name: 'backup', credential: 'secret', state: 'MANUAL_DISABLED', models: ['m2'],
-        rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null },
+        rateLimit: { enabled: false, requestsPerMinute: null, maxConcurrentRequests: null, dailyRequestLimit: null, dailyTokenLimit: null, dailyUsdLimit: null, dailyResetTimezone: 'UTC', dailyResetTime: '00:00' },
       },
     ])
   })
@@ -375,6 +375,11 @@ describe('channelForm: 渠道保存请求体', () => {
       enabled: false,
       requestsPerMinute: null,
       maxConcurrentRequests: null,
+      dailyRequestLimit: null,
+      dailyTokenLimit: null,
+      dailyUsdLimit: null,
+      dailyResetTimezone: 'UTC',
+      dailyResetTime: '00:00',
     })
   })
 
@@ -386,7 +391,7 @@ describe('channelForm: 渠道保存请求体', () => {
         credential: '',
         state: 'ACTIVE',
         models: ['m1'],
-        rateLimit: { enabled: true, requestsPerMinute: 60, maxConcurrentRequests: 3 },
+        rateLimit: { enabled: true, requestsPerMinute: 60, maxConcurrentRequests: 3, dailyRequestLimit: null, dailyTokenLimit: null, dailyUsdLimit: null, dailyResetTimezone: 'UTC', dailyResetTime: '00:00' },
       },
     ])
 
@@ -394,6 +399,11 @@ describe('channelForm: 渠道保存请求体', () => {
       enabled: true,
       requestsPerMinute: 60,
       maxConcurrentRequests: 3,
+      dailyRequestLimit: null,
+      dailyTokenLimit: null,
+      dailyUsdLimit: null,
+      dailyResetTimezone: 'UTC',
+      dailyResetTime: '00:00',
     })
   })
 

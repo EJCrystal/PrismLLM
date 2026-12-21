@@ -1,4 +1,5 @@
 import type { ChannelKeyState } from './api'
+import type { ChannelKeyDailyUsage } from './api'
 import type { ChannelKeyRateLimitDraft } from '../utils/channelKeyRateLimit'
 import type { ChannelQuotaDraft } from '../utils/channelQuota'
 
@@ -17,12 +18,14 @@ export interface ChannelKeyEditorDraft {
   state: ChannelKeyState
   originalState: ChannelKeyState
   stateVersion: number | null
+  configVersion: number | null
   egressProxyId: string | null
   autoDisableReason: string | null
   autoDisableUntil: number | null
   /** 探测租约到期时间；后端返回，编辑时原样带上，不参与提交。 */
   probeUntil: number | null
   rateLimit: ChannelKeyRateLimitDraft & Record<string, unknown>
+  dailyUsage?: ChannelKeyDailyUsage
   quota?: ChannelQuotaDraft
   models: string[]
   autoSyncModels: boolean

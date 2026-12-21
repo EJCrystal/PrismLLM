@@ -14,7 +14,7 @@ import ErrorState from './ErrorState.vue'
 import ClientKeyAccessFields from './ClientKeyAccessFields.vue'
 import { formatTime } from '../utils/format'
 import { errorMessage } from '../utils/errorMessage'
-import { buildClientKeyPayload, concurrencySummary, quotaSummary } from '../utils/clientKeyQuota'
+import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaSummary } from '../utils/clientKeyQuota'
 import { useClientKeyActions } from '../utils/clientKeyActions'
 import { useSecretReveal } from '../utils/secretReveal'
 import { clientKeyAccessSummary, conflictingClientKeyAccessKeys, createUnrestrictedAccessPolicy, normalizeClientKeyAccessPolicy } from '../utils/clientKeyAccess'
@@ -27,6 +27,9 @@ interface ClientKeyForm {
   expiresAt: string
   dailyTokenLimit: number | string | null
   dailyUsdLimit: number | string | null
+  dailyRequestLimit: number | string | null
+  dailyResetTimezone: string
+  dailyResetTime: string
   maxConcurrentRequests: number | string | null
   requestsPerMinute: number | string | null
   accessPolicy: ClientKeyAccessPolicy
@@ -57,6 +60,7 @@ async function loadOccupancy(): Promise<void> {
 const showForm = ref(false)
 const saving = ref(false)
 const editingId = ref<string | null>(null)
+const editingConfigVersion = ref<number | null>(null)
 const { secret, secretMode, showSecret, closeSecret } = useSecretReveal()
 const { pendingKeyId, pendingAction, rotate, revoke } = useClientKeyActions({
   confirmAction: (message) => window.confirm(message),
@@ -73,11 +77,20 @@ const form = reactive<ClientKeyForm>({
   expiresAt: '',
   dailyTokenLimit: '',
   dailyUsdLimit: '',
+  dailyRequestLimit: '',
+  dailyResetTimezone: 'UTC',
+  dailyResetTime: '00:00',
   maxConcurrentRequests: '',
   requestsPerMinute: '',
   accessPolicy: createUnrestrictedAccessPolicy(),
   ipAllowlist: '',
   ipDenylist: '',
+})
+
+const timezoneOptions = computed(() => {
+  const supported = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? []
+  const current = (form.dailyResetTimezone ?? '').trim()
+  return [...new Set(['UTC', ...supported, ...(current ? [current] : [])])]
 })
 
 const enabledCount = computed(() => keys.value.filter((item) => item.enabled && item.revokedAt == null).length)
@@ -120,12 +133,16 @@ async function load() {
 
 function openCreate() {
   editingId.value = null
+  editingConfigVersion.value = null
   Object.assign(form, {
     name: '',
     enabled: true,
     expiresAt: '',
     dailyTokenLimit: '',
     dailyUsdLimit: '',
+    dailyRequestLimit: '',
+    dailyResetTimezone: 'UTC',
+    dailyResetTime: '00:00',
     maxConcurrentRequests: '',
     requestsPerMinute: '',
     accessPolicy: createUnrestrictedAccessPolicy(),
@@ -138,12 +155,16 @@ function openCreate() {
 function openEdit(key: ClientKey) {
   if (pendingKeyId.value != null || key.revokedAt != null) return
   editingId.value = key.id
+  editingConfigVersion.value = key.configVersion ?? null
   Object.assign(form, {
     name: key.name,
     enabled: key.enabled,
     expiresAt: toLocalInput(key.expiresAt),
     dailyTokenLimit: key.dailyTokenLimit ?? '',
     dailyUsdLimit: key.dailyUsdLimit ?? '',
+    dailyRequestLimit: key.dailyRequestLimit ?? '',
+    dailyResetTimezone: key.dailyResetTimezone || 'UTC',
+    dailyResetTime: key.dailyResetTime || '00:00',
     maxConcurrentRequests: key.maxConcurrentRequests ?? '',
     requestsPerMinute: key.requestsPerMinute ?? '',
     accessPolicy: normalizeClientKeyAccessPolicy(key.accessPolicy),
@@ -174,7 +195,10 @@ async function save() {
       ipPolicy: buildClientKeyIpPolicy(form.ipAllowlist, form.ipDenylist),
     }
     if (editingId.value) {
-      await api.updateClientKey(editingId.value, payload)
+      await api.updateClientKey(editingId.value, {
+        ...payload,
+        ...(editingConfigVersion.value != null ? { configVersion: editingConfigVersion.value } : {}),
+      })
       notify('调用方密钥已更新')
     } else {
       const created = await api.createClientKey(payload)
@@ -184,7 +208,12 @@ async function save() {
     showForm.value = false
     await load()
   } catch (cause) {
-    notify(errorMessage(cause), 'error')
+    if (isUpdateConflict(cause)) {
+      await load()
+      notify('密钥配置已变化，已刷新列表，请重新打开编辑后再保存', 'error')
+    } else {
+      notify(errorMessage(cause), 'error')
+    }
   } finally {
     saving.value = false
   }
@@ -193,20 +222,28 @@ async function save() {
 async function toggle(key: ClientKey) {
   if (pendingKeyId.value != null || key.revokedAt != null) return
   try {
+    // 启停只提交生命周期字段与配置版本，不携带额度/重置规则快照，避免旧页面回滚他人修改。
     await api.updateClientKey(key.id, {
       name: key.name,
       enabled: !key.enabled,
       expiresAt: key.expiresAt,
-      dailyTokenLimit: key.dailyTokenLimit,
-      dailyUsdLimit: key.dailyUsdLimit,
-      maxConcurrentRequests: key.maxConcurrentRequests,
-      requestsPerMinute: key.requestsPerMinute,
+      configVersion: key.configVersion,
     })
     notify(key.enabled ? '密钥已停用' : '密钥已启用')
     await load()
   } catch (cause) {
-    notify(errorMessage(cause), 'error')
+    if (isUpdateConflict(cause)) {
+      await load()
+      notify('密钥配置已变化，已刷新列表，请重新操作', 'error')
+    } else {
+      notify(errorMessage(cause), 'error')
+    }
   }
+}
+
+function isUpdateConflict(cause: unknown): boolean {
+  return typeof cause === 'object' && cause !== null && 'code' in cause &&
+    (cause as { code?: unknown }).code === 'client_key_update_conflict'
 }
 
 async function remove(key: ClientKey) {
@@ -336,6 +373,7 @@ onMounted(() => {
               </td>
               <td class="muted small">
                 <div>{{ quotaSummary(key) }}</div>
+                <div v-if="dailyResetSummary(key)" class="client-key-reset-summary">{{ dailyResetSummary(key) }}</div>
                 <div class="client-key-occupancy" :class="{ 'is-active': keyConcurrent(key.id) > 0 }">
                   <span class="client-key-occupancy-dot" aria-hidden="true"></span>
                   {{ concurrencySummary(key, keyConcurrent(key.id)) }}
@@ -396,19 +434,24 @@ onMounted(() => {
           <label class="field" for="client-key-daily-token-limit">
             <span>每日 token 上限</span>
             <input id="client-key-daily-token-limit" v-model="form.dailyTokenLimit" type="number" min="0" step="1" placeholder="留空表示不限制" />
-            <small>按 UTC 自然日累计上游返回的总 token；达到上限后返回 429。</small>
+            <small>按每日重置周期累计上游返回的总 token；达到上限后返回 429。</small>
+          </label>
+          <label class="field" for="client-key-daily-request-limit">
+            <span>每日请求上限</span>
+            <input id="client-key-daily-request-limit" v-model="form.dailyRequestLimit" type="number" min="0" step="1" placeholder="留空表示不限制" />
+            <small>按每日重置周期统计通过准入的请求数；达到上限后直接返回 429。</small>
           </label>
           <label class="field" for="client-key-daily-usd-limit">
             <span>每日费用上限 ($)</span>
             <input
               id="client-key-daily-usd-limit"
               v-model="form.dailyUsdLimit"
-              type="number"
-              min="0"
-              step="0.00000001"
+              type="text"
+              inputmode="decimal"
+              autocomplete="off"
               placeholder="留空表示不限制"
             />
-            <small>按模型单价累计美元费用；达到上限后返回 429。</small>
+            <small>按模型单价在每日重置周期内累计美元费用；达到上限后返回 429。</small>
           </label>
           <label class="field" for="client-key-max-concurrent">
             <span>最大并发请求数</span>
@@ -421,6 +464,31 @@ onMounted(() => {
             <small>按 UTC 固定分钟窗口计算；0 表示暂停该密钥的新请求。</small>
           </label>
         </div>
+        <section class="client-key-reset-policy" aria-labelledby="client-key-reset-policy-title">
+          <h3 id="client-key-reset-policy-title">每日额度重置规则</h3>
+          <p class="muted small">适用于每日 token、费用与请求上限；按所选时区的本地时刻重置，默认 UTC 00:00。修改后立即按新规则计算当前周期，周期改变时清空对应周期的已用额度。</p>
+          <div class="form-grid-two">
+            <label class="field" for="client-key-daily-reset-timezone">
+              <span>每日重置时区</span>
+              <input
+                id="client-key-daily-reset-timezone"
+                v-model="form.dailyResetTimezone"
+                list="client-key-timezone-options"
+                placeholder="UTC"
+                autocomplete="off"
+              />
+              <datalist id="client-key-timezone-options">
+                <option v-for="zone in timezoneOptions" :key="zone" :value="zone" />
+              </datalist>
+              <small>IANA 时区名，例如 Asia/Shanghai；留空按 UTC。</small>
+            </label>
+            <label class="field" for="client-key-daily-reset-time">
+              <span>每日重置时间</span>
+              <input id="client-key-daily-reset-time" v-model="form.dailyResetTime" type="time" />
+              <small>按上述时区的本地时刻，默认 00:00。</small>
+            </label>
+          </div>
+        </section>
         <label class="switch-row">
           <input v-model="form.enabled" type="checkbox" />
           <span class="switch"></span>

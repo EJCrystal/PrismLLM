@@ -7,6 +7,7 @@ import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.ChannelKeyStateChangedException
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import io.ktor.client.request.header
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -623,6 +624,8 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
                 dailyUsdLimit = BigDecimal("5.50"),
                 maxConcurrentRequests = 4,
                 requestsPerMinute = 120,
+                dailyRequestLimit = 500,
+                resetSchedule = parseDailyResetSchedule("Asia/Shanghai", "08:30"),
             ),
         )
 
@@ -631,6 +634,9 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(0, loaded.quotas.dailyUsdLimit?.compareTo(BigDecimal("5.50")))
         assertEquals(4, loaded.quotas.maxConcurrentRequests)
         assertEquals(120, loaded.quotas.requestsPerMinute)
+        assertEquals(500, loaded.quotas.dailyRequestLimit)
+        assertEquals("Asia/Shanghai", loaded.quotas.resetSchedule.timezoneId)
+        assertEquals("08:30", loaded.quotas.resetSchedule.timeText)
     }
 
     @Test
@@ -647,12 +653,15 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             }
 
             val created = create(
-                """{"name":"bounded","dailyTokenLimit":100,"dailyUsdLimit":"1.50","dailyCnyLimit":"10","maxConcurrentRequests":2,"requestsPerMinute":60}""",
+                """{"name":"bounded","dailyTokenLimit":100,"dailyUsdLimit":"1.50","dailyRequestLimit":50,"dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30","dailyCnyLimit":"10","maxConcurrentRequests":2,"requestsPerMinute":60}""",
             )
             assertEquals(HttpStatusCode.Created, created.status)
             val createdJson = Json.parseToJsonElement(created.bodyAsText()).jsonObject
             assertEquals("100", createdJson["dailyTokenLimit"]!!.jsonPrimitive.content)
             assertEquals("1.5", createdJson["dailyUsdLimit"]!!.jsonPrimitive.content)
+            assertEquals("50", createdJson["dailyRequestLimit"]!!.jsonPrimitive.content)
+            assertEquals("Asia/Shanghai", createdJson["dailyResetTimezone"]!!.jsonPrimitive.content)
+            assertEquals("08:30", createdJson["dailyResetTime"]!!.jsonPrimitive.content)
             assertEquals("2", createdJson["maxConcurrentRequests"]!!.jsonPrimitive.content)
             assertEquals("60", createdJson["requestsPerMinute"]!!.jsonPrimitive.content)
             assertNull(createdJson["dailyEurLimit"])
@@ -664,8 +673,16 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             val listedKey = Json.parseToJsonElement(listed.bodyAsText()).jsonArray.single().jsonObject
             val usage = listedKey["quotaUsage"]!!.jsonObject
             assertEquals("0", usage["dailyTokens"]!!.jsonPrimitive.content)
+            assertEquals("0", usage["dailyRequests"]!!.jsonPrimitive.content)
             assertEquals("0", usage["concurrentRequests"]!!.jsonPrimitive.content)
             assertEquals("0", usage["currentMinuteRequests"]!!.jsonPrimitive.content)
+
+            val defaulted = create("""{"name":"defaulted"}""")
+            assertEquals(HttpStatusCode.Created, defaulted.status)
+            val defaultedJson = Json.parseToJsonElement(defaulted.bodyAsText()).jsonObject
+            assertNull(defaultedJson["dailyRequestLimit"])
+            assertEquals("UTC", defaultedJson["dailyResetTimezone"]!!.jsonPrimitive.content)
+            assertEquals("00:00", defaultedJson["dailyResetTime"]!!.jsonPrimitive.content)
 
             assertEquals(
                 HttpStatusCode.BadRequest,
@@ -683,6 +700,185 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
                 HttpStatusCode.BadRequest,
                 create("""{"name":"bad-rate","requestsPerMinute":-1}""").status,
             )
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                create("""{"name":"bad-daily-requests","dailyRequestLimit":-1}""").status,
+            )
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                create("""{"name":"bad-timezone","dailyResetTimezone":"Mars/Olympus"}""").status,
+            )
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                create("""{"name":"bad-reset-time","dailyResetTime":"24:00"}""").status,
+            )
+        }
+    }
+
+    @Test
+    fun `client key legacy toggles preserve daily rules and stale config version is rejected`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val created = client.post("/admin/api/client-keys") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"daily-client","dailyTokenLimit":100,"dailyRequestLimit":20,"dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30","requestsPerMinute":30}""",
+                )
+            }
+            assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+            val createdJson = Json.parseToJsonElement(created.bodyAsText()).jsonObject
+            val id = createdJson["id"]!!.jsonPrimitive.content
+            assertEquals("0", createdJson["configVersion"]!!.jsonPrimitive.content)
+
+            // 旧版管理台启停请求不携带新字段和 configVersion。
+            val legacyToggle = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"daily-client","enabled":false}""")
+            }
+            assertEquals(HttpStatusCode.OK, legacyToggle.status, legacyToggle.bodyAsText())
+            val afterToggle = assertNotNull(app.clientKeyRepository.find(id))
+            assertEquals(false, afterToggle.enabled)
+            assertEquals(100L, afterToggle.quotas.dailyTokens)
+            assertEquals(20L, afterToggle.quotas.dailyRequestLimit)
+            assertEquals("Asia/Shanghai", afterToggle.quotas.resetSchedule.timezoneId)
+            assertEquals("08:30", afterToggle.quotas.resetSchedule.timeText)
+            assertEquals(30, afterToggle.quotas.requestsPerMinute)
+            assertEquals(1L, afterToggle.configVersion)
+
+            // 基于旧 configVersion 的编辑必须被拒绝，不能覆盖新规则。
+            val stale = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"daily-client","enabled":true,"configVersion":0,"dailyTokenLimit":50,"requestsPerMinute":60}""",
+                )
+            }
+            assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
+            assertTrue(stale.bodyAsText().contains("client_key_update_conflict"), stale.bodyAsText())
+            assertEquals(100L, app.clientKeyRepository.find(id)!!.quotas.dailyTokens)
+
+            // 新版显式提交 configVersion 与空值字段时仍可正常清除每日规则。
+            val cleared = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"daily-client","enabled":true,"configVersion":1,"dailyTokenLimit":null,"dailyRequestLimit":null,"dailyResetTimezone":"UTC","dailyResetTime":"00:00","requestsPerMinute":30}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, cleared.status, cleared.bodyAsText())
+            val afterClear = assertNotNull(app.clientKeyRepository.find(id))
+            assertEquals(null, afterClear.quotas.dailyTokens)
+            assertEquals(null, afterClear.quotas.dailyRequestLimit)
+            assertEquals("UTC", afterClear.quotas.resetSchedule.timezoneId)
+            assertEquals("00:00", afterClear.quotas.resetSchedule.timeText)
+        }
+    }
+
+    @Test
+    fun `client key explicit nulls clear limits and partial reset updates preserve sibling fields`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (sessionCookie, csrf) = client.loginAdmin()
+            suspend fun create(name: String) = client.post("/admin/api/client-keys") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"$name","dailyTokenLimit":100,"dailyRequestLimit":20,"dailyResetTimezone":"Asia/Shanghai","dailyResetTime":"08:30","requestsPerMinute":30}""",
+                )
+            }
+
+            val partial = create("partial-reset")
+            assertEquals(HttpStatusCode.Created, partial.status, partial.bodyAsText())
+            val partialId = Json.parseToJsonElement(partial.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+            val partialUpdate = client.put("/admin/api/client-keys/$partialId") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"partial-reset","enabled":true,"configVersion":0,"dailyResetTime":"09:00"}""")
+            }
+            assertEquals(HttpStatusCode.OK, partialUpdate.status, partialUpdate.bodyAsText())
+            val partialQuotas = assertNotNull(app.clientKeyRepository.find(partialId)).quotas
+            assertEquals("Asia/Shanghai", partialQuotas.resetSchedule.timezoneId)
+            assertEquals("09:00", partialQuotas.resetSchedule.timeText)
+            assertEquals(20L, partialQuotas.dailyRequestLimit)
+            assertEquals(30, partialQuotas.requestsPerMinute)
+
+            val cleared = create("clear-all")
+            assertEquals(HttpStatusCode.Created, cleared.status, cleared.bodyAsText())
+            val clearedId = Json.parseToJsonElement(cleared.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+            val clearUpdate = client.put("/admin/api/client-keys/$clearedId") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"clear-all","enabled":true,"configVersion":0,"dailyTokenLimit":null,"dailyUsdLimit":null,"dailyRequestLimit":null,"dailyResetTimezone":null,"dailyResetTime":null,"maxConcurrentRequests":null,"requestsPerMinute":null}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, clearUpdate.status, clearUpdate.bodyAsText())
+            val clearedQuotas = assertNotNull(app.clientKeyRepository.find(clearedId)).quotas
+            assertNull(clearedQuotas.dailyTokens)
+            assertNull(clearedQuotas.dailyRequestLimit)
+            assertNull(clearedQuotas.requestsPerMinute)
+            assertEquals("UTC", clearedQuotas.resetSchedule.timezoneId)
+            assertEquals("00:00", clearedQuotas.resetSchedule.timeText)
+        }
+    }
+
+    @Test
+    fun `client key toggle preserves omitted expiresAt and explicit null clears it`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val future = System.currentTimeMillis() + 86_400_000
+            val created = client.post("/admin/api/client-keys") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"expiring","enabled":true,"expiresAt":$future}""")
+            }
+            assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+            val id = Json.parseToJsonElement(created.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+
+            val toggle = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"expiring","enabled":false,"configVersion":0}""")
+            }
+            assertEquals(HttpStatusCode.OK, toggle.status, toggle.bodyAsText())
+            val afterToggle = assertNotNull(app.clientKeyRepository.find(id))
+            assertEquals(future, afterToggle.expiresAt)
+            assertEquals(false, afterToggle.enabled)
+
+            val legacyToggle = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"expiring","enabled":true}""")
+            }
+            assertEquals(HttpStatusCode.OK, legacyToggle.status, legacyToggle.bodyAsText())
+            val afterLegacyToggle = assertNotNull(app.clientKeyRepository.find(id))
+            assertEquals(future, afterLegacyToggle.expiresAt)
+            assertEquals(true, afterLegacyToggle.enabled)
+
+            val clearExpiry = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"expiring","enabled":true,"configVersion":${afterLegacyToggle.configVersion},"expiresAt":null}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, clearExpiry.status, clearExpiry.bodyAsText())
+            assertNull(assertNotNull(app.clientKeyRepository.find(id)).expiresAt)
         }
     }
 }

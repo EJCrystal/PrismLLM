@@ -1,5 +1,6 @@
 package dev.soven.prismllm.proxy
 
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
 import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
 import dev.soven.prismllm.quota.domain.quotaTokensFromUsage
 import dev.soven.prismllm.quota.infra.RequestLimitLease
@@ -9,18 +10,27 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 
+internal data class ChannelQuotaCharge(
+    val lease: ChannelKeyDailyLease,
+    val tokens: Long,
+    val cost: BigDecimal,
+)
+
 /** 未计价的请求结束记录只计算一次 USD 费用；结算故障不改变响应，也不阻止日志与指标收尾。 */
 internal class RequestFinalizer(
     private val resolvePrice: suspend (RequestLogRecord) -> ResolvedModelPrice?,
     private val settleUsage: suspend (RequestLimitLease, Long, BigDecimal) -> Unit,
+    private val settleChannelUsage: (suspend (ChannelKeyDailyLease, Long, BigDecimal) -> Unit)? = null,
     private val recordMetrics: (RequestLogRecord) -> Unit,
     private val submitRecord: (RequestLogRecord) -> Unit,
     private val onFailure: (RequestLogRecord, String, Exception) -> Unit,
-    private val persistRequest: (suspend (RequestLogRecord, RequestLimitLease?, Long, BigDecimal) -> Unit)? = null,
+    private val persistRequest: (suspend (RequestLogRecord, RequestLimitLease?, List<ChannelQuotaCharge>, Long, BigDecimal) -> Unit)? = null,
 ) {
     suspend fun finish(
         record: RequestLogRecord,
         lease: RequestLimitLease?,
+        channelQuotaLease: ChannelKeyDailyLease? = null,
+        channelQuotaCharges: List<ChannelQuotaCharge> = emptyList(),
         elapsedMs: () -> Long = { record.totalMs },
         priceSnapshot: ResolvedModelPrice? = null,
         priceSnapshotCaptured: Boolean = false,
@@ -34,10 +44,16 @@ internal class RequestFinalizer(
         val tokens = quotaTokensFromUsage(priced.totalTokens, priced.inputTokens, priced.outputTokens)
         val cost = priced.costAmount ?: BigDecimal.ZERO
         val completed = priced.copy(totalMs = elapsedMs())
+        val effectiveChannelCharges = if (channelQuotaCharges.isNotEmpty()) {
+            channelQuotaCharges.filter { it.tokens > 0 || it.cost.signum() > 0 }
+        } else {
+            listOfNotNull(channelQuotaLease?.let { ChannelQuotaCharge(it, tokens, cost) })
+                .filter { it.tokens > 0 || it.cost.signum() > 0 }
+        }
         val persistentWriter = persistRequest
         if (persistentWriter != null) {
             try {
-                persistentWriter(completed, lease, tokens, cost)
+                persistentWriter(completed, lease, effectiveChannelCharges, tokens, cost)
             } catch (cause: Exception) {
                 // 可重试的磁盘/数据库故障由持久写入器保留在补偿队列中继续重放，不会抛到这里；
                 // 走到这里的失败表示事件未被接受，回退到原有同步结算与日志提交，避免用量丢失。
@@ -49,6 +65,7 @@ internal class RequestFinalizer(
                         reportFailure(priced, "quota", fallback)
                     }
                 }
+                settleChannelQuota(priced, effectiveChannelCharges)
                 try {
                     submitRecord(completed)
                 } catch (fallback: Exception) {
@@ -64,6 +81,7 @@ internal class RequestFinalizer(
                     reportFailure(priced, "quota", cause)
                 }
             }
+            settleChannelQuota(priced, effectiveChannelCharges)
         }
         try {
             recordMetrics(completed)
@@ -81,6 +99,20 @@ internal class RequestFinalizer(
 
     private fun reportFailure(record: RequestLogRecord, stage: String, cause: Exception) {
         runCatching { onFailure(record, stage, cause) }
+    }
+
+    private suspend fun settleChannelQuota(
+        record: RequestLogRecord,
+        charges: List<ChannelQuotaCharge>,
+    ) {
+        val settle = settleChannelUsage ?: return
+        for (charge in charges) {
+            try {
+                settle(charge.lease, charge.tokens, charge.cost)
+            } catch (cause: Exception) {
+                reportFailure(record, "channel_quota", cause)
+            }
+        }
     }
 
     private suspend fun withCost(

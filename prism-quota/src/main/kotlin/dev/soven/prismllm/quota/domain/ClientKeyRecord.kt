@@ -19,4 +19,6 @@ data class ClientKeyRecord(
     val revokedAt: Long? = null,
     val accessPolicy: ClientKeyAccessPolicy = ClientKeyAccessPolicy(),
     val ipPolicy: ClientKeyIpPolicy = ClientKeyIpPolicy(),
+    /** 密钥配置版本；每次编辑递增，用于拒绝基于旧快照的覆盖写入。 */
+    val configVersion: Long = 0,
 )

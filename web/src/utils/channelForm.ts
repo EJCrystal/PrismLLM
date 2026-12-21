@@ -77,6 +77,7 @@ export interface ChannelKeyDraft {
   name?: string | null
   credential?: string | null
   stateVersion?: number | null
+  configVersion?: number | null
   models?: string[] | null
   autoSyncModels?: boolean
   rateLimit?: unknown
@@ -257,6 +258,7 @@ export function buildChannelPayload(
       return {
         id: key.id || null,
         ...(key.id && key.stateVersion != null ? { stateVersion: key.stateVersion } : {}),
+        ...(key.id && key.configVersion != null ? { configVersion: key.configVersion } : {}),
         name: String(key.name ?? '').trim(),
         credential: String(key.credential ?? '').trim() || null,
         ...(assignableState ? { state: assignableState } : {}),
