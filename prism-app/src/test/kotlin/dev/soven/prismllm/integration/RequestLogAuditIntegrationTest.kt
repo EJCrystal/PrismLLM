@@ -567,7 +567,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("105", result.getString(1))
+                        assertEquals("106", result.getString(1))
                     }
                     statement.executeQuery("select count(*) from channels where egress_proxies <> '[]'").use { result ->
                         assertTrue(result.next())
@@ -1279,7 +1279,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("105", result.getString(1))
+                        assertEquals("106", result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1635,6 +1635,10 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         assertTrue(result.next())
                         assertEquals(0, result.getInt(1))
                     }
+                    statement.executeQuery("select to_regclass('channel_egress_settings')").use { result ->
+                        assertTrue(result.next())
+                        assertNull(result.getString(1))
+                    }
                 }
             }
         } finally {
@@ -1796,7 +1800,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
     fun `database factory applies pending migrations out of order`() {
         val databaseName = createMigrationDatabase("migration_out_of_order")
         val url = migrationDatabaseUrl(databaseName)
-        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105")
+        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106")
         val migrations = copyMigrationsExcluding(*versionsPending.toTypedArray())
         try {
             Flyway.configure()

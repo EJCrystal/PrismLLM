@@ -2,7 +2,6 @@ package dev.soven.prismllm.integration
 
 import com.sun.net.httpserver.HttpServer
 import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
-import dev.soven.prismllm.api.ChannelProxyHostAllowlist
 import dev.soven.prismllm.api.parseChannelProxy
 import dev.soven.prismllm.api.withUpstreamClient
 import dev.soven.prismllm.api.normalizeChannelProxies
@@ -112,7 +111,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     )
 
     @Test
-    fun `saved authenticated proxy credentials are reused by draft discovery without exposing passwords`() = runBlocking {
+    fun `saved authenticated pool proxy credentials are reused by discovery while inline draft is rejected`() = runBlocking {
         val password = "saved-proxy-secret"
         RecordingSocks5Proxy(username = "proxy-user", password = password).use { proxy ->
             val endpoint = normalizeChannelProxies(app, listOf(ChannelEgressProxyRequest("auth", "认证代理", proxy.url, "proxy-user", password))).single()
@@ -121,22 +120,23 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
             val session = app.sessions.create("admin")
             testApplication {
                 application { app.install(this) }
-                val response = client.post("/admin/api/channels/model-discovery") {
+                val rejectedDraft = client.post("/admin/api/channels/model-discovery") {
                     header(HttpHeaders.Cookie, "gw_session=${session.token}")
                     header("X-CSRF-Token", session.session.csrf)
                     contentType(ContentType.Application.Json)
                     setBody("""{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"${channel.keys.single().id}","egressProxy":{"id":"auth","name":"认证代理","url":"${proxy.url}","username":"proxy-user"}}""")
                 }
-                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-                assertFalse(response.bodyAsText().contains(password))
-                val changed = client.post("/admin/api/channels/model-discovery") {
+                assertEquals(HttpStatusCode.BadRequest, rejectedDraft.status, rejectedDraft.bodyAsText())
+                assertTrue(rejectedDraft.bodyAsText().contains("invalid_channel_proxy"), rejectedDraft.bodyAsText())
+                assertTrue(fake.modelRequests.isEmpty())
+                val response = client.post("/admin/api/channels/model-discovery") {
                     header(HttpHeaders.Cookie, "gw_session=${session.token}")
                     header("X-CSRF-Token", session.session.csrf)
                     contentType(ContentType.Application.Json)
-                    setBody("""{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"${channel.keys.single().id}","egressProxy":{"id":"auth","name":"认证代理","url":"socks5://127.0.0.1:1","username":"proxy-user"}}""")
+                    setBody("""{"baseUrl":"${channel.baseUrl}","channelId":"${channel.id}","keyId":"${channel.keys.single().id}","egressProxyId":"auth"}""")
                 }
-                assertEquals(HttpStatusCode.BadRequest, changed.status, changed.bodyAsText())
-                assertTrue(changed.bodyAsText().contains("代理地址已变更"))
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                assertFalse(response.bodyAsText().contains(password))
             }
             assertTrue(proxy.authenticatedUsers.isNotEmpty())
             assertTrue(fake.modelRequests.isNotEmpty())
@@ -396,7 +396,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
                 }
                 assertEquals(HttpStatusCode.OK, models.status, models.bodyAsText())
                 for ((path, body) in listOf(
-                    "/channels/model-discovery" to """{"baseUrl":"${channel.baseUrl}","credential":"draft-secret","egressProxy":{"id":"draft","name":"草稿 SOCKS5","url":"${proxy.url}"}}""",
+                    "/channels/model-discovery" to """{"baseUrl":"${channel.baseUrl}","credential":"draft-secret","egressProxyId":"socks"}""",
                     "/channels/${channel.id}/model-test" to """{"model":"m1","protocol":"chat_completions"}""",
                     "/channels/${channel.id}/probe-protocols" to """{"model":"m1"}""",
                 )) {
@@ -604,7 +604,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `admin create validates proxy ownership host allowlist and single binding contract`() = runBlocking {
+    fun `admin create validates proxy ownership url format and single binding contract`() = runBlocking {
         val session = app.sessions.create("admin")
         testApplication {
             application { app.install(this) }
@@ -612,8 +612,8 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
                 Triple("http://127.0.0.1:7897", "us", HttpStatusCode.Created),
                 Triple("socks5://127.0.0.1:1080", "us", HttpStatusCode.Created),
                 Triple("http://127.0.0.1:7897", "other-channel", HttpStatusCode.BadRequest),
-                Triple("http://remote.example:7897", "us", HttpStatusCode.BadRequest),
-                Triple("socks5://remote.example:1080", "us", HttpStatusCode.BadRequest),
+                Triple("http://remote.example:7897", "us", HttpStatusCode.Created),
+                Triple("socks5://remote.example:1080", "us", HttpStatusCode.Created),
                 Triple("socks5://user:secret@127.0.0.1:1080", "us", HttpStatusCode.BadRequest),
                 Triple("http://user:secret@127.0.0.1:7897", "us", HttpStatusCode.BadRequest),
             )) {
@@ -693,92 +693,51 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `admin managed allowlist admits wildcard proxy hosts immediately without restart`() = runBlocking {
+    fun `non loopback proxies work directly from pool while allowlist endpoint and inline discovery draft are removed`() = runBlocking {
         val session = app.sessions.create("admin")
+        fun HttpRequestBuilder.admin() {
+            header(HttpHeaders.Cookie, "gw_session=${session.token}")
+            header("X-CSRF-Token", session.session.csrf)
+            contentType(ContentType.Application.Json)
+        }
         testApplication {
             application { app.install(this) }
-            // 模拟另一个实例：未刷新前持有旧快照，周期刷新后收敛。
-            val replica = ChannelProxyHostAllowlist(app.channelEgressSettingsRepository)
-            replica.refresh()
-            assertFalse(replica.allows("egress.example.com"))
-            val body = """{"name":"allowlist-channel","baseUrl":"${fake.baseUrl}/ok/v1","modelMappings":[{"upstreamModel":"m1"}],"egressProxies":[{"id":"us","name":"美国","url":"http://egress.example.com:8080"}],"keys":[{"name":"key","credential":"secret","models":["m1"],"egressProxyId":"us"}]}"""
-
-            val rejected = client.post("/admin/api/channels") {
-                header(HttpHeaders.Cookie, "gw_session=${session.token}")
-                header("X-CSRF-Token", session.session.csrf)
-                contentType(ContentType.Application.Json)
-                setBody(body)
+            val createdIds = listOf(
+                """{"name":"HTTP 远端","url":"http://egress.example.com:8080"}""",
+                """{"name":"SOCKS5 远端","url":"socks5://proxy.example.com:1080"}""",
+            ).map { payload ->
+                val created = client.post("/admin/api/egress-proxies") {
+                    admin()
+                    setBody(payload)
+                }
+                assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+                Json.parseToJsonElement(created.bodyAsText()).jsonObject.getValue("id").jsonPrimitive.content
             }
-            assertEquals(HttpStatusCode.BadRequest, rejected.status)
-            assertTrue(rejected.bodyAsText().contains("channel_proxy_host_not_allowed"), rejected.bodyAsText())
-
-            val settings = client.put("/admin/api/channel-egress-settings") {
-                header(HttpHeaders.Cookie, "gw_session=${session.token}")
-                header("X-CSRF-Token", session.session.csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"hosts":["*.example.com."]}""")
-            }
-            assertEquals(HttpStatusCode.OK, settings.status, settings.bodyAsText())
-            val settingsBody = Json.parseToJsonElement(settings.bodyAsText()).jsonObject
-            assertEquals(
-                listOf("*.example.com"),
-                settingsBody.getValue("hosts").jsonArray.map { it.jsonPrimitive.content },
-            )
-            assertEquals(
-                listOf("*.example.com"),
-                settingsBody.getValue("effectiveHosts").jsonArray.map { it.jsonPrimitive.content },
-            )
-            assertEquals(1, settingsBody.getValue("revision").jsonPrimitive.content.toLong())
-
-            // 另一个实例在刷新前仍使用旧快照，刷新后看到新放行结果。
-            assertFalse(replica.allows("egress.example.com"))
-            replica.refresh()
-            assertTrue(replica.allows("egress.example.com"))
 
             val accepted = client.post("/admin/api/channels") {
-                header(HttpHeaders.Cookie, "gw_session=${session.token}")
-                header("X-CSRF-Token", session.session.csrf)
-                contentType(ContentType.Application.Json)
-                setBody(body)
+                admin()
+                setBody("""{"name":"direct-pool-channel","baseUrl":"${fake.baseUrl}/ok/v1","modelMappings":[{"upstreamModel":"m1"}],"keys":[{"name":"key","credential":"secret","models":["m1"],"egressProxyId":"${createdIds.first()}"}]}""")
             }
             assertEquals(HttpStatusCode.Created, accepted.status, accepted.bodyAsText())
             val id = Json.parseToJsonElement(accepted.bodyAsText()).jsonObject.getValue("id").jsonPrimitive.content
-            assertEquals("us", app.channelRepository.find(id)!!.keys.single().egressProxyId)
+            assertEquals(createdIds.first(), app.channelRepository.find(id)!!.keys.single().egressProxyId)
 
-            val updated = client.put("/admin/api/channel-egress-settings") {
-                header(HttpHeaders.Cookie, "gw_session=${session.token}")
-                header("X-CSRF-Token", session.session.csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"hosts":["*.example.com","proxy.example"],"expectedRevision":1}""")
-            }
-            assertEquals(HttpStatusCode.OK, updated.status, updated.bodyAsText())
-            assertEquals(
-                2,
-                Json.parseToJsonElement(updated.bodyAsText()).jsonObject.getValue("revision").jsonPrimitive.content.toLong(),
-            )
+            val getAllowlist = client.get("/admin/api/channel-egress-settings") { admin() }
+            assertEquals(HttpStatusCode.NotFound, getAllowlist.status, getAllowlist.bodyAsText())
 
-            val stale = client.put("/admin/api/channel-egress-settings") {
-                header(HttpHeaders.Cookie, "gw_session=${session.token}")
-                header("X-CSRF-Token", session.session.csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"hosts":["stale.example"],"expectedRevision":1}""")
+            val putAllowlist = client.put("/admin/api/channel-egress-settings") {
+                admin()
+                setBody("""{"hosts":["*.example.com"]}""")
             }
-            assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
-            assertTrue(stale.bodyAsText().contains("channel_egress_settings_conflict"), stale.bodyAsText())
-            assertEquals(
-                listOf("*.example.com", "proxy.example"),
-                app.channelEgressSettingsRepository.load()?.allowedHosts,
-            )
-            app.channelProxyHostAllowlist.replace(emptyList(), 2)
-            val blocked = client.post("/admin/api/channels") {
-                header(HttpHeaders.Cookie, "gw_session=${session.token}")
-                header("X-CSRF-Token", session.session.csrf)
-                contentType(ContentType.Application.Json)
-                setBody("""{"name":"blocked","baseUrl":"${fake.baseUrl}/ok/v1","modelMappings":[{"upstreamModel":"m1"}],"keys":[{"name":"key","credential":"test","models":["m1"],"egressProxyId":"us"}]}""")
+            assertEquals(HttpStatusCode.NotFound, putAllowlist.status, putAllowlist.bodyAsText())
+
+            val rejectedDraft = client.post("/admin/api/channels/model-discovery") {
+                admin()
+                setBody("""{"baseUrl":"${fake.baseUrl}/ok/v1","credential":"draft-secret","egressProxy":{"id":"draft","name":"草稿代理","url":"http://egress.example.com:8080"}}""")
             }
-            assertEquals(HttpStatusCode.BadRequest, blocked.status)
-            assertTrue(blocked.bodyAsText().contains("channel_proxy_host_not_allowed"), blocked.bodyAsText())
-            assertEquals(null, app.channelRepository.findByName("blocked"))
+            assertEquals(HttpStatusCode.BadRequest, rejectedDraft.status, rejectedDraft.bodyAsText())
+            assertTrue(rejectedDraft.bodyAsText().contains("invalid_channel_proxy"), rejectedDraft.bodyAsText())
+            assertTrue(fake.modelRequests.isEmpty())
         }
     }
 }

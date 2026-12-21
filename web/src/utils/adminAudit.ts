@@ -55,7 +55,6 @@ const activeActionLabels: Record<string, string> = {
   'model_test_settings.update': '更新模型测试设置',
   'upstream_request_settings.update': '更新上游请求配置',
   'system_prompt_settings.update': '更新系统提示词配置',
-  'channel_egress_settings.update': '更新渠道出口白名单',
   'redaction.settings.update': '更新请求脱敏设置',
   'notification.settings.update': '更新通知全局设置',
   'notification.target.create': '创建通知目标',
@@ -70,8 +69,9 @@ const activeActionLabels: Record<string, string> = {
   'request_body_compression.resume': '继续历史请求正文压缩',
 }
 
-/** 历史 OAuth / Antigravity 审计动作文案（仅用于回显旧日志，不再出现在筛选下拉中）。 */
+/** 历史 OAuth / Antigravity 及已移除出口代理白名单的审计动作文案（仅用于回显旧日志，不再出现在筛选下拉中）。 */
 const legacyActionLabels: Record<string, string> = {
+  'channel_egress_settings.update': '更新渠道出口白名单',
   'oauth_provider.enabled.update': '切换订阅提供商启停',
   'oauth_provider.model_mappings.update': '更新订阅提供商共享模型映射',
   'oauth_account.login.start': '发起订阅账号 OAuth 授权',

@@ -79,6 +79,7 @@ describe('notification settings modal interactions', () => {
       ModelSyncSettingsModal: { render: () => null },
       UpstreamRequestSettingsModal: { render: () => null },
       WebSearchSettingsModal: { render: () => null },
+      EgressProxyPoolModal: { render: () => null },
       KeyAutoDisableSettingsModal: { render: () => null },
       RetentionSettingsModal: { render: () => null },
     })
@@ -156,6 +157,7 @@ describe('notification settings modal interactions', () => {
       if (path === '/upstream-request-settings') return response({ profiles: [], overrides: { headers: {}, body: {}, protocols: {} }, updatedAt: 0, headerCatalog: {} })
       if (path === '/system-prompt-settings') return response({ enabled: false, rules: [], updatedAt: 0 })
       if (path === '/web-search-settings') return response({ enabled: false, provider: 'tavily', apiKeySet: false, source: 'settings', updatedAt: 0 })
+      if (path === '/egress-proxies') return response([])
       if (path === '/key-auto-disable-settings') return response({ enabled: false, rules: [], updatedAt: 0 })
       if (path === '/request-log-retention') return response({ cleanupEnabled: false })
       throw new Error('Unexpected fixture request: ' + method + ' ' + url)
