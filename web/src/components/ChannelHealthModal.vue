@@ -452,4 +452,15 @@ function tryClose() {
 @media (max-width: 360px) {
   .health-detail-toolbar > .health-window-tabs button { padding-inline: 6px; }
 }
+@media (prefers-reduced-transparency: reduce) {
+  .health-card,
+  .health-verdict,
+  .health-runtime-meta > div,
+  .health-window-tabs {
+    background: var(--panel);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
 </style>

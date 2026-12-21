@@ -175,14 +175,14 @@ onMounted(load)
       <template v-if="mode === 'custom'">
         <KeyDisableRuleFields :rules="form.rules" :enabled="true" :saving="saving" :reserved-ids="globalRuleIds" />
 
-        <div class="callout warn">
+        <div class="callout warning">
           渠道规则命中后只按它计数，即使还没达到阈值也不会再落到全局规则。因此一条过宽的规则会遮蔽全局更精确的规则；与全局同 id 的规则由渠道版本接管，可用于收紧阈值。
         </div>
         <div class="callout info">
           未命中渠道规则时回落到全局的 {{ globalEnabled ? `${globalRules.length} 条规则` : '规则（当前全局已关闭自动禁用，不会兜底）' }}。保存后立即生效，本渠道已累计的失败计数会清零。当前有效：{{ effectiveLabel }}。
         </div>
       </template>
-      <div v-else-if="mode === 'disabled'" class="callout warn">
+      <div v-else-if="mode === 'disabled'" class="callout warning">
         关闭后本渠道不执行任何自动禁用，包括全局规则；坏密钥不会被自动摘除，只剩候选冷却在限制重试。仍可随时改回继承或自定义。
       </div>
       <p v-else class="muted small">
@@ -205,18 +205,29 @@ onMounted(load)
 .key-auto-disable-scope {
   display: grid;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 14px;
   border: 1px solid var(--glass-line);
-  border-radius: 10px;
+  border-radius: 12px;
+  background: var(--glass-field);
 }
 
 .key-auto-disable-scope .check-row {
   align-items: start;
+  padding: 4px 2px;
 }
 
 .key-auto-disable-scope small {
   display: block;
   margin-top: 2px;
   color: var(--muted);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .key-auto-disable-scope {
+    background: var(--panel);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 </style>

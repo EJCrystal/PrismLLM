@@ -99,7 +99,7 @@ function save() {
           />
           <small>按上游返回的总 token 在请求结束后结算；达到上限后临时停用该密钥至下一次重置。</small>
         </label>
-        <label class="field">
+        <label class="field channel-key-rate-limit-full">
           <span>每日费用上限 ($)</span>
           <input
             v-model="form.dailyUsdLimit"
@@ -164,6 +164,10 @@ function save() {
 .channel-key-rate-limit-fields legend {
   padding: 0 6px;
   font-weight: 700;
+}
+
+.channel-key-rate-limit-full {
+  grid-column: 1 / -1;
 }
 
 .channel-key-rate-limit-fields:disabled {
