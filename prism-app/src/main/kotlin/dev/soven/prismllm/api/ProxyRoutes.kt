@@ -994,6 +994,10 @@ private suspend fun handleProxyRequest(
             errorCode = e.code
             failureStage = FailureStage.CLIENT
             errorMessage = e.message.asLogMessage()
+            if (call.response.isCommitted) {
+                proxyLogger.debug("client disconnected after response committed, requestId={}", requestId)
+                return
+            }
             throw e
         }
         if (e.status == HttpStatusCode.TooManyRequests && e.code in QUOTA_REJECTION_CODES) {
