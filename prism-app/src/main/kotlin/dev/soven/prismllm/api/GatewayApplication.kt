@@ -119,6 +119,7 @@ import io.ktor.server.request.httpMethod
 import io.ktor.server.response.respondText
 import io.ktor.server.response.header
 import io.ktor.server.routing.routing
+import io.ktor.utils.io.ClosedByteChannelException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -747,7 +748,7 @@ class GatewayApplication(
                         call.request.path(),
                         accessLog.clientIp,
                     )
-                    return@exception
+                    throw ClosedByteChannelException(cause)
                 }
                 if (call.response.isCommitted) {
                     val accessLog = requestAccessLogMetadata(call, config.trustedProxyNetworks)
