@@ -28,6 +28,7 @@ const mobileDetailOpen = ref(false)
 const copiedModelId = ref('')
 type CredentialFilter = 'all' | 'available' | 'unavailable'
 const credentialFilter = ref<CredentialFilter>('all')
+let credentialFilterModelId = ''
 let copyRequest = 0
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let listRequest = 0
@@ -159,9 +160,11 @@ function updatePinSummary(result: ModelRouteDetail): void {
 
 async function loadDetail(modelId: string, preserveDraft = false): Promise<void> {
   const requestId = ++detailRequest
-  const switchedModel = detail.value?.modelId !== modelId
   if (!preserveDraft) {
-    if (switchedModel) credentialFilter.value = 'all'
+    if (credentialFilterModelId !== modelId) {
+      credentialFilter.value = 'all'
+    }
+    credentialFilterModelId = modelId
     clearCopiedModelId()
     detail.value = null
     pinDraft.value = ''
@@ -723,6 +726,21 @@ onBeforeUnmount(() => {
     border-color: var(--line);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+  }
+
+  .route-pool-filter.is-all.is-active {
+    background: color-mix(in srgb, var(--brand) 14%, var(--panel));
+    border-color: color-mix(in srgb, var(--brand) 48%, var(--line));
+  }
+
+  .route-pool-filter.is-available.is-active {
+    background: color-mix(in srgb, var(--success) 14%, var(--panel));
+    border-color: color-mix(in srgb, var(--success) 48%, var(--line));
+  }
+
+  .route-pool-filter.is-unavailable.is-active {
+    background: color-mix(in srgb, var(--warning) 16%, var(--panel));
+    border-color: color-mix(in srgb, var(--warning) 48%, var(--line));
   }
 }
 </style>

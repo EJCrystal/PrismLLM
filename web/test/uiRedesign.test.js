@@ -154,4 +154,16 @@ describe('UI 重构：桌面与移动端结构及无障碍回退约束', () => {
     assert.doesNotMatch(editor, /\.channel-key-editor-head\s*\{[^}]*grid-template-columns/)
     assert.match(editor, /\.channel-key-quota,\s*\.channel-key-models-panel/)
   })
+
+  it('ModelRoutesView.vue 在降低透明度模式下覆盖三个筛选选中态为实色回退', () => {
+    const source = read('../src/components/ModelRoutesView.vue')
+    const reduced = source.slice(source.indexOf('@media (prefers-reduced-transparency: reduce)'))
+    for (const cls of ['is-all', 'is-available', 'is-unavailable']) {
+      assert.match(
+        reduced,
+        new RegExp(`\\.route-pool-filter\\.${cls}\\.is-active\\s*\\{[^}]*var\\(--panel\\)`),
+        `${cls} 选中态缺少 --panel 实色回退`,
+      )
+    }
+  })
 })
