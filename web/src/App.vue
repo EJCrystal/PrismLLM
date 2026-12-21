@@ -101,6 +101,8 @@ const booting = ref(true)
 const user = ref<MeResponse | null>(null)
 const view = ref<keyof typeof meta>('channels')
 const navOpen = ref(false)
+const sidebarEl = ref<HTMLElement | null>(null)
+let navTriggerEl: HTMLElement | null = null
 const accountOpen = ref(false)
 const loggingOut = ref(false)
 const modelRoutesView = ref<InstanceType<typeof ModelRoutesView> | null>(null)
@@ -142,11 +144,29 @@ function onAuthenticated(authenticatedUser: MeResponse) {
   accountOpen.value = false
 }
 
+function openNav(event: Event) {
+  navTriggerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  navOpen.value = true
+}
+
+function closeNav(restoreFocus = false) {
+  if (!navOpen.value) return
+  const shouldRestore = restoreFocus && Boolean(
+    sidebarEl.value && document.activeElement instanceof Node && sidebarEl.value.contains(document.activeElement),
+  )
+  const trigger = navTriggerEl
+  navTriggerEl = null
+  navOpen.value = false
+  if (shouldRestore && trigger?.isConnected) {
+    trigger.focus()
+  }
+}
+
 function selectView(id: keyof typeof meta) {
   if (id !== view.value && !canLeaveCurrentView()) return
   pendingBinding.value = null
   view.value = id
-  navOpen.value = false
+  closeNav()
 }
 
 function editProxyBinding(binding: ProxyBinding) {
@@ -185,7 +205,7 @@ const isMoreTabActive = computed(() => navOpen.value || secondaryMobileViews.has
 
 function onGlobalKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && navOpen.value) {
-    navOpen.value = false
+    closeNav(true)
   }
 }
 
@@ -212,7 +232,7 @@ onBeforeUnmount(() => {
   <LoginView v-else-if="!user" @authenticated="onAuthenticated" />
 
   <div v-else class="app-shell">
-    <aside class="sidebar" :class="{ 'is-open': navOpen }">
+    <aside ref="sidebarEl" class="sidebar" :class="{ 'is-open': navOpen }">
       <div class="brand">
         <div class="brand-mark">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -227,7 +247,7 @@ onBeforeUnmount(() => {
           <strong>PrismLLM</strong>
           <span>Control plane</span>
         </div>
-        <button type="button" class="icon-button sidebar-close" aria-label="关闭导航" @click="navOpen = false">
+        <button type="button" class="icon-button sidebar-close" aria-label="关闭导航" @click="closeNav(true)">
           <Icon name="close" :size="16" />
         </button>
       </div>
@@ -262,12 +282,12 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <div v-if="navOpen" class="sidebar-scrim" @click="navOpen = false"></div>
+    <div v-if="navOpen" class="sidebar-scrim" @click="closeNav()"></div>
 
     <div class="main" :class="{ 'main-data': isDataView, 'main-fill': isListView }">
       <header class="topbar">
         <div class="topbar-left">
-          <button type="button" class="icon-button mobile-menu" aria-label="打开导航" @click="navOpen = true">
+          <button type="button" class="icon-button mobile-menu" aria-label="打开导航" @click="openNav">
             <Icon name="menu" :size="20" />
           </button>
           <div class="page-heading">
@@ -338,7 +358,7 @@ onBeforeUnmount(() => {
         :class="{ active: isMoreTabActive }"
         :aria-expanded="navOpen"
         aria-label="展开全部导航"
-        @click="navOpen = true"
+        @click="openNav"
       >
         <Icon name="menu" :size="19" />
         <span>更多</span>

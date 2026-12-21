@@ -25,7 +25,8 @@ const offset = ref(0)
 const total = ref(0)
 const limit = 100
 const mobileDetailOpen = ref(false)
-const copiedModelId = ref(false)
+const copiedModelId = ref('')
+let copyRequest = 0
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let listRequest = 0
 let detailRequest = 0
@@ -58,6 +59,7 @@ const savedPinLabel = computed(() => {
 const availableCount = computed(() => detail.value?.availableCredentials.filter(item => item.selectable).length ?? 0)
 const unavailableCount = computed(() => Math.max(0, (detail.value?.availableCredentials.length ?? 0) - availableCount.value))
 const pinnedOnPageCount = computed(() => models.value.filter(model => Boolean(model.pinnedChannelId)).length)
+const isCurrentModelCopied = computed(() => Boolean(detail.value && copiedModelId.value === detail.value.modelId))
 
 function availabilityTier(available: number, totalCount: number): 'healthy' | 'partial' | 'empty' {
   if (totalCount <= 0 || available <= 0) return 'empty'
@@ -87,13 +89,24 @@ function protocolToneClass(protocol: string): string {
   return ''
 }
 
+function clearCopiedModelId(): void {
+  copyRequest++
+  copiedModelId.value = ''
+  clearTimeout(copyTimer)
+}
+
 async function copyModelId(): Promise<void> {
-  if (!detail.value) return
+  const modelId = detail.value?.modelId
+  if (!modelId) return
+  const requestId = ++copyRequest
   try {
-    await copyText(detail.value.modelId)
-    copiedModelId.value = true
+    await copyText(modelId)
+    if (requestId !== copyRequest || detail.value?.modelId !== modelId) return
+    copiedModelId.value = modelId
     clearTimeout(copyTimer)
-    copyTimer = setTimeout(() => { copiedModelId.value = false }, 1600)
+    copyTimer = setTimeout(() => {
+      if (copiedModelId.value === modelId) copiedModelId.value = ''
+    }, 1600)
   } catch {
     // 剪贴板不可用时静默忽略，避免打断表单状态。
   }
@@ -128,6 +141,7 @@ function updatePinSummary(result: ModelRouteDetail): void {
 async function loadDetail(modelId: string, preserveDraft = false): Promise<void> {
   const requestId = ++detailRequest
   if (!preserveDraft) {
+    clearCopiedModelId()
     detail.value = null
     pinDraft.value = ''
     pinConflict.value = null
@@ -194,7 +208,11 @@ async function loadModels(request = { query: search.value, offset: offset.value 
 function confirmDiscardDraft(): boolean {
   if (savingPin.value || !pinChanged.value) return true
   if (!window.confirm('首选渠道尚未保存，离开页面将丢弃修改。')) return false
-  if (pinConflict.value === 'refresh') detail.value = null
+  if (pinConflict.value === 'refresh') {
+    detailRequest++
+    loadingDetail.value = false
+    detail.value = null
+  }
   pinConflict.value = null
   pinDraft.value = detail.value?.pinnedChannelId ?? ''
   return true
@@ -222,12 +240,15 @@ function clearSearch(): void {
 function selectModel(modelId: string): void {
   if (modelId === selectedModelId.value) {
     mobileDetailOpen.value = true
+    if (!loadingModels.value && !loadingDetail.value && detail.value?.modelId !== modelId) {
+      void loadDetail(modelId)
+    }
     return
   }
   if (loadingModels.value || !confirmDiscardDraft()) return
   selectedModelId.value = modelId
   mobileDetailOpen.value = true
-  copiedModelId.value = false
+  clearCopiedModelId()
   notice.value = ''
   void loadDetail(modelId)
 }
@@ -235,6 +256,9 @@ function selectModel(modelId: string): void {
 function backToModelList(): void {
   if (!confirmDiscardDraft()) return
   mobileDetailOpen.value = false
+  if (selectedModelId.value && !detail.value && !loadingModels.value && !loadingDetail.value) {
+    void loadDetail(selectedModelId.value)
+  }
 }
 
 function resetPinDraft(): void {
@@ -398,11 +422,11 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="icon-button route-copy-btn"
-                  :title="copiedModelId ? '已复制模型 ID' : '复制模型 ID'"
+                  :title="isCurrentModelCopied ? '已复制模型 ID' : '复制模型 ID'"
                   aria-label="复制模型 ID"
                   @click="copyModelId"
                 >
-                  <Icon :name="copiedModelId ? 'check' : 'copy'" :size="14" />
+                  <Icon :name="isCurrentModelCopied ? 'check' : 'copy'" :size="14" />
                 </button>
               </div>
               <p>{{ availableCount }} / {{ detail.availableCredentials.length }} 个密钥当前可参与路由</p>
