@@ -61,8 +61,17 @@ const savedPinLabel = computed(() => {
 })
 const availableCount = computed(() => detail.value?.availableCredentials.filter(item => item.selectable).length ?? 0)
 const unavailableCount = computed(() => Math.max(0, (detail.value?.availableCredentials.length ?? 0) - availableCount.value))
-function compareCredentials(left: ModelRouteCredential, right: ModelRouteCredential): number {
+function compareCredentials(
+  left: ModelRouteCredential,
+  right: ModelRouteCredential,
+  pinnedChannelId: string | null | undefined,
+): number {
   if (left.selectable !== right.selectable) return left.selectable ? -1 : 1
+  if (pinnedChannelId) {
+    const leftPinned = left.channelId === pinnedChannelId
+    const rightPinned = right.channelId === pinnedChannelId
+    if (leftPinned !== rightPinned) return leftPinned ? -1 : 1
+  }
   return (
     left.channelName.localeCompare(right.channelName) ||
     left.channelId.localeCompare(right.channelId) ||
@@ -70,9 +79,12 @@ function compareCredentials(left: ModelRouteCredential, right: ModelRouteCredent
     left.credentialId.localeCompare(right.credentialId)
   )
 }
-const sortedCredentials = computed(() =>
-  [...(detail.value?.availableCredentials ?? [])].sort(compareCredentials),
-)
+const sortedCredentials = computed(() => {
+  const pinnedChannelId = detail.value?.pinnedChannelId
+  return [...(detail.value?.availableCredentials ?? [])].sort((left, right) =>
+    compareCredentials(left, right, pinnedChannelId),
+  )
+})
 const filteredCredentials = computed(() => {
   if (credentialFilter.value === 'available') return sortedCredentials.value.filter(item => item.selectable)
   if (credentialFilter.value === 'unavailable') return sortedCredentials.value.filter(item => !item.selectable)
