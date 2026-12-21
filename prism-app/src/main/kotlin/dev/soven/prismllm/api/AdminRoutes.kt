@@ -1366,17 +1366,18 @@ fun Route.adminRoutes(app: GatewayApplication) {
             if (request.configVersion != null && request.configVersion != existing.configVersion) {
                 throw conflict("client_key_update_conflict", "调用方密钥配置已变化，请刷新后重试")
             }
+            val expiresAt = if ("expiresAt" in presentFields) request.expiresAt else existing.expiresAt
+            if ("expiresAt" in presentFields && request.expiresAt != null && request.expiresAt <= System.currentTimeMillis()) {
+                throw badRequest("invalid_client_key", "过期时间必须晚于当前时间")
+            }
             // 仅启停/过期时间变更时走生命周期更新，避免旧页面快照覆盖额度规则与重置规则。
             val lifecycleOnly = presentFields.none { it in CLIENT_KEY_CONFIG_FIELDS } &&
                 request.configVersion != null && request.name == existing.name
             if (lifecycleOnly) {
-                if (request.expiresAt != null && request.expiresAt <= System.currentTimeMillis()) {
-                    throw badRequest("invalid_client_key", "过期时间必须晚于当前时间")
-                }
                 val updated = app.clientKeyRepository.updateLifecycle(
                     id = id,
                     enabled = request.enabled,
-                    expiresAt = request.expiresAt,
+                    expiresAt = expiresAt,
                     expectedConfigVersion = request.configVersion,
                 ) ?: throw conflict("client_key_update_conflict", "调用方密钥配置已变化，请刷新后重试")
                 call.response.headers.append("Cache-Control", "no-store")
@@ -1392,16 +1393,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 return@put
             }
             if (request.name.isBlank()) throw badRequest("invalid_client_key", "密钥名称不能为空")
-            if (request.expiresAt != null && request.expiresAt <= System.currentTimeMillis()) {
-                throw badRequest("invalid_client_key", "过期时间必须晚于当前时间")
-            }
             val quotas = validateClientKeyQuotas(request, existing.quotas, presentFields)
             val accessPolicy = request.accessPolicy?.let { validateClientKeyAccessPolicy(it, app, existing.accessPolicy) }
             val record = app.clientKeyRepository.update(
                 id = id,
                 name = request.name,
                 enabled = request.enabled,
-                expiresAt = request.expiresAt,
+                expiresAt = expiresAt,
                 quotas = quotas,
                 accessPolicy = accessPolicy,
                 ipPolicy = request.ipPolicy?.toPolicy(),

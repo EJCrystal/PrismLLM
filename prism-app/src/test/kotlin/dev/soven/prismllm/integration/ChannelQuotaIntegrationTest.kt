@@ -831,4 +831,54 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("00:00", clearedQuotas.resetSchedule.timeText)
         }
     }
+
+    @Test
+    fun `client key toggle preserves omitted expiresAt and explicit null clears it`() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (sessionCookie, csrf) = client.loginAdmin()
+            val future = System.currentTimeMillis() + 86_400_000
+            val created = client.post("/admin/api/client-keys") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"expiring","enabled":true,"expiresAt":$future}""")
+            }
+            assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+            val id = Json.parseToJsonElement(created.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+
+            val toggle = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"expiring","enabled":false,"configVersion":0}""")
+            }
+            assertEquals(HttpStatusCode.OK, toggle.status, toggle.bodyAsText())
+            val afterToggle = assertNotNull(app.clientKeyRepository.find(id))
+            assertEquals(future, afterToggle.expiresAt)
+            assertEquals(false, afterToggle.enabled)
+
+            val legacyToggle = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"expiring","enabled":true}""")
+            }
+            assertEquals(HttpStatusCode.OK, legacyToggle.status, legacyToggle.bodyAsText())
+            val afterLegacyToggle = assertNotNull(app.clientKeyRepository.find(id))
+            assertEquals(future, afterLegacyToggle.expiresAt)
+            assertEquals(true, afterLegacyToggle.enabled)
+
+            val clearExpiry = client.put("/admin/api/client-keys/$id") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"name":"expiring","enabled":true,"configVersion":${afterLegacyToggle.configVersion},"expiresAt":null}""",
+                )
+            }
+            assertEquals(HttpStatusCode.OK, clearExpiry.status, clearExpiry.bodyAsText())
+            assertNull(assertNotNull(app.clientKeyRepository.find(id)).expiresAt)
+        }
+    }
 }
