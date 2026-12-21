@@ -129,4 +129,15 @@ describe('渠道密钥限流弹窗每日额度', () => {
     assert.equal(saved.length, 1)
     assert.equal(saved[0].dailyUsdLimit, '0.00000001')
   })
+
+  it('提交接近存储上界的八位小数费用上限且不丢精度', async () => {
+    await mount({ enabled: true }, null)
+    await input(field('每日费用上限 ($)'), '9999999999.99999999')
+    assert.equal(field('每日费用上限 ($)').value, '9999999999.99999999')
+    button('应用规则').click()
+    await settle()
+
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].dailyUsdLimit, '9999999999.99999999')
+  })
 })

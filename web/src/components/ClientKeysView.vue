@@ -446,9 +446,9 @@ onMounted(() => {
             <input
               id="client-key-daily-usd-limit"
               v-model="form.dailyUsdLimit"
-              type="number"
-              min="0"
-              step="0.00000001"
+              type="text"
+              inputmode="decimal"
+              autocomplete="off"
               placeholder="留空表示不限制"
             />
             <small>按模型单价在每日重置周期内累计美元费用；达到上限后返回 429。</small>

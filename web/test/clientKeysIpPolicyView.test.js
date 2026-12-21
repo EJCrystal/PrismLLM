@@ -156,6 +156,15 @@ describe('调用方密钥页面 IP 规则交互', () => {
     assert.equal(update.dailyResetTime, '12:15')
   })
 
+  it('编辑时保留并提交大额每日费用上限的小数精度', async () => {
+    await mount([{ ...fixture(), dailyUsdLimit: '9999999999.99999999' }])
+    await click('编辑')
+    assert.equal(document.querySelector('#client-key-daily-usd-limit').value, '9999999999.99999999')
+    await click('保存修改')
+    const update = requests.find(request => request.method === 'PUT').body
+    assert.equal(update.dailyUsdLimit, '9999999999.99999999')
+  })
+
   it('启停不提交额度与重置快照，避免覆盖其他管理员修改', async () => {
     await mount([{
       ...fixture(),

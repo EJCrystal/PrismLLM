@@ -103,9 +103,9 @@ function save() {
           <span>每日费用上限 ($)</span>
           <input
             v-model="form.dailyUsdLimit"
-            type="number"
-            min="0"
-            step="0.00000001"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
             placeholder="留空表示不限制"
           />
           <small>按模型单价累计 USD 费用；达到上限后临时停用该密钥至下一次重置。</small>

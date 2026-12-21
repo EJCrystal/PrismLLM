@@ -1892,8 +1892,6 @@ private suspend fun runSearchConversation(
             HttpStatusCode.GatewayTimeout, "upstream_timeout", "上游响应超时", "timeout_error",
             retryable = true,
         )
-    } catch (e: GatewayError) {
-        throw e
     } catch (e: SearchQuotaDeniedException) {
         state.quotaDenied = true
         state.quotaDeniedReason = e.reason
@@ -1925,6 +1923,8 @@ private suspend fun runSearchConversation(
             )
         }
         throw error
+    } catch (e: GatewayError) {
+        throw e
     } catch (e: dev.soven.prismllm.proxy.search.WebSearchException) {
         throw GatewayError(
             HttpStatusCode.BadGateway, "upstream_invalid_response",

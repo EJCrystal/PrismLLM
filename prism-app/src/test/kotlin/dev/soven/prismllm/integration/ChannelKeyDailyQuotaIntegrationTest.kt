@@ -1004,6 +1004,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
                     setBody("""{"model":"search-limit-model","input":"latest go","tools":[{"type":"web_search"}]}""")
                 }
                 assertEquals(HttpStatusCode.TooManyRequests, response.status, response.bodyAsText())
+                assertTrue(response.bodyAsText().contains("upstream_key_rate_limit_exceeded"), response.bodyAsText())
                 assertEquals(1, fake.requests.size)
                 awaitCondition("首轮用尽每日请求后停用密钥", timeoutMs = 5_000) {
                     app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY

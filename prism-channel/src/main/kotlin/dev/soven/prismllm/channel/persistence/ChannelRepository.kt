@@ -715,14 +715,18 @@ internal fun loadChannelKeysInTransaction(
     includeEgressConfiguration: Boolean = true,
 ): Map<String, List<ChannelKeyRecord>> {
     if (channelIds.isEmpty()) return emptyMap()
-    val columns = if (includeEgressConfiguration) ChannelKeys.columns else ChannelKeys.columns -
-        setOf(
+    val columns = if (includeEgressConfiguration) {
+        ChannelKeys.columns
+    } else {
+        // 旧迁移库（V73 回归）尚无 egress、每日额度重置代次与配置版本列；兼容读取时剔除。
+        ChannelKeys.columns - setOf(
             ChannelKeys.egressProxyId,
             ChannelKeys.autoSyncModels,
             ChannelKeys.modelsSyncedAt,
             ChannelKeys.quotaResetRevision,
             ChannelKeys.configVersion,
         )
+    }
     val keyRows = ChannelKeys.select(columns)
         .where { ChannelKeys.channelId inList channelIds }
         .orderBy(ChannelKeys.name to SortOrder.ASC, ChannelKeys.id to SortOrder.ASC)
