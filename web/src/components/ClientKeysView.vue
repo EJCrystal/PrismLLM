@@ -331,7 +331,7 @@ onMounted(() => {
         action-text="新建密钥"
         @action="openCreate"
       />
-      <div v-else v-scroll-hint class="table-scroll">
+      <div v-else v-scroll-hint class="table-scroll client-keys-table-view">
         <table class="data-table client-keys-table">
           <thead>
             <tr>
@@ -413,6 +413,81 @@ onMounted(() => {
             </tr>
           </tbody>
         </table>
+      </div>
+      <div v-if="!loading && keys.length" class="client-keys-mobile-list" aria-label="调用方密钥列表">
+        <p v-if="!filteredKeys.length" class="client-keys-mobile-empty muted">当前筛选条件下没有调用方密钥</p>
+        <article v-for="key in filteredKeys" :key="'m-' + key.id" class="client-key-mobile-card">
+          <header class="client-key-mobile-head">
+            <div class="client-key-mobile-title">
+              <strong :title="key.name">{{ key.name }}</strong>
+              <span
+                class="badge"
+                :class="key.revokedAt ? 'danger' : key.enabled ? 'success' : 'neutral'"
+              >
+                {{ key.revokedAt ? '已撤销' : key.enabled ? '启用' : '停用' }}
+              </span>
+            </div>
+            <div class="channel-id-cell client-key-mobile-id">
+              <span class="mono muted small channel-id-text" :title="key.id">{{ key.id }}</span>
+              <CopyButton :text="key.id" title="复制密钥 ID" :size="12" />
+            </div>
+          </header>
+
+          <div class="client-key-mobile-prefix">
+            <span class="client-key-mobile-label">前缀</span>
+            <code class="key-prefix" :title="key.keyPrefix">{{ key.keyPrefix }}…</code>
+          </div>
+
+          <div class="client-key-access-summary muted small">
+            <template v-for="(part, idx) in clientKeyAccessSummary(key.accessPolicy).split(' · ')" :key="idx">
+              <span class="access-summary-item">{{ part }}</span>
+            </template>
+            <span v-if="clientKeyIpPolicySummary(key.ipPolicy)" class="access-summary-item is-ip">{{ clientKeyIpPolicySummary(key.ipPolicy) }}</span>
+          </div>
+
+          <div class="client-key-mobile-grid">
+            <div class="client-key-mobile-metric">
+              <span class="client-key-mobile-label">额度 / 限流</span>
+              <span class="small">{{ quotaSummary(key) }}</span>
+              <span v-if="dailyResetSummary(key)" class="muted small client-key-reset-summary">{{ dailyResetSummary(key) }}</span>
+              <span class="client-key-occupancy small" :class="{ 'is-active': keyConcurrent(key.id) > 0 }">
+                <span class="client-key-occupancy-dot" aria-hidden="true"></span>
+                {{ concurrencySummary(key, keyConcurrent(key.id)) }}
+              </span>
+            </div>
+            <div class="client-key-mobile-metric">
+              <span class="client-key-mobile-label">时间信息</span>
+              <span class="small">过期：{{ formatTime(key.expiresAt, { fallback: '永不过期' }) }}</span>
+              <span class="muted small">创建：{{ formatTime(key.createdAt) }}</span>
+              <span v-if="key.rotatedAt" class="muted small">轮换：{{ formatTime(key.rotatedAt) }}</span>
+              <span v-if="key.revokedAt" class="small text-danger">撤销：{{ formatTime(key.revokedAt) }}</span>
+            </div>
+          </div>
+
+          <div class="client-key-mobile-actions">
+            <button
+              v-if="key.revokedAt == null"
+              type="button"
+              class="button ghost mini"
+              :disabled="pendingKeyId != null"
+              @click="toggle(key)"
+            >
+              {{ key.enabled ? '停用' : '启用' }}
+            </button>
+            <button
+              v-if="key.revokedAt == null"
+              type="button"
+              class="button ghost mini"
+              aria-label="编辑调用方密钥"
+              :disabled="pendingKeyId != null"
+              @click="openEdit(key)"
+            >
+              <Icon name="edit" :size="14" />
+              编辑
+            </button>
+            <ActionMenu :label="key.name + '的更多操作'" compact :disabled="pendingKeyId != null" :items="key.revokedAt ? [{ id: 'delete', label: '删除密钥', icon: 'trash', danger: true }] : [{ id: 'rotate', label: pendingAction === 'rotate' && pendingKeyId === key.id ? '轮换中…' : '轮换密钥', icon: 'refresh' }, { id: 'revoke', label: '永久撤销', icon: 'shield', danger: true }, { id: 'delete', label: '删除密钥', icon: 'trash', danger: true }]" @select="keyMoreAction($event, key)" />
+          </div>
+        </article>
       </div>
     </div>
 
@@ -586,11 +661,58 @@ onMounted(() => {
   color: var(--danger);
   font-weight: 500;
 }
+.client-keys-mobile-list { display: none; }
 @media (max-width: 640px) {
+  .client-keys-table-view { display: none; }
+  :deep(.table-scroll-hint) { display: none !important; }
+  .client-keys-mobile-list {
+    display: grid;
+    flex: 1 1 auto;
+    align-content: start;
+    gap: 10px;
+    min-height: 0;
+    padding: 12px;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .client-keys-mobile-empty { margin: 0; padding: 28px 12px; text-align: center; }
+  .client-key-mobile-card {
+    display: grid;
+    gap: 10px;
+    padding: 13px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    background: var(--glass-surface-strong);
+    box-shadow: var(--shadow-soft), var(--glass-inset);
+  }
+  .client-key-mobile-head { display: grid; gap: 4px; min-width: 0; }
+  .client-key-mobile-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+  .client-key-mobile-title strong { min-width: 0; font-size: 14.5px; font-weight: 650; overflow-wrap: anywhere; }
+  .client-key-mobile-id { display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: center; gap: 4px; width: 100%; min-width: 0; }
+  .client-key-mobile-id :deep(.icon-button) { width: 36px; min-width: 36px; height: 36px; }
+  .client-key-mobile-prefix { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .client-key-mobile-prefix .key-prefix { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .client-key-mobile-label { color: var(--muted); font-size: 10.5px; font-weight: 600; flex: 0 0 auto; }
+  .client-key-mobile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding-top: 8px; border-top: 1px solid var(--glass-line); }
+  .client-key-mobile-metric { display: grid; align-content: start; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+  .client-key-mobile-actions { display: flex; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--glass-line); }
+  .client-key-mobile-actions .button { min-height: 40px; padding: 6px 12px; }
+  .client-key-mobile-actions :deep(.icon-button) { width: 40px; height: 40px; margin-left: auto; }
   /* 手机端状态文字独占一行，取消/保存按钮落到下一行，避免窄屏挤压。 */
   .access-footer-status {
     flex: 1 1 100%;
     margin-right: 0;
+  }
+}
+@media (max-width: 360px) {
+  .client-key-mobile-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .client-key-mobile-card {
+    background: var(--panel);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }
 </style>

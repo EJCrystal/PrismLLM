@@ -1124,15 +1124,14 @@ onBeforeUnmount(() => {
   <section class="live-routing-view" :class="{ 'is-page-hidden': pageHidden }" aria-label="实时路由">
     <header class="panel live-routing-head">
       <div class="live-routing-heading">
-        <div class="live-routing-title">
-          <h2>路由</h2>
+        <div class="live-status-pill" :class="{ 'is-connected': realtimeConnected }">
           <span class="live-status-dot" :class="{ 'is-connected': realtimeConnected, 'is-waiting': !snapshot && !loading }" aria-hidden="true"></span>
           <span class="live-routing-kicker">实时 · 网关正在做的决定</span>
         </div>
-        <p class="live-routing-note muted small">展示当前有在途请求的模型及其全部可用渠道；连线仅代表真实调用，不含正文或密钥。</p>
+        <span class="live-routing-note muted small">仅展示在途模型与可用渠道 · 不含正文或密钥</span>
       </div>
       <div class="live-routing-actions">
-        <span class="live-connection-label muted small" role="status">
+        <span class="live-connection-label muted small" :class="{ 'is-connected': realtimeConnected }" role="status">
           {{ loading && !snapshot ? '正在读取…' : refreshing ? '更新中…' : realtimeConnected ? '实时已连接' : '轮询兜底' }}
           <template v-if="snapshot"> · {{ formatLiveRelative(snapshot.sampledAt, now) || '刚刚' }}更新</template>
         </span>
@@ -1155,6 +1154,11 @@ onBeforeUnmount(() => {
 
     <div v-else class="live-routing-body">
       <section class="panel live-stage-panel" aria-label="实时路由图">
+        <div class="live-stage-columns" aria-hidden="true">
+          <span>调用方</span>
+          <span>Prism 网关</span>
+          <span>活跃模型与候选池</span>
+        </div>
         <div ref="stageEl" class="live-stage">
           <div ref="canvasEl" class="live-stage-canvas" :class="{ 'is-resizing': resizing }">
             <svg class="live-wires" aria-hidden="true">
@@ -1204,16 +1208,27 @@ onBeforeUnmount(() => {
               <p v-if="!sourceNodes.length" class="live-source-empty muted small">等待调用方请求</p>
             </div>
 
+            <div class="live-mobile-flow-arrow" aria-hidden="true">
+              <Icon name="down" :size="15" />
+            </div>
+
             <div class="live-hub" :class="{ 'is-active': stats.active > 0, 'is-tick': hubTick }">
               <span class="live-hub-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 3l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z" />
-                  <path d="M9 12l2 2 4-4" />
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3L4 19h16L12 3z" />
+                  <path d="M12 3l3.2 16" />
+                  <path d="M2 13l7.4-2.2" />
+                  <path d="M14.6 10.8L22 9" />
+                  <path d="M15.4 13.5L22 14.5" />
                 </svg>
               </span>
               <strong class="live-hub-name">Prism</strong>
               <small>{{ stats.active > 0 ? '网关正在路由' : '网关正在监听' }}</small>
               <span class="live-hub-pill">{{ stats.active > 0 ? `${stats.active} 在途` : '空闲' }}</span>
+            </div>
+
+            <div class="live-mobile-flow-arrow" aria-hidden="true">
+              <Icon name="down" :size="15" />
             </div>
 
             <div class="live-routes" aria-label="模型路由候选">
@@ -1228,8 +1243,6 @@ onBeforeUnmount(() => {
                   <span class="live-route-dot" aria-hidden="true"></span>
                   <div class="live-route-title">
                     <strong>{{ route.modelId }}</strong>
-                    <div class="live-route-sub">
-                    </div>
                   </div>
                   <span class="live-route-count" :class="{ 'is-active': route.activeRequests > 0 }">
                     {{ route.activeRequests > 0 ? `${route.activeRequests} 在途` : route.lastUsedAt ? formatLiveRelative(route.lastUsedAt, now) : '等待请求' }}
@@ -1305,11 +1318,11 @@ onBeforeUnmount(() => {
         <footer class="live-stage-foot">
           <p class="live-stage-caption" aria-live="polite">{{ stageCaption }}</p>
           <div class="live-stats" aria-label="实时统计（仅统计保留轨迹）">
-            <span><strong>{{ stats.active }}</strong> 在途</span>
-            <span><strong>{{ stats.recent }}</strong> 近 1 分钟</span>
-            <span><strong>{{ stats.failovers }}</strong> 故障切换</span>
-            <span><strong>{{ stats.failures }}</strong> 失败</span>
-            <span class="muted small">仅统计保留轨迹</span>
+            <span class="live-stat-chip" :class="{ 'is-active': stats.active > 0 }"><strong>{{ stats.active }}</strong> 在途</span>
+            <span class="live-stat-chip"><strong>{{ stats.recent }}</strong> 近 1 分钟</span>
+            <span class="live-stat-chip" :class="{ 'is-warning': stats.failovers > 0 }"><strong>{{ stats.failovers }}</strong> 故障切换</span>
+            <span class="live-stat-chip" :class="{ 'is-danger': stats.failures > 0 }"><strong>{{ stats.failures }}</strong> 失败</span>
+            <span class="live-stats-note muted small">仅统计保留轨迹</span>
           </div>
         </footer>
       </section>
@@ -1325,7 +1338,7 @@ onBeforeUnmount(() => {
               <option value="">全部模型</option>
               <option v-for="model in modelOptions" :key="model" :value="model">{{ model }}</option>
             </select>
-            <label class="live-issue-filter">
+            <label class="live-issue-filter" :class="{ 'is-active': onlyIssues }">
               <input v-model="onlyIssues" type="checkbox" />
               <span>仅看异常</span>
             </label>
@@ -1401,10 +1414,10 @@ onBeforeUnmount(() => {
                 { key: 'regular', label: '常规候选顺序', candidates: trace.candidates },
                 { key: 'cooldown_fallback', label: '冷却兜底顺序', candidates: trace.fallbackCandidates },
               ]" :key="phase.key">
-                <div v-if="phase.candidates?.length" class="live-skip-list" :data-phase="phase.key">
-                  <span class="muted small">{{ phase.label }}：</span>
+                <div v-if="phase.candidates?.length" class="live-skip-list live-decision-block" :data-phase="phase.key">
+                  <span class="muted small live-decision-heading">{{ phase.label }}：</span>
                   <div v-for="(candidate, candidateIndex) in phase.candidates" :key="liveCandidateKey(candidate)" class="live-decision-candidate">
-                    #{{ candidateIndex + 1 }} {{ candidate.channelName }} / {{ maskCredential(candidate.credentialName) }} / <code>{{ candidate.upstreamModel }}</code>
+                    <span class="live-decision-title"><span class="live-decision-rank">#{{ candidateIndex + 1 }}</span> {{ candidate.channelName }} / {{ maskCredential(candidate.credentialName) }} / <code>{{ candidate.upstreamModel }}</code></span>
                     <RoutingScore :score="candidate.score" decision @layout="scheduleWires" />
                   </div>
                 </div>
@@ -1440,28 +1453,46 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .live-routing-view { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
-.live-routing-head { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 14px; }
-.live-routing-heading { display: grid; gap: 4px; min-width: 0; }
-.live-routing-title { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0; }
-.live-routing-title h2 { margin: 0; font-size: 15px; }
+.live-routing-head { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 11px 16px; }
+.live-routing-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.live-status-pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border: 1px solid var(--glass-line); border-radius: var(--radius-pill); background: var(--glass-field); }
+.live-status-pill.is-connected { border-color: color-mix(in srgb, var(--success) 26%, var(--glass-line)); background: var(--success-soft); }
 .live-status-dot { position: relative; width: 8px; height: 8px; flex: 0 0 auto; border-radius: 999px; background: var(--muted); }
 .live-status-dot.is-connected { background: var(--success-fill); }
 .live-status-dot.is-connected::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; background: var(--success-fill); opacity: .5; animation: live-dot-ring 1.8s ease-out infinite; }
-.live-routing-kicker { color: var(--muted); font-size: 12px; }
+.live-routing-kicker { color: var(--ink); font-size: 12px; font-weight: 650; }
 .live-routing-note { margin: 0; line-height: 1.45; }
 .live-routing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.live-connection-label { white-space: nowrap; }
-.live-mask-button { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 4px 9px; border: 1px solid var(--glass-line); border-radius: 999px; background: var(--glass-field); color: var(--ink-soft); font: inherit; font-size: 12px; cursor: pointer; transition: background .18s, border-color .18s, color .18s; }
+.live-connection-label { display: inline-flex; align-items: center; padding: 4px 9px; border: 1px solid var(--glass-line); border-radius: var(--radius-pill); background: var(--glass-field); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.live-connection-label.is-connected { color: var(--success); border-color: color-mix(in srgb, var(--success) 24%, var(--glass-line)); }
+.live-mask-button { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 4px 11px; border: 1px solid var(--glass-line); border-radius: 999px; background: var(--glass-field); color: var(--ink-soft); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background .18s, border-color .18s, color .18s; }
 .live-mask-button:hover { background: var(--glass-field-strong); }
-.live-mask-button.is-on { border-color: color-mix(in srgb, var(--brand) 42%, var(--glass-line)); background: var(--brand-soft); color: var(--brand); }
+.live-mask-button.is-on { border-color: color-mix(in srgb, var(--brand) 42%, var(--glass-line)); background: var(--brand-soft); color: var(--brand-deep); }
+[data-theme="dark"] .live-mask-button.is-on { color: var(--brand); }
+.live-routing-actions .button.mini { min-height: 32px; padding: 4px 11px; }
 .live-refresh-error { margin: 0; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--glass-line)); border-radius: 8px; background: var(--warning-soft); color: var(--warning); }
 .live-routing-error { padding: 18px; }
 .live-routing-body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 2px; }
 
 /* Stage mirrors magpie's three-column routing stage: caller, gateway, routes. */
-.live-stage-panel { flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 16px 12px; }
+.live-stage-panel { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 16px 14px; }
+.live-stage-columns { display: grid; grid-template-columns: fit-content(max(124px, 15%)) fit-content(max(124px, 15%)) minmax(0, 1fr); column-gap: 56px; padding: 0 6px; color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: 0.02em; }
+.live-stage-columns span:nth-child(2) { text-align: center; }
+.live-mobile-flow-arrow { display: none; }
 .live-stage { min-width: 0; }
-.live-stage-canvas { position: relative; display: grid; grid-template-columns: fit-content(max(124px, 15%)) fit-content(max(124px, 15%)) minmax(0, 1fr); column-gap: 56px; align-items: center; min-height: 240px; padding: 22px 2px; overflow: visible; }
+.live-stage-canvas {
+  position: relative;
+  display: grid;
+  grid-template-columns: fit-content(max(124px, 15%)) fit-content(max(124px, 15%)) minmax(0, 1fr);
+  column-gap: 56px;
+  align-items: center;
+  min-height: 240px;
+  padding: 22px 6px;
+  border-radius: 10px;
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 11%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+  overflow: visible;
+}
 .live-wires, .live-sky { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .live-wires { z-index: 1; }
 .live-sky { z-index: 4; transition: opacity .12s ease; }
@@ -1532,16 +1563,16 @@ onBeforeUnmount(() => {
 .live-candidate-main { display: grid; gap: 4px; min-width: 0; }
 .live-candidate-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; min-width: 0; }
 .live-candidate-title strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-.live-candidate-channel { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
-.live-candidate-title code { padding: 0 5px; border-radius: 5px; background: var(--surface-solid); color: var(--ink-soft); font-size: 10.5px; overflow-wrap: anywhere; }
+.live-candidate-channel { padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink-soft); font-size: 11px; font-weight: 500; overflow-wrap: anywhere; }
+.live-candidate-title code { padding: 1px 6px; border: 1px solid var(--glass-line); border-radius: 5px; background: var(--glass-field-strong); color: var(--ink-soft); font-size: 10.5px; overflow-wrap: anywhere; }
 .live-candidate-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 9px; color: var(--muted); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .live-candidate-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; }
 .live-candidate-side small { color: var(--muted); font-size: 10px; white-space: nowrap; }
-.live-candidate-state { color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
-.live-candidate-state.is-active { color: var(--flow-color, var(--brand)); }
-.live-candidate-state.is-success { color: var(--success); }
-.live-candidate-state.is-warning { color: var(--warning); }
-.live-candidate-state.is-danger { color: var(--danger); }
+.live-candidate-state { display: inline-flex; align-items: center; padding: 2px 8px; border: 1px solid var(--glass-line); border-radius: var(--radius-pill); background: var(--glass-field-strong); color: var(--muted); font-size: 11px; font-weight: 650; white-space: nowrap; }
+.live-candidate-state.is-active { border-color: color-mix(in srgb, var(--flow-color, var(--brand)) 35%, transparent); background: var(--flow-soft, var(--brand-soft)); color: var(--flow-color, var(--brand)); }
+.live-candidate-state.is-success { border-color: color-mix(in srgb, var(--success) 26%, transparent); background: var(--success-soft); color: var(--success); }
+.live-candidate-state.is-warning { border-color: color-mix(in srgb, var(--warning) 28%, transparent); background: var(--warning-soft); color: var(--warning); }
+.live-candidate-state.is-danger { border-color: color-mix(in srgb, var(--danger) 28%, transparent); background: var(--danger-soft); color: var(--danger); }
 .live-candidate.is-active::after { content: ""; position: absolute; left: 0; bottom: 0; width: 34%; height: 2px; background: linear-gradient(90deg, transparent, var(--flow-color, var(--brand)), transparent); opacity: .75; animation: live-sweep 1.5s linear infinite; }
 .live-route-toggle, .live-routes-toggle, .live-traces-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 4px; margin-top: 8px; padding: 4px 10px; border: 1px dashed var(--glass-line); border-radius: 999px; background: var(--glass-field); color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; transition: background .18s, color .18s, border-color .18s; }
 .live-route-toggle:hover, .live-routes-toggle:hover, .live-traces-toggle:hover { border-color: var(--line-strong); background: var(--glass-field-strong); color: var(--ink-soft); }
@@ -1554,18 +1585,27 @@ onBeforeUnmount(() => {
 
 .live-stage-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 10px 2px 0; border-top: 1px solid var(--glass-line); }
 .live-stage-caption { flex: 1 1 20em; display: flex; align-items: center; min-height: 44px; margin: 0; min-width: 0; color: var(--ink-soft); font-size: 13px; line-height: 1.45; }
-.live-stats { display: flex; flex-wrap: wrap; gap: 8px 18px; }
-.live-stats span { display: flex; flex-direction: column; gap: 1px; color: var(--muted); font-size: 11px; white-space: nowrap; }
-.live-stats strong { color: var(--ink); font-size: 18px; line-height: 1.15; font-weight: 650; font-variant-numeric: tabular-nums; }
+.live-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.live-stat-chip { display: flex; flex-direction: column; gap: 1px; min-width: 68px; padding: 5px 11px; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.live-stat-chip strong { color: var(--ink); font-size: 17px; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; }
+.live-stat-chip.is-active { border-color: color-mix(in srgb, var(--brand) 30%, var(--glass-line)); background: var(--brand-soft); }
+.live-stat-chip.is-active strong { color: var(--brand-deep); }
+[data-theme="dark"] .live-stat-chip.is-active strong { color: var(--brand); }
+.live-stat-chip.is-warning { border-color: color-mix(in srgb, var(--warning) 30%, var(--glass-line)); background: var(--warning-soft); }
+.live-stat-chip.is-warning strong { color: var(--warning); }
+.live-stat-chip.is-danger { border-color: color-mix(in srgb, var(--danger) 30%, var(--glass-line)); background: var(--danger-soft); }
+.live-stat-chip.is-danger strong { color: var(--danger); }
+.live-stats-note { padding-left: 4px; font-size: 11px; white-space: nowrap; }
 
-.live-traces-panel { flex: 0 0 auto; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px; }
+.live-traces-panel { flex: 0 0 auto; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px 16px; }
 .live-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .live-section-head h2 { margin: 0; font-size: 14px; }
 .live-section-head p { margin: 2px 0 0; line-height: 1.45; }
-.live-trace-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
-.live-model-filter { max-width: 220px; min-height: 28px; padding: 3px 26px 3px 8px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--glass-field); color: var(--ink-soft); font: inherit; font-size: 12px; }
+.live-trace-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
+.live-model-filter { max-width: 240px; min-height: 34px; padding: 4px 28px 4px 10px; border: 1px solid var(--glass-line); border-radius: 9px; background: var(--glass-field); color: var(--ink-soft); font: inherit; font-size: 12px; }
 .live-model-filter:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-.live-issue-filter { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
+.live-issue-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 11px; border: 1px solid var(--glass-line); border-radius: var(--radius-pill); background: var(--glass-field); color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer; user-select: none; transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease; }
+.live-issue-filter.is-active { border-color: color-mix(in srgb, var(--warning) 35%, var(--glass-line)); background: var(--warning-soft); color: var(--warning); font-weight: 600; }
 .live-issue-filter input { margin: 0; accent-color: var(--brand); }
 .live-trace-list { list-style: none; display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; }
 .live-trace { position: relative; overflow: hidden; border: 1px solid var(--glass-line); border-radius: 10px; background: var(--glass-field); transition: border-color .3s, box-shadow .3s, background .3s; animation: live-row-in .35s ease-out; content-visibility: auto; contain-intrinsic-size: auto 84px; }
@@ -1604,19 +1644,25 @@ onBeforeUnmount(() => {
 .live-trace-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .live-trace-chevron { flex: 0 0 auto; color: var(--muted); transition: transform .18s ease; }
 .live-trace.is-selected .live-trace-chevron { transform: rotate(180deg); }
-.live-trace-detail { display: grid; gap: 8px; padding: 10px 11px; border-top: 1px solid var(--glass-line); background: var(--panel); }
+.live-trace-detail { display: grid; gap: 10px; padding: 12px 13px; border-top: 1px solid var(--glass-line); background: var(--glass-field-strong); }
 .live-attempt-list { list-style: none; display: grid; gap: 6px; margin: 0; padding: 0; }
-.live-attempt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; font-size: 11.5px; }
-.live-attempt-index { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; padding: 1px 5px; border-radius: 999px; background: var(--info-soft); color: var(--brand); font-size: 10.5px; font-weight: 700; }
-.live-attempt-state { font-weight: 600; color: var(--muted); }
+.live-attempt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; padding: 8px 10px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--glass-field); font-size: 11.5px; }
+.live-attempt-index { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; padding: 1px 6px; border-radius: 999px; background: var(--info-soft); color: var(--brand-deep); font-size: 10.5px; font-weight: 700; }
+[data-theme="dark"] .live-attempt-index { color: var(--brand); }
+.live-attempt-state { font-weight: 650; color: var(--muted); }
 .live-attempt-state.is-active { color: var(--brand); }
 .live-attempt-state.is-success { color: var(--success); }
 .live-attempt-state.is-danger { color: var(--danger); }
 .live-attempt-failover { color: var(--warning); }
 .live-skip-list { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.live-decision-candidate { display: grid; gap: 4px; min-width: 0; width: 100%; padding: 5px 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-.live-skip-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 2px 6px; border: 1px solid color-mix(in srgb, var(--warning) 26%, var(--glass-line)); border-radius: 6px; background: var(--warning-soft); color: var(--warning); font-size: 10.5px; overflow-wrap: anywhere; }
-.live-trace-id { margin: 0; overflow-wrap: anywhere; }
+.live-decision-block { display: grid; gap: 6px; padding: 9px 10px; border: 1px solid var(--glass-line); border-radius: 9px; background: var(--glass-field); }
+.live-decision-heading { font-weight: 650; }
+.live-decision-candidate { display: grid; gap: 5px; min-width: 0; width: 100%; padding: 6px 0; border-top: 1px dashed var(--glass-line); color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.live-decision-candidate:first-of-type { border-top: 0; padding-top: 2px; }
+.live-decision-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--ink-soft); }
+.live-decision-rank { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.live-skip-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 2px 7px; border: 1px solid color-mix(in srgb, var(--warning) 26%, var(--glass-line)); border-radius: 6px; background: var(--warning-soft); color: var(--warning); font-size: 10.5px; overflow-wrap: anywhere; }
+.live-trace-id { margin: 0; padding-top: 6px; border-top: 1px dashed var(--glass-line); overflow-wrap: anywhere; }
 .live-traces-empty { margin: 0; padding: 16px 12px; border: 1px dashed var(--glass-line); border-radius: 10px; text-align: center; }
 .tabular { font-variant-numeric: tabular-nums; }
 
@@ -1634,16 +1680,19 @@ onBeforeUnmount(() => {
 .live-routing-view.is-page-hidden *::after { animation-play-state: paused !important; }
 
 @media (max-width: 1080px) {
+  .live-stage-columns,
   .live-stage-canvas { grid-template-columns: fit-content(max(112px, 15%)) fit-content(max(112px, 15%)) minmax(0, 1fr); column-gap: 28px; }
 }
 
 @media (max-width: 900px) {
   .live-routing-view { height: auto; min-height: 0; overflow: visible; }
   .live-routing-body { overflow: visible; padding-right: 0; }
-  .live-stage-canvas { grid-template-columns: minmax(0, 1fr); row-gap: 14px; min-height: 0; padding: 14px 2px; }
+  .live-stage-columns { display: none; }
+  .live-stage-canvas { grid-template-columns: minmax(0, 1fr); row-gap: 8px; min-height: 0; padding: 12px 4px; background-size: 18px 18px; }
   .live-wires, .live-sky, .live-held-dot { display: none; }
-  .live-sources { grid-auto-flow: column; grid-auto-columns: minmax(150px, 1fr); overflow-x: auto; padding-bottom: 2px; }
-  .live-source-node { min-width: 150px; }
+  .live-mobile-flow-arrow { display: flex; justify-content: center; align-items: center; color: var(--muted); opacity: 0.72; }
+  .live-sources { grid-auto-flow: column; grid-auto-columns: minmax(150px, 1fr); overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 4px; }
+  .live-source-node { min-width: 150px; scroll-snap-align: start; }
   .live-source-empty { grid-column: 1 / -1; }
   .live-hub { flex-direction: row; justify-content: center; gap: 9px; width: 100%; min-width: 0; padding: 10px 12px; text-align: left; }
   .live-hub-mark { width: 26px; height: 26px; margin-bottom: 0; }
@@ -1652,21 +1701,25 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 600px) {
-  .live-routing-head { align-items: flex-start; }
+  .live-routing-head { align-items: flex-start; padding: 11px 12px; }
+  .live-routing-note { display: none; }
   .live-routing-actions { width: 100%; justify-content: space-between; }
   .live-connection-label { flex: 1 1 130px; }
-  .live-stage-panel, .live-traces-panel { padding: 10px; }
-  .live-route-count { display: none; }
+  .live-mask-button, .live-routing-actions .button.mini { min-height: 36px; }
+  .live-route-toggle, .live-routes-toggle, .live-traces-toggle { min-height: 34px; padding: 5px 12px; }
+  .live-stage-panel, .live-traces-panel { padding: 10px 12px; }
   .live-trace-filters { width: 100%; }
-  .live-model-filter { flex: 1 1 150px; min-width: 0; max-width: none; }
-  .live-candidate { column-gap: 8px; padding: 8px 9px; }
+  .live-model-filter { flex: 1 1 150px; min-width: 0; max-width: none; min-height: 40px; font-size: 16px; }
+  .live-issue-filter { min-height: 40px; }
+  .live-candidate { column-gap: 8px; padding: 9px 10px; }
   .live-candidate-side { align-items: flex-end; }
-  .live-trace-button { align-items: flex-start; gap: 8px; padding: 9px 10px; }
+  .live-trace-button { align-items: flex-start; gap: 8px; padding: 10px; }
   .live-trace-path { gap: 3px 4px; }
-  .live-trace-detail { padding: 9px 10px; }
+  .live-trace-detail { padding: 10px; }
   .live-stage-foot { align-items: flex-start; flex-direction: column; }
   .live-stage-caption { flex: 0 0 auto; min-height: 0; }
-  .live-stats { width: 100%; justify-content: space-between; gap: 8px 10px; }
+  .live-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; gap: 8px; }
+  .live-stats-note { grid-column: 1 / -1; padding-left: 0; }
 }
 
 @media (max-width: 380px) {
@@ -1674,7 +1727,7 @@ onBeforeUnmount(() => {
   .live-source-node { min-width: 136px; padding: 10px 8px 8px; }
   .live-route-card { padding: 9px 10px; }
   .live-candidate { column-gap: 7px; padding: 7px 8px; }
-  .live-stats strong { font-size: 16px; }
+  .live-stat-chip strong { font-size: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1688,5 +1741,25 @@ onBeforeUnmount(() => {
   .live-trace, .live-trace.is-active .live-trace-status-dot::after,
   .live-empty-orbit { animation: none; }
   .live-flight { display: none; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .live-routing-head,
+  .live-stage-panel,
+  .live-traces-panel,
+  .live-source-node,
+  .live-hub,
+  .live-route-card,
+  .live-candidate,
+  .live-trace,
+  .live-trace-detail,
+  .live-stat-chip,
+  .live-attempt-row,
+  .live-decision-block {
+    background: var(--panel);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 </style>

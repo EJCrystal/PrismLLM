@@ -597,4 +597,112 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.match(text(key), /首选渠道/)
     assert.match(text(key), /密钥已停用/)
   })
+
+  it('binds copy feedback to the copied model and clears it when detail reloads', async () => {
+    const secureDescriptor = Object.getOwnPropertyDescriptor(window, 'isSecureContext')
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const pendingCopy = deferred()
+    let copyCount = 0
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true })
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async () => {
+          copyCount++
+          if (copyCount === 1) return pendingCopy.promise
+        },
+      },
+    })
+    try {
+      await mount()
+      host.querySelector('button[aria-label="复制模型 ID"]').click()
+      await nextTick()
+      host.querySelectorAll('.route-model-item')[1].click()
+      await settle()
+      pendingCopy.resolve()
+      await settle()
+      assert.equal(host.querySelector('button[aria-label="复制模型 ID"]').getAttribute('title'), '复制模型 ID')
+
+      host.querySelector('button[aria-label="复制模型 ID"]').click()
+      await settle()
+      assert.equal(host.querySelector('button[aria-label="复制模型 ID"]').getAttribute('title'), '已复制模型 ID')
+
+      const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+      search.value = modelA
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      button('搜索').click()
+      await settle()
+      assert.equal(host.querySelector('button[aria-label="复制模型 ID"]').getAttribute('title'), '复制模型 ID')
+    } finally {
+      if (secureDescriptor) Object.defineProperty(window, 'isSecureContext', secureDescriptor)
+      else delete window.isSecureContext
+      if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
+      else delete navigator.clipboard
+    }
+  })
+
+  it('invalidates a stale conflict fetch and reloads saved state when returning to the list', async () => {
+    await mount()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+
+    const staleRefresh = deferred()
+    let detailCalls = 0
+    fixture.detailOverrides.set(modelA, async () => {
+      detailCalls++
+      if (detailCalls === 1) return staleRefresh.promise
+      return null
+    })
+    fixture.forceConflict = true
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(detailCalls, 1)
+
+    fixture.confirmResult = true
+    button('返回模型列表').click()
+    await settle()
+    assert.equal(host.querySelector('.route-workspace').classList.contains('is-mobile-detail'), false)
+    assert.equal(detailCalls, 2)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-a')
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+
+    staleRefresh.resolve(new Response(JSON.stringify({ ...clone(fixture.details.get(modelA)), pinnedChannelId: 'channel-c', revision: 99 })))
+    await settle()
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-a')
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+    assert.equal(host.querySelector('.route-pin-conflict'), null)
+  })
+
+  it('reloads detail when re-selecting the current model after its detail failed to load', async () => {
+    await mount()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+
+    let detailCalls = 0
+    fixture.detailOverrides.set(modelA, async () => {
+      detailCalls++
+      if (detailCalls <= 2) return new Response(JSON.stringify({ error: { message: 'boom' } }), { status: 500 })
+      return null
+    })
+    fixture.forceConflict = true
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(detailCalls, 1)
+
+    fixture.confirmResult = true
+    button('返回模型列表').click()
+    await settle()
+    assert.equal(detailCalls, 2)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]'), null)
+
+    host.querySelectorAll('.route-model-item')[0].click()
+    await settle()
+    assert.equal(detailCalls, 3)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-a')
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+  })
 })
