@@ -11,9 +11,7 @@ const props = defineProps<{ comparison: RedactionBodyComparison }>()
 const showFullContext = ref(false)
 const activeDiffIndex = ref(0)
 const nowTick = ref(Date.now())
-const beforePane = ref<HTMLElement | null>(null)
-const afterPane = ref<HTMLElement | null>(null)
-let syncLock: 'before' | 'after' | null = null
+const diffPane = ref<HTMLElement | null>(null)
 let tickTimer: ReturnType<typeof setInterval> | undefined
 
 const diff = computed(() => buildRedactionDiff(props.comparison.before, props.comparison.after))
@@ -30,8 +28,6 @@ const allAlignedRows = computed<RedactionDiffAlignedRow[]>(() => {
 })
 const changedRows = computed(() => allAlignedRows.value.filter((row) => row.changed))
 const visibleRows = computed(() => (showFullContext.value ? allAlignedRows.value : changedRows.value))
-const visibleBefore = computed(() => visibleRows.value.map((row) => row.before))
-const visibleAfter = computed(() => visibleRows.value.map((row) => row.after))
 const hasHiddenContext = computed(() => changedRows.value.length < allAlignedRows.value.length)
 const changedRowIndices = computed(() => {
   const indices: number[] = []
@@ -77,32 +73,17 @@ function keepArrowKeysInDiff(event: KeyboardEvent) {
   if (event.key === 'ArrowUp' || event.key === 'ArrowDown') event.stopPropagation()
 }
 
-function syncScroll(source: 'before' | 'after') {
-  if (syncLock && syncLock !== source) return
-  const from = source === 'before' ? beforePane.value : afterPane.value
-  const to = source === 'before' ? afterPane.value : beforePane.value
-  if (!from || !to) return
-  syncLock = source
-  to.scrollTop = from.scrollTop
-  to.scrollLeft = from.scrollLeft
-  requestAnimationFrame(() => {
-    if (syncLock === source) syncLock = null
-  })
-}
-
 function jumpToDiff(delta: number) {
   const indices = changedRowIndices.value
-  if (!indices.length) return
+  const pane = diffPane.value
+  if (!indices.length || !pane) return
   const next = (activeDiffIndex.value + delta + indices.length) % indices.length
   activeDiffIndex.value = next
   const rowIndex = indices[next]
-  const rowEl = beforePane.value?.querySelector(`[data-row-index="${rowIndex}"]`)
-  const afterRowEl = afterPane.value?.querySelector(`[data-row-index="${rowIndex}"]`)
-  if (rowEl instanceof HTMLElement && beforePane.value) {
-    beforePane.value.scrollTop = Math.max(0, rowEl.offsetTop - beforePane.value.clientHeight / 3)
-  }
-  if (afterRowEl instanceof HTMLElement && afterPane.value) {
-    afterPane.value.scrollTop = Math.max(0, afterRowEl.offsetTop - afterPane.value.clientHeight / 3)
+  const rowEl = pane.querySelector(`[data-row-index="${rowIndex}"]`)
+  if (rowEl instanceof HTMLElement) {
+    const relativeTop = rowEl.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop
+    pane.scrollTop = Math.max(0, relativeTop - pane.clientHeight / 3)
   }
 }
 
@@ -158,66 +139,51 @@ function isActiveRow(rowIndex: number): boolean {
       {{ hasHiddenContext ? '当前预览范围内没有发现脱敏差异，可展开完整上下文查看。' : '脱敏前后内容一致。' }}
     </p>
     <div v-if="visibleRows.length" class="redaction-diff-columns">
-      <section class="redaction-diff-column" aria-label="脱敏前内容">
+      <div class="redaction-diff-headers" aria-hidden="true">
         <h3>脱敏前 · Prism 收到</h3>
-        <div
-          ref="beforePane"
-          class="redaction-diff-code is-before"
-          role="region"
-          tabindex="0"
-          aria-label="脱敏前请求正文"
-          @keydown="keepArrowKeysInDiff"
-          @scroll="syncScroll('before')"
-        >
-          <template v-for="(line, rowIndex) in visibleBefore" :key="`b-${rowIndex}`">
-            <div
-              v-if="line"
-              :data-row-index="rowIndex"
-              class="redaction-diff-line"
-              :class="{ 'is-changed': line.changed, 'is-active-diff': isActiveRow(rowIndex) }"
-            >
-              <span class="redaction-diff-line-number" aria-hidden="true">{{ line.number }}</span>
-              <span class="redaction-diff-line-content">
-                <template v-for="(segment, index) in line.segments" :key="index">
-                  <mark v-if="segment.changed" class="redaction-diff-mark">{{ segment.text || ' ' }}</mark>
-                  <span v-else>{{ segment.text }}</span>
-                </template>
-              </span>
-            </div>
-            <div v-else :data-row-index="rowIndex" class="redaction-diff-spacer" aria-hidden="true"></div>
-          </template>
-        </div>
-      </section>
-      <section class="redaction-diff-column" aria-label="脱敏后内容">
         <h3>脱敏后 · 协议转换前</h3>
+      </div>
+      <div
+        ref="diffPane"
+        class="redaction-diff-code"
+        role="region"
+        tabindex="0"
+        aria-label="脱敏前后请求正文"
+        @keydown="keepArrowKeysInDiff"
+      >
         <div
-          ref="afterPane"
-          class="redaction-diff-code is-after"
-          role="region"
-          tabindex="0"
-          aria-label="脱敏后请求正文"
-          @keydown="keepArrowKeysInDiff"
-          @scroll="syncScroll('after')"
+          v-for="(row, rowIndex) in visibleRows"
+          :key="rowIndex"
+          :data-row-index="rowIndex"
+          class="redaction-diff-pair"
+          :class="{ 'is-active-diff': isActiveRow(rowIndex) }"
         >
-          <template v-for="(line, rowIndex) in visibleAfter" :key="`a-${rowIndex}`">
-            <div
-              v-if="line"
-              :data-row-index="rowIndex"
-              class="redaction-diff-line"
-              :class="{ 'is-changed': line.changed, 'is-active-diff': isActiveRow(rowIndex) }"
-            >
-              <span class="redaction-diff-line-number" aria-hidden="true">{{ line.number }}</span>
+          <div class="redaction-diff-cell is-before">
+            <div v-if="row.before" class="redaction-diff-line" :class="{ 'is-changed': row.before.changed }">
+              <span class="redaction-diff-line-number" aria-hidden="true">{{ row.before.number }}</span>
               <span class="redaction-diff-line-content">
-                <template v-for="(segment, index) in line.segments" :key="index">
+                <template v-for="(segment, index) in row.before.segments" :key="index">
                   <mark v-if="segment.changed" class="redaction-diff-mark">{{ segment.text || ' ' }}</mark>
                   <span v-else>{{ segment.text }}</span>
                 </template>
               </span>
             </div>
-            <div v-else :data-row-index="rowIndex" class="redaction-diff-spacer" aria-hidden="true"></div>
-          </template>
+            <div v-else class="redaction-diff-spacer" aria-hidden="true"></div>
+          </div>
+          <div class="redaction-diff-cell is-after">
+            <div v-if="row.after" class="redaction-diff-line" :class="{ 'is-changed': row.after.changed }">
+              <span class="redaction-diff-line-number" aria-hidden="true">{{ row.after.number }}</span>
+              <span class="redaction-diff-line-content">
+                <template v-for="(segment, index) in row.after.segments" :key="index">
+                  <mark v-if="segment.changed" class="redaction-diff-mark">{{ segment.text || ' ' }}</mark>
+                  <span v-else>{{ segment.text }}</span>
+                </template>
+              </span>
+            </div>
+            <div v-else class="redaction-diff-spacer" aria-hidden="true"></div>
+          </div>
         </div>
-      </section>
+      </div>
     </div>
   </section>
 </template>
@@ -267,25 +233,28 @@ function isActiveRow(rowIndex: number): boolean {
 
 .redaction-diff-columns {
   display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.redaction-diff-headers {
+  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-.redaction-diff-column {
-  min-width: 0;
-}
-
-.redaction-diff-column h3 {
-  margin: 0 0 6px;
+.redaction-diff-headers h3 {
+  margin: 0;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
 }
 
 .redaction-diff-code {
+  position: relative;
   max-height: 420px;
   overflow: auto;
-  padding: 8px 0;
+  padding: 6px 0;
   border: 1px solid var(--glass-line);
   border-radius: 10px;
   background: var(--glass-field);
@@ -301,8 +270,29 @@ function isActiveRow(rowIndex: number): boolean {
   outline-offset: 2px;
 }
 
+.redaction-diff-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+}
+
+.redaction-diff-pair.is-active-diff {
+  box-shadow: inset 2px 0 0 var(--brand);
+  background: color-mix(in srgb, var(--brand) 10%, transparent);
+}
+
+.redaction-diff-cell {
+  display: flex;
+  min-width: 0;
+}
+
+.redaction-diff-cell.is-after {
+  border-left: 1px solid var(--glass-line);
+}
+
 .redaction-diff-line,
 .redaction-diff-spacer {
+  flex: 1 1 auto;
   min-height: 1.55em;
 }
 
@@ -323,11 +313,6 @@ function isActiveRow(rowIndex: number): boolean {
 
 .redaction-diff-line.is-changed {
   background: color-mix(in srgb, var(--brand) 7%, transparent);
-}
-
-.redaction-diff-line.is-active-diff {
-  box-shadow: inset 2px 0 0 var(--brand);
-  background: color-mix(in srgb, var(--brand) 13%, transparent);
 }
 
 .redaction-diff-line-number {
@@ -359,8 +344,17 @@ function isActiveRow(rowIndex: number): boolean {
 }
 
 @media (max-width: 760px) {
-  .redaction-diff-columns {
+  .redaction-diff-headers {
+    display: none;
+  }
+
+  .redaction-diff-pair {
     grid-template-columns: minmax(0, 1fr);
+    border-bottom: 1px dashed var(--glass-line);
+  }
+
+  .redaction-diff-cell.is-after {
+    border-left: 0;
   }
 }
 </style>

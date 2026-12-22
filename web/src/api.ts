@@ -429,8 +429,8 @@ export const api = {
   getRedactionSettings: () => request<RedactionSettings>('/redaction/settings'),
   updateRedactionSettings: (payload: UpdateRedactionSettingsRequest) =>
     request<RedactionSettings>('/redaction/settings', { method: 'PUT', body: JSON.stringify(payload) }),
-  previewRedaction: (payload: RedactionPreviewRequest) =>
-    request<RedactionPreview>('/redaction/preview', { method: 'POST', body: JSON.stringify(payload) }),
+  previewRedaction: (payload: RedactionPreviewRequest, options: RequestOptions = {}) =>
+    request<RedactionPreview>('/redaction/preview', { method: 'POST', body: JSON.stringify(payload), ...options }),
   getRedactionStats: (days: number, timezoneOffsetMinutes = 0, timezone?: string, options: RequestOptions = {}) => {
     const params = new URLSearchParams({
       days: String(days),

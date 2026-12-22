@@ -34,4 +34,21 @@ describe('redactionDayBuckets DST boundary', () => {
     assert.equal(buckets[23].label, '14:00')
     assert.equal(buckets[23].bucketEnd - buckets[23].bucketStart, 3_600_000)
   })
+
+  it('preserves the actual offset during the DST fall-back repeated hour', () => {
+    const secondOneThirty = Date.parse('2026-11-01T06:30:00Z')
+    const buckets = redactionHourBuckets(secondOneThirty)
+    assert.equal(buckets[23].bucketStart, Date.parse('2026-11-01T06:00:00Z'))
+    assert.equal(buckets[22].bucketStart, Date.parse('2026-11-01T05:00:00Z'))
+    assert.equal(buckets[23].bucketEnd, Date.parse('2026-11-01T07:00:00Z'))
+  })
+
+  it('covers partial first and last hours for an explicit rolling 24h window', () => {
+    const from = Date.parse('2026-06-10T01:30:00Z')
+    const to = from + 24 * 3_600_000
+    const buckets = redactionHourBuckets(from, to)
+    assert.equal(buckets.length, 25)
+    assert.equal(buckets[0].bucketStart, Date.parse('2026-06-10T01:00:00Z'))
+    assert.equal(buckets[24].bucketEnd, to + 1)
+  })
 })

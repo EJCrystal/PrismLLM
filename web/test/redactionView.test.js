@@ -563,4 +563,96 @@ const FilterSelectStub = {
       globalThis.fetch = origFetch
     }
   })
+
+  it('advances value pagination offset by raw page size, cancels stale preview on mode switch, reloads on bucket clear, and keeps undo non-destructive', async () => {
+    let valuePage = 0
+    const valueOffsets = []
+    let releaseTextPreview = null
+    const previewModes = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => {
+      const target = new URL(String(url), 'http://localhost')
+      if (target.pathname === '/admin/api/redaction/values') {
+        valueOffsets.push(Number(target.searchParams.get('offset') || '0'))
+        valuePage += 1
+        if (valuePage === 1) {
+          return response(Array.from({ length: 26 }, (_, i) => ({
+            placeholder: `{{API_KEY_dup${String(i).padStart(5, 'a')}}}`,
+            kind: 'API_KEY', count: 100 - i, restoredCount: 0, lastSeenAt: Date.now(), requestCount: 1, unrecoveredRequests: 1,
+          })))
+        }
+        return response(Array.from({ length: 25 }, (_, i) => ({
+          placeholder: `{{API_KEY_dup${String(i).padStart(5, 'a')}}}`,
+          kind: 'API_KEY', count: 100 - i, restoredCount: 0, lastSeenAt: Date.now(), requestCount: 1, unrecoveredRequests: 1,
+        })))
+      }
+      if (target.pathname === '/admin/api/redaction/preview') {
+        const body = JSON.parse(init.body)
+        previewModes.push(body.mode)
+        if (body.mode === 'text' && !releaseTextPreview) {
+          return new Promise(resolve => {
+            releaseTextPreview = () => resolve(response({ maskedText: 'STALE_TEXT', restoredText: 'STALE_TEXT', hits: [], blocked: false }))
+          })
+        }
+        if (body.mode === 'json') {
+          return response({ maskedText: '{"fresh":true}', restoredText: '{"fresh":true}', hits: [], blocked: false })
+        }
+      }
+      return origFetch(url, init)
+    }
+    try {
+      const root = await mount()
+      // Mode switch aborts stale in-flight preview and runs json preview.
+      state.previewMode.value = 'json'
+      await settle()
+      releaseTextPreview?.()
+      await settle()
+      assert.equal(state.previewResult.value?.maskedText, '{"fresh":true}')
+      assert.ok(previewModes.includes('json'))
+
+      // Value offset advances by raw 25 rows even when all rows are duplicates.
+      state.tab.value = 'values'
+      await settle()
+      root.querySelector('.cursor-pager button').click()
+      await settle()
+      assert.deepEqual(valueOffsets, [0, 25])
+      assert.equal(state.valuesOffset.value, 50)
+
+      // Clear filters reloads requests when only activeTimeBucket was set.
+      state.tab.value = 'requests'
+      await settle()
+      const beforeCount = listUrls.length
+      state.activeTimeBucket.value = { label: '1/1', from: 1, to: 2 }
+      await delay(300); await settle()
+      const afterSetCount = listUrls.length
+      assert.ok(afterSetCount > beforeCount)
+      state.clearFilters()
+      await delay(300); await settle()
+      assert.ok(listUrls.length > afterSetCount)
+
+      // Undo does not re-add an entry already removed externally.
+      settings.allowlist = []
+      state.lastAllowlistedSample.value = 'alice@acme-corp.cn'
+      await state.undoAllowlistSample('alice@acme-corp.cn')
+      assert.deepEqual(settings.allowlist, [])
+      assert.equal(state.lastAllowlistedSample.value, null)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+})
+
+describe('redactionHelpers RE2 validation', () => {
+  it('accepts named capture groups, character classes, and escaped digits while rejecting lookarounds and backreferences', async () => {
+    const { hasUnsupportedRe2Syntax } = await import('../src/utils/redactionHelpers')
+    assert.equal(hasUnsupportedRe2Syntax('token-(?<value>abc)'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?P<value>abc)'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-[(?=]'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-\\\\1'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?=abc)'), true)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?!abc)'), true)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?<=abc)'), true)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?<!abc)'), true)
+    assert.equal(hasUnsupportedRe2Syntax('(abc)\\1'), true)
+  })
 })

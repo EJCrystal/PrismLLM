@@ -103,12 +103,20 @@ class RedactionSession(
             val previewHits = currentHits(includeValues = true)
             val wasBlocked = blocked
             val restored = restoreJsonElement(masked)
+            val maskedText = PREVIEW_PRETTY_JSON.encodeToString(JsonElement.serializer(), masked)
+            val restoredText = PREVIEW_PRETTY_JSON.encodeToString(JsonElement.serializer(), restored)
+            val residual = LinkedHashSet(unrecoveredPlaceholders)
+            for (match in PLACEHOLDER_MATCH_REGEX.findAll(restoredText)) {
+                val rawBody = match.groups[1]?.value ?: match.groups[2]?.value ?: continue
+                val body = normalizedBody(rawBody) ?: continue
+                bodyToFull[body]?.let { residual += it }
+            }
             RedactionPreviewResult(
-                maskedText = PREVIEW_PRETTY_JSON.encodeToString(JsonElement.serializer(), masked),
-                restoredText = PREVIEW_PRETTY_JSON.encodeToString(JsonElement.serializer(), restored),
+                maskedText = maskedText,
+                restoredText = restoredText,
                 hits = previewHits,
                 blocked = wasBlocked,
-                unrecoveredPlaceholders = unrecoveredPlaceholders.toList(),
+                unrecoveredPlaceholders = residual.toList(),
             )
         } finally {
             collectPreviewValues = false

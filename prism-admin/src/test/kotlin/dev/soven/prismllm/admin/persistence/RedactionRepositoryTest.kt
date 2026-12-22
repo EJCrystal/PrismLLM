@@ -316,4 +316,43 @@ class RedactionRepositoryTest {
         assertEquals(1, pagedValues.size)
     }
 
+    @Test
+    fun `hourly buckets distinguish DST fall-back hours and reused request ids stay isolated`() = runBlocking<Unit> {
+        val zone = ZoneId.of("America/New_York")
+        val firstOneAm = ZonedDateTime.of(2026, 11, 1, 1, 15, 0, 0, zone).toInstant().toEpochMilli() // 05:15Z (-04:00)
+        val secondOneAm = firstOneAm + 3_600_000L // 06:15Z (-05:00)
+        val repository = RedactionRepository(factory.database, nowMs = { secondOneAm + 60_000L })
+
+        val apiSummary = RedactionSessionSummary(
+            hitCount = 1, maskedCount = 1, warnedCount = 0, blocked = false,
+            restoredCount = 0, unrecoveredCount = 1,
+            kinds = mapOf("API_KEY" to 1),
+            hits = listOf(RedactionHitSummary("{{API_KEY_x2k3m4n5}}", "API_KEY", "mask", 1, 0)),
+        )
+        val emailSummary = RedactionSessionSummary(
+            hitCount = 1, maskedCount = 1, warnedCount = 0, blocked = false,
+            restoredCount = 0, unrecoveredCount = 1,
+            kinds = mapOf("EMAIL" to 1),
+            hits = listOf(RedactionHitSummary("{{EMAIL_e2k3m4n5}}", "EMAIL", "mask", 1, 0)),
+        )
+        // Two executions intentionally share the same client-supplied X-Request-Id.
+        repository.record("shared-id", firstOneAm, "k1", "K1", "m1", "chat_completions", apiSummary)
+        repository.record("shared-id", secondOneAm, "k1", "K1", "m1", "chat_completions", apiSummary)
+        repository.record("shared-id", secondOneAm + 1_000L, "k1", "K1", "m1", "chat_completions", emailSummary)
+
+        val hourly = repository.stats(1, 0, zone.id).hourly
+        val expectedFirstBucket = ZonedDateTime.of(2026, 11, 1, 1, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val expectedSecondBucket = expectedFirstBucket + 3_600_000L
+        assertTrue(hourly.any { it.bucketStart == expectedFirstBucket && it.requests == 1L })
+        assertTrue(hourly.any { it.bucketStart == expectedSecondBucket && it.requests == 2L })
+
+        val emailRows = repository.listRequests(1, 10, kind = "EMAIL")
+        assertEquals(1, emailRows.size)
+        assertEquals(mapOf("EMAIL" to 1), emailRows.single().kinds)
+
+        val values = repository.listValues(1, 10, kind = "API_KEY")
+        assertEquals(2L, values.single().requestCount)
+        assertEquals(2L, values.single().unrecoveredRequests)
+    }
+
 }

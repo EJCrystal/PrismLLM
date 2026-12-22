@@ -938,4 +938,20 @@ class RedactionEngineTest {
         assertTrue(preview.restoredText.contains("hunter2"))
         assertTrue(preview.unrecoveredPlaceholders.isEmpty())
     }
+
+    @Test
+    fun `previewJson reports residual bound placeholder inside response kept keys without affecting summary`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = false, personalEnabled = true)
+        val request = buildJsonObject {
+            putJsonObject("metadata") {
+                put("obfuscation", "alice@acme-corp.cn")
+            }
+        }
+        val session = RedactionSession(settings, key)
+        val preview = session.previewJson(request)
+        assertTrue(preview.restoredText.contains("{{EMAIL_"))
+        assertEquals(1, preview.unrecoveredPlaceholders.size)
+        assertTrue(preview.unrecoveredPlaceholders.single().startsWith("{{EMAIL_"))
+        assertEquals(0, session.summary().unrecoveredCount)
+    }
 }

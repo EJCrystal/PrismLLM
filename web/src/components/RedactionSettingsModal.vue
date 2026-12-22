@@ -53,6 +53,7 @@ const showPerKindActions = ref(Object.keys(props.settings.actions || {}).length 
 const showDraftPreview = ref(false)
 const draftPreviewText = ref(DEFAULT_PREVIEW_TEXT)
 const draftPreviewResult = ref<RedactionPreview | null>(null)
+const draftPreviewSnapshot = ref('')
 const draftPreviewError = ref('')
 const draftPreviewing = ref(false)
 const saving = ref(false)
@@ -164,6 +165,12 @@ const initialSnapshot = JSON.stringify({
 })
 
 const isDirty = computed(() => JSON.stringify(buildPayload()) !== initialSnapshot)
+const currentDraftPreviewSnapshot = computed(() =>
+  JSON.stringify({ settings: buildPayload(), text: draftPreviewText.value }),
+)
+const draftPreviewStale = computed(
+  () => Boolean(draftPreviewResult.value && draftPreviewSnapshot.value !== currentDraftPreviewSnapshot.value),
+)
 
 function requestClose(): void {
   if (saving.value) return
@@ -234,17 +241,23 @@ function removeAllowlistEntry(target: string): void {
 async function runDraftPreview(): Promise<void> {
   if (draftPreviewing.value || !draftPreviewText.value.trim()) {
     draftPreviewResult.value = null
+    draftPreviewSnapshot.value = ''
     return
   }
+  const snapshot = currentDraftPreviewSnapshot.value
   draftPreviewing.value = true
   draftPreviewError.value = ''
   try {
-    draftPreviewResult.value = await api.previewRedaction({
+    const result = await api.previewRedaction({
       text: draftPreviewText.value,
       mode: 'text',
       settings: buildPayload(),
     })
+    draftPreviewResult.value = result
+    draftPreviewSnapshot.value = snapshot
   } catch (cause) {
+    draftPreviewResult.value = null
+    draftPreviewSnapshot.value = ''
     draftPreviewError.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
     draftPreviewing.value = false
@@ -555,7 +568,10 @@ async function save(): Promise<void> {
           </div>
           <p v-if="draftPreviewError" class="rule-error" role="alert">{{ draftPreviewError }}</p>
           <div v-if="draftPreviewResult" class="draft-preview-result">
-            <pre>{{ draftPreviewResult.maskedText }}</pre>
+            <p v-if="draftPreviewStale" class="draft-stale-note" role="status">
+              策略草稿或测试文本已修改，下方结果为上次测试输出，请重新点击“用当前草稿测试”。
+            </p>
+            <pre :class="{ 'is-stale': draftPreviewStale }">{{ draftPreviewResult.maskedText }}</pre>
             <div class="draft-preview-hits">
               <span v-for="hit in draftPreviewResult.hits" :key="hit.placeholder" class="draft-hit-pill" :class="hit.action">
                 {{ hit.kind }} ×{{ hit.count }}（{{ actionLabels[hit.action] || hit.action }}）
@@ -915,6 +931,20 @@ async function save(): Promise<void> {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.draft-preview-result pre.is-stale {
+  opacity: 0.6;
+}
+
+.draft-stale-note {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--glass-line));
+  border-radius: 8px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 12px;
 }
 
 .draft-preview-hits {

@@ -91,6 +91,38 @@ export function parseUniqueLines(text: string, caseInsensitive: boolean): string
   return result
 }
 
+export function hasUnsupportedRe2Syntax(regex: string): boolean {
+  let inCharClass = false
+  for (let i = 0; i < regex.length; i += 1) {
+    const ch = regex[i]
+    if (ch === '\\') {
+      const next = regex[i + 1]
+      if (!inCharClass && next >= '1' && next <= '9') {
+        return true
+      }
+      i += 1
+      continue
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false
+      continue
+    }
+    if (ch === '[') {
+      inCharClass = true
+      if (regex[i + 1] === ']') i += 1
+      else if (regex[i + 1] === '^' && regex[i + 2] === ']') i += 2
+      continue
+    }
+    if (ch === '(' && regex[i + 1] === '?') {
+      const p1 = regex[i + 2]
+      const p2 = regex[i + 3]
+      if (p1 === '=' || p1 === '!') return true
+      if (p1 === '<' && (p2 === '=' || p2 === '!')) return true
+    }
+  }
+  return false
+}
+
 export function validateRedactionDraft(input: {
   customWords: string[]
   allowlist: string[]
@@ -137,7 +169,7 @@ export function validateRedactionDraft(input: {
       if (!regex) continue
       if (regex.length > REDACTION_LIMITS.maxRegexLength) {
         ruleErrors[rule.uid] = `规则 ${kind} 的正则不能超过 ${REDACTION_LIMITS.maxRegexLength} 个字符。`
-      } else if (/\(\?([=<!]|<[=!])|\\[1-9]/.test(regex)) {
+      } else if (hasUnsupportedRe2Syntax(regex)) {
         ruleErrors[rule.uid] = `规则 ${kind} 疑似使用了环视或反向引用（RE2 不支持）。`
       }
     }

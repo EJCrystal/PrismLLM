@@ -292,7 +292,11 @@ class RedactionRepository(
             if (zone != null) {
                 exec(
                     """
-                    select (extract(epoch from (date_trunc('hour', to_timestamp(created_at / 1000.0) at time zone ?) at time zone ?))::bigint * 1000) as bucket_start,
+                    select (created_at - (
+                               extract(minute from (to_timestamp(created_at / 1000.0) at time zone ?))::bigint * 60000
+                               + floor(extract(second from (to_timestamp(created_at / 1000.0) at time zone ?)))::bigint * 1000
+                               + (((created_at % 1000) + 1000) % 1000)
+                           )) as bucket_start,
                            count(*) as requests,
                            coalesce(sum(masked_count), 0) as masked_count,
                            coalesce(sum(warned_count), 0) as warned_count,
@@ -355,7 +359,7 @@ class RedactionRepository(
             """
             select placeholder, kind, coalesce(sum(request_count), 0) as count,
                    coalesce(sum(restored_count), 0) as restored_count, max(created_at) as last_seen,
-                   count(distinct request_id) as request_count,
+                   count(*) as request_count,
                    coalesce(sum(case when action = 'mask' and restored_count = 0 then 1 else 0 end), 0) as unrecovered_requests
             from redaction_hits where created_at >= ?
             group by placeholder, kind order by count desc, last_seen desc limit 10
@@ -457,7 +461,7 @@ class RedactionRepository(
             args += TextColumnType() to protocol.trim()
         }
         if (!kind.isNullOrBlank()) {
-            conditions += "exists (select 1 from redaction_hits h where h.request_id = r.request_id and h.kind = ?)"
+            conditions += "jsonb_exists(r.kinds_json::jsonb, ?)"
             args += TextColumnType() to kind.trim().uppercase()
         }
         when (action?.trim()?.lowercase()) {
@@ -596,7 +600,7 @@ class RedactionRepository(
         val sql = """
             select placeholder, kind, coalesce(sum(request_count), 0) as count,
                    coalesce(sum(restored_count), 0) as restored_count, max(created_at) as last_seen,
-                   count(distinct request_id) as request_count,
+                   count(*) as request_count,
                    coalesce(sum(case when action = 'mask' and restored_count = 0 then 1 else 0 end), 0) as unrecovered_requests
             from redaction_hits where ${conditions.joinToString(" and ")}
             group by placeholder, kind

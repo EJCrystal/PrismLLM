@@ -96,8 +96,11 @@ const listRequests = createLatestRequestGuard()
 let listAbort: AbortController | null = null
 let filterTimer: number | null = null
 let previewTimer: number | null = null
+let previewGeneration = 0
+let previewAbort: AbortController | null = null
 let redactionComparisonGeneration = 0
 let redactionComparisonExpiryTimer: ReturnType<typeof setTimeout> | undefined
+const valuesOffset = ref(0)
 const allowlistingKey = ref('')
 const previewText = ref(DEFAULT_PREVIEW_TEXT)
 const previewJson = ref(DEFAULT_PREVIEW_JSON)
@@ -184,14 +187,18 @@ const chartSeries = computed(() => {
   const meta = chartMetricMeta[chartMetric.value]
   if (days.value === 1) {
     const hourly = stats.value?.hourly || []
-    return redactionHourBuckets().map((bucket) => {
+    const hasOneDayRange = stats.value?.days === 1 && stats.value.from != null && stats.value.to != null
+    const buckets = hasOneDayRange
+      ? redactionHourBuckets(stats.value!.from, stats.value!.to)
+      : redactionHourBuckets()
+    return buckets.map((bucket) => {
       const point = hourly.find((item) => item.bucketStart === bucket.bucketStart)
       const value = metricValue(point, chartMetric.value)
       return {
         key: `h-${bucket.bucketStart}`,
         label: bucket.label,
-        from: bucket.bucketStart,
-        to: bucket.bucketEnd,
+        from: hasOneDayRange ? Math.max(bucket.bucketStart, stats.value!.from) : bucket.bucketStart,
+        to: hasOneDayRange ? Math.min(bucket.bucketEnd, stats.value!.to + 1) : bucket.bucketEnd,
         value,
         fullLabel: `${bucket.fullDateLabel} · ${meta.label} ${formatNumber(value)} ${meta.unit}`,
       }
@@ -413,7 +420,6 @@ function selectChartBucket(point: { label: string; from: number; to: number }): 
     activeTimeBucket.value = { label: point.label, from: point.from, to: point.to }
     tab.value = 'requests'
   }
-  void loadCurrentList()
 }
 
 function toggleKindQuickFilter(kind: string): void {
@@ -526,6 +532,32 @@ async function toggleAllowlist(rawEntry: string, source: 'preview' | 'list' = 'l
   }
 }
 
+async function undoAllowlistSample(rawEntry: string): Promise<void> {
+  const entry = rawEntry.trim()
+  const current = settings.value
+  if (!entry || !current || allowlistingKey.value) return
+  const normalized = entry.toLowerCase()
+  const exists = current.allowlist.some((item) => item.trim().toLowerCase() === normalized)
+  if (!exists) {
+    lastAllowlistedSample.value = null
+    notify('该项已不在「从不脱敏」中，无需撤销')
+    return
+  }
+  allowlistingKey.value = normalized
+  try {
+    const next = current.allowlist.filter((item) => item.trim().toLowerCase() !== normalized)
+    const saved = await updateSettingsDraft(current, { allowlist: next })
+    settings.value = saved
+    lastAllowlistedSample.value = null
+    notify('已移出「从不脱敏」并重置会话缓存')
+    if (currentPreviewInput.value.trim()) await runPreview()
+  } catch (cause) {
+    notify(cause instanceof Error ? cause.message : String(cause), 'error')
+  } finally {
+    allowlistingKey.value = ''
+  }
+}
+
 async function loadSettings(): Promise<void> {
   settings.value = await api.getRedactionSettings()
 }
@@ -558,12 +590,13 @@ async function loadCurrentList(append = false): Promise<void> {
     clearRedactionComparison()
     requests.value = []
     values.value = []
+    valuesOffset.value = 0
     hasMoreRequests.value = false
     hasMoreValues.value = false
     expandedRequestId.value = null
   }
   const lastRequest = append && tab.value === 'requests' ? requests.value[requests.value.length - 1] : undefined
-  const valueOffset = append && tab.value === 'values' ? values.value.length : 0
+  const requestValueOffset = append && tab.value === 'values' ? valuesOffset.value : 0
   const tz = timezoneParams()
   const controller = new AbortController()
   listAbort = controller
@@ -601,7 +634,7 @@ async function loadCurrentList(append = false): Promise<void> {
         values: await api.listRedactionValues({
           days: days.value,
           limit: valuePageSize.value + 1,
-          offset: valueOffset,
+          offset: requestValueOffset,
           kind: kindFilter.value,
           sort: valueSort.value,
           unrecoveredOnly: unrecoveredOnly.value,
@@ -622,6 +655,7 @@ async function loadCurrentList(append = false): Promise<void> {
       const rows = result.value.values ?? []
       hasMoreValues.value = rows.length > valuePageSize.value
       const page = rows.slice(0, valuePageSize.value)
+      valuesOffset.value = requestValueOffset + page.length
       const existingKeys = new Set(append ? values.value.map((item) => `${item.placeholder}:${item.kind}`) : [])
       values.value = [...(append ? values.value : []), ...page.filter((item) => !existingKeys.has(`${item.placeholder}:${item.kind}`))]
     }
@@ -667,27 +701,44 @@ async function loadAll(refresh = false): Promise<void> {
 
 async function runPreview(): Promise<void> {
   const input = currentPreviewInput.value
+  const mode = previewMode.value
+  previewGeneration += 1
+  const generation = previewGeneration
+  previewAbort?.abort()
+  previewAbort = null
   if (!input.trim()) {
+    previewing.value = false
     previewResult.value = null
     previewError.value = ''
     return
   }
-  if (previewing.value) return
+  const controller = new AbortController()
+  previewAbort = controller
   previewing.value = true
   previewError.value = ''
   try {
-    previewResult.value = await api.previewRedaction({ text: input, mode: previewMode.value })
+    const result = await api.previewRedaction({ text: input, mode }, { signal: controller.signal })
+    if (generation !== previewGeneration || controller.signal.aborted) return
+    previewResult.value = result
   } catch (cause) {
+    if (generation !== previewGeneration || controller.signal.aborted) return
     const message = cause instanceof Error ? cause.message : String(cause)
     previewError.value = message
     previewResult.value = null
     notify(message, 'error')
   } finally {
-    previewing.value = false
+    if (generation === previewGeneration) {
+      previewAbort = null
+      previewing.value = false
+    }
   }
 }
 
 function onPreviewInput(): void {
+  previewGeneration += 1
+  previewAbort?.abort()
+  previewAbort = null
+  previewing.value = false
   previewResult.value = null
   previewError.value = ''
   if (previewTimer != null) window.clearTimeout(previewTimer)
@@ -707,6 +758,10 @@ function resetPreviewSample(): void {
 }
 
 function clearPreviewInput(): void {
+  previewGeneration += 1
+  previewAbort?.abort()
+  previewAbort = null
+  previewing.value = false
   currentPreviewInput.value = ''
   previewResult.value = null
   previewError.value = ''
@@ -759,6 +814,10 @@ watch(tab, async () => {
 })
 
 watch(previewMode, () => {
+  previewGeneration += 1
+  previewAbort?.abort()
+  previewAbort = null
+  previewing.value = false
   previewResult.value = null
   previewError.value = ''
   lastAllowlistedSample.value = null
@@ -766,7 +825,7 @@ watch(previewMode, () => {
 })
 
 watch(
-  [modelFilter, clientKeyFilter, kindFilter, protocolFilter, actionFilter, unrecoveredOnly, valueSort, requestSearchQuery, valueSearchQuery],
+  [modelFilter, clientKeyFilter, kindFilter, protocolFilter, actionFilter, unrecoveredOnly, activeTimeBucket, valueSort, requestSearchQuery, valueSearchQuery],
   scheduleFilterReload,
 )
 
@@ -776,6 +835,9 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  previewGeneration += 1
+  previewAbort?.abort()
+  previewAbort = null
   statsRequests.invalidate()
   listRequests.invalidate()
   clearRedactionComparison()
@@ -1035,7 +1097,6 @@ onBeforeUnmount(() => {
             v-model="currentPreviewInput"
             :rows="previewMode === 'json' ? 9 : 6"
             :class="{ 'is-mono': previewMode === 'json' }"
-            :disabled="previewing"
             @input="onPreviewInput"
             @keydown="onPreviewKeydown"
           ></textarea>
@@ -1060,7 +1121,7 @@ onBeforeUnmount(() => {
         <p v-if="previewError" class="blocked-note preview-error" role="alert">{{ previewError }}</p>
         <div v-if="lastAllowlistedSample" class="undo-banner" role="status">
           <span>已将 <code>{{ lastAllowlistedSample }}</code> 加入「从不脱敏」并重置会话缓存。</span>
-          <button type="button" class="button ghost mini" @click="toggleAllowlist(lastAllowlistedSample, 'preview')">撤销</button>
+          <button type="button" class="button ghost mini" @click="undoAllowlistSample(lastAllowlistedSample)">撤销</button>
         </div>
         <div v-if="previewResult" class="preview-result">
           <div class="preview-columns">
@@ -1238,7 +1299,7 @@ onBeforeUnmount(() => {
           </button>
           <span v-if="activeTimeBucket" class="time-bucket-chip">
             <span>时段：{{ activeTimeBucket.label }}</span>
-            <button type="button" aria-label="清除时段筛选" @click="activeTimeBucket = null; loadCurrentList()">
+            <button type="button" aria-label="清除时段筛选" @click="activeTimeBucket = null">
               <Icon name="close" :size="12" />
             </button>
           </span>
