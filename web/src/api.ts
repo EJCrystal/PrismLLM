@@ -60,6 +60,7 @@ import type {
   ModelSuggestionsResponse,
   ModelRouteAccessOptionsResponse,
   ModelRouteDetail,
+  ModelRouteCredentialPolicyRequest,
   ModelRouteListOptions,
   ModelRoutePage,
   ModelRoutePinRequest,
@@ -219,6 +220,8 @@ export const api = {
     request<ModelRouteAccessOptionsResponse>('/model-routes/options'),
   updateModelRoutePin: (payload: ModelRoutePinRequest) =>
     request<ModelRouteDetail>('/model-routes', { method: 'PUT', body: JSON.stringify(payload) }),
+  updateModelRouteCredentialPolicy: (payload: ModelRouteCredentialPolicyRequest) =>
+    request<ModelRouteDetail>('/model-routes/credential-policy', { method: 'PUT', body: JSON.stringify(payload) }),
   getRoutingLive: (options: RequestOptions = {}) => request<RoutingLiveSnapshot>('/routing/live', options),
 
   listChannels: () => requestList<Channel>('/channels'),

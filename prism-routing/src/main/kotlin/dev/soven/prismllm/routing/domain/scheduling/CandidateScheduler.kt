@@ -20,7 +20,7 @@ fun interface RouteCandidateStatsProvider {
     fun stats(candidate: RouteCandidate): RouteCandidateStats
 }
 
-/** Scores every eligible key the same way; a pinned channel is always tried first. */
+/** Scores every eligible key and tries preferred channels in their configured order. */
 class CandidateScheduler {
     private val scoring = CandidateScoring()
 
@@ -37,11 +37,13 @@ class CandidateScheduler {
         stats: RouteCandidateStatsProvider,
         occupancy: Map<CandidateLoadKey, Int>,
         stream: Boolean,
+        preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     ): CandidateSchedule {
         val scores = scores(candidates, stats, occupancy, stream)
         val groups = candidates.sortedBy { it.position }.groupBy { it.channel.id to it.credential.id }.values
+        val preferredRank = preferredChannelIds.withIndex().associate { it.value to it.index }
         val orderedGroups = groups.sortedWith(
-            compareByDescending<List<RouteCandidate>> { it.first().channel.id == pinnedChannelId }
+            compareBy<List<RouteCandidate>> { preferredRank[it.first().channel.id] ?: Int.MAX_VALUE }
                 .thenByDescending { scores.getValue(it.first().key).total }
                 .thenByDescending { scores.getValue(it.first().key).load }
                 .thenBy { it.first().position },

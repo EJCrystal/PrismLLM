@@ -259,6 +259,50 @@ class CandidateSchedulerTest {
         assertTrue(!sharedScore.applied)
     }
 
+    @Test
+    fun preferredChannelsFollowConfiguredOrderBeforeScores() {
+        val automatic = candidate("a", "a-key", 0)
+        val first = candidate("b", "b-key", 1)
+        val second = candidate("c", "c-key", 2)
+        val third = candidate("d", "d-key", 3)
+        val stats = RouteCandidateStatsProvider { candidate ->
+            if (candidate.channel.id == "a") {
+                RouteCandidateStats(samples = 100, successRate = 1.0, totalP95Ms = 1.0)
+            } else {
+                RouteCandidateStats(samples = 100, successRate = 0.0, totalP95Ms = 60_000.0)
+            }
+        }
+
+        val result = scheduler.schedule(
+            candidates = listOf(automatic, third, first, second),
+            pinnedChannelId = "b",
+            stats = stats,
+            occupancy = emptyMap(),
+            stream = false,
+            preferredChannelIds = listOf("b", "c", "d"),
+        )
+
+        assertEquals(listOf("b-key", "c-key", "d-key", "a-key"), result.candidates.map { it.credential.id })
+    }
+
+    @Test
+    fun manualRouteWeightScalesQualityAndCanReorderCandidates() {
+        val normal = candidate("a", "a-key", 0)
+        val lowered = candidate("b", "b-key", 1).copy(routeWeight = 50)
+        val stats = RouteCandidateStatsProvider {
+            RouteCandidateStats(samples = 20, successRate = 1.0, totalP95Ms = 5_000.0)
+        }
+
+        val result = scheduler.schedule(listOf(lowered, normal), null, stats, emptyMap(), false)
+
+        assertScore(result.scores.getValue(normal.key).total * 0.5, result.scores.getValue(lowered.key).total)
+        assertScore(result.scores.getValue(normal.key).success * 0.5, result.scores.getValue(lowered.key).success)
+        assertScore(result.scores.getValue(normal.key).latency * 0.5, result.scores.getValue(lowered.key).latency)
+        assertScore(result.scores.getValue(normal.key).load, result.scores.getValue(lowered.key).load)
+        assertEquals(normal, result.candidates.first())
+        assertEquals(lowered, result.candidates.last())
+    }
+
     private fun assertScore(expected: Double, actual: Double) {
         assertTrue(kotlin.math.abs(expected - actual) < 1e-9, "Expected $expected but got $actual")
     }

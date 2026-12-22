@@ -520,6 +520,7 @@ private suspend fun handleProxyRequest(
         fun schedule(pool: List<RouteCandidate>) = app.candidateScheduler.schedule(
             candidates = pool,
             pinnedChannelId = availability.pinnedChannelId,
+            preferredChannelIds = availability.preferredChannelIds,
             stats = app.routeCandidateStats,
             occupancy = schedulerOccupancy,
             stream = stream,
@@ -527,12 +528,13 @@ private suspend fun handleProxyRequest(
         val fullSchedule = schedule(candidates)
         val regularSchedule = if (blocked.isEmpty()) fullSchedule else schedule(candidates.filterNot { it.key in blocked })
         val scoreSampledAt = System.currentTimeMillis()
-        // Session affinity may break ties after quality and idle preference, but cannot override a pinned channel.
+        // Session affinity may break ties after quality and idle preference, but cannot override preferred channels.
         val routed = app.cacheAffinityRouter.order(
             affinityKey,
             regularSchedule.candidates,
             pinnedChannelId = availability.pinnedChannelId,
             scores = regularSchedule.scores,
+            preferredChannelIds = availability.preferredChannelIds,
         )
         trace.configureCandidates(
             candidates = routed.candidates,

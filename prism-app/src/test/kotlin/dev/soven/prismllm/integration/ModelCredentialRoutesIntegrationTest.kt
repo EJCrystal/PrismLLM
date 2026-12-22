@@ -27,10 +27,13 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import org.jetbrains.exposed.v1.jdbc.update
@@ -337,6 +340,179 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
         }
     }
 
+    @Test
+    fun orderedPreferredChannelsSaveUpToThreeAndRouteInThatOrder() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val model = "pool/preferred-three"
+            val first = routeChannel("pref-first", model)
+            val second = routeChannel("pref-second", model)
+            val third = routeChannel("pref-third", model)
+            val fourth = routeChannel("pref-fourth", model)
+            val before = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            val fingerprint = before["effectiveRevision"]!!.jsonPrimitive.content
+
+            val tooMany = client.savePreferred(model, listOf(fourth.id, third.id, second.id, first.id), 0, cookie, csrf)
+            assertEquals(HttpStatusCode.BadRequest, tooMany.status, tooMany.bodyAsText())
+            val duplicate = client.savePreferred(model, listOf(first.id, first.id), 0, cookie, csrf)
+            assertEquals(HttpStatusCode.BadRequest, duplicate.status, duplicate.bodyAsText())
+
+            val saved = client.savePreferred(model, listOf(third.id, first.id, second.id), 0, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
+            val detail = saved.payload()
+            assertEquals(
+                listOf(third.id, first.id, second.id),
+                detail["preferredChannelIds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+            assertEquals(third.id, detail["pinnedChannelId"]!!.jsonPrimitive.content)
+            assertEquals("1", detail["revision"]!!.jsonPrimitive.content)
+            assertNotEquals(fingerprint, detail["effectiveRevision"]!!.jsonPrimitive.content)
+            assertEquals(
+                listOf(third.id, first.id, second.id, fourth.id),
+                app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).map { it.channel.id },
+            )
+
+            val item = client.get("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("q", model)
+            }.payload()["items"]!!.jsonArray.single().jsonObject
+            assertEquals(
+                listOf(third.id, first.id, second.id),
+                item["preferredChannelIds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+            assertEquals(third.id, item["pinnedChannelId"]!!.jsonPrimitive.content)
+
+            val legacy = client.savePin(model, first.id, 1, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, legacy.status, legacy.bodyAsText())
+            assertEquals(
+                listOf(first.id),
+                legacy.payload()["preferredChannelIds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+
+            val cleared = client.savePreferred(model, emptyList(), 2, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, cleared.status, cleared.bodyAsText())
+            assertTrue(cleared.payload()["preferredChannelIds"]!!.jsonArray.isEmpty())
+            assertTrue(cleared.payload()["pinnedChannelId"].let { it == null || it is JsonNull })
+        }
+    }
+
+    @Test
+    fun deletingFirstPreferredChannelPromotesTheNextOne() = runBlocking {
+        val model = "pool/preferred-delete"
+        val first = routeChannel("pref-delete-first", model)
+        val second = routeChannel("pref-delete-second", model)
+        val third = routeChannel("pref-delete-third", model)
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            val saved = client.savePreferred(model, listOf(first.id, second.id, third.id), 0, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
+
+            assertTrue(app.channelRepository.delete(first.id))
+
+            val detail = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals(
+                listOf(second.id, third.id),
+                detail["preferredChannelIds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+            assertEquals(second.id, detail["pinnedChannelId"]!!.jsonPrimitive.content)
+            assertEquals("2", detail["revision"]!!.jsonPrimitive.content)
+            assertEquals(second.id, app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).first().channel.id)
+        }
+    }
+
+    @Test
+    fun credentialPolicyOnlyAffectsTheSelectedModelAndCanBeRestored() = runBlocking {
+        val modelA = "pool/policy-a"
+        val modelB = "pool/policy-b"
+        val shared = app.channelRepository.create(
+            name = "policy-shared",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            authType = "bearer",
+            enabled = true,
+            protocols = listOf(GatewayProtocol.RESPONSES),
+            keys = listOf(NewChannelKey(
+                "policy-shared",
+                app.credentialCipher.encrypt("policy-shared-secret"),
+                state = ChannelKeyState.ACTIVE,
+                models = listOf("upstream-a", "upstream-b"),
+            )),
+            modelMappings = listOf(
+                ChannelModelRecord("upstream-a", modelA),
+                ChannelModelRecord("upstream-b", modelB),
+            ),
+        )
+        val fallbackA = routeChannel("policy-fallback-a", modelA)
+        val fallbackB = routeChannel("policy-fallback-b", modelB)
+        val foreign = routeChannel("policy-foreign", "pool/policy-foreign")
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+
+            val disabled = client.saveCredentialPolicy(modelA, shared, weight = 20, disabled = true, 0, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, disabled.status, disabled.bodyAsText())
+            val detailA = disabled.payload()
+            assertEquals("1", detailA["revision"]!!.jsonPrimitive.content)
+            val sharedA = detailA["availableCredentials"]!!.jsonArray.map { it.jsonObject }
+                .single { it["channelId"]!!.jsonPrimitive.content == shared.id }
+            assertFalse(sharedA["selectable"]!!.jsonPrimitive.boolean)
+            assertTrue(sharedA["routeDisabled"]!!.jsonPrimitive.boolean)
+            assertEquals("20", sharedA["routeWeight"]!!.jsonPrimitive.content)
+            assertEquals("route_disabled", sharedA["reason"]!!.jsonPrimitive.content)
+            assertEquals(
+                setOf(fallbackA.id),
+                app.modelCatalog.findCandidates(modelA, GatewayProtocol.RESPONSES).map { it.channel.id }.toSet(),
+            )
+
+            val detailB = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", modelB)
+            }.payload()
+            val sharedB = detailB["availableCredentials"]!!.jsonArray.map { it.jsonObject }
+                .single { it["channelId"]!!.jsonPrimitive.content == shared.id }
+            assertTrue(sharedB["selectable"]!!.jsonPrimitive.boolean)
+            assertFalse(sharedB["routeDisabled"]!!.jsonPrimitive.boolean)
+            assertEquals("100", sharedB["routeWeight"]!!.jsonPrimitive.content)
+            assertEquals(
+                setOf(shared.id, fallbackB.id),
+                app.modelCatalog.findCandidates(modelB, GatewayProtocol.RESPONSES).map { it.channel.id }.toSet(),
+            )
+
+            val itemA = client.get("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("q", modelA)
+            }.payload()["items"]!!.jsonArray.single().jsonObject
+            assertEquals("1", itemA["availableCount"]!!.jsonPrimitive.content)
+            assertEquals("2", itemA["totalCount"]!!.jsonPrimitive.content)
+
+            val stale = client.saveCredentialPolicy(modelA, shared, weight = 100, disabled = false, 0, cookie, csrf)
+            assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
+            val invalidWeight = client.saveCredentialPolicy(modelA, shared, weight = 0, disabled = false, 1, cookie, csrf)
+            assertEquals(HttpStatusCode.BadRequest, invalidWeight.status, invalidWeight.bodyAsText())
+            val notInPool = client.saveCredentialPolicy(modelA, foreign, weight = 50, disabled = false, 1, cookie, csrf)
+            assertEquals(HttpStatusCode.BadRequest, notInPool.status, notInPool.bodyAsText())
+
+            val restored = client.saveCredentialPolicy(modelA, shared, weight = 100, disabled = false, 1, cookie, csrf)
+            assertEquals(HttpStatusCode.OK, restored.status, restored.bodyAsText())
+            val restoredShared = restored.payload()["availableCredentials"]!!.jsonArray.map { it.jsonObject }
+                .single { it["channelId"]!!.jsonPrimitive.content == shared.id }
+            assertTrue(restoredShared["selectable"]!!.jsonPrimitive.boolean)
+            assertFalse(restoredShared["routeDisabled"]!!.jsonPrimitive.boolean)
+            assertEquals(
+                setOf(shared.id, fallbackA.id),
+                app.modelCatalog.findCandidates(modelA, GatewayProtocol.RESPONSES).map { it.channel.id }.toSet(),
+            )
+        }
+    }
+
     private suspend fun routeChannel(
         name: String,
         model: String,
@@ -361,8 +537,53 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             header(HttpHeaders.Cookie, cookie)
             header("X-CSRF-Token", csrf)
             contentType(ContentType.Application.Json)
-            setBody(Json.encodeToString(dev.soven.prismllm.api.SaveModelRoutePinRequest(model, channelId, revision)))
+            setBody(buildJsonObject {
+                put("modelId", model)
+                put("pinnedChannelId", channelId?.let(::JsonPrimitive) ?: JsonNull)
+                put("expectedRevision", revision)
+            }.toString())
         }
+
+    private suspend fun HttpClient.savePreferred(
+        model: String,
+        channelIds: List<String>,
+        revision: Long,
+        cookie: String,
+        csrf: String,
+    ) = put("/admin/api/model-routes") {
+        header(HttpHeaders.Cookie, cookie)
+        header("X-CSRF-Token", csrf)
+        contentType(ContentType.Application.Json)
+        setBody(Json.encodeToString(dev.soven.prismllm.api.SaveModelRoutePinRequest(
+            modelId = model,
+            pinnedChannelId = channelIds.firstOrNull(),
+            expectedRevision = revision,
+            preferredChannelIds = channelIds,
+        )))
+    }
+
+    private suspend fun HttpClient.saveCredentialPolicy(
+        model: String,
+        channel: ChannelRecord,
+        weight: Int,
+        disabled: Boolean,
+        revision: Long,
+        cookie: String,
+        csrf: String,
+    ) = put("/admin/api/model-routes/credential-policy") {
+        header(HttpHeaders.Cookie, cookie)
+        header("X-CSRF-Token", csrf)
+        contentType(ContentType.Application.Json)
+        setBody(Json.encodeToString(dev.soven.prismllm.api.ModelRouteCredentialPolicyRequest(
+            modelId = model,
+            channelId = channel.id,
+            credentialType = "static",
+            credentialId = channel.keys.single().id,
+            weight = weight,
+            disabled = disabled,
+            expectedRevision = revision,
+        )))
+    }
 
     private suspend fun updateAutoDisableTimes(channel: ChannelRecord, autoDisableUntil: Long?, probeUntil: Long?) {
         suspendTransaction(app.databaseFactory.database) {

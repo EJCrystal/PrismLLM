@@ -248,24 +248,25 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 ### 2.1. 模型路由与自动密钥池
 
-模型池由启用渠道的有效模型映射与静态密钥的模型授权自动求交集。新增候选无需单独保存路由列表。首选渠道是唯一需要按模型单独配置的路由偏好；其密钥始终排在其他候选前，其他候选按评分顺序尝试。
+模型池由启用渠道的有效模型映射与静态密钥的模型授权自动求交集。新增候选无需单独保存路由列表。每个模型可设置最多 3 个有序首选渠道，并可在该模型池内单独调整密钥权重或禁用密钥；这些偏好只影响当前模型的尝试顺序和候选资格，不授予访问权限，也不影响同一密钥支持的其他模型。
 
 | 方法与路径 | 参数与响应 |
 | --- | --- |
-| GET /admin/api/model-routes?q=&offset=&limit= | 搜索与分页有模型映射或仍设有首选渠道的对外模型，包括当前离线的模型。q 为模型 ID 子串，最长 200 字符；offset 默认 0，limit 默认 100、范围 1..500。返回 {items,total,offset,limit}；每项含 modelId、pinnedChannelId、availableCount、totalCount、revision。 |
+| GET /admin/api/model-routes?q=&offset=&limit= | 搜索与分页有模型映射或仍设有首选渠道的对外模型，包括当前离线的模型。q 为模型 ID 子串，最长 200 字符；offset 默认 0，limit 默认 100、范围 1..500。返回 {items,total,offset,limit}；每项含 modelId、preferredChannelIds、pinnedChannelId（首个首选渠道）、availableCount、totalCount、revision。 |
 | GET /admin/api/model-routes/options | 调用方访问范围编辑器使用的自动池目录。返回 models[]，每项含 modelId、revision 与 entries[]，候选项仅含 channelId、credentialType、credentialId、selectable 和 reason。 |
-| GET /admin/api/model-routes/detail?modelId= | 精确读取模型自动池。返回 modelId、revision、effectiveRevision、pinnedChannelId、availableCredentials；凭据项包含只读渠道/密钥名称、upstreamModels、protocols、selectable 与不可用原因。 |
-| PUT /admin/api/model-routes | 设置或清除首选渠道。管理员会话与 CSRF 必需；请求为 {modelId,pinnedChannelId,expectedRevision}，请求必须显式包含 pinnedChannelId，清除首选时传 null。成功返回同一快照的详情并递增 revision。 |
+| GET /admin/api/model-routes/detail?modelId= | 精确读取模型自动池。返回 modelId、revision、effectiveRevision、preferredChannelIds、pinnedChannelId、availableCredentials；凭据项包含只读渠道/密钥名称、upstreamModels、protocols、selectable、不可用原因、routeWeight 与 routeDisabled。 |
+| PUT /admin/api/model-routes | 设置或清除有序首选渠道。管理员会话与 CSRF 必需；请求为 {modelId,preferredChannelIds,expectedRevision}，preferredChannelIds 最多 3 个且不能重复，清除时传 []。兼容旧字段 pinnedChannelId：未提供 preferredChannelIds 时按单个首选渠道处理，传 null 清除。成功返回同一快照的详情并递增 revision。 |
+| PUT /admin/api/model-routes/credential-policy | 调整单个密钥在当前模型的权重或禁用状态。请求为 {modelId,channelId,credentialType,credentialId,weight,disabled,expectedRevision}；weight 范围 1..100（默认 100），disabled 为布尔值。仅影响指定模型，不影响该密钥支持的其他模型。成功返回同一快照的详情并递增 revision。 |
 
-模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。删除首选渠道时自动清除 pin 并递增 revision；模型离线或失去映射时仍可清除已有 pin，没有可用渠道映射时 effectiveRevision 为空。模型既无映射也未设首选时返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin。池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选密钥，totalCount 包含池中不可用密钥。
+模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。首选渠道被删除后，读取时会从 preferredChannelIds 中移除；若它是首个首选渠道，数据库清空 pinnedChannelId 并递增 revision。模型离线或失去映射时仍可清除已有首选渠道，没有可用渠道映射时 effectiveRevision 为空。模型既无映射也未设首选时返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin；密钥不属于模型候选池、权重无效或类型不支持时返回 400 invalid_model_route_policy。池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选且未被该模型禁用的密钥，totalCount 包含池中不可用密钥。
 
-示例：{ "modelId": "team/chat", "pinnedChannelId": "channel-a", "expectedRevision": 0 }。清除首选渠道时将 pinnedChannelId 改为 null。
+示例：{ "modelId": "team/chat", "preferredChannelIds": ["channel-a", "channel-b", "channel-c"], "expectedRevision": 0 }。清除首选渠道时提交 "preferredChannelIds": []；旧客户端也可提交 "pinnedChannelId": null。
 
 ### 2.2. 评分与运行状态
 
-每个模型的候选密钥池使用统一质量评分：成功率与延迟按 4:3 归一化，分别约占 57.1% 和 42.9%；空闲度不计入评分，仅在质量分相同时优先选择在途请求更少的候选。首选渠道的候选始终排在非首选渠道前面，其余候选依质量分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。渠道优先级、渠道标签、密钥优先级和调度权重已移除，管理 API 不再接收或返回这些字段。
+每个模型的候选密钥池使用统一质量评分：成功率与延迟按 4:3 归一化，分别约占 57.1% 和 42.9%，再乘以该模型给密钥配置的权重（1..100，默认 100）；空闲度不计入质量分，仅在质量分相同时优先选择在途请求更少的候选。首选渠道按配置顺序始终排在非首选渠道前面，其余候选依质量分排序。冷启动时样本不足的成功率与延迟使用中性值。失败请求在响应提交前按当前候选顺序故障回退。仅对当前模型禁用的密钥会从该模型候选池中排除，但继续服务其他模型。渠道优先级、渠道标签、密钥全局优先级和调度权重已移除，管理 API 不再接收或返回这些字段。
 
-已移除旧路由列表、路由模式/模板/规则、全局自动开关、按模型策略、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。部署前请查看 [V99 升级与回退](configuration.md#v99-自动模型池)。
+已移除旧路由列表、路由模式/模板/规则、全局自动开关、topK 与离线模拟 API。数据库迁移会删除旧配置表并新建模型首选渠道表；V107 将单首选渠道回填为 preferredChannelIds，并新增按模型的密钥权重/禁用策略表。旧候选列表不会迁移，升级后模型池立即按当前渠道映射和密钥授权重建。部署前请查看 [V99 升级与回退](configuration.md#v99-自动模型池)。
 
 ### 3. 模型发现与协议探测
 

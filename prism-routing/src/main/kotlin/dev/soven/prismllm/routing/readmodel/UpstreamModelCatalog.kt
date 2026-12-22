@@ -31,6 +31,8 @@ private data class ConfiguredRouteCredential(
     val credential: UpstreamCredential,
     val mapping: ChannelModelRecord,
     val protocols: List<GatewayProtocol>,
+    val routeWeight: Int = 100,
+    val routeDisabled: Boolean = false,
 )
 
 /**
@@ -54,10 +56,12 @@ class UpstreamModelCatalog(
                 if (!mapping.catalogActive || !scope.allowsModel(mapping.publicModelId)) return@mapNotNull null
                 val effectiveProtocols = channel.protocolsFor(mapping)
                 if (effectiveProtocols.isEmpty()) return@mapNotNull null
-                val hasRoutableCredential = routes[mapping.publicModelId]?.entries.orEmpty().asSequence()
+                val route = routes[mapping.publicModelId]
+                val hasRoutableCredential = route?.entries.orEmpty().asSequence()
                     .filter { it.channelId == channel.id }
                     .mapNotNull { credentials[it] }
-                    .any { it.isRoutable(now) && it.supports(mapping.upstreamModel) && scope.allowsCredential(channel.id, it) }
+                    .any { it.isRoutable(now) && it.supports(mapping.upstreamModel) && scope.allowsCredential(channel.id, it) &&
+                        route?.credentialOverrides?.get(CredentialRouteIdentity(channel.id, CredentialRouteType.STATIC, it.id))?.disabled != true }
                 if (!hasRoutableCredential) return@mapNotNull null
                 DirectModel(
                     publicId = mapping.publicModelId,
@@ -89,12 +93,13 @@ class UpstreamModelCatalog(
     suspend fun findConfiguredRouteCandidates(model: String): List<RouteCandidate>? {
         val snapshot = configuration.read(model)
         val route = snapshot.routes.firstOrNull { it.modelId == model && it.configured } ?: return null
-        return configuredRouteCredentials(model, route, snapshot).map { entry ->
+        return configuredRouteCredentials(model, route, snapshot).filterNot { it.routeDisabled }.map { entry ->
             RouteCandidate(
                 channel = entry.channel.copy(protocols = entry.protocols),
                 credential = entry.credential,
                 upstreamModel = entry.mapping.upstreamModel,
                 position = entry.position,
+                routeWeight = entry.routeWeight,
             )
         }
     }
@@ -135,7 +140,7 @@ class UpstreamModelCatalog(
 
         // 只用本模型列表中的静态密钥计算自动恢复提示。
         val retryAt = routeCredentials.asSequence()
-            .filter { !accessDenied && it.channel.enabled }
+            .filter { !accessDenied && !it.routeDisabled && it.channel.enabled }
             .filter { supportsProtocol(protocol, it.protocols) }
             .filter { scope.allowsCredential(it.channel.id, it.credential) }
             .mapNotNull { it.credential as? ChannelKeyRecord }
@@ -152,6 +157,7 @@ class UpstreamModelCatalog(
             modelAccessDenied = modelAccessDenied,
             routeFingerprint = route?.routeFingerprint,
             pinnedChannelId = route?.pinnedChannelId,
+            preferredChannelIds = route?.preferredChannelIds ?: emptyList(),
         )
     }
 
@@ -162,7 +168,7 @@ class UpstreamModelCatalog(
         now: Long,
         scope: RoutingAccessScope,
     ): List<RouteCandidate> = routeCredentials.mapNotNull { entry ->
-        if (!entry.channel.enabled || entry.protocols.isEmpty() || !entry.credential.isRoutable(now) ||
+        if (entry.routeDisabled || !entry.channel.enabled || entry.protocols.isEmpty() || !entry.credential.isRoutable(now) ||
             !scope.allowsModel(model) || !scope.allowsCredential(entry.channel.id, entry.credential)
         ) return@mapNotNull null
         if (protocol != null && !supportsProtocol(protocol, entry.protocols)) return@mapNotNull null
@@ -171,6 +177,7 @@ class UpstreamModelCatalog(
             credential = entry.credential,
             upstreamModel = entry.mapping.upstreamModel,
             position = entry.position,
+            routeWeight = entry.routeWeight,
         )
     }
 
@@ -189,7 +196,8 @@ class UpstreamModelCatalog(
                 .filter { it.catalogActive && it.publicModelId == model && credential.supports(it.upstreamModel) }
                 .sortedBy { it.upstreamModel }
                 .map { mapping ->
-                    ConfiguredRouteCredential(position, channel, credential, mapping, channel.protocolsFor(mapping))
+                    val override = route.credentialOverrides[identity]
+                    ConfiguredRouteCredential(position, channel, credential, mapping, channel.protocolsFor(mapping), override?.weight ?: 100, override?.disabled == true)
                 }
                 .toList()
         }

@@ -511,6 +511,10 @@ abstract class GatewayIntegrationTestBase {
         app.modelRoutePinRepository.save(modelId, channel.id, expectedRevision = 0)
     }
 
+    protected suspend fun pinModelChannels(modelId: String, vararg channels: ChannelRecord) {
+        app.modelRoutePinRepository.saveRoute(modelId, channels.map { it.id }, expectedRevision = 0)
+    }
+
     protected suspend fun createClientKey(
         quotas: ClientKeyQuotaLimits = ClientKeyQuotaLimits(),
     ): String {
