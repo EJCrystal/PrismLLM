@@ -38,7 +38,22 @@ async function settle() { await nextTick(); await delay(30); await nextTick() }
 describe('RedactionView request pagination and ordering', () => {
   let server, view, app, state, releaseFirst, lastListUrl, listUrls, handleRequests, previewPayload, valuesPayload
   let releaseComparison, holdComparison, comparisonPath, comparisonPayload
-  const stub = { render: () => null }
+const stub = { render: () => null }
+const FilterSelectStub = {
+  props: ['label', 'modelValue', 'options'],
+  emits: ['update:modelValue'],
+  render() {
+    return h(
+      'select',
+      {
+        'aria-label': '按' + this.label + '筛选',
+        value: this.modelValue,
+        onChange: event => this.$emit('update:modelValue', event.target.value),
+      },
+      (this.options || []).map(option => h('option', { value: option.value }, option.label)),
+    )
+  },
+}
   const comparisonStub = {
     props: ['comparison'],
     render() { return h('div', { class: 'comparison-stub' }, this.comparison.before + '|' + this.comparison.after) },
@@ -73,7 +88,14 @@ describe('RedactionView request pagination and ordering', () => {
     })
     const CursorLoadMore = await loadComponent('CursorLoadMore.vue', { Icon: stub })
     view = await loadComponent('RedactionView.vue', {
-      Icon: stub, RedactionSettingsModal: stub, CursorLoadMore, RedactionBodyComparisonPanel: comparisonStub,
+      Icon: stub,
+      CopyButton: stub,
+      ErrorState: stub,
+      FilterSelect: FilterSelectStub,
+      ProtocolIcon: stub,
+      RedactionSettingsModal: stub,
+      CursorLoadMore,
+      RedactionBodyComparisonPanel: comparisonStub,
     })
   })
 
@@ -298,7 +320,7 @@ describe('RedactionView request pagination and ordering', () => {
       if (change === 'model') state.modelFilter.value = 'another-model'
       if (change === 'client key') state.clientKeyFilter.value = '__unassigned_key__'
       if (change === 'days') state.days.value = 30
-      if (change === 'refresh') root.querySelector('.list-filters button').click()
+      if (change === 'refresh') root.querySelector('.list-refresh-btn').click()
       if (change === 'page size') {
         const select = root.querySelector('.cursor-page-size select')
         select.value = '50'
@@ -345,7 +367,7 @@ describe('RedactionView request pagination and ordering', () => {
     const root = await mount()
     state.searchQuery.value = 'second'
     await nextTick()
-    root.querySelector('.list-filters button').click()
+    root.querySelector('.list-refresh-btn').click()
     await delay(300); await settle()
     assert.equal(listUrls.length, 2)
     assert.equal(lastListUrl.searchParams.get('q'), 'second')
@@ -374,7 +396,7 @@ describe('RedactionView request pagination and ordering', () => {
     stats.byClientKey = [{ id: null, name: '未知密钥', requests: 1, maskedCount: 1 }]
     try {
       const root = await mount()
-      assert.equal(state.clientKeyOptions.value[0].id, '__unassigned_key__')
+      assert.ok(state.clientKeySelectOptions.value.some(option => option.value === '__unassigned_key__'))
       const select = root.querySelector('select[aria-label="按调用方密钥筛选"]')
       assert.ok(Array.from(select.options).some(option => option.value === '__unassigned_key__'))
       state.clientKeyFilter.value = '__unassigned_key__'
@@ -401,7 +423,7 @@ describe('RedactionView request pagination and ordering', () => {
     await nextTick()
     const button = root.querySelector('.redaction-comparison button')
     assert.ok(button)
-    assert.match(button.textContent, /查看脱敏前后对比/)
+    assert.match(button.textContent, /查看脱敏前后比对/)
     button.click()
     await settle()
     assert.equal(comparisonPath, '/admin/api/redaction/requests/1/comparison')
@@ -424,7 +446,7 @@ describe('RedactionView request pagination and ordering', () => {
     state.expandedRequestId.value = 2
     await nextTick()
     assert.equal(root.querySelector('.redaction-comparison'), null)
-    assert.match(root.querySelector('.request-detail').textContent, /脱敏前后对比已过期或不可用/)
+    assert.match(root.querySelector('.request-detail').textContent, /脱敏前后比对已过期或不可用/)
   })
 
   it('ignores an in-flight comparison after switching requests', async () => {
@@ -489,5 +511,150 @@ describe('RedactionView request pagination and ordering', () => {
     valueBtn.click()
     await settle()
     assert.deepEqual(settings.allowlist, ['alice@acme-corp.cn', '{{API_KEY_abcd2345}}', '{{SECRET_qrst2345}}'])
+  })
+
+  it('supports hourly chart view for 1 day, json preview mode, and value pagination/sorting', async () => {
+    stats.hourly = [{ bucketStart: new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate(), new Date().getHours()).getTime(), requests: 2, maskedCount: 3, warnedCount: 1, blockedRequests: 0 }]
+    stats.availableModels = ['model-a', 'model-b']
+    stats.availableClientKeys = [{ id: 'ck-1', name: 'Key One', requests: 2, maskedCount: 3 }]
+    let lastPreviewBody = null
+    let lastValuesUrl = null
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => {
+      const target = new URL(String(url), 'http://localhost')
+      if (target.pathname === '/admin/api/redaction/preview') {
+        lastPreviewBody = JSON.parse(init.body)
+        return response({ maskedText: '{"ok":true}', restoredText: '{"ok":true}', hits: [], blocked: false, unrecoveredPlaceholders: [] })
+      }
+      if (target.pathname === '/admin/api/redaction/values') {
+        lastValuesUrl = target
+        return response(Array.from({ length: 26 }, (_, i) => ({
+          placeholder: `{{API_KEY_val${String(i).padStart(5, 'a')}}}`,
+          kind: 'API_KEY',
+          count: 30 - i,
+          restoredCount: 1,
+          lastSeenAt: Date.now(),
+          requestCount: 2,
+          unrecoveredRequests: 0,
+        })))
+      }
+      return origFetch(url, init)
+    }
+    try {
+      const root = await mount()
+      state.days.value = 1
+      await settle()
+      assert.equal(root.querySelectorAll('.daily-bar').length, 24)
+      assert.equal(state.modelSelectOptions.value.length, 3)
+
+      state.previewMode.value = 'json'
+      await settle()
+      assert.equal(lastPreviewBody.mode, 'json')
+
+      state.tab.value = 'values'
+      await settle()
+      assert.equal(root.querySelectorAll('.value-row').length, 25)
+      assert.equal(lastValuesUrl.searchParams.get('limit'), '26')
+      assert.ok(root.querySelector('.cursor-pager button'))
+    } finally {
+      stats.hourly = []
+      stats.availableModels = []
+      stats.availableClientKeys = []
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('advances value pagination offset by raw page size, cancels stale preview on mode switch, reloads on bucket clear, and keeps undo non-destructive', async () => {
+    let valuePage = 0
+    const valueOffsets = []
+    let releaseTextPreview = null
+    const previewModes = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => {
+      const target = new URL(String(url), 'http://localhost')
+      if (target.pathname === '/admin/api/redaction/values') {
+        valueOffsets.push(Number(target.searchParams.get('offset') || '0'))
+        valuePage += 1
+        if (valuePage === 1) {
+          return response(Array.from({ length: 26 }, (_, i) => ({
+            placeholder: `{{API_KEY_dup${String(i).padStart(5, 'a')}}}`,
+            kind: 'API_KEY', count: 100 - i, restoredCount: 0, lastSeenAt: Date.now(), requestCount: 1, unrecoveredRequests: 1,
+          })))
+        }
+        return response(Array.from({ length: 25 }, (_, i) => ({
+          placeholder: `{{API_KEY_dup${String(i).padStart(5, 'a')}}}`,
+          kind: 'API_KEY', count: 100 - i, restoredCount: 0, lastSeenAt: Date.now(), requestCount: 1, unrecoveredRequests: 1,
+        })))
+      }
+      if (target.pathname === '/admin/api/redaction/preview') {
+        const body = JSON.parse(init.body)
+        previewModes.push(body.mode)
+        if (body.mode === 'text' && !releaseTextPreview) {
+          return new Promise(resolve => {
+            releaseTextPreview = () => resolve(response({ maskedText: 'STALE_TEXT', restoredText: 'STALE_TEXT', hits: [], blocked: false }))
+          })
+        }
+        if (body.mode === 'json') {
+          return response({ maskedText: '{"fresh":true}', restoredText: '{"fresh":true}', hits: [], blocked: false })
+        }
+      }
+      return origFetch(url, init)
+    }
+    try {
+      const root = await mount()
+      // Mode switch aborts stale in-flight preview and runs json preview.
+      state.previewMode.value = 'json'
+      await settle()
+      releaseTextPreview?.()
+      await settle()
+      assert.equal(state.previewResult.value?.maskedText, '{"fresh":true}')
+      assert.ok(previewModes.includes('json'))
+
+      // Value offset advances by raw 25 rows even when all rows are duplicates.
+      state.tab.value = 'values'
+      await settle()
+      root.querySelector('.cursor-pager button').click()
+      await settle()
+      assert.deepEqual(valueOffsets, [0, 25])
+      assert.equal(state.valuesOffset.value, 50)
+
+      // Clear filters reloads requests when only activeTimeBucket was set.
+      state.tab.value = 'requests'
+      await settle()
+      const beforeCount = listUrls.length
+      state.activeTimeBucket.value = { label: '1/1', from: 1, to: 2 }
+      await delay(300); await settle()
+      const afterSetCount = listUrls.length
+      assert.ok(afterSetCount > beforeCount)
+      state.clearFilters()
+      await delay(300); await settle()
+      assert.ok(listUrls.length > afterSetCount)
+
+      // Undo does not re-add an entry already removed externally.
+      settings.allowlist = []
+      state.lastAllowlistedSample.value = 'alice@acme-corp.cn'
+      await state.undoAllowlistSample('alice@acme-corp.cn')
+      assert.deepEqual(settings.allowlist, [])
+      assert.equal(state.lastAllowlistedSample.value, null)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+})
+
+describe('redactionHelpers RE2 validation', () => {
+  it('accepts named capture groups, character classes, and escaped digits while rejecting lookarounds and backreferences', async () => {
+    const { hasUnsupportedRe2Syntax } = await import('../src/utils/redactionHelpers')
+    assert.equal(hasUnsupportedRe2Syntax('token-(?<value>abc)'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?P<value>abc)'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-[(?=]'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-\\\\1'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-\\Q(?=abc)\\E'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-\\141'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?=abc)'), true)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?!abc)'), true)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?<=abc)'), true)
+    assert.equal(hasUnsupportedRe2Syntax('token-(?<!abc)'), true)
+    assert.equal(hasUnsupportedRe2Syntax('(abc)\\1'), true)
   })
 })

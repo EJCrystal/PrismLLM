@@ -915,4 +915,43 @@ class RedactionEngineTest {
         now = 62_000L
         assertTrue(cache.get("caller-1", "sess-a").isEmpty())
     }
+
+    @Test
+    fun `previewJson masks and restores request json while preserving schema and model`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = true, personalEnabled = true)
+        val request = buildJsonObject {
+            put("model", "gpt-4.1-mini")
+            putJsonArray("messages") {
+                add(buildJsonObject { put("role", "user"); put("content", "key=$openAiKey email=alice@acme-corp.cn") })
+            }
+            putJsonObject("metadata") {
+                put("db_password", "hunter2")
+            }
+        }
+        val preview = RedactionSession(settings, key).previewJson(request)
+        assertFalse(preview.maskedText.contains(openAiKey))
+        assertFalse(preview.maskedText.contains("alice@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("hunter2"))
+        assertTrue(preview.maskedText.contains("gpt-4.1-mini"))
+        assertTrue(preview.restoredText.contains(openAiKey))
+        assertTrue(preview.restoredText.contains("alice@acme-corp.cn"))
+        assertTrue(preview.restoredText.contains("hunter2"))
+        assertTrue(preview.unrecoveredPlaceholders.isEmpty())
+    }
+
+    @Test
+    fun `previewJson reports residual bound placeholder inside response kept keys without affecting summary`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = false, personalEnabled = true)
+        val request = buildJsonObject {
+            putJsonObject("metadata") {
+                put("obfuscation", "alice@acme-corp.cn")
+            }
+        }
+        val session = RedactionSession(settings, key)
+        val preview = session.previewJson(request)
+        assertTrue(preview.restoredText.contains("{{EMAIL_"))
+        assertEquals(1, preview.unrecoveredPlaceholders.size)
+        assertTrue(preview.unrecoveredPlaceholders.single().startsWith("{{EMAIL_"))
+        assertEquals(0, session.summary().unrecoveredCount)
+    }
 }

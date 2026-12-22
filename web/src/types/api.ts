@@ -1500,7 +1500,7 @@ export interface RedactionSettings {
   personalEnabled: boolean
   categories: Record<string, boolean>
   action: RedactionAction
-  actions: Record<string, string>
+  actions: Record<string, RedactionAction>
   customWords: string[]
   customWordsCaseInsensitive: boolean
   customWordsWhole: boolean
@@ -1509,6 +1509,7 @@ export interface RedactionSettings {
   updatedAt: number
   kinds: RedactionKindInfo[]
   categoryOptions: RedactionCategoryInfo[]
+  requestBodyLoggingEnabled?: boolean
 }
 
 export interface UpdateRedactionSettingsRequest {
@@ -1517,7 +1518,7 @@ export interface UpdateRedactionSettingsRequest {
   personalEnabled: boolean
   categories: Record<string, boolean>
   action: RedactionAction
-  actions: Record<string, string>
+  actions: Record<string, RedactionAction>
   customWords: string[]
   customWordsCaseInsensitive: boolean
   customWordsWhole: boolean
@@ -1525,15 +1526,18 @@ export interface UpdateRedactionSettingsRequest {
   rules: RedactionRule[]
 }
 
+export type RedactionPreviewMode = 'text' | 'json'
+
 export interface RedactionPreviewRequest {
   text: string
+  mode?: RedactionPreviewMode
   settings?: UpdateRedactionSettingsRequest
 }
 
 export interface RedactionPreviewHit {
   kind: string
   placeholder: string
-  action: string
+  action: RedactionAction
   count: number
   values?: string[]
 }
@@ -1543,6 +1547,7 @@ export interface RedactionPreview {
   restoredText: string
   hits: RedactionPreviewHit[]
   blocked: boolean
+  unrecoveredPlaceholders?: string[]
 }
 
 export interface RedactionKindCount {
@@ -1561,6 +1566,8 @@ export interface RedactionDailyPoint {
   bucketStart: number
   requests: number
   maskedCount: number
+  warnedCount?: number
+  blockedRequests?: number
 }
 
 export interface RedactionValue {
@@ -1569,6 +1576,8 @@ export interface RedactionValue {
   count: number
   restoredCount: number
   lastSeenAt: number
+  requestCount?: number
+  unrecoveredRequests?: number
 }
 
 export interface RedactionStats {
@@ -1587,6 +1596,9 @@ export interface RedactionStats {
   byClientKey: RedactionGroupCount[]
   daily: RedactionDailyPoint[]
   topValues: RedactionValue[]
+  hourly?: RedactionDailyPoint[]
+  availableModels?: string[]
+  availableClientKeys?: RedactionGroupCount[]
 }
 
 export interface RedactionRequestHit {

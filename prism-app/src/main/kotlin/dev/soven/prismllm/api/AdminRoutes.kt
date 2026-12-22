@@ -119,6 +119,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -1803,7 +1804,11 @@ fun Route.adminRoutes(app: GatewayApplication) {
         get("/redaction/settings") {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
-            call.respond(app.redactionRepository.load().toResponse())
+            call.respond(
+                app.redactionRepository.load().toResponse(
+                    requestBodyLoggingEnabled = app.retentionSettingsRepository.isRequestBodyLoggingEnabled(),
+                ),
+            )
         }
 
         put("/redaction/settings") {
@@ -1815,7 +1820,11 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 throw badRequest("invalid_redaction_settings", cause.message ?: "脱敏设置无效")
             }
             app.redactionConversationCache.clear()
-            call.respond(saved.toResponse())
+            call.respond(
+                saved.toResponse(
+                    requestBodyLoggingEnabled = app.retentionSettingsRepository.isRequestBodyLoggingEnabled(),
+                ),
+            )
         }
 
         post("/redaction/preview") {
@@ -1825,13 +1834,23 @@ fun Route.adminRoutes(app: GatewayApplication) {
             if (request.text.length > 200_000) {
                 throw badRequest("redaction_preview_too_large", "预览文本不能超过 200000 个字符")
             }
+            val mode = request.mode.trim().lowercase()
+            if (mode != "text" && mode != "json") {
+                throw badRequest("invalid_redaction_preview_mode", "预览模式必须是 text 或 json")
+            }
             val settings = try {
                 request.settings?.toDomain()?.let(::normalizeRedactionSettings) ?: app.redactionRepository.load()
             } catch (cause: IllegalArgumentException) {
                 throw badRequest("invalid_redaction_settings", cause.message ?: "脱敏设置无效")
             }
             val session = RedactionSession(settings, app.config.masterKey)
-            val preview = session.preview(request.text)
+            val preview = if (mode == "json") {
+                val parsed = runCatching { Json.parseToJsonElement(request.text) }.getOrNull() as? JsonObject
+                    ?: throw badRequest("invalid_redaction_preview_json", "JSON 预览模式需要有效的 JSON 对象请求体")
+                session.previewJson(parsed)
+            } else {
+                session.preview(request.text)
+            }
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(
                 RedactionPreviewResponse(
@@ -1847,6 +1866,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         )
                     },
                     blocked = preview.blocked,
+                    unrecoveredPlaceholders = preview.unrecoveredPlaceholders,
                 ),
             )
         }
@@ -1865,6 +1885,19 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val days = call.queryInt("days", default = 7, min = 1, max = 90)
             val limit = call.queryInt("limit", default = 100, min = 1, max = 200)
             val beforeId = call.queryLongOrNull("beforeId")
+            val beforeCreatedAt = call.queryLongOrNull("beforeCreatedAt")
+            val fromOverride = call.queryLongOrNull("from")
+            val toOverride = call.queryLongOrNull("to")
+            val offset = call.queryInt("timezoneOffsetMinutes", default = 0, min = -840, max = 840)
+            val timezone = call.request.queryParameters["timezone"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
+            val blockedParam = call.request.queryParameters["blocked"]?.trim()?.lowercase()?.let {
+                when (it) {
+                    "true", "1" -> true
+                    "false", "0" -> false
+                    else -> null
+                }
+            }
+            val unrecoveredOnly = call.request.queryParameters["unrecoveredOnly"]?.trim()?.lowercase() in setOf("true", "1")
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(
                 app.redactionRepository.listRequests(
@@ -1874,6 +1907,16 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     clientKeyId = call.request.queryParameters["clientKeyId"]?.takeIf { it.isNotBlank() },
                     query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
                     beforeId = beforeId,
+                    beforeCreatedAt = beforeCreatedAt,
+                    kind = call.request.queryParameters["kind"]?.takeIf { it.isNotBlank() },
+                    protocol = call.request.queryParameters["protocol"]?.takeIf { it.isNotBlank() },
+                    action = call.request.queryParameters["action"]?.takeIf { it.isNotBlank() },
+                    blocked = blockedParam,
+                    unrecoveredOnly = unrecoveredOnly,
+                    fromOverride = fromOverride,
+                    toOverride = toOverride,
+                    timezoneOffsetMinutes = offset,
+                    timezone = timezone,
                 ).map { record ->
                     record.toResponse().copy(
                         redactionComparisonAvailable = app.redactionBodyComparisonCache.containsRedaction(record.id),
@@ -1896,13 +1939,22 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             val days = call.queryInt("days", default = 7, min = 1, max = 90)
             val limit = call.queryInt("limit", default = 100, min = 1, max = 200)
+            val offset = call.queryInt("offset", default = 0, min = 0, max = 100_000)
+            val tzOffset = call.queryInt("timezoneOffsetMinutes", default = 0, min = -840, max = 840)
+            val timezone = call.request.queryParameters["timezone"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
+            val unrecoveredOnly = call.request.queryParameters["unrecoveredOnly"]?.trim()?.lowercase() in setOf("true", "1")
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(
                 app.redactionRepository.listValues(
                     days = days,
                     limit = limit,
+                    offset = offset,
                     kind = call.request.queryParameters["kind"]?.takeIf { it.isNotBlank() },
                     query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
+                    sort = call.request.queryParameters["sort"]?.takeIf { it.isNotBlank() },
+                    unrecoveredOnly = unrecoveredOnly,
+                    timezoneOffsetMinutes = tzOffset,
+                    timezone = timezone,
                 ).map { it.toResponse() },
             )
         }

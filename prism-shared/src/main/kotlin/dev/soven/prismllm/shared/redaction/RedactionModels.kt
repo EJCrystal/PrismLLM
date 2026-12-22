@@ -215,6 +215,7 @@ data class RedactionPreviewResult(
     val restoredText: String,
     val hits: List<RedactionHit>,
     val blocked: Boolean,
+    val unrecoveredPlaceholders: List<String> = emptyList(),
 )
 
 data class RedactionHitSummary(

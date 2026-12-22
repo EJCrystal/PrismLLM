@@ -90,7 +90,34 @@ class RedactionSession(
             val previewHits = currentHits(includeValues = true)
             val wasBlocked = blocked
             val restoredText = restoreText(maskedText, escaped = false)
-            RedactionPreviewResult(maskedText, restoredText, previewHits, wasBlocked)
+            RedactionPreviewResult(maskedText, restoredText, previewHits, wasBlocked, unrecoveredPlaceholders.toList())
+        } finally {
+            collectPreviewValues = false
+        }
+    }
+
+    fun previewJson(request: JsonObject): RedactionPreviewResult {
+        collectPreviewValues = true
+        return try {
+            val masked = maskRequest(request).element
+            val previewHits = currentHits(includeValues = true)
+            val wasBlocked = blocked
+            val restored = restoreJsonElement(masked)
+            val maskedText = PREVIEW_PRETTY_JSON.encodeToString(JsonElement.serializer(), masked)
+            val restoredText = PREVIEW_PRETTY_JSON.encodeToString(JsonElement.serializer(), restored)
+            val residual = LinkedHashSet(unrecoveredPlaceholders)
+            for (match in PLACEHOLDER_MATCH_REGEX.findAll(restoredText)) {
+                val rawBody = match.groups[1]?.value ?: match.groups[2]?.value ?: continue
+                val body = normalizedBody(rawBody) ?: continue
+                bodyToFull[body]?.let { residual += it }
+            }
+            RedactionPreviewResult(
+                maskedText = maskedText,
+                restoredText = restoredText,
+                hits = previewHits,
+                blocked = wasBlocked,
+                unrecoveredPlaceholders = residual.toList(),
+            )
         } finally {
             collectPreviewValues = false
         }
@@ -790,6 +817,7 @@ class RedactionSession(
     private data class Wildcard(val parts: List<String>)
 
     private companion object {
+        val PREVIEW_PRETTY_JSON = Json { prettyPrint = true }
         val WILDCARD_KINDS = setOf(
             "SECRET", "EMAIL", "PHONE", "ID_CARD", "BANK_CARD", "SSN", "PASSPORT", "IBAN", "BIRTHDAY", "MAC", "IP", "TERM",
         )

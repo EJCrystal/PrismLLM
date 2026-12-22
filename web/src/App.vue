@@ -108,6 +108,7 @@ const loggingOut = ref(false)
 const modelRoutesView = ref<InstanceType<typeof ModelRoutesView> | null>(null)
 const channelsView = ref<InstanceType<typeof ChannelsView> | null>(null)
 const pendingBinding = ref<ProxyBinding | null>(null)
+const pendingLogQuery = ref('')
 const currentMeta = computed(() => meta[view.value] || meta.channels)
 const isDataView = computed(() => view.value === 'channels' || view.value === 'model-routes' || view.value === 'live-routing' || view.value === 'logs' || view.value === 'audit-logs')
 /** 列表/分栏视图：固定视口框架 + 内部滚动，避免外层出现多余滚动条。 */
@@ -165,6 +166,7 @@ function closeNav(restoreFocus = false) {
 function selectView(id: keyof typeof meta) {
   if (id !== view.value && !canLeaveCurrentView()) return
   pendingBinding.value = null
+  if (id !== 'logs') pendingLogQuery.value = ''
   view.value = id
   closeNav()
 }
@@ -172,6 +174,13 @@ function selectView(id: keyof typeof meta) {
 function editProxyBinding(binding: ProxyBinding) {
   selectView('channels')
   pendingBinding.value = binding
+}
+
+function openLogByRequestId(requestId: string) {
+  const trimmed = requestId.trim()
+  if (!trimmed) return
+  pendingLogQuery.value = trimmed
+  selectView('logs')
 }
 
 async function logout() {
@@ -331,8 +340,8 @@ onBeforeUnmount(() => {
         <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" :pin-editing-disabled="loggingOut" @open-live-routing="selectView('live-routing')" />
         <ModelRouteLiveView v-else-if="view === 'live-routing'" />
         <ClientKeysView v-else-if="view === 'client-keys'" />
-        <LogsView v-else-if="view === 'logs'" />
-        <RedactionView v-else-if="view === 'redaction'" />
+        <LogsView v-else-if="view === 'logs'" :initial-query="pendingLogQuery" @initial-query-applied="pendingLogQuery = ''" />
+        <RedactionView v-else-if="view === 'redaction'" @open-log="openLogByRequestId" />
         <UsageReportsView v-else-if="view === 'usage-reports'" />
         <AdminAuditLogsView v-else-if="view === 'audit-logs'" />
         <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />

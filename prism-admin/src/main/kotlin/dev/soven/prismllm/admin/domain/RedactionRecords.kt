@@ -34,6 +34,8 @@ data class RedactionDailyPoint(
     val bucketStart: Long,
     val requests: Long,
     val maskedCount: Long,
+    val warnedCount: Long = 0,
+    val blockedRequests: Long = 0,
 )
 
 data class RedactionValueRecord(
@@ -42,6 +44,8 @@ data class RedactionValueRecord(
     val count: Long,
     val restoredCount: Long,
     val lastSeenAt: Long,
+    val requestCount: Long = 0,
+    val unrecoveredRequests: Long = 0,
 )
 
 data class RedactionStatsRecord(
@@ -60,4 +64,7 @@ data class RedactionStatsRecord(
     val byClientKey: List<RedactionGroupCount>,
     val daily: List<RedactionDailyPoint>,
     val topValues: List<RedactionValueRecord>,
+    val hourly: List<RedactionDailyPoint> = emptyList(),
+    val availableModels: List<String> = emptyList(),
+    val availableClientKeys: List<RedactionGroupCount> = emptyList(),
 )
