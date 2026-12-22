@@ -24,6 +24,8 @@ internal data class ModelRouteCredentialMetadata(
     val protocols: List<String>,
     val selectable: Boolean,
     val reason: String?,
+    val routeWeight: Int = 100,
+    val routeDisabled: Boolean = false,
 )
 
 internal data class ModelRouteChannel(
@@ -55,13 +57,14 @@ internal class ModelCredentialRouteDirectorySnapshot(
     private val credentials: Map<CredentialRouteIdentity, ModelRouteCredential>,
 ) {
     val modelIds: Set<String> = channels.values.flatMap { it.mappings.keys }.toSet()
+    val channelIds: Set<String> = channels.keys
 
-    fun available(modelId: String): List<ModelRouteCredentialMetadata> = credentials.keys
-        .map { metadata(modelId, it) }
+    fun available(modelId: String, overrides: Map<CredentialRouteIdentity, dev.soven.prismllm.routing.readmodel.ModelRouteCredentialOverride> = emptyMap()): List<ModelRouteCredentialMetadata> = credentials.keys
+        .map { identity -> metadata(modelId, identity, overrides[identity]) }
         .filter { it.upstreamModels.isNotEmpty() }
         .sortedWith(compareBy({ it.channelName }, { it.credentialName }, { it.identity.credentialType.value }, { it.identity.credentialId }))
 
-    private fun metadata(modelId: String, identity: CredentialRouteIdentity): ModelRouteCredentialMetadata {
+    private fun metadata(modelId: String, identity: CredentialRouteIdentity, override: dev.soven.prismllm.routing.readmodel.ModelRouteCredentialOverride?): ModelRouteCredentialMetadata {
         val channel = channels[identity.channelId]
         val credential = credentials[identity]
         val upstreamModels = channel?.mappings?.get(modelId).orEmpty()
@@ -71,7 +74,7 @@ internal class ModelCredentialRouteDirectorySnapshot(
             upstreamModels.isEmpty() -> channel.protocols.map { it.value }
             else -> upstreamModels.flatMap { channel.protocolsFor(it) }.distinct().map { it.value }
         }
-        val reason = when {
+        val baseReason = when {
             channel == null -> "channel_missing"
             credential == null -> "credential_missing"
             !channel.enabled -> "channel_disabled"
@@ -80,6 +83,8 @@ internal class ModelCredentialRouteDirectorySnapshot(
             protocols.isEmpty() -> "protocol_unsupported"
             else -> null
         }
+        val routeDisabled = override?.disabled == true
+        val reason = baseReason ?: if (routeDisabled) "route_disabled" else null
         return ModelRouteCredentialMetadata(
             identity = identity,
             channelName = channel?.name ?: identity.channelId,
@@ -88,6 +93,8 @@ internal class ModelCredentialRouteDirectorySnapshot(
             protocols = protocols,
             selectable = reason == null,
             reason = reason,
+            routeWeight = override?.weight ?: 100,
+            routeDisabled = routeDisabled,
         )
     }
 }

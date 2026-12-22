@@ -53,7 +53,7 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
       <p class="routing-score-meta">成功率：{{ sourceLabel(score.successSource) }} · 延迟：{{ sourceLabel(score.latencySource) }}</p>
       <p class="routing-score-meta">历史样本 {{ score.samples }} · 实时样本 {{ score.liveSamples }}<template v-if="score.groupSize > 1"> · {{ score.groupSize }} 个别名取均值，样本数为组内最小值</template></p>
       <p v-if="score.reason === 'cold_start'" class="routing-score-callout">样本不足：成功率和延迟使用中性值；空闲度仅在质量分相同时用于排序。</p>
-      <p class="routing-score-note">综合评分由成功率和延迟决定；空闲度仅在质量分相同时打破平局。失败后继续尝试下一个可用密钥，已 pin 的渠道始终排在前面。</p>
+      <p class="routing-score-note">综合评分由成功率和延迟决定，并按该模型的密钥权重缩放；空闲度仅在质量分相同时打破平局。失败后继续尝试下一个可用密钥，已设首选渠道按配置顺序排在前面。</p>
       <time class="routing-score-time" :datetime="new Date(score.sampledAt).toISOString()">{{ decision ? '决策采样' : '更新于' }} {{ sampledTime(score.sampledAt) }}</time>
     </div>
   </details>

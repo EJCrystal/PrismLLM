@@ -24,4 +24,5 @@ data class CandidateSet(
     val modelAccessDenied: Boolean = false,
     val routeFingerprint: Long? = null,
     val pinnedChannelId: String? = null,
+    val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
 )

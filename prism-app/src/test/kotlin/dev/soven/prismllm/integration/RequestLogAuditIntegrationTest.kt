@@ -567,7 +567,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("106", result.getString(1))
+                        assertEquals("107", result.getString(1))
                     }
                     statement.executeQuery("select count(*) from channels where egress_proxies <> '[]'").use { result ->
                         assertTrue(result.next())
@@ -1279,7 +1279,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("106", result.getString(1))
+                        assertEquals("107", result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1797,10 +1797,63 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
     @Timeout(300)
+    fun `v107 backfills preferred channels and creates credential policy table`() {
+        val databaseName = createMigrationDatabase("migration_v107")
+        val url = migrationDatabaseUrl(databaseName)
+        try {
+            migrateTo(url, "106")
+            DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute(
+                        """
+                        insert into channels (id, name, base_url, auth_type, enabled, protocols, created_at, updated_at)
+                        values ('v107-channel', 'v107-channel', 'https://example.invalid/v1', 'bearer', true, 'responses', 1, 1)
+                        """.trimIndent(),
+                    )
+                    statement.execute(
+                        """
+                        insert into model_route_pins (model_id, pinned_channel_id, revision, updated_at)
+                        values ('vendor/v107', 'v107-channel', 3, 1)
+                        """.trimIndent(),
+                    )
+                }
+            }
+            migrateTo(url)
+            DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery(
+                        "select preferred_channel_ids, pinned_channel_id, revision from model_route_pins where model_id = 'vendor/v107'",
+                    ).use { result ->
+                        assertTrue(result.next())
+                        assertEquals("[\"v107-channel\"]", result.getString(1))
+                        assertEquals("v107-channel", result.getString(2))
+                        assertEquals(3L, result.getLong(3))
+                    }
+                    statement.executeQuery(
+                        "select count(*) from information_schema.tables where table_name = 'model_route_credential_policies'",
+                    ).use { result ->
+                        assertTrue(result.next())
+                        assertEquals(1, result.getInt(1))
+                    }
+                    statement.executeQuery(
+                        "select version from flyway_schema_history where success order by installed_rank desc limit 1",
+                    ).use { result ->
+                        assertTrue(result.next())
+                        assertEquals("107", result.getString(1))
+                    }
+                }
+            }
+        } finally {
+            dropDatabaseQuietly(databaseName)
+        }
+    }
+
+    @Test
+    @Timeout(300)
     fun `database factory applies pending migrations out of order`() {
         val databaseName = createMigrationDatabase("migration_out_of_order")
         val url = migrationDatabaseUrl(databaseName)
-        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106")
+        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107")
         val migrations = copyMigrationsExcluding(*versionsPending.toTypedArray())
         try {
             Flyway.configure()

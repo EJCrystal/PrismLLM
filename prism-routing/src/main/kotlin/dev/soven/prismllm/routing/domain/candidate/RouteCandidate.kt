@@ -15,6 +15,7 @@ data class RouteCandidate(
     val upstreamModel: String,
     /** 在该模型持久化凭据列表中的位置；同一凭据的上游别名共享位置。 */
     val position: Int,
+    val routeWeight: Int = 100,
 ) {
     val key = RouteCandidateKey(channel.id, credential.id, upstreamModel)
 

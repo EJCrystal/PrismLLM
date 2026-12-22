@@ -84,11 +84,13 @@ class CacheAffinityRouter(
         pinnedChannelId: String? = null,
         chooseHome: Boolean = true,
         scores: Map<RouteCandidateKey, CandidateScore> = emptyMap(),
+        preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     ): Order {
         if (!policy.enabled || affinityKey == null) return Order(candidates, null)
-        val pinned = candidates.filter { it.channel.id == pinnedChannelId }
-        val unpinned = candidates.filter { it.channel.id != pinnedChannelId }
-        val base = if (pinned.isNotEmpty()) pinned + unpinned else candidates
+        val preferredIds = preferredChannelIds.distinct()
+        val preferredSet = preferredIds.toSet()
+        val preferredGroups = preferredIds.map { channelId -> candidates.filter { it.channel.id == channelId } }.filter { it.isNotEmpty() }
+        val base = if (preferredGroups.isEmpty()) candidates else preferredGroups.flatten() + candidates.filter { it.channel.id !in preferredSet }
         val existing = homes.getIfPresent(affinityKey)
         // 单候选也要带上观察到的 home 版本：调用方仍会回写成功，不能绕过迟到结果保护。
         if (base.size < 2) return Order(base, existing?.version)
@@ -97,7 +99,8 @@ class CacheAffinityRouter(
             val proposed = Home(base.first().credentialKey(), versions.incrementAndGet())
             homes.asMap().putIfAbsent(affinityKey, proposed) ?: proposed
         }
-        val preferred = if (pinned.isNotEmpty()) pinned else base
+        val firstPreferredGroup = preferredGroups.firstOrNull()
+        val preferred = firstPreferredGroup ?: base
         val highestScore = preferred.maxOf { scores[it.key]?.total ?: 0.0 }
         val highestQuality = preferred.filter { (scores[it.key]?.total ?: 0.0) == highestScore }
         val highestLoad = highestQuality.maxOf { scores[it.key]?.load ?: 0.0 }
@@ -106,7 +109,7 @@ class CacheAffinityRouter(
             }
         ) {
             val preferredOrder = promote(home.credential, preferred)
-            return Order(if (pinned.isNotEmpty()) preferredOrder + unpinned else preferredOrder, home.version)
+            return Order(if (firstPreferredGroup != null) preferredOrder + base.drop(preferred.size) else preferredOrder, home.version)
         }
         // Home 不再可用或评分更低时不改变当前评分顺序。
         return Order(base, home.version)

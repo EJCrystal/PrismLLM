@@ -10,6 +10,8 @@ import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.resilience.CooldownStateSnapshot
 import dev.soven.prismllm.resilience.FailureKind
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
+import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
+import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import io.ktor.client.request.header
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -435,6 +437,87 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(backup.id, secondLog.channelId)
             assertEquals(1, secondLog.upstreamAttempts)
             assertEquals(listOf("500", "ok", "ok"), fake.requests.map { it.scenario })
+        }
+    }
+
+    @Test
+    fun `three preferred channels are tried in order before automatic candidates`() = runBlocking {
+        app.close()
+        app = GatewayApplication(config(maxAttempts = 4, cooldownTransientBaseMs = 60_000))
+        val first = createChannelWithBaseUrl("pref-first", "${fake.baseUrl}/500/v1")
+        val second = createChannelWithBaseUrl("pref-second", "${fake.baseUrl}/500/v1")
+        val third = createChannelWithBaseUrl("pref-third", "${fake.baseUrl}/500/v1")
+        val backup = createChannelWithBaseUrl("pref-backup", "${fake.baseUrl}/ok/v1")
+        authorizeModelKeysFor(
+            "gpt-4o-mini",
+            first to first.keys.single(),
+            second to second.keys.single(),
+            third to third.keys.single(),
+            backup to backup.keys.single(),
+        )
+        pinModelChannels("gpt-4o-mini", first, second, third)
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send() = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"gpt-4o-mini","messages":[]}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            val firstLog = awaitRequestLog()
+            assertEquals(backup.id, firstLog.channelId)
+            assertEquals(4, firstLog.upstreamAttempts)
+            assertEquals(listOf("500", "500", "500", "ok"), fake.requests.map { it.scenario })
+
+            assertEquals(HttpStatusCode.OK, send().status)
+            awaitRequestLogCount(2)
+            val secondLog = app.requestLogRepository.list(10).first()
+            assertEquals(backup.id, secondLog.channelId)
+            assertEquals(1, secondLog.upstreamAttempts)
+            assertEquals(listOf("500", "500", "500", "ok", "ok"), fake.requests.map { it.scenario })
+        }
+    }
+
+    @Test
+    fun `per-model credential policy disables a key only for that model`() = runBlocking {
+        app.close()
+        app = GatewayApplication(config())
+        val first = createChannel("policy-first", "ok")
+        val backup = createChannelWithBaseUrl(
+            "policy-backup",
+            "${fake.baseUrl}/ok/v1",
+            modelMappings = mappingsOf("gpt-4o-mini"),
+        )
+        authorizeModelKeysFor("gpt-4o-mini", first to first.keys.single(), backup to backup.keys.single())
+        app.modelRoutePinRepository.saveCredentialPolicy(
+            modelId = "gpt-4o-mini",
+            identity = CredentialRouteIdentity(first.id, CredentialRouteType.STATIC, first.keys.single().id),
+            weight = 100,
+            disabled = true,
+            expectedRevision = 0,
+        )
+        val key = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            suspend fun send(model: String) = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"$model","messages":[]}""")
+            }
+
+            assertEquals(HttpStatusCode.OK, send("gpt-4o-mini").status)
+            val disabledModelLog = awaitRequestLog()
+            assertEquals(backup.id, disabledModelLog.channelId)
+            assertEquals(1, disabledModelLog.upstreamAttempts)
+
+            assertEquals(HttpStatusCode.OK, send("deepseek-chat").status)
+            val otherModelLog = awaitRequestLog()
+            assertEquals(first.id, otherModelLog.channelId)
+            assertEquals(1, otherModelLog.upstreamAttempts)
         }
     }
 

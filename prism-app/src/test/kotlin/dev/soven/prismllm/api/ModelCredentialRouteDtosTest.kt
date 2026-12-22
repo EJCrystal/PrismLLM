@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @Tag("unit")
 class ModelCredentialRouteDtosTest {
@@ -31,5 +32,31 @@ class ModelCredentialRouteDtosTest {
         )) {
             assertFailsWith<GatewayError> { decodeModelRoutePinRequest(Json.parseToJsonElement(body).jsonObject) }
         }
+    }
+
+    @Test
+    fun preferredChannelsAndCredentialPolicyDecodeWithAuditActions() {
+        val route = decodeModelRoutePinRequest(
+            Json.parseToJsonElement(
+                """{"modelId":"vendor/family","preferredChannelIds":["channel-a","channel-b","channel-c"],"expectedRevision":2}""",
+            ).jsonObject,
+        )
+        assertEquals(listOf("channel-a", "channel-b", "channel-c"), route.preferredChannelIds)
+        assertNull(route.pinnedChannelId)
+        assertEquals(2L, route.expectedRevision)
+
+        val policy = decodeModelRouteCredentialPolicyRequest(
+            Json.parseToJsonElement(
+                """{"modelId":"vendor/family","channelId":"channel-a","credentialId":"key-a","weight":25,"disabled":true,"expectedRevision":3}""",
+            ).jsonObject,
+        )
+        assertEquals("static", policy.credentialType)
+        assertEquals(25, policy.weight)
+        assertTrue(policy.disabled)
+        assertEquals(3L, policy.expectedRevision)
+        assertEquals(
+            "model_route.credential_policy.update",
+            auditAction("PUT", "/admin/api/model-routes/credential-policy"),
+        )
     }
 }

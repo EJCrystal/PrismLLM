@@ -46,6 +46,7 @@ internal class CandidateScoring {
 
         return buildMap {
             groups.forEach { group ->
+                val weightFactor = group.first().routeWeight.coerceIn(1, 100).toDouble() / 100.0
                 val components = group.map { candidate ->
                     val value = values.getValue(candidate.key)
                     val successSource = when {
@@ -71,11 +72,11 @@ internal class CandidateScoring {
                         1.0 - (latencyMs / if (stream) 30_000.0 else 60_000.0).coerceIn(0.0, 1.0)
                     }
                     val active = occupancy[CandidateLoadKey(candidate.channel.id, candidate.credential.id)] ?: 0
-                    val success = successValue * (4.0 / 7.0)
-                    val latency = latencyValue * (3.0 / 7.0)
+                    val success = successValue * (4.0 / 7.0) * weightFactor
+                    val latency = latencyValue * (3.0 / 7.0) * weightFactor
                     val load = (1.0 - active.toDouble() / maxLoad).coerceIn(0.0, 1.0)
                     CandidateScore(
-                        total = weightedQuality(successValue, latencyValue),
+                        total = weightedQuality(successValue, latencyValue) * weightFactor,
                         success = success,
                         latency = latency,
                         load = load,

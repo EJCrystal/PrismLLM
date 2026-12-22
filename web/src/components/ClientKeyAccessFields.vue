@@ -136,6 +136,7 @@ const routeReasonLabels: Record<string, string> = {
   credential_disabled: '凭据已停用',
   model_unsupported: '凭据不再支持该模型',
   protocol_unsupported: '没有共同支持的协议',
+  route_disabled: '仅当前模型禁用',
 }
 
 interface RoutePreviewItem {

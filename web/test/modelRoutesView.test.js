@@ -28,6 +28,7 @@ const modelB = 'vendor/model-b'
 const credential = (channelId, credentialId, channelName, selectable = true, reason = null) => ({
   channelId, credentialType: 'static', credentialId, channelName, credentialName: credentialId,
   upstreamModels: ['upstream-' + credentialId], protocols: ['responses'], selectable, reason,
+  routeWeight: 100, routeDisabled: false,
 })
 const first = credential('channel-a', 'key-a', '渠道 A')
 const unavailable = credential('channel-b', 'key-b', '渠道 B', false, 'credential_disabled')
@@ -41,19 +42,21 @@ function deferred() {
 }
 const makeFixture = () => ({
   list: [
-    { modelId: modelA, pinnedChannelId: null, availableCount: 2, totalCount: 3, revision: 0 },
-    { modelId: modelB, pinnedChannelId: null, availableCount: 0, totalCount: 0, revision: 0 },
+    { modelId: modelA, pinnedChannelId: null, preferredChannelIds: [], availableCount: 2, totalCount: 3, revision: 0 },
+    { modelId: modelB, pinnedChannelId: null, preferredChannelIds: [], availableCount: 0, totalCount: 0, revision: 0 },
   ],
   details: new Map([
-    [modelA, { modelId: modelA, revision: 0, effectiveRevision: 23, pinnedChannelId: null, availableCredentials: [clone(first), clone(unavailable), clone(second)] }],
-    [modelB, { modelId: modelB, revision: 0, effectiveRevision: 29, pinnedChannelId: null, availableCredentials: [] }],
+    [modelA, { modelId: modelA, revision: 0, effectiveRevision: 23, pinnedChannelId: null, preferredChannelIds: [], availableCredentials: [clone(first), clone(unavailable), clone(second)] }],
+    [modelB, { modelId: modelB, revision: 0, effectiveRevision: 29, pinnedChannelId: null, preferredChannelIds: [], availableCredentials: [] }],
   ]),
   requests: [],
   pinWrites: [],
+  policyWrites: [],
   listOverride: null,
   detailOverrides: new Map(),
   afterPinWrite: null,
   afterConflict: null,
+  policySaveWait: null,
   confirmResult: true,
   forceConflict: false,
 })
@@ -89,17 +92,48 @@ function createFetch(fixture) {
       if (fixture.forceConflict) {
         fixture.forceConflict = false
         const current = fixture.details.get(request.body.modelId)
-        fixture.details.set(request.body.modelId, { ...current, pinnedChannelId: 'channel-a', revision: current.revision + 1 })
+        fixture.details.set(request.body.modelId, { ...current, pinnedChannelId: 'channel-a', preferredChannelIds: ['channel-a'], revision: current.revision + 1 })
         fixture.afterConflict?.(request.body.modelId)
         return new Response(JSON.stringify({ error: { code: 'model_route_pin_revision_changed', message: '版本已变更' } }), { status: 409 })
       }
       const detail = fixture.details.get(request.body.modelId)
-      const updated = { ...detail, pinnedChannelId: request.body.pinnedChannelId, revision: detail.revision + 1 }
+      const preferredChannelIds = Array.isArray(request.body.preferredChannelIds)
+        ? request.body.preferredChannelIds
+        : (request.body.pinnedChannelId ? [request.body.pinnedChannelId] : [])
+      const pinnedChannelId = preferredChannelIds[0] ?? null
+      const updated = { ...detail, pinnedChannelId, preferredChannelIds, revision: detail.revision + 1 }
       fixture.details.set(request.body.modelId, updated)
       fixture.list = fixture.list.map(item => item.modelId === updated.modelId
-        ? { ...item, pinnedChannelId: updated.pinnedChannelId, revision: updated.revision }
+        ? { ...item, pinnedChannelId: updated.pinnedChannelId, preferredChannelIds: updated.preferredChannelIds, revision: updated.revision }
         : item)
       fixture.afterPinWrite?.(request.body, updated)
+      return new Response(JSON.stringify(clone(updated)))
+    }
+    if (url.pathname === '/admin/api/model-routes/credential-policy' && method === 'PUT') {
+      fixture.policyWrites.push(request.body)
+      if (fixture.policySaveWait) await fixture.policySaveWait
+      const detail = fixture.details.get(request.body.modelId)
+      const availableCredentials = detail.availableCredentials.map(item => {
+        if (item.channelId !== request.body.channelId || item.credentialId !== request.body.credentialId) return item
+        const routeDisabled = Boolean(request.body.disabled)
+        return {
+          ...item,
+          routeWeight: request.body.weight,
+          routeDisabled,
+          selectable: routeDisabled ? false : true,
+          reason: routeDisabled ? 'route_disabled' : null,
+        }
+      })
+      const updated = { ...detail, availableCredentials, revision: detail.revision + 1 }
+      fixture.details.set(request.body.modelId, updated)
+      fixture.list = fixture.list.map(item => item.modelId === updated.modelId
+        ? {
+            ...item,
+            availableCount: availableCredentials.filter(entry => entry.selectable && !entry.routeDisabled).length,
+            totalCount: availableCredentials.length,
+            revision: updated.revision,
+          }
+        : item)
       return new Response(JSON.stringify(clone(updated)))
     }
     throw new Error('Unexpected synthetic request ' + method + ' ' + url.pathname)
@@ -188,7 +222,12 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.equal(viewRef.value.hasUnsavedChanges(), true)
     button('保存首选渠道').click()
     await settle()
-    assert.deepEqual(fixture.pinWrites[0], { modelId: modelA, pinnedChannelId: 'channel-c', expectedRevision: 0 })
+    assert.deepEqual(fixture.pinWrites[0], {
+      modelId: modelA,
+      pinnedChannelId: 'channel-c',
+      preferredChannelIds: ['channel-c'],
+      expectedRevision: 0,
+    })
     assert.equal(fixture.details.get(modelA).revision, 1)
     assert.equal(viewRef.value.canLeave(), true)
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
@@ -200,6 +239,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     button('保存首选渠道').click()
     await settle()
     assert.equal(fixture.pinWrites[1].pinnedChannelId, null)
+    assert.deepEqual(fixture.pinWrites[1].preferredChannelIds, [])
     assert.equal(fixture.pinWrites[1].expectedRevision, 1)
   })
 
@@ -885,5 +925,230 @@ describe('ModelRoutesView automatically generated pools', () => {
       ['Beta', 'unavailable'],
       ['Zeta', 'unavailable'],
     ])
+  })
+
+  it('saves up to three preferred channels in order', async () => {
+    const multi = makeFixture()
+    multi.details.get(modelA).availableCredentials.push(
+      credential('channel-d', 'key-d', '渠道 D'),
+      credential('channel-e', 'key-e', '渠道 E'),
+    )
+    multi.list[0] = { ...multi.list[0], availableCount: 4, totalCount: 5 }
+    await mount(multi)
+
+    const firstSelect = host.querySelector('select[aria-label="首选渠道"]')
+    const secondSelect = host.querySelector('select[aria-label="第二优先渠道"]')
+    const thirdSelect = host.querySelector('select[aria-label="第三优先渠道"]')
+    assert.equal(secondSelect.disabled, true)
+    assert.equal(thirdSelect.disabled, true)
+
+    firstSelect.value = 'channel-c'
+    firstSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(secondSelect.disabled, false)
+    assert.equal(thirdSelect.disabled, true)
+    assert.equal(secondSelect.querySelector('option[value="channel-c"]').disabled, true)
+
+    secondSelect.value = 'channel-a'
+    secondSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(thirdSelect.disabled, false)
+    thirdSelect.value = 'channel-d'
+    thirdSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    button('保存首选渠道').click()
+    await settle()
+    assert.deepEqual(multi.pinWrites[0], {
+      modelId: modelA,
+      pinnedChannelId: 'channel-c',
+      preferredChannelIds: ['channel-c', 'channel-a', 'channel-d'],
+      expectedRevision: 0,
+    })
+    assert.match(text(host.querySelector('.route-detail-badges')), /优先顺序：渠道 C → 渠道 A → 渠道 D/)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-c')
+    assert.equal(host.querySelector('select[aria-label="第二优先渠道"]').value, 'channel-a')
+    assert.equal(host.querySelector('select[aria-label="第三优先渠道"]').value, 'channel-d')
+
+    const second = host.querySelector('select[aria-label="第二优先渠道"]')
+    second.value = ''
+    second.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(host.querySelector('select[aria-label="第三优先渠道"]').disabled, true)
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    button('保存首选渠道').click()
+    await settle()
+    assert.deepEqual(multi.pinWrites[1].preferredChannelIds, ['channel-c'])
+  })
+
+  it('disables a key only for the current model and edits its weight', async () => {
+    await mount()
+    const card = () => [...host.querySelectorAll('.route-credential')].find(node => text(node).includes('渠道 C'))
+    assert.ok(card())
+
+    const disableButton = [...card().querySelectorAll('button')].find(node => text(node) === '仅在此模型禁用')
+    disableButton.click()
+    await settle()
+    assert.deepEqual(fixture.policyWrites[0], {
+      modelId: modelA,
+      channelId: 'channel-c',
+      credentialType: 'static',
+      credentialId: 'key-c',
+      weight: 100,
+      disabled: true,
+      expectedRevision: 0,
+    })
+    assert.match(text(host.querySelector('[role="status"]')), /已仅在当前模型禁用该密钥/)
+    assert.match(text(card()), /仅此模型已禁用/)
+    assert.ok(card().classList.contains('unavailable'))
+    assert.equal(text(host.querySelector('.route-detail-head p')), '1 / 3 个密钥当前可参与路由')
+
+    const restoreButton = [...card().querySelectorAll('button')].find(node => text(node) === '恢复此模型使用')
+    assert.ok(restoreButton)
+    restoreButton.click()
+    await settle()
+    assert.equal(fixture.policyWrites[1].disabled, false)
+    assert.equal(fixture.policyWrites[1].expectedRevision, 1)
+    assert.match(text(host.querySelector('[role="status"]')), /已恢复该密钥在当前模型的使用/)
+
+    const weightInput = card().querySelector('input[type="number"]')
+    assert.equal(weightInput.value, '100')
+    weightInput.value = '25'
+    weightInput.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    assert.equal(fixture.policyWrites[2].weight, 25)
+    assert.equal(fixture.policyWrites[2].expectedRevision, 2)
+    assert.match(text(host.querySelector('[role="status"]')), /当前模型权重已设为 25/)
+
+    const latestInput = card().querySelector('input[type="number"]')
+    latestInput.value = '0'
+    latestInput.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    assert.match(text(host.querySelector('[role="alert"]')), /权重须为 1–100 的整数/)
+    assert.equal(latestInput.value, '25')
+    assert.equal(fixture.policyWrites.length, 3)
+  })
+
+  it('preserves an unsaved preferred draft while saving a credential policy', async () => {
+    await mount()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+
+    const card = [...host.querySelectorAll('.route-credential')].find(node => text(node).includes('渠道 A'))
+    const disable = [...card.querySelectorAll('button')].find(node => text(node) === '仅在此模型禁用')
+    disable.click()
+    await settle()
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-c')
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    assert.equal(fixture.details.get(modelA).revision, 1)
+
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(fixture.pinWrites[0].expectedRevision, 1)
+    assert.deepEqual(fixture.pinWrites[0].preferredChannelIds, ['channel-c'])
+  })
+
+  it('ignores a stale detail response that resolves after a credential policy save', async () => {
+    await mount()
+    const staleSnapshot = clone(fixture.details.get(modelA))
+    let finishPolicy
+    fixture.policySaveWait = new Promise(resolve => { finishPolicy = resolve })
+    const staleDetail = deferred()
+    fixture.detailOverrides.set(modelA, () => staleDetail.promise)
+
+    const card = () => [...host.querySelectorAll('.route-credential')].find(node => text(node).includes('渠道 C'))
+    const disable = [...card().querySelectorAll('button')].find(node => text(node) === '仅在此模型禁用')
+    disable.click()
+    await nextTick()
+
+    const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+    search.value = modelA
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    await settle()
+    assert.equal(fixture.policyWrites.length, 1)
+
+    finishPolicy()
+    await settle()
+    staleDetail.resolve(new Response(JSON.stringify(staleSnapshot)))
+    await settle()
+
+    assert.match(text(host.querySelector('[role="status"]')), /已仅在当前模型禁用该密钥/)
+    assert.match(text(card()), /仅此模型已禁用/)
+    assert.equal(text(host.querySelector('.route-detail-head p')), '1 / 3 个密钥当前可参与路由')
+    assert.equal(fixture.details.get(modelA).revision, 1)
+  })
+
+  it('keeps an unresolved preferred-channel conflict while saving a credential policy', async () => {
+    await mount()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    fixture.details.set(modelA, {
+      ...fixture.details.get(modelA),
+      pinnedChannelId: 'channel-a',
+      preferredChannelIds: ['channel-a'],
+      revision: 4,
+    })
+    fixture.forceConflict = true
+
+    button('保存首选渠道').click()
+    await settle()
+    assert.match(text(host.querySelector('.route-pin-conflict')), /当前保存值：渠道 A/)
+    assert.equal(select.value, 'channel-c')
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    assert.equal(confirmations.length, 0)
+
+    const card = [...host.querySelectorAll('.route-credential')].find(node => text(node).includes('渠道 A'))
+    const disable = [...card.querySelectorAll('button')].find(node => text(node) === '仅在此模型禁用')
+    disable.click()
+    await settle()
+    assert.match(text(host.querySelector('.route-pin-conflict')), /当前保存值：渠道 A/)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-c')
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    assert.equal(confirmations.length, 0)
+
+    fixture.confirmResult = false
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(confirmations.length, 1)
+    assert.equal(fixture.pinWrites.length, 1)
+
+    fixture.confirmResult = true
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(fixture.pinWrites.length, 2)
+    assert.equal(fixture.pinWrites[1].expectedRevision, 6)
+    assert.deepEqual(fixture.pinWrites[1].preferredChannelIds, ['channel-c'])
+  })
+
+  it('shows an unavailable saved preferred channel and lets it be removed', async () => {
+    const stale = makeFixture()
+    stale.list[0] = { ...stale.list[0], pinnedChannelId: 'channel-a', preferredChannelIds: ['channel-a', 'channel-gone'] }
+    stale.details.set(modelA, {
+      ...stale.details.get(modelA),
+      pinnedChannelId: 'channel-a',
+      preferredChannelIds: ['channel-a', 'channel-gone'],
+    })
+    await mount(stale)
+
+    const first = host.querySelector('select[aria-label="首选渠道"]')
+    const second = host.querySelector('select[aria-label="第二优先渠道"]')
+    assert.equal(first.value, 'channel-a')
+    assert.equal(second.value, 'channel-gone')
+    assert.match(text(second.querySelector('option[value="channel-gone"]')), /channel-gone（当前不可用）/)
+    assert.equal(button('保存首选渠道').disabled, true)
+
+    second.value = ''
+    second.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(button('保存首选渠道').disabled, false)
+    button('保存首选渠道').click()
+    await settle()
+    assert.deepEqual(stale.pinWrites[0].preferredChannelIds, ['channel-a'])
   })
 })

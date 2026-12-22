@@ -57,6 +57,74 @@ class ModelRouteResolverTest {
     }
 
     @Test
+    fun threePreferredChannelsKeepTheirOrderAndChangeTheFingerprint() {
+        val first = channel("a", name = "Alpha")
+        val second = channel("b", name = "Beta")
+        val third = channel("c", name = "Gamma")
+        val fourth = channel("d", name = "Delta")
+        val channels = listOf(first, second, third, fourth)
+
+        val preferred = resolver.resolve(
+            "model-a",
+            channels,
+            ModelRoutePinSnapshot("model-a", 1, "d", listOf("d", "b", "a", "c")),
+        )!!
+        val reordered = resolver.resolve(
+            "model-a",
+            channels,
+            ModelRoutePinSnapshot("model-a", 1, "b", listOf("b", "d", "a")),
+        )!!
+
+        assertEquals(listOf("d", "b", "a"), preferred.preferredChannelIds)
+        assertEquals(listOf("d-key", "b-key", "a-key", "c-key"), preferred.entries.map { it.credentialId })
+        assertEquals("d", preferred.pinnedChannelId)
+        assertNotEquals(preferred.routeFingerprint, reordered.routeFingerprint)
+    }
+
+    @Test
+    fun deletedPreferredChannelsAreIgnoredAndCredentialPoliciesAffectTheFingerprint() {
+        val first = channel("a", name = "Alpha")
+        val second = channel("b", name = "Beta")
+        val channels = listOf(first, second)
+        val identity = CredentialRouteIdentity("b", CredentialRouteType.STATIC, "b-key")
+        val missing = CredentialRouteIdentity("missing", CredentialRouteType.STATIC, "missing-key")
+
+        val automatic = resolver.resolve("model-a", channels)!!
+        val routed = resolver.resolve(
+            "model-a",
+            channels,
+            ModelRoutePinSnapshot(
+                modelId = "model-a",
+                revision = 1,
+                pinnedChannelId = null,
+                preferredChannelIds = listOf("missing", "b"),
+                credentialOverrides = mapOf(
+                    identity to ModelRouteCredentialOverride(weight = 25, disabled = true),
+                    missing to ModelRouteCredentialOverride(weight = 1),
+                ),
+            ),
+        )!!
+
+        assertEquals(listOf("b"), routed.preferredChannelIds)
+        assertEquals("b", routed.pinnedChannelId)
+        assertEquals(mapOf(identity to ModelRouteCredentialOverride(25, true)), routed.credentialOverrides)
+        assertNotEquals(automatic.routeFingerprint, routed.routeFingerprint)
+
+        val reweighted = resolver.resolve(
+            "model-a",
+            channels,
+            ModelRoutePinSnapshot(
+                modelId = "model-a",
+                revision = 2,
+                pinnedChannelId = null,
+                preferredChannelIds = listOf("b"),
+                credentialOverrides = mapOf(identity to ModelRouteCredentialOverride(weight = 50, disabled = true)),
+            ),
+        )!!
+        assertNotEquals(routed.routeFingerprint, reweighted.routeFingerprint)
+    }
+
+    @Test
     fun missingModelMappingDoesNotCreateAPool() {
         assertNull(resolver.resolve("not-configured", listOf(channel("a"))))
     }

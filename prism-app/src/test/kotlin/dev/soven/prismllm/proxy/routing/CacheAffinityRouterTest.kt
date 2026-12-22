@@ -107,6 +107,96 @@ class CacheAffinityRouterTest {
     }
 
     @Test
+    fun multiplePreferredChannelsStayAheadOfCachedAffinityHome() {
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val first = candidate("channel-first", "key-first")
+        val second = candidate("channel-second", "key-second")
+        val backup = candidate("channel-backup", "key-backup")
+        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        val preferredChannelIds = listOf(first.channel.id, second.channel.id)
+
+        val initial = router.order(key, listOf(backup, second, first), preferredChannelIds = preferredChannelIds)
+        assertEquals(listOf(first, second, backup), initial.candidates)
+        router.recordSuccess(key, initial.version, backup)
+
+        assertEquals(
+            listOf(first, second, backup),
+            router.order(key, listOf(backup, second, first), preferredChannelIds = preferredChannelIds).candidates,
+        )
+    }
+
+    @Test
+    fun preferredChannelOrderingPreservesScoreOrderInsteadOfPoolPosition() {
+        fun score(total: Double, load: Double) = CandidateScore(
+            total = total, success = 0.0, latency = 0.0, load = load,
+            samples = 0, liveSamples = 0, successSource = "neutral", latencySource = "neutral",
+            groupSize = 1, applied = true, reason = null,
+        )
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val firstPreferred = candidate("channel-preferred", "key-preferred").copy(position = 2)
+        val best = candidate("channel-best", "key-best").copy(position = 0)
+        val next = candidate("channel-next", "key-next").copy(position = 1)
+        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        val scores = mapOf(
+            firstPreferred.key to score(0.4, 0.5),
+            best.key to score(0.9, 0.2),
+            next.key to score(0.8, 0.2),
+        )
+
+        val initial = router.order(
+            key,
+            listOf(firstPreferred, best, next),
+            preferredChannelIds = listOf(firstPreferred.channel.id),
+            scores = scores,
+        )
+        assertEquals(listOf(firstPreferred, best, next), initial.candidates)
+        router.recordSuccess(key, initial.version, best)
+
+        assertEquals(
+            listOf(firstPreferred, best, next),
+            router.order(
+                key,
+                listOf(firstPreferred, best, next),
+                preferredChannelIds = listOf(firstPreferred.channel.id),
+                scores = scores,
+            ).candidates,
+        )
+    }
+
+    @Test
+    fun preferredGroupDoesNotLetCachedAffinityOverrideHigherQuality() {
+        fun score(total: Double, load: Double) = CandidateScore(
+            total = total, success = 0.0, latency = 0.0, load = load,
+            samples = 0, liveSamples = 0, successSource = "neutral", latencySource = "neutral",
+            groupSize = 1, applied = true, reason = null,
+        )
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val high = candidate("channel-preferred", "key-high").copy(position = 2)
+        val low = candidate("channel-preferred", "key-low").copy(position = 0)
+        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        val scores = mapOf(high.key to score(0.8, 0.2), low.key to score(0.5, 1.0))
+
+        val initial = router.order(
+            key,
+            listOf(high, low),
+            preferredChannelIds = listOf(high.channel.id),
+            scores = scores,
+        )
+        assertEquals(listOf(high, low), initial.candidates)
+        router.recordSuccess(key, initial.version, low)
+
+        assertEquals(
+            listOf(high, low),
+            router.order(
+                key,
+                listOf(high, low),
+                preferredChannelIds = listOf(high.channel.id),
+                scores = scores,
+            ).candidates,
+        )
+    }
+
+    @Test
     fun affinityPromotesEveryAliasOfTheSelectedCredentialAsOneGroup() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
         val backup = candidate("channel-b", "key-b", "m1")

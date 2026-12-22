@@ -16,11 +16,14 @@ export interface ModelRouteCredential extends ModelRouteIdentity {
   protocols: string[]
   selectable: boolean
   reason?: string | null
+  routeWeight: number
+  routeDisabled: boolean
 }
 
 export interface ModelRouteSummary {
   modelId: string
   pinnedChannelId?: string | null
+  preferredChannelIds?: string[]
   availableCount: number
   totalCount: number
   revision: number
@@ -44,6 +47,7 @@ export interface ModelRouteDetail {
   revision: number
   effectiveRevision?: number | null
   pinnedChannelId?: string | null
+  preferredChannelIds?: string[]
   availableCredentials: ModelRouteCredential[]
 }
 
@@ -65,7 +69,15 @@ export interface ModelRouteAccessOptionsResponse {
 
 export interface ModelRoutePinRequest {
   modelId: string
-  pinnedChannelId: string | null
+  pinnedChannelId?: string | null
+  preferredChannelIds?: string[]
+  expectedRevision: number
+}
+
+export interface ModelRouteCredentialPolicyRequest extends ModelRouteIdentity {
+  modelId: string
+  weight: number
+  disabled: boolean
   expectedRevision: number
 }
 

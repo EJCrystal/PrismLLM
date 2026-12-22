@@ -1,11 +1,17 @@
 package dev.soven.prismllm.routing.readmodel
 
-/** Optional channel preference for a public model. */
+const val MAX_MODEL_ROUTE_PREFERRED_CHANNELS = 3
+
+/** Ordered channel preferences and per-model credential policies for a public model. */
 data class ModelRoutePinSnapshot(
     val modelId: String,
     val revision: Long,
     val pinnedChannelId: String?,
+    val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
+    val credentialOverrides: Map<CredentialRouteIdentity, ModelRouteCredentialOverride> = emptyMap(),
 )
+
+data class ModelRouteCredentialOverride(val weight: Int = 100, val disabled: Boolean = false)
 
 /** Application-owned persistence port for per-model channel pins. */
 interface ModelRoutePinReader {
@@ -20,6 +26,8 @@ data class ResolvedModelRouteSnapshot(
     val entries: List<CredentialRouteIdentity>,
     val configured: Boolean,
     val pinnedChannelId: String?,
+    val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
+    val credentialOverrides: Map<CredentialRouteIdentity, ModelRouteCredentialOverride> = emptyMap(),
 )
 
 enum class CredentialRouteType(val value: String) {

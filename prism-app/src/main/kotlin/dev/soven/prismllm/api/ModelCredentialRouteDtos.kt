@@ -8,7 +8,19 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class SaveModelRoutePinRequest(
     val modelId: String,
-    val pinnedChannelId: String?,
+    val pinnedChannelId: String? = null,
+    val expectedRevision: Long,
+    val preferredChannelIds: List<String>? = null,
+)
+
+@Serializable
+data class ModelRouteCredentialPolicyRequest(
+    val modelId: String,
+    val channelId: String,
+    val credentialType: String = "static",
+    val credentialId: String,
+    val weight: Int = 100,
+    val disabled: Boolean = false,
     val expectedRevision: Long,
 )
 
@@ -23,6 +35,8 @@ data class ModelRouteCredentialResponse(
     val protocols: List<String>,
     val selectable: Boolean,
     val reason: String? = null,
+    val routeWeight: Int = 100,
+    val routeDisabled: Boolean = false,
 )
 
 @Serializable
@@ -31,6 +45,7 @@ data class ModelRouteDetailResponse(
     val revision: Long,
     val effectiveRevision: Long?,
     val pinnedChannelId: String? = null,
+    val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     val availableCredentials: List<ModelRouteCredentialResponse>,
 )
 
@@ -38,6 +53,7 @@ data class ModelRouteDetailResponse(
 data class ModelRouteListItem(
     val modelId: String,
     val pinnedChannelId: String? = null,
+    val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     val availableCount: Int,
     val totalCount: Int,
     val revision: Long,
@@ -80,6 +96,8 @@ internal fun ModelRouteCredentialMetadata.toResponse() = ModelRouteCredentialRes
     protocols = protocols,
     selectable = selectable,
     reason = reason,
+    routeWeight = routeWeight,
+    routeDisabled = routeDisabled,
 )
 
 internal fun ModelRouteCredentialMetadata.toAccessResponse() = ModelRouteAccessEntryResponse(
