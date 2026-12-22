@@ -467,7 +467,7 @@ class RedactionRepository(
         when (action?.trim()?.lowercase()) {
             "block" -> conditions += "r.blocked = true"
             "warn" -> conditions += "r.warned_count > 0"
-            "mask" -> conditions += "r.masked_count > 0"
+            "mask" -> conditions += "((not r.blocked and r.masked_count > 0) or exists (select 1 from redaction_hits h where h.request_id = r.request_id and h.created_at = r.created_at and h.action = 'mask'))"
         }
         if (blocked != null) {
             conditions += "r.blocked = ?"

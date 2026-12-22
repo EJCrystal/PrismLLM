@@ -93,11 +93,29 @@ export function parseUniqueLines(text: string, caseInsensitive: boolean): string
 
 export function hasUnsupportedRe2Syntax(regex: string): boolean {
   let inCharClass = false
+  let inQuote = false
   for (let i = 0; i < regex.length; i += 1) {
     const ch = regex[i]
+    if (inQuote) {
+      if (ch === '\\' && regex[i + 1] === 'E') {
+        inQuote = false
+        i += 1
+      }
+      continue
+    }
     if (ch === '\\') {
       const next = regex[i + 1]
+      if (next === 'Q') {
+        inQuote = true
+        i += 1
+        continue
+      }
       if (!inCharClass && next >= '1' && next <= '9') {
+        // RE2 supports 3-digit octal character escapes (e.g. \141), not backreferences.
+        if (/^[0-3][0-7]{2}$/.test(regex.slice(i + 1, i + 4))) {
+          i += 3
+          continue
+        }
         return true
       }
       i += 1

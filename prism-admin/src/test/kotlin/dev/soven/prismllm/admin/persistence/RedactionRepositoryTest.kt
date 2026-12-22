@@ -294,6 +294,7 @@ class RedactionRepositoryTest {
         assertEquals(3, stats.availableClientKeys.size)
 
         assertEquals(listOf("req-warn"), repository.listRequests(7, 10, action = "warn").map { it.requestId })
+        assertEquals(listOf("req-mask"), repository.listRequests(7, 10, action = "mask").map { it.requestId })
         assertEquals(listOf("req-block"), repository.listRequests(7, 10, blocked = true).map { it.requestId })
         assertEquals(listOf("req-mask"), repository.listRequests(7, 10, unrecoveredOnly = true).map { it.requestId })
         assertEquals(listOf("req-warn"), repository.listRequests(7, 10, protocol = "responses", kind = "EMAIL").map { it.requestId })

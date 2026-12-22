@@ -649,6 +649,8 @@ describe('redactionHelpers RE2 validation', () => {
     assert.equal(hasUnsupportedRe2Syntax('token-(?P<value>abc)'), false)
     assert.equal(hasUnsupportedRe2Syntax('token-[(?=]'), false)
     assert.equal(hasUnsupportedRe2Syntax('token-\\\\1'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-\\Q(?=abc)\\E'), false)
+    assert.equal(hasUnsupportedRe2Syntax('token-\\141'), false)
     assert.equal(hasUnsupportedRe2Syntax('token-(?=abc)'), true)
     assert.equal(hasUnsupportedRe2Syntax('token-(?!abc)'), true)
     assert.equal(hasUnsupportedRe2Syntax('token-(?<=abc)'), true)
