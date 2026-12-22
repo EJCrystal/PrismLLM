@@ -27,7 +27,7 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
       <span v-if="!score.applied" class="routing-score-hint">未参与排序</span>
     </summary>
     <div v-if="expanded" class="routing-score-detail">
-      <p class="routing-score-caption">{{ decision ? '固定为请求调度时的分数，不随刷新改变。' : '按当前负载与指标重新采样；仅供比较。' }}</p>
+      <p class="routing-score-caption">{{ decision ? '固定为请求调度时的分数，不随刷新改变。' : '按当前指标与在途情况重新采样；仅供比较。' }}</p>
       <p v-if="score.phase === 'cooldown_fallback'" class="routing-score-note">按完整候选池计算；兜底仅尝试因冷却跳过的候选。</p>
       <p v-if="!decision" class="routing-score-note">采用管理员全局候选池、最近请求的协议与流式类型；具体调用方的授权范围可能更小。</p>
       <div class="routing-score-context">
@@ -45,15 +45,15 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
           <span class="routing-score-part-bar" aria-hidden="true"><span class="is-latency" :style="{ width: percent(score.latency) }"></span></span>
         </div>
         <div>
-          <dt>空闲度贡献</dt>
+          <dt>空闲度（同分参考）</dt>
           <dd>{{ points(score.load) }}</dd>
           <span class="routing-score-part-bar" aria-hidden="true"><span class="is-load" :style="{ width: percent(score.load) }"></span></span>
         </div>
       </dl>
       <p class="routing-score-meta">成功率：{{ sourceLabel(score.successSource) }} · 延迟：{{ sourceLabel(score.latencySource) }}</p>
       <p class="routing-score-meta">历史样本 {{ score.samples }} · 实时样本 {{ score.liveSamples }}<template v-if="score.groupSize > 1"> · {{ score.groupSize }} 个别名取均值，样本数为组内最小值</template></p>
-      <p v-if="score.reason === 'cold_start'" class="routing-score-callout">样本不足：成功率和延迟使用中性值，当前负载仍参与排序。</p>
-      <p class="routing-score-note">综合评分决定候选尝试顺序；失败后继续尝试下一个可用密钥。已 pin 的渠道始终排在前面。</p>
+      <p v-if="score.reason === 'cold_start'" class="routing-score-callout">样本不足：成功率和延迟使用中性值；空闲度仅在质量分相同时用于排序。</p>
+      <p class="routing-score-note">综合评分由成功率和延迟决定；空闲度仅在质量分相同时打破平局。失败后继续尝试下一个可用密钥，已 pin 的渠道始终排在前面。</p>
       <time class="routing-score-time" :datetime="new Date(score.sampledAt).toISOString()">{{ decision ? '决策采样' : '更新于' }} {{ sampledTime(score.sampledAt) }}</time>
     </div>
   </details>

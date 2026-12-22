@@ -43,6 +43,7 @@ class CandidateScheduler {
         val orderedGroups = groups.sortedWith(
             compareByDescending<List<RouteCandidate>> { it.first().channel.id == pinnedChannelId }
                 .thenByDescending { scores.getValue(it.first().key).total }
+                .thenByDescending { scores.getValue(it.first().key).load }
                 .thenBy { it.first().position },
         )
         return CandidateSchedule(orderedGroups.flatten(), scores)

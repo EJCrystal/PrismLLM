@@ -81,7 +81,7 @@ async function submit() {
             <span class="login-capability-icon"><Icon name="activity" :size="17" /></span>
             <div>
               <strong>自动密钥池与提交前故障转移</strong>
-              <small>按成功率、延迟与空闲度动态评分，响应提交前自动切换候选。</small>
+              <small>按成功率与延迟评分，同分时优先选择空闲候选，响应提交前自动切换候选。</small>
             </div>
           </div>
           <div class="login-capability-card">
