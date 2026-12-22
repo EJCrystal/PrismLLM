@@ -54,6 +54,15 @@ import {
   formatPriceSnapshot,
 } from '../utils/format'
 
+const props = withDefaults(defineProps<{
+  initialQuery?: string
+}>(), {
+  initialQuery: '',
+})
+const emit = defineEmits<{
+  'initial-query-applied': []
+}>()
+
 const appliedFilters = ref<RequestLogPageOptions>({ ...requestLogPresetRange('last24h') })
 const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadMore, setPageSize } = createCursorPager<RequestLog>({
   fetchPage: (options) => api.listRequestLogs({ ...appliedFilters.value, ...options }),
@@ -75,6 +84,25 @@ let searchTimer: ReturnType<typeof setTimeout> | undefined
 let filterTimer: ReturnType<typeof setTimeout> | undefined
 let optionsGeneration = 0
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+function applyInitialQuery(raw?: string) {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return
+  query.value = trimmed
+  channelFilter.value = ''
+  modelFilter.value = ''
+  statusFilter.value = ''
+  outcomeFilter.value = ''
+  timePreset.value = 'all'
+  appliedFilters.value = { q: trimmed }
+  emit('initial-query-applied')
+}
+
+watch(() => props.initialQuery, (next) => {
+  if (!next?.trim()) return
+  applyInitialQuery(next)
+  void applyFilters()
+})
 function keepSelectedOption(options: Array<{ value: string; label: string }>, value: string) {
   return value && !options.some(option => option.value === value) ? [...options, { value, label: value === '__unrouted__' ? '未路由到渠道' : value }] : options
 }
@@ -589,6 +617,7 @@ onMounted(() => {
   mediaQuery = window.matchMedia('(min-width: 1200px)')
   updateLayout()
   mediaQuery.addEventListener('change', updateLayout)
+  applyInitialQuery(props.initialQuery)
   void refreshOptions()
   void load()
 })

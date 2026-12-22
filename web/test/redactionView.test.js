@@ -38,7 +38,22 @@ async function settle() { await nextTick(); await delay(30); await nextTick() }
 describe('RedactionView request pagination and ordering', () => {
   let server, view, app, state, releaseFirst, lastListUrl, listUrls, handleRequests, previewPayload, valuesPayload
   let releaseComparison, holdComparison, comparisonPath, comparisonPayload
-  const stub = { render: () => null }
+const stub = { render: () => null }
+const FilterSelectStub = {
+  props: ['label', 'modelValue', 'options'],
+  emits: ['update:modelValue'],
+  render() {
+    return h(
+      'select',
+      {
+        'aria-label': '按' + this.label + '筛选',
+        value: this.modelValue,
+        onChange: event => this.$emit('update:modelValue', event.target.value),
+      },
+      (this.options || []).map(option => h('option', { value: option.value }, option.label)),
+    )
+  },
+}
   const comparisonStub = {
     props: ['comparison'],
     render() { return h('div', { class: 'comparison-stub' }, this.comparison.before + '|' + this.comparison.after) },
@@ -73,7 +88,14 @@ describe('RedactionView request pagination and ordering', () => {
     })
     const CursorLoadMore = await loadComponent('CursorLoadMore.vue', { Icon: stub })
     view = await loadComponent('RedactionView.vue', {
-      Icon: stub, RedactionSettingsModal: stub, CursorLoadMore, RedactionBodyComparisonPanel: comparisonStub,
+      Icon: stub,
+      CopyButton: stub,
+      ErrorState: stub,
+      FilterSelect: FilterSelectStub,
+      ProtocolIcon: stub,
+      RedactionSettingsModal: stub,
+      CursorLoadMore,
+      RedactionBodyComparisonPanel: comparisonStub,
     })
   })
 
@@ -298,7 +320,7 @@ describe('RedactionView request pagination and ordering', () => {
       if (change === 'model') state.modelFilter.value = 'another-model'
       if (change === 'client key') state.clientKeyFilter.value = '__unassigned_key__'
       if (change === 'days') state.days.value = 30
-      if (change === 'refresh') root.querySelector('.list-filters button').click()
+      if (change === 'refresh') root.querySelector('.list-refresh-btn').click()
       if (change === 'page size') {
         const select = root.querySelector('.cursor-page-size select')
         select.value = '50'
@@ -345,7 +367,7 @@ describe('RedactionView request pagination and ordering', () => {
     const root = await mount()
     state.searchQuery.value = 'second'
     await nextTick()
-    root.querySelector('.list-filters button').click()
+    root.querySelector('.list-refresh-btn').click()
     await delay(300); await settle()
     assert.equal(listUrls.length, 2)
     assert.equal(lastListUrl.searchParams.get('q'), 'second')
@@ -374,7 +396,7 @@ describe('RedactionView request pagination and ordering', () => {
     stats.byClientKey = [{ id: null, name: '未知密钥', requests: 1, maskedCount: 1 }]
     try {
       const root = await mount()
-      assert.equal(state.clientKeyOptions.value[0].id, '__unassigned_key__')
+      assert.ok(state.clientKeySelectOptions.value.some(option => option.value === '__unassigned_key__'))
       const select = root.querySelector('select[aria-label="按调用方密钥筛选"]')
       assert.ok(Array.from(select.options).some(option => option.value === '__unassigned_key__'))
       state.clientKeyFilter.value = '__unassigned_key__'
@@ -401,7 +423,7 @@ describe('RedactionView request pagination and ordering', () => {
     await nextTick()
     const button = root.querySelector('.redaction-comparison button')
     assert.ok(button)
-    assert.match(button.textContent, /查看脱敏前后对比/)
+    assert.match(button.textContent, /查看脱敏前后比对/)
     button.click()
     await settle()
     assert.equal(comparisonPath, '/admin/api/redaction/requests/1/comparison')
@@ -424,7 +446,7 @@ describe('RedactionView request pagination and ordering', () => {
     state.expandedRequestId.value = 2
     await nextTick()
     assert.equal(root.querySelector('.redaction-comparison'), null)
-    assert.match(root.querySelector('.request-detail').textContent, /脱敏前后对比已过期或不可用/)
+    assert.match(root.querySelector('.request-detail').textContent, /脱敏前后比对已过期或不可用/)
   })
 
   it('ignores an in-flight comparison after switching requests', async () => {
@@ -489,5 +511,56 @@ describe('RedactionView request pagination and ordering', () => {
     valueBtn.click()
     await settle()
     assert.deepEqual(settings.allowlist, ['alice@acme-corp.cn', '{{API_KEY_abcd2345}}', '{{SECRET_qrst2345}}'])
+  })
+
+  it('supports hourly chart view for 1 day, json preview mode, and value pagination/sorting', async () => {
+    stats.hourly = [{ bucketStart: new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate(), new Date().getHours()).getTime(), requests: 2, maskedCount: 3, warnedCount: 1, blockedRequests: 0 }]
+    stats.availableModels = ['model-a', 'model-b']
+    stats.availableClientKeys = [{ id: 'ck-1', name: 'Key One', requests: 2, maskedCount: 3 }]
+    let lastPreviewBody = null
+    let lastValuesUrl = null
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => {
+      const target = new URL(String(url), 'http://localhost')
+      if (target.pathname === '/admin/api/redaction/preview') {
+        lastPreviewBody = JSON.parse(init.body)
+        return response({ maskedText: '{"ok":true}', restoredText: '{"ok":true}', hits: [], blocked: false, unrecoveredPlaceholders: [] })
+      }
+      if (target.pathname === '/admin/api/redaction/values') {
+        lastValuesUrl = target
+        return response(Array.from({ length: 26 }, (_, i) => ({
+          placeholder: `{{API_KEY_val${String(i).padStart(5, 'a')}}}`,
+          kind: 'API_KEY',
+          count: 30 - i,
+          restoredCount: 1,
+          lastSeenAt: Date.now(),
+          requestCount: 2,
+          unrecoveredRequests: 0,
+        })))
+      }
+      return origFetch(url, init)
+    }
+    try {
+      const root = await mount()
+      state.days.value = 1
+      await settle()
+      assert.equal(root.querySelectorAll('.daily-bar').length, 24)
+      assert.equal(state.modelSelectOptions.value.length, 3)
+
+      state.previewMode.value = 'json'
+      await settle()
+      assert.equal(lastPreviewBody.mode, 'json')
+
+      state.tab.value = 'values'
+      await settle()
+      assert.equal(root.querySelectorAll('.value-row').length, 25)
+      assert.equal(lastValuesUrl.searchParams.get('limit'), '26')
+      assert.ok(root.querySelector('.cursor-pager button'))
+    } finally {
+      stats.hourly = []
+      stats.availableModels = []
+      stats.availableClientKeys = []
+      globalThis.fetch = origFetch
+    }
   })
 })

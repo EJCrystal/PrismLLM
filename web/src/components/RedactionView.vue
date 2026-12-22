@@ -6,6 +6,7 @@ import type {
   RedactionAction,
   RedactionBodyComparison,
   RedactionPreview,
+  RedactionPreviewMode,
   RedactionRequest,
   RedactionSettings,
   RedactionStats,
@@ -13,11 +14,33 @@ import type {
 } from '../types/api'
 import { formatNumber, formatTime } from '../utils/format'
 import { createLatestRequestGuard } from '../utils/latestRequest'
-import { redactionDayBuckets } from '../utils/redactionDays'
+import { redactionDayBuckets, redactionHourBuckets } from '../utils/redactionDays'
+import {
+  DEFAULT_PREVIEW_JSON,
+  DEFAULT_PREVIEW_TEXT,
+  splitPlaceholderSegments,
+} from '../utils/redactionHelpers'
+import CopyButton from './CopyButton.vue'
 import CursorLoadMore from './CursorLoadMore.vue'
+import ErrorState from './ErrorState.vue'
+import FilterSelect from './FilterSelect.vue'
 import Icon from './Icon.vue'
+import ProtocolIcon from './ProtocolIcon.vue'
 import RedactionBodyComparisonPanel from './RedactionBodyComparisonPanel.vue'
 import RedactionSettingsModal from './RedactionSettingsModal.vue'
+
+type ChartMetric = 'masked' | 'requests' | 'warned' | 'blocked'
+type ValueSort = 'count' | 'recent' | 'unrecovered' | 'requests'
+
+interface ActiveTimeBucket {
+  label: string
+  from: number
+  to: number
+}
+
+const emit = defineEmits<{
+  (event: 'open-log', requestId: string): void
+}>()
 
 const days = ref(7)
 const settings = ref<RedactionSettings | null>(null)
@@ -29,18 +52,42 @@ const refreshing = ref(false)
 const listLoading = ref(false)
 const loadingMore = ref(false)
 const hasMoreRequests = ref(false)
+const hasMoreValues = ref(false)
 const requestPageSize = ref(25)
+const valuePageSize = ref(25)
 const error = ref('')
 const tab = ref<'requests' | 'values'>('requests')
+
 const modelFilter = ref('')
 const clientKeyFilter = ref('')
 const kindFilter = ref('')
-const searchQuery = ref('')
+const protocolFilter = ref('')
+const actionFilter = ref('')
+const unrecoveredOnly = ref(false)
+const valueSort = ref<ValueSort>('count')
+const requestSearchQuery = ref('')
+const valueSearchQuery = ref('')
+const searchQuery = computed({
+  get: () => (tab.value === 'requests' ? requestSearchQuery.value : valueSearchQuery.value),
+  set: (value: string) => {
+    if (tab.value === 'requests') requestSearchQuery.value = value
+    else valueSearchQuery.value = value
+  },
+})
+
+const chartMetric = ref<ChartMetric>('masked')
+const hoveredBucket = ref<{ label: string; text: string } | null>(null)
+const activeTimeBucket = ref<ActiveTimeBucket | null>(null)
+const showAllKinds = ref(false)
 const expandedRequestId = ref<number | null>(null)
 const showSettings = ref(false)
 const toggling = ref(false)
+const previewMode = ref<RedactionPreviewMode>('text')
+const previewAuto = ref(false)
 const previewing = ref(false)
 const previewResult = ref<RedactionPreview | null>(null)
+const previewError = ref('')
+const lastAllowlistedSample = ref<string | null>(null)
 const redactionComparison = ref<RedactionBodyComparison | null>(null)
 const redactionComparisonLoading = ref(false)
 const redactionComparisonError = ref('')
@@ -48,18 +95,20 @@ const statsRequests = createLatestRequestGuard()
 const listRequests = createLatestRequestGuard()
 let listAbort: AbortController | null = null
 let filterTimer: number | null = null
+let previewTimer: number | null = null
 let redactionComparisonGeneration = 0
 let redactionComparisonExpiryTimer: ReturnType<typeof setTimeout> | undefined
 const allowlistingKey = ref('')
-const previewText = ref(
-  [
-    '请检查这段日志：',
-    'Authorization: Bearer sk-demo-1234567890abcdefghijklmnop',
-    '邮箱：alice@acme-corp.cn',
-    '手机号：13800138000',
-    'db_{{PASSWORD_bb2frhqd}}=hunter2',
-  ].join('\n'),
-)
+const previewText = ref(DEFAULT_PREVIEW_TEXT)
+const previewJson = ref(DEFAULT_PREVIEW_JSON)
+
+const currentPreviewInput = computed({
+  get: () => (previewMode.value === 'json' ? previewJson.value : previewText.value),
+  set: (value: string) => {
+    if (previewMode.value === 'json') previewJson.value = value
+    else previewText.value = value
+  },
+})
 
 const protocolLabels: Record<string, string> = {
   chat_completions: 'Chat Completions',
@@ -68,10 +117,40 @@ const protocolLabels: Record<string, string> = {
   gemini: 'Gemini',
 }
 
+const protocolOptions = [
+  { value: '', label: '全部协议' },
+  { value: 'chat_completions', label: 'Chat Completions' },
+  { value: 'responses', label: 'Responses' },
+  { value: 'messages', label: 'Messages' },
+  { value: 'gemini', label: 'Gemini' },
+]
+
 const actionLabels: Record<string, string> = {
   mask: '脱敏',
   warn: '仅提醒',
   block: '拦截',
+}
+
+const actionFilterOptions = [
+  { value: '', label: '全部动作' },
+  { value: 'mask', label: '含脱敏' },
+  { value: 'warn', label: '含仅提醒' },
+  { value: 'block', label: '已拦截' },
+]
+
+const valueSortOptions = [
+  { value: 'count', label: '按命中次数' },
+  { value: 'recent', label: '按最近出现' },
+  { value: 'unrecovered', label: '按未恢复数' },
+  { value: 'requests', label: '按影响请求' },
+]
+
+const chartMetrics: ChartMetric[] = ['masked', 'requests', 'warned', 'blocked']
+const chartMetricMeta: Record<ChartMetric, { label: string; unit: string }> = {
+  masked: { label: '脱敏', unit: '处' },
+  requests: { label: '请求', unit: '次' },
+  warned: { label: '提醒', unit: '处' },
+  blocked: { label: '拦截', unit: '次' },
 }
 
 const kindLabels = computed<Record<string, string>>(() => {
@@ -90,26 +169,122 @@ const kindGroups = computed<Record<string, string>>(() => {
   return map
 })
 
-const dailySeries = computed(() => {
-  return redactionDayBuckets(days.value).map(({ label, localMidnight }) => {
-    const value = stats.value?.daily.find((item) => item.bucketStart === localMidnight)?.maskedCount ?? 0
+function metricValue(
+  item: { maskedCount: number; requests: number; warnedCount?: number; blockedRequests?: number } | undefined,
+  metric: ChartMetric,
+): number {
+  if (!item) return 0
+  if (metric === 'requests') return item.requests
+  if (metric === 'warned') return item.warnedCount ?? 0
+  if (metric === 'blocked') return item.blockedRequests ?? 0
+  return item.maskedCount
+}
+
+const chartSeries = computed(() => {
+  const meta = chartMetricMeta[chartMetric.value]
+  if (days.value === 1) {
+    const hourly = stats.value?.hourly || []
+    return redactionHourBuckets().map((bucket) => {
+      const point = hourly.find((item) => item.bucketStart === bucket.bucketStart)
+      const value = metricValue(point, chartMetric.value)
+      return {
+        key: `h-${bucket.bucketStart}`,
+        label: bucket.label,
+        from: bucket.bucketStart,
+        to: bucket.bucketEnd,
+        value,
+        fullLabel: `${bucket.fullDateLabel} · ${meta.label} ${formatNumber(value)} ${meta.unit}`,
+      }
+    })
+  }
+  const daily = stats.value?.daily || []
+  return redactionDayBuckets(days.value).map((bucket) => {
+    const point = daily.find((item) => item.bucketStart === bucket.localMidnight)
+    const value = metricValue(point, chartMetric.value)
     return {
-      label,
+      key: `d-${bucket.localMidnight}`,
+      label: bucket.label,
+      from: bucket.localMidnight,
+      to: bucket.bucketEnd,
       value,
-      fullLabel: `${label}：${formatNumber(value)} 处`,
+      fullLabel: `${bucket.label} · ${meta.label} ${formatNumber(value)} ${meta.unit}`,
     }
   })
 })
 
-const dailyMax = computed(() => Math.max(1, ...dailySeries.value.map((point) => point.value)))
+const chartMax = computed(() => Math.max(1, ...chartSeries.value.map((point) => point.value)))
+const chartAxisLeft = computed(() => chartSeries.value[0]?.label || '')
+const chartAxisRight = computed(() => (days.value === 1 ? '现在' : '今天'))
+const chartCaption = computed(() => {
+  if (hoveredBucket.value) return hoveredBucket.value.text
+  if (activeTimeBucket.value) return `已筛选时段：${activeTimeBucket.value.label}（再次点击柱体可取消）`
+  const meta = chartMetricMeta[chartMetric.value]
+  const total = chartSeries.value.reduce((sum, item) => sum + item.value, 0)
+  return `${days.value === 1 ? '近 24 小时' : `近 ${days.value} 天`}${meta.label}合计 ${formatNumber(total)} ${meta.unit}，点击柱体可筛查对应时段`
+})
 
 const activeTabCount = computed(() => (tab.value === 'requests' ? requests.value.length : values.value.length))
 
-const modelOptions = computed(() => stats.value?.byModel || [])
-const clientKeyOptions = computed(() =>
-  (stats.value?.byClientKey || []).map((item) => ({ ...item, id: item.id || '__unassigned_key__' })),
-)
+function keepSelected(options: Array<{ value: string; label: string }>, selectedValue: string, fallbackLabel?: string) {
+  if (!selectedValue || options.some((opt) => opt.value === selectedValue)) return options
+  return [...options, { value: selectedValue, label: fallbackLabel || selectedValue }]
+}
+
+const modelSelectOptions = computed(() => {
+  const fromApi = stats.value?.availableModels?.length
+    ? stats.value.availableModels
+    : (stats.value?.byModel || []).map((item) => item.name)
+  const opts = [{ value: '', label: '全部模型' }, ...fromApi.map((name) => ({ value: name, label: name }))]
+  return keepSelected(opts, modelFilter.value)
+})
+
+const clientKeySelectOptions = computed(() => {
+  const source = stats.value?.availableClientKeys?.length
+    ? stats.value.availableClientKeys
+    : (stats.value?.byClientKey || [])
+  const opts = [
+    { value: '', label: '全部密钥' },
+    ...source.map((item) => ({ value: item.id || '__unassigned_key__', label: item.name })),
+  ]
+  return keepSelected(opts, clientKeyFilter.value, clientKeyFilter.value === '__unassigned_key__' ? '未知密钥' : clientKeyFilter.value)
+})
+
 const kindOptions = computed(() => stats.value?.byKind || [])
+const kindSelectOptions = computed(() => {
+  const opts = [
+    { value: '', label: '全部类型' },
+    ...kindOptions.value.map((item) => ({ value: item.kind, label: `${kindLabel(item.kind)} (${item.count})` })),
+  ]
+  return keepSelected(opts, kindFilter.value, kindLabel(kindFilter.value))
+})
+
+const visibleKinds = computed(() => (showAllKinds.value ? kindOptions.value : kindOptions.value.slice(0, 6)))
+
+const hasActiveFilters = computed(() => {
+  if (tab.value === 'requests') {
+    return Boolean(
+      modelFilter.value ||
+      clientKeyFilter.value ||
+      kindFilter.value ||
+      protocolFilter.value ||
+      actionFilter.value ||
+      unrecoveredOnly.value ||
+      activeTimeBucket.value ||
+      requestSearchQuery.value.trim(),
+    )
+  }
+  return Boolean(kindFilter.value || unrecoveredOnly.value || valueSearchQuery.value.trim() || valueSort.value !== 'count')
+})
+
+const modelInsightsMax = computed(() => Math.max(1, ...(stats.value?.byModel || []).map((item) => item.maskedCount || item.requests)))
+const clientKeyInsightsMax = computed(() => Math.max(1, ...(stats.value?.byClientKey || []).map((item) => item.maskedCount || item.requests)))
+const topValuesMax = computed(() => Math.max(1, ...(stats.value?.topValues || []).map((item) => item.count)))
+const hasInsights = computed(
+  () =>
+    (stats.value?.byModel.length || 0) > 0 ||
+    (stats.value?.byClientKey.length || 0) > 0 ||
+    (stats.value?.topValues.length || 0) > 0,
+)
 
 const enabledSummary = computed(() => {
   const current = settings.value
@@ -120,6 +295,41 @@ const enabledSummary = computed(() => {
   if (current.personalEnabled) return '仅个人信息'
   if (current.customWords.length || current.rules.length) return '仅自定义规则'
   return '已开启（未选择类型）'
+})
+
+const actionOverridesList = computed(() => {
+  const map = settings.value?.actions || {}
+  return Object.entries(map).map(([kind, action]) => ({ kind, action }))
+})
+
+const enabledPersonalCategories = computed(() => {
+  const current = settings.value
+  if (!current || !current.personalEnabled) return []
+  return (current.categoryOptions || [])
+    .filter((option) => current.categories[option.id] ?? option.defaultOn)
+    .map((option) => option.label)
+})
+
+const heroPrimaryCount = computed(() => {
+  const current = stats.value
+  if (!current) return 0
+  if (current.maskedCount === 0 && current.warnedCount > 0) return current.warnedCount
+  return current.maskedCount
+})
+
+const heroPrimaryLabel = computed(() => {
+  const current = stats.value
+  if (current && current.maskedCount === 0 && current.warnedCount > 0) return '处仅提醒命中'
+  return '处已脱敏'
+})
+
+const maskedPreviewSegments = computed(() => splitPlaceholderSegments(previewResult.value?.maskedText || ''))
+
+const comparisonUnavailableText = computed(() => {
+  if (settings.value?.requestBodyLoggingEnabled === false) {
+    return '未开启请求正文记录，不会生成脱敏前后比对（可在「系统配置 → 请求日志保留」中开启）。'
+  }
+  return '该请求的脱敏前后比对已过期或不可用（仅保留最近 32 条、30 分钟）。'
 })
 
 function kindLabel(kind: string): string {
@@ -140,6 +350,16 @@ function actionLabel(action: string): string {
 
 function requestKindEntries(row: RedactionRequest): Array<[string, number]> {
   return Object.entries(row.kinds).sort((left, right) => right[1] - left[1])
+}
+
+function barHeight(value: number): string {
+  if (value <= 0) return '0%'
+  return `${Math.max(4, Math.round((value / chartMax.value) * 100))}%`
+}
+
+function insightWidth(value: number, max: number): string {
+  if (value <= 0) return '0%'
+  return `${Math.max(4, Math.round((value / Math.max(1, max)) * 100))}%`
 }
 
 function toggleRequest(id: number): void {
@@ -168,14 +388,14 @@ async function loadRedactionComparison(row: RedactionRequest): Promise<void> {
     if (generation !== redactionComparisonGeneration || expandedRequestId.value !== row.id) return
     const expiresIn = result.expiresAt - Date.now()
     if (expiresIn <= 0) {
-      redactionComparisonError.value = '对比内容已过期，请刷新脱敏记录后重试。'
+      redactionComparisonError.value = '比对内容已过期，请刷新脱敏记录后重试。'
       return
     }
     redactionComparison.value = result
     redactionComparisonExpiryTimer = setTimeout(() => {
       if (generation !== redactionComparisonGeneration) return
       redactionComparison.value = null
-      redactionComparisonError.value = '对比内容已过期，请刷新脱敏记录后重试。'
+      redactionComparisonError.value = '比对内容已过期，请刷新脱敏记录后重试。'
     }, expiresIn)
   } catch (cause) {
     if (generation === redactionComparisonGeneration && expandedRequestId.value === row.id) {
@@ -186,9 +406,59 @@ async function loadRedactionComparison(row: RedactionRequest): Promise<void> {
   }
 }
 
-function barHeight(value: number): string {
-  const percent = Math.max(4, Math.round((value / dailyMax.value) * 100))
-  return `${percent}%`
+function selectChartBucket(point: { label: string; from: number; to: number }): void {
+  if (activeTimeBucket.value && activeTimeBucket.value.from === point.from && activeTimeBucket.value.to === point.to) {
+    activeTimeBucket.value = null
+  } else {
+    activeTimeBucket.value = { label: point.label, from: point.from, to: point.to }
+    tab.value = 'requests'
+  }
+  void loadCurrentList()
+}
+
+function toggleKindQuickFilter(kind: string): void {
+  kindFilter.value = kindFilter.value === kind ? '' : kind
+}
+
+function filterByModel(name: string): void {
+  tab.value = 'requests'
+  modelFilter.value = modelFilter.value === name ? '' : name
+}
+
+function filterByClientKey(id: string | null): void {
+  const value = id || '__unassigned_key__'
+  tab.value = 'requests'
+  clientKeyFilter.value = clientKeyFilter.value === value ? '' : value
+}
+
+function searchRequestsByPlaceholder(placeholder: string): void {
+  tab.value = 'requests'
+  requestSearchQuery.value = placeholder
+}
+
+function clearFilters(): void {
+  if (tab.value === 'requests') {
+    modelFilter.value = ''
+    clientKeyFilter.value = ''
+    kindFilter.value = ''
+    protocolFilter.value = ''
+    actionFilter.value = ''
+    unrecoveredOnly.value = false
+    activeTimeBucket.value = null
+    requestSearchQuery.value = ''
+  } else {
+    kindFilter.value = ''
+    unrecoveredOnly.value = false
+    valueSort.value = 'count'
+    valueSearchQuery.value = ''
+  }
+}
+
+function timezoneParams() {
+  return {
+    timezoneOffsetMinutes: -new Date().getTimezoneOffset(),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
+  }
 }
 
 function updateSettingsDraft(current: RedactionSettings, patch: Partial<RedactionSettings>): Promise<RedactionSettings> {
@@ -229,7 +499,7 @@ function isAllowlisted(entry: string): boolean {
   return (settings.value?.allowlist ?? []).some((item) => item.trim().toLowerCase() === normalized)
 }
 
-async function toggleAllowlist(rawEntry: string): Promise<void> {
+async function toggleAllowlist(rawEntry: string, source: 'preview' | 'list' = 'list'): Promise<void> {
   const entry = rawEntry.trim()
   const current = settings.value
   if (!entry || !current || allowlistingKey.value) return
@@ -242,8 +512,13 @@ async function toggleAllowlist(rawEntry: string): Promise<void> {
   try {
     const saved = await updateSettingsDraft(current, { allowlist: next })
     settings.value = saved
-    notify(exists ? '已移出「从不脱敏」' : '已加入「从不脱敏」，后续请求生效')
-    if (previewText.value.trim()) await runPreview()
+    notify(exists ? '已移出「从不脱敏」并重置会话缓存' : '已加入「从不脱敏」，后续请求生效（已重置会话缓存）')
+    if (source === 'preview') {
+      lastAllowlistedSample.value = exists ? null : entry
+      if (currentPreviewInput.value.trim()) await runPreview()
+    } else if (lastAllowlistedSample.value?.toLowerCase() === normalized && exists) {
+      lastAllowlistedSample.value = null
+    }
   } catch (cause) {
     notify(cause instanceof Error ? cause.message : String(cause), 'error')
   } finally {
@@ -256,12 +531,9 @@ async function loadSettings(): Promise<void> {
 }
 
 async function loadStats(): Promise<void> {
+  const tz = timezoneParams()
   try {
-    const result = await statsRequests.run(() => api.getRedactionStats(
-      days.value,
-      -new Date().getTimezoneOffset(),
-      Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
-    ))
+    const result = await statsRequests.run(() => api.getRedactionStats(days.value, tz.timezoneOffsetMinutes, tz.timezone))
     if (result.isLatest) stats.value = result.value
   } catch (cause) {
     if ((cause as { isLatest?: boolean }).isLatest !== false) throw cause
@@ -269,7 +541,11 @@ async function loadStats(): Promise<void> {
 }
 
 async function loadCurrentList(append = false): Promise<void> {
-  if (append && (tab.value !== 'requests' || loading.value || listLoading.value || loadingMore.value || !hasMoreRequests.value)) return
+  if (append) {
+    if (loading.value || listLoading.value || loadingMore.value) return
+    if (tab.value === 'requests' && !hasMoreRequests.value) return
+    if (tab.value === 'values' && !hasMoreValues.value) return
+  }
   if (filterTimer != null) {
     window.clearTimeout(filterTimer)
     filterTimer = null
@@ -281,10 +557,14 @@ async function loadCurrentList(append = false): Promise<void> {
   if (!append) {
     clearRedactionComparison()
     requests.value = []
+    values.value = []
     hasMoreRequests.value = false
+    hasMoreValues.value = false
     expandedRequestId.value = null
   }
-  const beforeId = append ? requests.value[requests.value.length - 1]?.id : undefined
+  const lastRequest = append && tab.value === 'requests' ? requests.value[requests.value.length - 1] : undefined
+  const valueOffset = append && tab.value === 'values' ? values.value.length : 0
+  const tz = timezoneParams()
   const controller = new AbortController()
   listAbort = controller
   listLoading.value = !append
@@ -298,10 +578,19 @@ async function loadCurrentList(append = false): Promise<void> {
           requests: await api.listRedactionRequests({
             days: days.value,
             limit: requestPageSize.value + 1,
-            beforeId,
+            beforeId: lastRequest?.id,
+            beforeCreatedAt: lastRequest?.createdAt,
             model: modelFilter.value,
             clientKeyId: clientKeyFilter.value,
-            q: searchQuery.value,
+            kind: kindFilter.value,
+            protocol: protocolFilter.value,
+            action: actionFilter.value,
+            unrecoveredOnly: unrecoveredOnly.value,
+            from: activeTimeBucket.value?.from,
+            to: activeTimeBucket.value?.to,
+            timezoneOffsetMinutes: tz.timezoneOffsetMinutes,
+            timezone: tz.timezone,
+            q: requestSearchQuery.value,
           }, { signal: controller.signal }),
           values: null as RedactionValue[] | null,
         }
@@ -311,9 +600,14 @@ async function loadCurrentList(append = false): Promise<void> {
         requests: null as RedactionRequest[] | null,
         values: await api.listRedactionValues({
           days: days.value,
-          limit: 100,
+          limit: valuePageSize.value + 1,
+          offset: valueOffset,
           kind: kindFilter.value,
-          q: searchQuery.value,
+          sort: valueSort.value,
+          unrecoveredOnly: unrecoveredOnly.value,
+          timezoneOffsetMinutes: tz.timezoneOffsetMinutes,
+          timezone: tz.timezone,
+          q: valueSearchQuery.value,
         }, { signal: controller.signal }),
       }
     })
@@ -325,7 +619,11 @@ async function loadCurrentList(append = false): Promise<void> {
       const existingIds = new Set(append ? requests.value.map((item) => item.id) : [])
       requests.value = [...(append ? requests.value : []), ...page.filter((item) => !existingIds.has(item.id))]
     } else {
-      values.value = result.value.values ?? []
+      const rows = result.value.values ?? []
+      hasMoreValues.value = rows.length > valuePageSize.value
+      const page = rows.slice(0, valuePageSize.value)
+      const existingKeys = new Set(append ? values.value.map((item) => `${item.placeholder}:${item.kind}`) : [])
+      values.value = [...(append ? values.value : []), ...page.filter((item) => !existingKeys.has(`${item.placeholder}:${item.kind}`))]
     }
   } catch (cause) {
     const stale = (cause as { isLatest?: boolean }).isLatest === false || controller.signal.aborted
@@ -347,6 +645,12 @@ function setRequestPageSize(pageSize: number): void {
   void loadCurrentList()
 }
 
+function setValuePageSize(pageSize: number): void {
+  if (![25, 50, 100].includes(pageSize) || pageSize === valuePageSize.value) return
+  valuePageSize.value = pageSize
+  void loadCurrentList()
+}
+
 async function loadAll(refresh = false): Promise<void> {
   if (refresh) refreshing.value = true
   else loading.value = true
@@ -362,17 +666,57 @@ async function loadAll(refresh = false): Promise<void> {
 }
 
 async function runPreview(): Promise<void> {
-  if (!previewText.value.trim() || previewing.value) {
+  const input = currentPreviewInput.value
+  if (!input.trim()) {
     previewResult.value = null
+    previewError.value = ''
     return
   }
+  if (previewing.value) return
   previewing.value = true
+  previewError.value = ''
   try {
-    previewResult.value = await api.previewRedaction({ text: previewText.value })
+    previewResult.value = await api.previewRedaction({ text: input, mode: previewMode.value })
   } catch (cause) {
-    notify(cause instanceof Error ? cause.message : String(cause), 'error')
+    const message = cause instanceof Error ? cause.message : String(cause)
+    previewError.value = message
+    previewResult.value = null
+    notify(message, 'error')
   } finally {
     previewing.value = false
+  }
+}
+
+function onPreviewInput(): void {
+  previewResult.value = null
+  previewError.value = ''
+  if (previewTimer != null) window.clearTimeout(previewTimer)
+  if (previewAuto.value && currentPreviewInput.value.trim()) {
+    previewTimer = window.setTimeout(() => {
+      previewTimer = null
+      void runPreview()
+    }, 420)
+  }
+}
+
+function resetPreviewSample(): void {
+  if (previewMode.value === 'json') previewJson.value = DEFAULT_PREVIEW_JSON
+  else previewText.value = DEFAULT_PREVIEW_TEXT
+  lastAllowlistedSample.value = null
+  void runPreview()
+}
+
+function clearPreviewInput(): void {
+  currentPreviewInput.value = ''
+  previewResult.value = null
+  previewError.value = ''
+  lastAllowlistedSample.value = null
+}
+
+function onPreviewKeydown(event: KeyboardEvent): void {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault()
+    void runPreview()
   }
 }
 
@@ -388,6 +732,7 @@ function scheduleFilterReload(): void {
   listLoading.value = true
   loadingMore.value = false
   hasMoreRequests.value = false
+  hasMoreValues.value = false
   if (filterTimer != null) window.clearTimeout(filterTimer)
   filterTimer = window.setTimeout(() => {
     filterTimer = null
@@ -397,8 +742,14 @@ function scheduleFilterReload(): void {
 
 watch(days, async () => {
   expandedRequestId.value = null
+  activeTimeBucket.value = null
+  hoveredBucket.value = null
   clearRedactionComparison()
-  await Promise.all([loadStats(), loadCurrentList()])
+  try {
+    await Promise.all([loadStats(), loadCurrentList()])
+  } catch (cause) {
+    notify(cause instanceof Error ? cause.message : String(cause), 'error')
+  }
 })
 
 watch(tab, async () => {
@@ -407,7 +758,17 @@ watch(tab, async () => {
   await loadCurrentList()
 })
 
-watch([modelFilter, clientKeyFilter, kindFilter, searchQuery], scheduleFilterReload)
+watch(previewMode, () => {
+  previewResult.value = null
+  previewError.value = ''
+  lastAllowlistedSample.value = null
+  if (currentPreviewInput.value.trim()) void runPreview()
+})
+
+watch(
+  [modelFilter, clientKeyFilter, kindFilter, protocolFilter, actionFilter, unrecoveredOnly, valueSort, requestSearchQuery, valueSearchQuery],
+  scheduleFilterReload,
+)
 
 onMounted(async () => {
   await loadAll()
@@ -424,38 +785,41 @@ onBeforeUnmount(() => {
     window.clearTimeout(filterTimer)
     filterTimer = null
   }
+  if (previewTimer != null) {
+    window.clearTimeout(previewTimer)
+    previewTimer = null
+  }
 })
 </script>
 
 <template>
   <section class="page-stack redaction-page">
-    <div v-if="error" class="panel error-panel">
-      <Icon name="shield-ban" :size="20" />
-      <div>
-        <strong>脱敏数据加载失败</strong>
-        <p>{{ error }}</p>
-      </div>
-      <button type="button" class="button ghost" @click="loadAll(true)">重试</button>
-    </div>
+    <ErrorState v-if="error" title="脱敏数据加载失败" :message="error" :busy="refreshing" @retry="loadAll(true)" />
 
     <div class="panel redaction-hero">
       <div class="hero-copy">
         <div class="hero-kicker">
-          <span class="hero-icon"><Icon name="shield-check" :size="17" /></span>
-          <span>隐私脱敏</span>
+          <span class="hero-icon"><Icon name="shield-check" :size="16" /></span>
           <span class="status-pill" :class="{ 'is-on': settings?.enabled }">
             {{ settings?.enabled ? '运行中' : '已关闭' }}
           </span>
+          <span v-if="actionOverridesList.length > 0" class="override-pill">
+            已自定义 {{ actionOverridesList.length }} 项类型动作
+          </span>
         </div>
-        <div class="hero-number">{{ formatNumber(stats?.maskedCount ?? 0) }}</div>
+        <div class="hero-number">{{ formatNumber(heroPrimaryCount) }}</div>
         <div class="hero-number-label">
-          处已脱敏
+          {{ heroPrimaryLabel }}
           <span>· {{ formatNumber(stats?.distinctValues ?? 0) }} 个不同的值</span>
         </div>
         <div class="hero-metrics">
           <div>
             <strong>{{ formatNumber(stats?.requests ?? 0) }}</strong>
             <span>个请求</span>
+          </div>
+          <div>
+            <strong :class="{ 'is-warn': (stats?.warnedCount ?? 0) > 0 }">{{ formatNumber(stats?.warnedCount ?? 0) }}</strong>
+            <span>仅提醒</span>
           </div>
           <div>
             <strong>{{ formatNumber(stats?.restoredCount ?? 0) }}</strong>
@@ -466,7 +830,7 @@ onBeforeUnmount(() => {
             <span>未恢复</span>
           </div>
           <div>
-            <strong>{{ formatNumber(stats?.blockedRequests ?? 0) }}</strong>
+            <strong :class="{ 'is-danger': (stats?.blockedRequests ?? 0) > 0 }">{{ formatNumber(stats?.blockedRequests ?? 0) }}</strong>
             <span>已拦截</span>
           </div>
         </div>
@@ -490,41 +854,150 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="range-tabs" role="tablist" aria-label="统计时间范围">
-          <button
-            v-for="option in [1, 7, 30]"
-            :key="option"
-            type="button"
-            :class="{ active: days === option }"
-            @click="days = option"
-          >
-            {{ option }} 天
-          </button>
+        <div class="chart-controls">
+          <div class="range-tabs" role="tablist" aria-label="统计指标">
+            <button
+              v-for="metric in chartMetrics"
+              :key="metric"
+              type="button"
+              role="tab"
+              :aria-selected="chartMetric === metric"
+              :class="{ active: chartMetric === metric }"
+              @click="chartMetric = metric"
+            >
+              {{ chartMetricMeta[metric].label }}
+            </button>
+          </div>
+          <div class="range-tabs" role="tablist" aria-label="统计时间范围">
+            <button
+              v-for="option in [1, 7, 30, 90]"
+              :key="option"
+              type="button"
+              role="tab"
+              :aria-selected="days === option"
+              :class="{ active: days === option }"
+              @click="days = option"
+            >
+              {{ option }} 天
+            </button>
+          </div>
         </div>
 
-        <div class="daily-chart" aria-label="每日脱敏数量">
+        <div class="daily-chart" :aria-label="days === 1 ? '每小时脱敏趋势' : '每日脱敏趋势'">
           <div class="daily-bars">
-            <div
-              v-for="point in dailySeries"
-              :key="point.label"
+            <button
+              v-for="point in chartSeries"
+              :key="point.key"
+              type="button"
               class="daily-bar"
+              :class="{
+                'is-empty': point.value === 0,
+                'is-selected': activeTimeBucket?.from === point.from && activeTimeBucket?.to === point.to,
+                'is-warn': chartMetric === 'warned',
+                'is-danger': chartMetric === 'blocked',
+              }"
               :title="point.fullLabel"
+              :aria-label="point.fullLabel"
+              :aria-pressed="activeTimeBucket?.from === point.from && activeTimeBucket?.to === point.to"
+              @mouseenter="hoveredBucket = { label: point.label, text: point.fullLabel }"
+              @mouseleave="hoveredBucket = null"
+              @focus="hoveredBucket = { label: point.label, text: point.fullLabel }"
+              @blur="hoveredBucket = null"
+              @click="selectChartBucket(point)"
             >
               <span :style="{ height: barHeight(point.value) }"></span>
-            </div>
+            </button>
           </div>
           <div class="daily-axis">
-            <span>{{ dailySeries[0]?.label }}</span>
-            <span>今天</span>
+            <span>{{ chartAxisLeft }}</span>
+            <span class="chart-caption">{{ chartCaption }}</span>
+            <span>{{ chartAxisRight }}</span>
           </div>
         </div>
 
         <div class="kind-summary">
-          <span v-for="item in stats?.byKind.slice(0, 5) || []" :key="item.kind" class="kind-pill" :class="kindGroup(item.kind)">
+          <button
+            v-for="item in visibleKinds"
+            :key="item.kind"
+            type="button"
+            class="kind-pill kind-pill-btn"
+            :class="[kindGroup(item.kind), { 'is-active': kindFilter === item.kind }]"
+            :aria-pressed="kindFilter === item.kind"
+            @click="toggleKindQuickFilter(item.kind)"
+          >
             {{ kindLabel(item.kind) }} {{ formatNumber(item.count) }}
-          </span>
-          <span v-if="(stats?.byKind.length || 0) === 0" class="muted-copy">尚无命中记录</span>
+          </button>
+          <button
+            v-if="kindOptions.length > 6"
+            type="button"
+            class="more-kinds-btn"
+            @click="showAllKinds = !showAllKinds"
+          >
+            {{ showAllKinds ? '收起' : `+${kindOptions.length - 6} 类型` }}
+          </button>
+          <span v-if="kindOptions.length === 0" class="muted-copy">尚无命中记录</span>
         </div>
+      </div>
+    </div>
+
+    <div v-if="hasInsights" class="redaction-insights">
+      <div class="panel insight-card">
+        <div class="insight-head">
+          <h3>热门模型</h3>
+          <span class="muted small">点击筛选</span>
+        </div>
+        <div v-if="(stats?.byModel.length || 0) === 0" class="muted small">暂无数据</div>
+        <button
+          v-for="item in (stats?.byModel || []).slice(0, 5)"
+          :key="item.name"
+          type="button"
+          class="insight-row"
+          :class="{ 'is-active': modelFilter === item.name }"
+          @click="filterByModel(item.name)"
+        >
+          <span class="insight-name" :title="item.name">{{ item.name }}</span>
+          <span class="insight-count">{{ formatNumber(item.maskedCount) }} 处 · {{ formatNumber(item.requests) }} 次</span>
+          <span class="insight-bar"><i :style="{ width: insightWidth(item.maskedCount || item.requests, modelInsightsMax) }"></i></span>
+        </button>
+      </div>
+
+      <div class="panel insight-card">
+        <div class="insight-head">
+          <h3>热门调用方密钥</h3>
+          <span class="muted small">点击筛选</span>
+        </div>
+        <div v-if="(stats?.byClientKey.length || 0) === 0" class="muted small">暂无数据</div>
+        <button
+          v-for="item in (stats?.byClientKey || []).slice(0, 5)"
+          :key="item.id || item.name"
+          type="button"
+          class="insight-row"
+          :class="{ 'is-active': clientKeyFilter === (item.id || '__unassigned_key__') }"
+          @click="filterByClientKey(item.id)"
+        >
+          <span class="insight-name" :title="item.name">{{ item.name }}</span>
+          <span class="insight-count">{{ formatNumber(item.maskedCount) }} 处 · {{ formatNumber(item.requests) }} 次</span>
+          <span class="insight-bar"><i :style="{ width: insightWidth(item.maskedCount || item.requests, clientKeyInsightsMax) }"></i></span>
+        </button>
+      </div>
+
+      <div class="panel insight-card">
+        <div class="insight-head">
+          <h3>高频脱敏值</h3>
+          <span class="muted small">点击反查请求</span>
+        </div>
+        <div v-if="(stats?.topValues.length || 0) === 0" class="muted small">暂无数据</div>
+        <button
+          v-for="item in (stats?.topValues || []).slice(0, 5)"
+          :key="`${item.placeholder}:${item.kind}`"
+          type="button"
+          class="insight-row"
+          @click="searchRequestsByPlaceholder(item.placeholder)"
+        >
+          <code class="insight-name insight-code" :title="item.placeholder">{{ item.placeholder }}</code>
+          <span class="insight-count">{{ formatNumber(item.count) }} 次</span>
+          <span class="insight-bar"><i :style="{ width: insightWidth(item.count, topValuesMax) }"></i></span>
+        </button>
       </div>
     </div>
 
@@ -533,34 +1006,88 @@ onBeforeUnmount(() => {
         <div class="section-head">
           <div>
             <h2>试一试</h2>
-            <p>粘贴一段日志或提示词，查看离开网关前的样子和响应还原结果。</p>
+            <p>粘贴纯文本或完整 JSON 请求体，查看离开网关前的样子和响应还原结果。</p>
+          </div>
+          <div class="range-tabs" role="tablist" aria-label="预览模式">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="previewMode === 'text'"
+              :class="{ active: previewMode === 'text' }"
+              @click="previewMode = 'text'"
+            >
+              纯文本
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="previewMode === 'json'"
+              :class="{ active: previewMode === 'json' }"
+              @click="previewMode = 'json'"
+            >
+              JSON 请求体
+            </button>
           </div>
         </div>
         <label class="field">
-          <span>示例文本</span>
-          <textarea v-model="previewText" rows="6" :disabled="previewing" @input="previewResult = null"></textarea>
+          <span>{{ previewMode === 'json' ? '示例 JSON 请求体（可测试工具定义 / 字段名 / data URL 是否跳过）' : '示例文本' }}</span>
+          <textarea
+            v-model="currentPreviewInput"
+            :rows="previewMode === 'json' ? 9 : 6"
+            :class="{ 'is-mono': previewMode === 'json' }"
+            :disabled="previewing"
+            @input="onPreviewInput"
+            @keydown="onPreviewKeydown"
+          ></textarea>
         </label>
         <div class="preview-actions">
           <button type="button" class="button primary mini" :disabled="previewing" @click="runPreview">
             <Icon name="shield-check" :size="13" />
             {{ previewing ? '检测中…' : '预览脱敏' }}
           </button>
+          <button type="button" class="button ghost mini" :disabled="previewing" @click="resetPreviewSample">
+            恢复示例
+          </button>
+          <button type="button" class="button ghost mini" :disabled="previewing || !currentPreviewInput" @click="clearPreviewInput">
+            清空
+          </button>
+          <label class="preview-auto-toggle">
+            <input v-model="previewAuto" type="checkbox" />
+            <span>输入时实时预览</span>
+          </label>
           <span v-if="previewResult?.blocked" class="blocked-note">命中拦截策略，真实请求会被直接拒绝。</span>
         </div>
+        <p v-if="previewError" class="blocked-note preview-error" role="alert">{{ previewError }}</p>
+        <div v-if="lastAllowlistedSample" class="undo-banner" role="status">
+          <span>已将 <code>{{ lastAllowlistedSample }}</code> 加入「从不脱敏」并重置会话缓存。</span>
+          <button type="button" class="button ghost mini" @click="toggleAllowlist(lastAllowlistedSample, 'preview')">撤销</button>
+        </div>
         <div v-if="previewResult" class="preview-result">
-          <div class="preview-block">
-            <span class="preview-label">离开网关前</span>
-            <pre>{{ previewResult.maskedText }}</pre>
+          <div class="preview-columns">
+            <div class="preview-block">
+              <div class="preview-block-head">
+                <span class="preview-label">离开网关前</span>
+                <CopyButton :text="previewResult.maskedText" title="复制脱敏结果" success-tip="已复制脱敏结果" />
+              </div>
+              <pre><template v-for="(seg, index) in maskedPreviewSegments" :key="index"><mark v-if="seg.isPlaceholder" class="preview-placeholder">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></pre>
+            </div>
+            <div class="preview-block">
+              <div class="preview-block-head">
+                <span class="preview-label">响应还原后</span>
+                <CopyButton :text="previewResult.restoredText" title="复制还原结果" success-tip="已复制还原结果" />
+              </div>
+              <pre>{{ previewResult.restoredText }}</pre>
+            </div>
           </div>
-          <div class="preview-block">
-            <span class="preview-label">响应还原后</span>
-            <pre>{{ previewResult.restoredText }}</pre>
-          </div>
+          <p v-if="previewResult.unrecoveredPlaceholders?.length" class="blocked-note preview-error" role="alert">
+            以下占位符未能自动还原：{{ previewResult.unrecoveredPlaceholders.join('、') }}
+          </p>
           <div class="preview-hits">
             <div v-for="hit in previewResult.hits" :key="hit.placeholder" class="preview-hit-item">
               <span class="kind-pill" :class="kindGroup(hit.kind)">
                 {{ kindLabel(hit.kind) }} ×{{ hit.count }}
               </span>
+              <span class="action-tag" :class="hit.action">{{ actionLabel(hit.action) }}</span>
               <template v-if="hit.values && hit.values.length > 0">
                 <button
                   v-for="sample in hit.values"
@@ -569,8 +1096,8 @@ onBeforeUnmount(() => {
                   class="allowlist-chip"
                   :class="{ 'is-active': isAllowlisted(sample) }"
                   :disabled="!settings || allowlistingKey === sample.trim().toLowerCase()"
-                  :title="`${sample}（点击加入「从不脱敏」）`"
-                  @click="toggleAllowlist(sample)"
+                  :title="`${sample}（点击加入「从不脱敏」，会清空会话缓存）`"
+                  @click="toggleAllowlist(sample, 'preview')"
                 >
                   <span class="allowlist-chip-sample">{{ sample }}</span>
                   <span>{{ isAllowlisted(sample) ? '已加白' : '从不脱敏' }}</span>
@@ -582,7 +1109,7 @@ onBeforeUnmount(() => {
                 class="allowlist-chip"
                 :class="{ 'is-active': isAllowlisted(hit.placeholder) }"
                 :disabled="!settings || allowlistingKey === hit.placeholder.toLowerCase()"
-                @click="toggleAllowlist(hit.placeholder)"
+                @click="toggleAllowlist(hit.placeholder, 'preview')"
               >
                 {{ isAllowlisted(hit.placeholder) ? '已加白' : '从不脱敏' }}
               </button>
@@ -609,8 +1136,21 @@ onBeforeUnmount(() => {
             <dd>{{ enabledSummary }}</dd>
           </div>
           <div>
-            <dt>发现时</dt>
+            <dt>默认动作</dt>
             <dd>{{ actionLabel(settings?.action || 'mask') }}</dd>
+          </div>
+          <div>
+            <dt>按类型覆盖</dt>
+            <dd v-if="actionOverridesList.length === 0">无</dd>
+            <dd v-else class="summary-tags">
+              <span v-for="item in actionOverridesList" :key="item.kind" class="action-tag" :class="item.action">
+                {{ kindLabel(item.kind) }}：{{ actionLabel(item.action) }}
+              </span>
+            </dd>
+          </div>
+          <div v-if="settings?.personalEnabled">
+            <dt>细分类型</dt>
+            <dd class="summary-sub">{{ enabledPersonalCategories.length ? enabledPersonalCategories.join('、') : '仅基础 4 项' }}</dd>
           </div>
           <div>
             <dt>自定义词</dt>
@@ -624,10 +1164,16 @@ onBeforeUnmount(() => {
             <dt>从不脱敏</dt>
             <dd>{{ settings?.allowlist.length || 0 }} 项</dd>
           </div>
+          <div>
+            <dt>正文比对</dt>
+            <dd :class="{ 'is-muted-value': settings?.requestBodyLoggingEnabled === false }">
+              {{ settings?.requestBodyLoggingEnabled === false ? '未开启正文记录' : '已启用（内存 30 分钟）' }}
+            </dd>
+          </div>
         </dl>
         <div class="privacy-note">
           <Icon name="lock" :size="14" />
-          <span>原值只在本次请求内存中短暂存在；统计只记录占位符、类型和次数。</span>
+          <span>不落库、不记录任何敏感原值；进程内按会话隔离维护最长 30 分钟的占位符映射缓存（修改设置或加白会清空该缓存）。</span>
         </div>
       </div>
     </div>
@@ -635,41 +1181,90 @@ onBeforeUnmount(() => {
     <div class="panel redaction-list">
       <div class="list-head">
         <div class="list-tabs" role="tablist" aria-label="脱敏记录视图">
-          <button type="button" :class="{ active: tab === 'requests' }" @click="tab = 'requests'">按请求</button>
-          <button type="button" :class="{ active: tab === 'values' }" @click="tab = 'values'">按值</button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="tab === 'requests'"
+            :class="{ active: tab === 'requests' }"
+            @click="tab = 'requests'"
+          >
+            按请求
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="tab === 'values'"
+            :class="{ active: tab === 'values' }"
+            @click="tab = 'values'"
+          >
+            按值
+          </button>
         </div>
-        <div class="list-filters">
-          <template v-if="tab === 'requests'">
-            <select v-model="modelFilter" aria-label="按模型筛选">
-              <option value="">所有模型</option>
-              <option v-for="item in modelOptions" :key="item.name" :value="item.name">{{ item.name }}</option>
-            </select>
-            <select v-model="clientKeyFilter" aria-label="按调用方密钥筛选">
-              <option value="">所有密钥</option>
-              <option v-for="item in clientKeyOptions" :key="item.id || item.name" :value="item.id">{{ item.name }}</option>
-            </select>
-          </template>
-          <select v-else v-model="kindFilter" aria-label="按类型筛选">
-            <option value="">所有类型</option>
-            <option v-for="item in kindOptions" :key="item.kind" :value="item.kind">{{ kindLabel(item.kind) }}</option>
-          </select>
-          <div class="search-box">
-            <Icon name="search" :size="14" />
-            <input v-model="searchQuery" type="search" :placeholder="tab === 'requests' ? '搜索占位符、类型或请求 ID' : '搜索占位符或类型'" />
-          </div>
-          <button type="button" class="button ghost mini" :disabled="refreshing" @click="loadAll(true)">
+        <div class="list-head-actions">
+          <button v-if="hasActiveFilters" type="button" class="button ghost mini" @click="clearFilters">
+            <Icon name="close" :size="13" />
+            清空筛选
+          </button>
+          <button type="button" class="button ghost mini list-refresh-btn" :disabled="refreshing" @click="loadAll(true)">
             <Icon name="refresh" :size="14" />
             {{ refreshing ? '刷新中…' : '刷新' }}
           </button>
         </div>
       </div>
 
+      <div class="list-filters">
+        <div class="search-box">
+          <Icon name="search" :size="14" />
+          <input
+            v-model="searchQuery"
+            type="search"
+            :placeholder="tab === 'requests' ? '搜索占位符、类型或请求 ID' : '搜索占位符或类型'"
+          />
+        </div>
+        <template v-if="tab === 'requests'">
+          <FilterSelect v-model="modelFilter" label="模型" searchable :options="modelSelectOptions" />
+          <FilterSelect v-model="clientKeyFilter" label="调用方密钥" searchable :options="clientKeySelectOptions" />
+          <FilterSelect v-model="kindFilter" label="类型" searchable :options="kindSelectOptions" />
+          <FilterSelect v-model="protocolFilter" label="协议" :options="protocolOptions" />
+          <FilterSelect v-model="actionFilter" label="动作" :options="actionFilterOptions" />
+          <button
+            type="button"
+            class="toggle-filter-chip"
+            :class="{ 'is-active': unrecoveredOnly }"
+            :aria-pressed="unrecoveredOnly"
+            @click="unrecoveredOnly = !unrecoveredOnly"
+          >
+            仅看未恢复
+          </button>
+          <span v-if="activeTimeBucket" class="time-bucket-chip">
+            <span>时段：{{ activeTimeBucket.label }}</span>
+            <button type="button" aria-label="清除时段筛选" @click="activeTimeBucket = null; loadCurrentList()">
+              <Icon name="close" :size="12" />
+            </button>
+          </span>
+        </template>
+        <template v-else>
+          <FilterSelect v-model="kindFilter" label="类型" searchable :options="kindSelectOptions" />
+          <FilterSelect v-model="valueSort" label="排序" default-value="count" :clearable="false" :options="valueSortOptions" />
+          <button
+            type="button"
+            class="toggle-filter-chip"
+            :class="{ 'is-active': unrecoveredOnly }"
+            :aria-pressed="unrecoveredOnly"
+            @click="unrecoveredOnly = !unrecoveredOnly"
+          >
+            仅看未恢复
+          </button>
+        </template>
+      </div>
+
       <div v-if="loading" class="list-empty">正在读取脱敏记录…</div>
       <div v-else-if="listLoading" class="list-empty">正在刷新列表…</div>
       <div v-else-if="activeTabCount === 0" class="list-empty">
-        <Icon name="shield-check" :size="22" />
-        <strong>暂无脱敏记录</strong>
-        <span>开启脱敏后，经过网关的请求会在这里留下元数据。</span>
+        <Icon :name="hasActiveFilters ? 'filter' : 'shield-check'" :size="22" />
+        <strong>{{ hasActiveFilters ? '没有符合当前筛选条件的记录' : '暂无脱敏记录' }}</strong>
+        <span>{{ hasActiveFilters ? '可放宽筛选条件、切换时间范围或清空筛选后重试。' : '开启脱敏后，经过网关的请求会在这里留下元数据。' }}</span>
+        <button v-if="hasActiveFilters" type="button" class="button subtle mini" @click="clearFilters">清空筛选</button>
       </div>
 
       <div v-else-if="tab === 'requests'" class="request-list">
@@ -682,8 +1277,13 @@ onBeforeUnmount(() => {
                 <Icon name="arrow" :size="12" />
                 <span class="request-model">{{ row.modelAlias }}</span>
               </div>
-              <span class="protocol-badge">{{ protocolLabel(row.protocol) }}</span>
+              <span class="protocol-badge">
+                <ProtocolIcon :protocol="row.protocol" :size="13" />
+                {{ protocolLabel(row.protocol) }}
+              </span>
               <span v-if="row.blocked" class="blocked-badge">已拦截</span>
+              <span v-if="row.unrecoveredCount > 0" class="blocked-badge">未恢复 {{ formatNumber(row.unrecoveredCount) }}</span>
+              <span v-if="row.warnedCount > 0" class="warned-badge">提醒 {{ formatNumber(row.warnedCount) }}</span>
             </div>
             <div class="request-kinds">
               <span v-for="[kind, count] in requestKindEntries(row).slice(0, 3)" :key="kind" class="kind-pill" :class="kindGroup(kind)">
@@ -699,13 +1299,22 @@ onBeforeUnmount(() => {
           </button>
           <div v-if="expandedRequestId === row.id" class="request-detail">
             <div class="detail-meta">
-              <span>请求 ID <code>{{ row.requestId }}</code></span>
+              <span class="detail-request-id">
+                请求 ID <code>{{ row.requestId }}</code>
+                <CopyButton :text="row.requestId" title="复制请求 ID" success-tip="已复制请求 ID" />
+                <button type="button" class="link-button" @click="emit('open-log', row.requestId)">
+                  在请求日志中查看
+                </button>
+              </span>
               <span>脱敏 {{ formatNumber(row.maskedCount) }} · 提醒 {{ formatNumber(row.warnedCount) }} · 恢复 {{ formatNumber(row.restoredCount) }}</span>
               <span v-if="row.unrecoveredCount > 0" class="danger-text">未恢复 {{ formatNumber(row.unrecoveredCount) }}</span>
             </div>
             <div class="detail-hits">
               <div v-for="hit in row.hits" :key="hit.placeholder" class="detail-hit">
-                <code>{{ hit.placeholder }}</code>
+                <span class="placeholder-cell">
+                  <code>{{ hit.placeholder }}</code>
+                  <CopyButton :text="hit.placeholder" title="复制占位符" success-tip="已复制占位符" />
+                </span>
                 <span class="kind-pill" :class="kindGroup(hit.kind)">{{ kindLabel(hit.kind) }}</span>
                 <span class="action-tag" :class="hit.action">{{ actionLabel(hit.action) }}</span>
                 <span class="hit-counts">请求 {{ hit.requestCount }} · 恢复 {{ hit.restoredCount }}</span>
@@ -714,43 +1323,56 @@ onBeforeUnmount(() => {
                   class="allowlist-chip"
                   :class="{ 'is-active': isAllowlisted(hit.placeholder) }"
                   :disabled="!settings || allowlistingKey === hit.placeholder.toLowerCase()"
-                  @click="toggleAllowlist(hit.placeholder)"
+                  title="点击切换白名单（会清空进程内会话缓存）"
+                  @click="toggleAllowlist(hit.placeholder, 'list')"
                 >
                   {{ isAllowlisted(hit.placeholder) ? '已加白' : '从不脱敏' }}
                 </button>
               </div>
             </div>
             <div v-if="row.redactionComparisonAvailable" class="redaction-comparison">
-              <p class="muted small">可查看 Prism 收到的请求与脱敏后的内容；对比仅保存在内存，最长 30 分钟。</p>
-              <button v-if="!redactionComparison" type="button" class="button subtle" :disabled="redactionComparisonLoading" @click="loadRedactionComparison(row)">
-                {{ redactionComparisonLoading ? '读取对比内容…' : redactionComparisonError ? '重试查看对比' : '查看脱敏前后对比' }}
+              <p class="muted-copy">可查看 Prism 收到的请求与脱敏后的内容；比对仅保存在内存，最长 30 分钟。</p>
+              <button v-if="!redactionComparison" type="button" class="button ghost mini" :disabled="redactionComparisonLoading" @click="loadRedactionComparison(row)">
+                {{ redactionComparisonLoading ? '读取比对内容…' : redactionComparisonError ? '重试查看比对' : '查看脱敏前后比对' }}
               </button>
-              <p v-if="redactionComparisonError" class="small" role="alert">{{ redactionComparisonError }}</p>
+              <p v-if="redactionComparisonError" class="blocked-note" role="alert">{{ redactionComparisonError }}</p>
               <RedactionBodyComparisonPanel v-if="redactionComparison" :comparison="redactionComparison" />
             </div>
-            <p v-else class="muted small">该请求的脱敏前后对比已过期或不可用（仅保留最近 32 条、30 分钟）。</p>
+            <p v-else class="muted-copy">{{ comparisonUnavailableText }}</p>
           </div>
         </div>
       </div>
 
       <div v-else class="value-list">
-        <div v-for="row in values" :key="row.placeholder" class="value-row">
-          <code class="value-placeholder">{{ row.placeholder }}</code>
+        <div v-for="row in values" :key="`${row.placeholder}:${row.kind}`" class="value-row">
+          <span class="placeholder-cell value-placeholder">
+            <code>{{ row.placeholder }}</code>
+            <CopyButton :text="row.placeholder" title="复制占位符" success-tip="已复制占位符" />
+          </span>
           <span class="kind-pill" :class="kindGroup(row.kind)">{{ kindLabel(row.kind) }}</span>
           <span class="value-count">命中 {{ formatNumber(row.count) }}</span>
+          <span v-if="row.requestCount != null" class="value-requests">{{ formatNumber(row.requestCount) }} 个请求</span>
           <span class="value-restored">恢复 {{ formatNumber(row.restoredCount) }}</span>
+          <span v-if="(row.unrecoveredRequests ?? 0) > 0" class="blocked-badge">未恢复 {{ formatNumber(row.unrecoveredRequests ?? 0) }}</span>
           <span class="value-time">{{ formatTime(row.lastSeenAt, { style: 'short' }) }}</span>
-          <button
-            type="button"
-            class="allowlist-chip"
-            :class="{ 'is-active': isAllowlisted(row.placeholder) }"
-            :disabled="!settings || allowlistingKey === row.placeholder.toLowerCase()"
-            @click="toggleAllowlist(row.placeholder)"
-          >
-            {{ isAllowlisted(row.placeholder) ? '已加白' : '从不脱敏' }}
-          </button>
+          <div class="value-actions">
+            <button type="button" class="value-link-chip" @click="searchRequestsByPlaceholder(row.placeholder)">
+              相关请求
+            </button>
+            <button
+              type="button"
+              class="allowlist-chip"
+              :class="{ 'is-active': isAllowlisted(row.placeholder) }"
+              :disabled="!settings || allowlistingKey === row.placeholder.toLowerCase()"
+              title="点击切换白名单（会清空进程内会话缓存）"
+              @click="toggleAllowlist(row.placeholder, 'list')"
+            >
+              {{ isAllowlisted(row.placeholder) ? '已加白' : '从不脱敏' }}
+            </button>
+          </div>
         </div>
       </div>
+
       <CursorLoadMore
         v-if="tab === 'requests' && !loading && !listLoading"
         :loaded="requests.length"
@@ -759,6 +1381,15 @@ onBeforeUnmount(() => {
         :page-size="requestPageSize"
         @load-more="loadCurrentList(true)"
         @page-size-change="setRequestPageSize"
+      />
+      <CursorLoadMore
+        v-if="tab === 'values' && !loading && !listLoading"
+        :loaded="values.length"
+        :has-more="hasMoreValues"
+        :loading-more="loadingMore"
+        :page-size="valuePageSize"
+        @load-more="loadCurrentList(true)"
+        @page-size-change="setValuePageSize"
       />
     </div>
 
@@ -777,34 +1408,11 @@ onBeforeUnmount(() => {
   gap: 18px;
 }
 
-.error-panel {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
-}
-
-.error-panel div {
-  flex: 1;
-  min-width: 0;
-}
-
-.error-panel strong {
-  display: block;
-  margin-bottom: 2px;
-}
-
-.error-panel p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-
 .redaction-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(300px, 0.95fr);
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 1fr);
   gap: 24px;
-  padding: 24px 26px;
+  padding: 22px 24px;
 }
 
 .hero-copy {
@@ -813,6 +1421,7 @@ onBeforeUnmount(() => {
 
 .hero-kicker {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   color: var(--muted);
@@ -831,12 +1440,15 @@ onBeforeUnmount(() => {
   background: var(--brand-soft);
 }
 
-.status-pill {
-  margin-left: 4px;
+.status-pill,
+.override-pill {
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 650;
+}
+
+.status-pill {
   color: var(--muted);
   background: color-mix(in srgb, var(--muted) 12%, transparent);
 }
@@ -846,9 +1458,14 @@ onBeforeUnmount(() => {
   background: var(--success-soft);
 }
 
+.override-pill {
+  color: var(--brand-deep);
+  background: var(--brand-soft);
+}
+
 .hero-number {
   margin-top: 14px;
-  font-size: clamp(38px, 6vw, 56px);
+  font-size: clamp(38px, 6vw, 54px);
   line-height: 1;
   font-weight: 760;
   letter-spacing: -0.04em;
@@ -871,7 +1488,7 @@ onBeforeUnmount(() => {
 .hero-metrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 20px;
+  gap: 18px;
   margin-top: 22px;
   padding-top: 16px;
   border-top: 1px solid var(--glass-line);
@@ -880,7 +1497,7 @@ onBeforeUnmount(() => {
 .hero-metrics div {
   display: grid;
   gap: 2px;
-  min-width: 72px;
+  min-width: 60px;
 }
 
 .hero-metrics strong {
@@ -895,6 +1512,10 @@ onBeforeUnmount(() => {
   color: var(--danger);
 }
 
+.hero-metrics strong.is-warn {
+  color: var(--warning);
+}
+
 .hero-metrics span {
   color: var(--muted);
   font-size: 12px;
@@ -903,7 +1524,7 @@ onBeforeUnmount(() => {
 .hero-side {
   display: grid;
   align-content: start;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -914,9 +1535,15 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
+.chart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .range-tabs {
   display: inline-flex;
-  justify-self: end;
   padding: 3px;
   border: 1px solid var(--glass-line);
   border-radius: 9px;
@@ -930,6 +1557,7 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--muted);
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -949,11 +1577,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-end;
   gap: 3px;
-  height: 72px;
+  height: 76px;
   padding: 8px 10px 6px;
   border: 1px solid var(--glass-line);
   border-radius: 10px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 7%, transparent), transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 6%, transparent), transparent);
 }
 
 .daily-bar {
@@ -962,26 +1590,66 @@ onBeforeUnmount(() => {
   align-items: flex-end;
   height: 100%;
   min-width: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.daily-bar:hover,
+.daily-bar:focus-visible {
+  background: color-mix(in srgb, var(--brand) 10%, transparent);
+  outline: none;
+}
+
+.daily-bar.is-selected {
+  background: color-mix(in srgb, var(--brand) 18%, transparent);
 }
 
 .daily-bar span {
   display: block;
   width: 100%;
-  min-height: 3px;
   border-radius: 4px 4px 1px 1px;
-  background: linear-gradient(180deg, var(--brand), color-mix(in srgb, var(--brand) 48%, transparent));
-  transition: filter 0.14s ease, opacity 0.14s ease;
+  background: linear-gradient(180deg, var(--brand), color-mix(in srgb, var(--brand) 52%, transparent));
+  transition: filter 0.14s ease;
+}
+
+.daily-bar.is-warn span {
+  background: linear-gradient(180deg, var(--warning), color-mix(in srgb, var(--warning) 55%, transparent));
+}
+
+.daily-bar.is-danger span {
+  background: linear-gradient(180deg, var(--danger), color-mix(in srgb, var(--danger) 55%, transparent));
+}
+
+.daily-bar.is-empty {
+  border-bottom: 1px solid color-mix(in srgb, var(--muted) 22%, transparent);
+  border-radius: 0;
+}
+
+.daily-bar.is-empty span {
+  height: 0 !important;
 }
 
 .daily-bar:hover span {
-  filter: brightness(1.12);
+  filter: brightness(1.1);
 }
 
 .daily-axis {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
   color: var(--muted);
   font-size: 11px;
+}
+
+.chart-caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
 }
 
 .kind-summary {
@@ -991,9 +1659,94 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
+.redaction-insights {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.insight-card {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 14px 16px;
+}
+
+.insight-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.insight-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.insight-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.insight-row:hover {
+  background: color-mix(in srgb, var(--brand) 6%, transparent);
+}
+
+.insight-row.is-active {
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--glass-line));
+  background: var(--brand-soft);
+}
+
+.insight-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.insight-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.insight-count {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.insight-bar {
+  grid-column: 1 / -1;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+  overflow: hidden;
+}
+
+.insight-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+}
+
 .redaction-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.65fr);
+  grid-template-columns: minmax(0, 1.38fr) minmax(270px, 0.62fr);
   gap: 18px;
 }
 
@@ -1008,6 +1761,7 @@ onBeforeUnmount(() => {
 
 .section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
@@ -1026,10 +1780,30 @@ onBeforeUnmount(() => {
   line-height: 1.55;
 }
 
+.field textarea.is-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 .preview-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.preview-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.preview-auto-toggle input {
+  accent-color: var(--brand);
 }
 
 .blocked-note {
@@ -1037,14 +1811,51 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.preview-error {
+  margin: 0;
+}
+
+.undo-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--success) 35%, var(--glass-line));
+  border-radius: 9px;
+  background: var(--success-soft);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.undo-banner code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .preview-result {
   display: grid;
   gap: 10px;
 }
 
+.preview-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
 .preview-block {
   display: grid;
+  align-content: start;
   gap: 5px;
+  min-width: 0;
+}
+
+.preview-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .preview-label {
@@ -1056,15 +1867,26 @@ onBeforeUnmount(() => {
 
 .preview-block pre {
   margin: 0;
+  max-height: 280px;
+  overflow: auto;
   padding: 10px 12px;
   border: 1px solid var(--glass-line);
   border-radius: 9px;
   background: var(--glass-field);
   color: var(--ink-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.preview-placeholder {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  font-weight: 600;
 }
 
 .preview-hits {
@@ -1080,7 +1902,8 @@ onBeforeUnmount(() => {
   gap: 5px;
 }
 
-.allowlist-chip {
+.allowlist-chip,
+.value-link-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1095,7 +1918,8 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.allowlist-chip:hover:not(:disabled) {
+.allowlist-chip:hover:not(:disabled),
+.value-link-chip:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--brand) 38%, var(--glass-line));
   color: var(--brand-deep);
 }
@@ -1138,6 +1962,7 @@ onBeforeUnmount(() => {
 }
 
 .summary-list dt {
+  flex: 0 0 auto;
   color: var(--muted);
   font-size: 12px;
 }
@@ -1148,6 +1973,24 @@ onBeforeUnmount(() => {
   font-size: 13px;
   font-weight: 600;
   text-align: right;
+}
+
+.summary-list dd.is-muted-value {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.summary-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.summary-sub {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
 }
 
 .privacy-note {
@@ -1169,6 +2012,13 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.list-head-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .list-tabs {
@@ -1204,45 +2054,84 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.list-filters select,
-.search-box input {
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--glass-line);
-  border-radius: 8px;
-  background: var(--glass-field);
-  color: var(--ink);
-  font-size: 12px;
-  outline: none;
-}
-
-.list-filters select:focus,
-.search-box input:focus {
-  border-color: var(--brand);
-}
-
-.search-box {
+.list-filters .search-box {
+  flex: 1 1 210px;
+  max-width: 300px;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-left: 9px;
+  height: 32px;
+  padding: 0 10px 0 9px;
   border: 1px solid var(--glass-line);
   border-radius: 8px;
   background: var(--glass-field);
   color: var(--muted);
 }
 
-.search-box input {
-  width: 190px;
+.list-filters .search-box input {
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 0;
+  height: 30px;
   border: 0;
   background: transparent;
-  padding-left: 0;
+  padding: 0;
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+
+.toggle-filter-chip {
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--glass-line);
+  border-radius: 999px;
+  background: var(--glass-field);
+  color: var(--ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toggle-filter-chip.is-active {
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--glass-line));
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.time-bucket-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 8px 0 11px;
+  border: 1px solid color-mix(in srgb, var(--brand) 38%, var(--glass-line));
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.time-bucket-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
 
 .list-empty {
   display: grid;
   justify-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 32px 16px;
   color: var(--muted);
   font-size: 12px;
@@ -1326,6 +2215,9 @@ onBeforeUnmount(() => {
 }
 
 .protocol-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 2px 6px;
   border-radius: 5px;
   background: var(--brand-soft);
@@ -1342,6 +2234,17 @@ onBeforeUnmount(() => {
   color: var(--danger);
   font-size: 10px;
   font-weight: 650;
+  white-space: nowrap;
+}
+
+.warned-badge {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .request-kinds {
@@ -1387,6 +2290,7 @@ onBeforeUnmount(() => {
 
 .redaction-comparison {
   display: grid;
+  justify-items: start;
   gap: 8px;
   margin-top: 4px;
 }
@@ -1394,15 +2298,36 @@ onBeforeUnmount(() => {
 .detail-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  align-items: center;
+  gap: 10px 16px;
   padding-top: 10px;
   color: var(--muted);
   font-size: 11px;
 }
 
+.detail-request-id,
+.placeholder-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.link-button {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--brand-deep);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
 .detail-meta code,
 .detail-hit code,
-.value-placeholder {
+.value-placeholder code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
@@ -1437,8 +2362,8 @@ onBeforeUnmount(() => {
 .action-tag {
   padding: 1px 6px;
   border-radius: 5px;
-  background: var(--info-soft);
-  color: var(--info);
+  background: var(--info-soft, var(--brand-soft));
+  color: var(--info, var(--brand-deep));
   font-size: 10px;
   font-weight: 650;
 }
@@ -1455,9 +2380,9 @@ onBeforeUnmount(() => {
 
 .value-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1.6fr) auto auto auto auto auto;
+  grid-template-columns: minmax(180px, 1.4fr) auto auto auto auto auto auto auto;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 10px 12px;
   border: 1px solid var(--glass-line);
   border-radius: 9px;
@@ -1465,18 +2390,26 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-.value-placeholder {
+.value-placeholder code {
   color: var(--ink);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .value-count,
+.value-requests,
 .value-restored,
 .value-time {
   color: var(--muted);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.value-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: end;
 }
 
 .kind-pill {
@@ -1487,6 +2420,15 @@ onBeforeUnmount(() => {
   font-size: 10px;
   font-weight: 650;
   white-space: nowrap;
+}
+
+.kind-pill-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+
+.kind-pill-btn.is-active {
+  border-color: currentColor;
 }
 
 .kind-pill.secret {
@@ -1504,15 +2446,35 @@ onBeforeUnmount(() => {
   color: var(--reasoning);
 }
 
-.more-kinds {
+.more-kinds,
+.more-kinds-btn {
   color: var(--muted);
   font-size: 10px;
   font-weight: 600;
 }
 
+.more-kinds-btn {
+  padding: 2px 7px;
+  border: 1px dashed var(--glass-line);
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
 .muted-copy {
+  margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+@media (max-width: 1080px) {
+  .redaction-insights {
+    grid-template-columns: 1fr;
+  }
+
+  .preview-columns {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 980px) {
@@ -1522,13 +2484,8 @@ onBeforeUnmount(() => {
   }
 
   .hero-actions,
-  .range-tabs,
+  .chart-controls,
   .kind-summary {
-    justify-self: start;
-    justify-content: flex-start;
-  }
-
-  .hero-actions {
     justify-content: flex-start;
   }
 }
@@ -1544,8 +2501,12 @@ onBeforeUnmount(() => {
     padding: 16px;
   }
 
+  .preview-auto-toggle {
+    margin-left: 0;
+  }
+
   .request-row {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 8px;
   }
 
@@ -1555,59 +2516,35 @@ onBeforeUnmount(() => {
     order: 3;
   }
 
-  .request-chevron {
-    display: none;
-  }
-
   .value-row {
     grid-template-columns: 1fr auto;
   }
 
-  .value-placeholder {
+  .value-placeholder,
+  .value-time,
+  .value-actions {
     grid-column: 1 / -1;
   }
 
-  .value-time {
-    grid-column: 1 / -1;
-  }
-
-  .list-filters {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    width: 100%;
-    gap: 8px;
-  }
-
-  .list-filters select {
-    width: 100%;
-    min-width: 0;
-    height: 40px;
-    font-size: 14px;
+  .value-actions {
+    justify-self: start;
   }
 
   .list-filters .search-box {
-    grid-column: 1 / -1;
-    width: 100%;
+    flex: 1 1 100%;
+    max-width: none;
     min-height: 40px;
   }
 
   .list-filters .search-box input {
-    flex: 1 1 auto;
-    width: 0;
-    min-width: 0;
-    height: 40px;
+    height: 38px;
     font-size: 16px;
-  }
-
-  .list-filters > .button {
-    grid-column: 1 / -1;
-    justify-self: end;
-    min-height: 38px;
   }
 }
 
 @media (prefers-reduced-transparency: reduce) {
   .redaction-hero,
+  .insight-card,
   .preview-panel,
   .config-summary,
   .redaction-list,

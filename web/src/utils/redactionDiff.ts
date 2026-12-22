@@ -9,15 +9,22 @@ export interface RedactionDiffLine {
   segments: RedactionDiffSegment[]
 }
 
+export interface RedactionDiffAlignedRow {
+  before: RedactionDiffLine | null
+  after: RedactionDiffLine | null
+  changed: boolean
+}
+
 export interface RedactionDiff {
   before: RedactionDiffLine[]
   after: RedactionDiffLine[]
   changedLines: number
   truncated: boolean
+  alignedRows?: RedactionDiffAlignedRow[]
 }
 
-export const MAX_DIFF_PREVIEW_CHARS = 100_000
-export const MAX_DIFF_PREVIEW_LINES = 500
+export const MAX_DIFF_PREVIEW_CHARS = 250_000
+export const MAX_DIFF_PREVIEW_LINES = 2_000
 
 interface LineAnchor {
   before: number
@@ -181,6 +188,7 @@ export function buildRedactionDiff(beforeBody: string, afterBody: string): Redac
   const anchors = findUniqueLineAnchors(before, after)
   const beforeLines: RedactionDiffLine[] = []
   const afterLines: RedactionDiffLine[] = []
+  const alignedRows: RedactionDiffAlignedRow[] = []
   let beforeCursor = 0
   let afterCursor = 0
   let changedLines = 0
@@ -193,25 +201,36 @@ export function buildRedactionDiff(beforeBody: string, afterBody: string): Redac
         const [beforeLine, afterLine, changed] = splitChangedLine(
           before[beforeCursor + offset], after[afterCursor + offset], beforeCursor + offset + 1,
         )
+        const rightLine = { ...afterLine, number: afterCursor + offset + 1 }
         beforeLines.push(beforeLine)
-        afterLines.push({ ...afterLine, number: afterCursor + offset + 1 })
+        afterLines.push(rightLine)
+        alignedRows.push({ before: beforeLine, after: rightLine, changed })
         if (changed) changedLines++
       }
       return
     }
-    for (let index = beforeCursor; index < beforeEnd; index++) beforeLines.push(changedLine(before[index], index + 1))
-    for (let index = afterCursor; index < afterEnd; index++) afterLines.push(changedLine(after[index], index + 1))
-    changedLines += Math.max(beforeCount, afterCount)
+    const maxCount = Math.max(beforeCount, afterCount)
+    for (let offset = 0; offset < maxCount; offset++) {
+      const leftLine = offset < beforeCount ? changedLine(before[beforeCursor + offset], beforeCursor + offset + 1) : null
+      const rightLine = offset < afterCount ? changedLine(after[afterCursor + offset], afterCursor + offset + 1) : null
+      if (leftLine) beforeLines.push(leftLine)
+      if (rightLine) afterLines.push(rightLine)
+      alignedRows.push({ before: leftLine, after: rightLine, changed: true })
+    }
+    changedLines += maxCount
   }
 
   for (const anchor of anchors) {
     appendGap(anchor.before, anchor.after)
-    beforeLines.push(unchangedLine(before[anchor.before], anchor.before + 1))
-    afterLines.push(unchangedLine(after[anchor.after], anchor.after + 1))
+    const leftAnchor = unchangedLine(before[anchor.before], anchor.before + 1)
+    const rightAnchor = unchangedLine(after[anchor.after], anchor.after + 1)
+    beforeLines.push(leftAnchor)
+    afterLines.push(rightAnchor)
+    alignedRows.push({ before: leftAnchor, after: rightAnchor, changed: false })
     beforeCursor = anchor.before + 1
     afterCursor = anchor.after + 1
   }
   appendGap(before.length, after.length)
 
-  return { before: beforeLines, after: afterLines, changedLines, truncated }
+  return { before: beforeLines, after: afterLines, changedLines, truncated, alignedRows }
 }

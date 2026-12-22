@@ -30,12 +30,14 @@ describe('RedactionBodyComparisonPanel', () => {
     })
     const loaded = (await server.ssrLoadModule('/src/components/RedactionBodyComparisonPanel.vue')).default
     const { descriptor } = parse(readFileSync(new URL('../src/components/RedactionBodyComparisonPanel.vue', import.meta.url), 'utf8'))
+    const stub = { render: () => null }
     view = {
       ...loaded,
       props: ['comparison'],
       ssrRender: undefined,
       render: compile(descriptor.template.content),
-      setup(props, context) { return { ...loaded.setup(props, context) } },
+      components: { Icon: stub, CopyButton: stub },
+      setup(props, context) { return { ...loaded.setup(props, context), Icon: stub, CopyButton: stub } },
     }
   })
 
