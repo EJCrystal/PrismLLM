@@ -415,9 +415,11 @@ async function saveCredentialPolicy(credential: ModelRouteCredential, weight: nu
     })
     updatePinSummary(saved)
     if (selectedModelId.value !== saved.modelId) return true
+    detailRequest++
+    loadingDetail.value = false
     detail.value = saved
     if (!draftChanged) pinDraft.value = detailPreferred(saved)
-    pinConflict.value = null
+    if (!(draftChanged && pinConflict.value !== null)) pinConflict.value = null
     if (disabled) notice.value = '已仅在当前模型禁用该密钥。'
     else if (credential.routeDisabled) notice.value = '已恢复该密钥在当前模型的使用。'
     else notice.value = `当前模型权重已设为 ${weight}。`

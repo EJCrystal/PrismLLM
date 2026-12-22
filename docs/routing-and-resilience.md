@@ -60,7 +60,7 @@ PrismLLM 定位为单实例自托管网关，在 PostgreSQL 持久化配置、�
 - PUT /admin/api/model-routes 设置或清除最多 3 个有序首选渠道，请求为 {modelId, preferredChannelIds, expectedRevision}，清除时提交空列表；兼容旧字段 pinnedChannelId。所选渠道必须当前至少拥有一个可用密钥。版本冲突返回 HTTP 409 model_route_pin_revision_changed；渠道无可用候选或列表无效返回 HTTP 400 invalid_model_route_pin。
 - PUT /admin/api/model-routes/credential-policy 调整某个密钥在当前模型的权重（1..100，默认 100）或禁用状态，请求为 {modelId, channelId, credentialType, credentialId, weight, disabled, expectedRevision}。策略按模型、渠道和密钥分别保存，不影响该密钥支持的其他模型；版本冲突返回 HTTP 409 model_route_pin_revision_changed，策略无效返回 HTTP 400 invalid_model_route_policy。
 
-revision 用于首选渠道和模型密钥策略更新的乐观锁；effectiveRevision 是模型候选池、首选渠道顺序及密钥策略的有效指纹，实时接口使用 routeFingerprint 表示。设置首选渠道或禁用密钥不会影响其他模型，也不会扩大模型授权范围。首选渠道暂时不可用时，其他合格密钥仍按顺序与质量分回退；渠道被删除后读取时会从首选列表中移除，若它是首个首选渠道则数据库清空 pinnedChannelId 并递增 revision 防止旧编辑覆盖。
+revision 用于首选渠道和模型密钥策略更新的乐观锁；effectiveRevision 是模型候选池、首选渠道顺序及密钥策略的有效指纹，实时接口使用 routeFingerprint 表示。设置首选渠道或禁用密钥不会影响其他模型，也不会扩大模型授权范围。首选渠道暂时不可用时，其他合格密钥仍按顺序与质量分回退；渠道被删除时数据库会从首选列表中移除该渠道、把 pinnedChannelId 更新为剩余列表的首个渠道并递增 revision，防止旧编辑覆盖。
 
 ### 3. 评分、缓存亲和与故障回退
 

@@ -56,6 +56,7 @@ const makeFixture = () => ({
   detailOverrides: new Map(),
   afterPinWrite: null,
   afterConflict: null,
+  policySaveWait: null,
   confirmResult: true,
   forceConflict: false,
 })
@@ -110,6 +111,7 @@ function createFetch(fixture) {
     }
     if (url.pathname === '/admin/api/model-routes/credential-policy' && method === 'PUT') {
       fixture.policyWrites.push(request.body)
+      if (fixture.policySaveWait) await fixture.policySaveWait
       const detail = fixture.details.get(request.body.modelId)
       const availableCredentials = detail.availableCredentials.map(item => {
         if (item.channelId !== request.body.channelId || item.credentialId !== request.body.credentialId) return item
@@ -1047,6 +1049,81 @@ describe('ModelRoutesView automatically generated pools', () => {
     await settle()
     assert.equal(fixture.pinWrites[0].expectedRevision, 1)
     assert.deepEqual(fixture.pinWrites[0].preferredChannelIds, ['channel-c'])
+  })
+
+  it('ignores a stale detail response that resolves after a credential policy save', async () => {
+    await mount()
+    const staleSnapshot = clone(fixture.details.get(modelA))
+    let finishPolicy
+    fixture.policySaveWait = new Promise(resolve => { finishPolicy = resolve })
+    const staleDetail = deferred()
+    fixture.detailOverrides.set(modelA, () => staleDetail.promise)
+
+    const card = () => [...host.querySelectorAll('.route-credential')].find(node => text(node).includes('渠道 C'))
+    const disable = [...card().querySelectorAll('button')].find(node => text(node) === '仅在此模型禁用')
+    disable.click()
+    await nextTick()
+
+    const search = host.querySelector('input[aria-label="搜索模型 ID"]')
+    search.value = modelA
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    button('搜索').click()
+    await settle()
+    assert.equal(fixture.policyWrites.length, 1)
+
+    finishPolicy()
+    await settle()
+    staleDetail.resolve(new Response(JSON.stringify(staleSnapshot)))
+    await settle()
+
+    assert.match(text(host.querySelector('[role="status"]')), /已仅在当前模型禁用该密钥/)
+    assert.match(text(card()), /仅此模型已禁用/)
+    assert.equal(text(host.querySelector('.route-detail-head p')), '1 / 3 个密钥当前可参与路由')
+    assert.equal(fixture.details.get(modelA).revision, 1)
+  })
+
+  it('keeps an unresolved preferred-channel conflict while saving a credential policy', async () => {
+    await mount()
+    const select = host.querySelector('select[aria-label="首选渠道"]')
+    select.value = 'channel-c'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    fixture.details.set(modelA, {
+      ...fixture.details.get(modelA),
+      pinnedChannelId: 'channel-a',
+      preferredChannelIds: ['channel-a'],
+      revision: 4,
+    })
+    fixture.forceConflict = true
+
+    button('保存首选渠道').click()
+    await settle()
+    assert.match(text(host.querySelector('.route-pin-conflict')), /当前保存值：渠道 A/)
+    assert.equal(select.value, 'channel-c')
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    assert.equal(confirmations.length, 0)
+
+    const card = [...host.querySelectorAll('.route-credential')].find(node => text(node).includes('渠道 A'))
+    const disable = [...card.querySelectorAll('button')].find(node => text(node) === '仅在此模型禁用')
+    disable.click()
+    await settle()
+    assert.match(text(host.querySelector('.route-pin-conflict')), /当前保存值：渠道 A/)
+    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-c')
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    assert.equal(confirmations.length, 0)
+
+    fixture.confirmResult = false
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(confirmations.length, 1)
+    assert.equal(fixture.pinWrites.length, 1)
+
+    fixture.confirmResult = true
+    button('保存首选渠道').click()
+    await settle()
+    assert.equal(fixture.pinWrites.length, 2)
+    assert.equal(fixture.pinWrites[1].expectedRevision, 6)
+    assert.deepEqual(fixture.pinWrites[1].preferredChannelIds, ['channel-c'])
   })
 
   it('shows an unavailable saved preferred channel and lets it be removed', async () => {

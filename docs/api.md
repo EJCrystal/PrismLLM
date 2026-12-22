@@ -258,7 +258,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 | PUT /admin/api/model-routes | 设置或清除有序首选渠道。管理员会话与 CSRF 必需；请求为 {modelId,preferredChannelIds,expectedRevision}，preferredChannelIds 最多 3 个且不能重复，清除时传 []。兼容旧字段 pinnedChannelId：未提供 preferredChannelIds 时按单个首选渠道处理，传 null 清除。成功返回同一快照的详情并递增 revision。 |
 | PUT /admin/api/model-routes/credential-policy | 调整单个密钥在当前模型的权重或禁用状态。请求为 {modelId,channelId,credentialType,credentialId,weight,disabled,expectedRevision}；weight 范围 1..100（默认 100），disabled 为布尔值。仅影响指定模型，不影响该密钥支持的其他模型。成功返回同一快照的详情并递增 revision。 |
 
-模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。首选渠道被删除后，读取时会从 preferredChannelIds 中移除；若它是首个首选渠道，数据库清空 pinnedChannelId 并递增 revision。模型离线或失去映射时仍可清除已有首选渠道，没有可用渠道映射时 effectiveRevision 为空。模型既无映射也未设首选时返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin；密钥不属于模型候选池、权重无效或类型不支持时返回 400 invalid_model_route_policy。池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选且未被该模型禁用的密钥，totalCount 包含池中不可用密钥。
+模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。首选渠道被删除时，数据库会从 preferredChannelIds 中移除该渠道、把 pinnedChannelId 更新为剩余列表的首个渠道（无剩余时为空）并递增 revision。模型离线或失去映射时仍可清除已有首选渠道，没有可用渠道映射时 effectiveRevision 为空。模型既无映射也未设首选时返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin；密钥不属于模型候选池、权重无效或类型不支持时返回 400 invalid_model_route_policy。池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选且未被该模型禁用的密钥，totalCount 包含池中不可用密钥。
 
 示例：{ "modelId": "team/chat", "preferredChannelIds": ["channel-a", "channel-b", "channel-c"], "expectedRevision": 0 }。清除首选渠道时提交 "preferredChannelIds": []；旧客户端也可提交 "pinnedChannelId": null。
 

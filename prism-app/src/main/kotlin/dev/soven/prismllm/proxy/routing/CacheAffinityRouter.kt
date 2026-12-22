@@ -109,7 +109,7 @@ class CacheAffinityRouter(
             }
         ) {
             val preferredOrder = promote(home.credential, preferred)
-            return Order(if (firstPreferredGroup != null) preferredOrder + base.filterNot { it in preferred } else preferredOrder, home.version)
+            return Order(if (firstPreferredGroup != null) preferredOrder + base.drop(preferred.size) else preferredOrder, home.version)
         }
         // Home 不再可用或评分更低时不改变当前评分顺序。
         return Order(base, home.version)

@@ -425,6 +425,19 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(second.id, detail["pinnedChannelId"]!!.jsonPrimitive.content)
             assertEquals("2", detail["revision"]!!.jsonPrimitive.content)
             assertEquals(second.id, app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).first().channel.id)
+
+            assertTrue(app.channelRepository.delete(second.id))
+            val afterSecondDelete = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals(
+                listOf(third.id),
+                afterSecondDelete["preferredChannelIds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+            assertEquals(third.id, afterSecondDelete["pinnedChannelId"]!!.jsonPrimitive.content)
+            assertEquals("3", afterSecondDelete["revision"]!!.jsonPrimitive.content)
+            assertEquals(third.id, app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).first().channel.id)
         }
     }
 
