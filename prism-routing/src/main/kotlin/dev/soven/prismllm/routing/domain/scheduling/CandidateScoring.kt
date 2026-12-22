@@ -37,8 +37,7 @@ internal class CandidateScoring {
         }.coerceAtLeast(1)
         val coldStart = candidates.size > 1 && candidates.all { candidate ->
             val value = values.getValue(candidate.key)
-            value.samples < 20 && value.liveSamples < 5 &&
-                (occupancy[CandidateLoadKey(candidate.channel.id, candidate.credential.id)] ?: 0) == 0
+            value.samples < 20 && value.liveSamples < 5
         }
 
         return buildMap {
@@ -68,11 +67,11 @@ internal class CandidateScoring {
                         1.0 - (latencyMs / if (stream) 30_000.0 else 60_000.0).coerceIn(0.0, 1.0)
                     }
                     val active = occupancy[CandidateLoadKey(candidate.channel.id, candidate.credential.id)] ?: 0
-                    val success = successValue * (4.0 / 9.0)
-                    val latency = latencyValue * (3.0 / 9.0)
-                    val load = (1.0 - active.toDouble() / maxLoad).coerceIn(0.0, 1.0) * (2.0 / 9.0)
+                    val success = successValue * (4.0 / 7.0)
+                    val latency = latencyValue * (3.0 / 7.0)
+                    val load = (1.0 - active.toDouble() / maxLoad).coerceIn(0.0, 1.0)
                     CandidateScore(
-                        total = success + latency + load,
+                        total = success + latency,
                         success = success,
                         latency = latency,
                         load = load,

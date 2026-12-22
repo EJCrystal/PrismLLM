@@ -304,7 +304,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(text(scores[0]), /样本不足/)
     assert.match(text(scores[0]), /中性值/)
     assert.match(text(scores[0]), /非流式 · 总耗时/)
-    assert.match(text(scores[1]), /空闲度贡献20.0/)
+    assert.match(text(scores[1]), /空闲度（同分参考）20.0/)
     assert.doesNotMatch(text(scores[1]), /权重贡献/)
     assert.match(text(scores[1]), /2 个别名取均值/)
     assert.match(text(host.querySelector('.routing-score-unavailable')), /当前参考分 —/)
@@ -407,7 +407,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     score.dispatchEvent(new Event('toggle'))
     await settle()
     assert.match(text(score), /未参与排序/)
-    assert.match(text(score), /综合评分决定候选尝试顺序/)
+    assert.match(text(score), /综合评分由成功率和延迟决定/)
     assert.match(text(score), /3 个别名取均值/)
   })
 

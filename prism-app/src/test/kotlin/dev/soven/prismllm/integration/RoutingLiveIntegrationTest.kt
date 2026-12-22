@@ -185,7 +185,8 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             try {
                 val after = live()
                 val updated = current(after, firstCandidate.credential.id).getValue("score").jsonObject
-                assertEquals(2.0 / 9.0, currentBefore.getValue("load").jsonPrimitive.double - updated.getValue("load").jsonPrimitive.double, 0.000001)
+                assertEquals(1.0, currentBefore.getValue("load").jsonPrimitive.double - updated.getValue("load").jsonPrimitive.double, 0.000001)
+                assertEquals(currentBefore.getValue("total").jsonPrimitive.double, updated.getValue("total").jsonPrimitive.double, 0.000001)
                 assertTrue(updated.getValue("sampledAt").jsonPrimitive.long >= currentBefore.getValue("sampledAt").jsonPrimitive.long)
                 assertEquals(frozen, frozenCandidates(after))
                 assertEquals(
