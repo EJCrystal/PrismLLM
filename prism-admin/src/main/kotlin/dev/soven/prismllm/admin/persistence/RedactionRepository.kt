@@ -10,6 +10,7 @@ import dev.soven.prismllm.shared.redaction.RedactionHitSummary
 import dev.soven.prismllm.shared.redaction.RedactionSessionSummary
 import dev.soven.prismllm.shared.redaction.RedactionSettings
 import dev.soven.prismllm.shared.redaction.normalizeRedactionSettings
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.NonCancellable
@@ -146,7 +147,11 @@ class RedactionRepository(
     ): RedactionStatsRecord = suspendTransaction(database) {
         val to = nowMs()
         val windowDays = days.coerceIn(1, 90)
-        val from = to - windowDays * DAY_MS
+        val zone = timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            runCatching { ZoneId.of(name) }.getOrNull()
+        }
+        val offset = timezoneOffsetMinutes.coerceIn(-840, 840) * 60_000L
+        val from = windowStartMs(to, windowDays, zone, offset)
         val summary = exec(
             """
             select count(*) as requests,
@@ -184,11 +189,11 @@ class RedactionRepository(
             }
         }.orEmpty()
 
-        val byModel = exec(
+        val allModels = exec(
             """
             select model_alias as name, count(*) as requests, coalesce(sum(masked_count), 0) as masked_count
             from redaction_request_logs where created_at >= ?
-            group by model_alias order by masked_count desc, requests desc, model_alias limit 10
+            group by model_alias order by masked_count desc, requests desc, model_alias limit 200
             """.trimIndent(),
             listOf(LongColumnType() to from),
         ) { result ->
@@ -196,14 +201,15 @@ class RedactionRepository(
                 while (result.next()) add(RedactionGroupCount(null, result.getString("name"), result.getLong("requests"), result.getLong("masked_count")))
             }
         }.orEmpty()
+        val byModel = allModels.take(10)
 
-        val byClientKey = exec(
+        val allClientKeys = exec(
             """
             select coalesce(client_key_id, '$UNASSIGNED_CLIENT_KEY') as id,
                    coalesce(max(client_key_name), client_key_id, '未知密钥') as name,
                    count(*) as requests, coalesce(sum(masked_count), 0) as masked_count
             from redaction_request_logs where created_at >= ?
-            group by client_key_id order by masked_count desc, requests desc limit 10
+            group by client_key_id order by masked_count desc, requests desc limit 200
             """.trimIndent(),
             listOf(LongColumnType() to from),
         ) { result ->
@@ -218,15 +224,16 @@ class RedactionRepository(
                 )
             }
         }.orEmpty()
+        val byClientKey = allClientKeys.take(10)
 
-        val zone = timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
-            runCatching { ZoneId.of(name) }.getOrNull()
-        }
         val daily = if (zone != null) {
             exec(
                 """
                 select (to_timestamp(created_at / 1000.0) at time zone ?)::date as day,
-                       count(*) as requests, coalesce(sum(masked_count), 0) as masked_count
+                       count(*) as requests,
+                       coalesce(sum(masked_count), 0) as masked_count,
+                       coalesce(sum(warned_count), 0) as warned_count,
+                       coalesce(sum(case when blocked then 1 else 0 end), 0) as blocked_requests
                 from redaction_request_logs where created_at >= ?
                 group by day order by day
                 """.trimIndent(),
@@ -240,18 +247,23 @@ class RedactionRepository(
                                 bucketStart = day.atStartOfDay(zone).toInstant().toEpochMilli(),
                                 requests = result.getLong("requests"),
                                 maskedCount = result.getLong("masked_count"),
+                                warnedCount = result.getLong("warned_count"),
+                                blockedRequests = result.getLong("blocked_requests"),
                             ),
                         )
                     }
                 }
             }.orEmpty()
         } else {
-            val offset = timezoneOffsetMinutes.coerceIn(-840, 840) * 60_000L
             val width = DAY_MS
             val firstBucket = Math.floorDiv(from + offset, width)
             exec(
                 """
-                select ((created_at + ?) / ? - ?) as bucket, count(*) as requests, coalesce(sum(masked_count), 0) as masked_count
+                select ((created_at + ?) / ? - ?) as bucket,
+                       count(*) as requests,
+                       coalesce(sum(masked_count), 0) as masked_count,
+                       coalesce(sum(warned_count), 0) as warned_count,
+                       coalesce(sum(case when blocked then 1 else 0 end), 0) as blocked_requests
                 from redaction_request_logs where created_at >= ?
                 group by bucket order by bucket
                 """.trimIndent(),
@@ -268,16 +280,83 @@ class RedactionRepository(
                             bucketStart = (firstBucket + result.getLong("bucket")) * width - offset,
                             requests = result.getLong("requests"),
                             maskedCount = result.getLong("masked_count"),
+                            warnedCount = result.getLong("warned_count"),
+                            blockedRequests = result.getLong("blocked_requests"),
                         ),
                     )
                 }
             }.orEmpty()
         }
 
+        val hourly = if (windowDays == 1) {
+            if (zone != null) {
+                exec(
+                    """
+                    select (extract(epoch from (date_trunc('hour', to_timestamp(created_at / 1000.0) at time zone ?) at time zone ?))::bigint * 1000) as bucket_start,
+                           count(*) as requests,
+                           coalesce(sum(masked_count), 0) as masked_count,
+                           coalesce(sum(warned_count), 0) as warned_count,
+                           coalesce(sum(case when blocked then 1 else 0 end), 0) as blocked_requests
+                    from redaction_request_logs where created_at >= ?
+                    group by bucket_start order by bucket_start
+                    """.trimIndent(),
+                    listOf(TextColumnType() to zone.id, TextColumnType() to zone.id, LongColumnType() to from),
+                ) { result ->
+                    buildList {
+                        while (result.next()) add(
+                            RedactionDailyPoint(
+                                bucketStart = result.getLong("bucket_start"),
+                                requests = result.getLong("requests"),
+                                maskedCount = result.getLong("masked_count"),
+                                warnedCount = result.getLong("warned_count"),
+                                blockedRequests = result.getLong("blocked_requests"),
+                            ),
+                        )
+                    }
+                }.orEmpty()
+            } else {
+                val width = HOUR_MS
+                val firstBucket = Math.floorDiv(from + offset, width)
+                exec(
+                    """
+                    select ((created_at + ?) / ? - ?) as bucket,
+                           count(*) as requests,
+                           coalesce(sum(masked_count), 0) as masked_count,
+                           coalesce(sum(warned_count), 0) as warned_count,
+                           coalesce(sum(case when blocked then 1 else 0 end), 0) as blocked_requests
+                    from redaction_request_logs where created_at >= ?
+                    group by bucket order by bucket
+                    """.trimIndent(),
+                    listOf(
+                        LongColumnType() to offset,
+                        LongColumnType() to width,
+                        LongColumnType() to firstBucket,
+                        LongColumnType() to from,
+                    ),
+                ) { result ->
+                    buildList {
+                        while (result.next()) add(
+                            RedactionDailyPoint(
+                                bucketStart = (firstBucket + result.getLong("bucket")) * width - offset,
+                                requests = result.getLong("requests"),
+                                maskedCount = result.getLong("masked_count"),
+                                warnedCount = result.getLong("warned_count"),
+                                blockedRequests = result.getLong("blocked_requests"),
+                            ),
+                        )
+                    }
+                }.orEmpty()
+            }
+        } else {
+            emptyList()
+        }
+
         val topValues = exec(
             """
             select placeholder, kind, coalesce(sum(request_count), 0) as count,
-                   coalesce(sum(restored_count), 0) as restored_count, max(created_at) as last_seen
+                   coalesce(sum(restored_count), 0) as restored_count, max(created_at) as last_seen,
+                   count(distinct request_id) as request_count,
+                   coalesce(sum(case when action = 'mask' and restored_count = 0 then 1 else 0 end), 0) as unrecovered_requests
             from redaction_hits where created_at >= ?
             group by placeholder, kind order by count desc, last_seen desc limit 10
             """.trimIndent(),
@@ -291,6 +370,8 @@ class RedactionRepository(
                         count = result.getLong("count"),
                         restoredCount = result.getLong("restored_count"),
                         lastSeenAt = result.getLong("last_seen"),
+                        requestCount = result.getLong("request_count"),
+                        unrecoveredRequests = result.getLong("unrecovered_requests"),
                     ),
                 )
             }
@@ -312,6 +393,9 @@ class RedactionRepository(
             byClientKey = byClientKey,
             daily = daily,
             topValues = topValues,
+            hourly = hourly,
+            availableModels = allModels.map { it.name },
+            availableClientKeys = allClientKeys,
         )
     }
 
@@ -322,13 +406,38 @@ class RedactionRepository(
         clientKeyId: String? = null,
         query: String? = null,
         beforeId: Long? = null,
+        beforeCreatedAt: Long? = null,
+        kind: String? = null,
+        protocol: String? = null,
+        action: String? = null,
+        blocked: Boolean? = null,
+        unrecoveredOnly: Boolean = false,
+        fromOverride: Long? = null,
+        toOverride: Long? = null,
+        timezoneOffsetMinutes: Int = 0,
+        timezone: String? = null,
     ): List<RedactionRequestRecord> = suspendTransaction(database) {
-        val from = nowMs() - days.coerceIn(1, 90) * DAY_MS
+        val windowDays = days.coerceIn(1, 90)
+        val zone = timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            runCatching { ZoneId.of(name) }.getOrNull()
+        }
+        val offset = timezoneOffsetMinutes.coerceIn(-840, 840) * 60_000L
+        val from = fromOverride ?: windowStartMs(nowMs(), windowDays, zone, offset)
         val conditions = mutableListOf("r.created_at >= ?")
         val args = mutableListOf<Pair<org.jetbrains.exposed.v1.core.IColumnType<*>, Any?>>(LongColumnType() to from)
+        if (toOverride != null) {
+            conditions += "r.created_at < ?"
+            args += LongColumnType() to toOverride
+        }
         if (beforeId != null) {
-            conditions += "(r.created_at, r.id) < (select created_at, id from redaction_request_logs where id = ?)"
-            args += LongColumnType() to beforeId
+            if (beforeCreatedAt != null) {
+                conditions += "(r.created_at, r.id) < (?, ?)"
+                args += LongColumnType() to beforeCreatedAt
+                args += LongColumnType() to beforeId
+            } else {
+                conditions += "(r.created_at, r.id) < (select created_at, id from redaction_request_logs where id = ?)"
+                args += LongColumnType() to beforeId
+            }
         }
         if (!model.isNullOrBlank()) {
             conditions += "r.model_alias = ?"
@@ -343,9 +452,29 @@ class RedactionRepository(
                 args += TextColumnType() to trimmed
             }
         }
+        if (!protocol.isNullOrBlank()) {
+            conditions += "r.protocol = ?"
+            args += TextColumnType() to protocol.trim()
+        }
+        if (!kind.isNullOrBlank()) {
+            conditions += "exists (select 1 from redaction_hits h where h.request_id = r.request_id and h.kind = ?)"
+            args += TextColumnType() to kind.trim().uppercase()
+        }
+        when (action?.trim()?.lowercase()) {
+            "block" -> conditions += "r.blocked = true"
+            "warn" -> conditions += "r.warned_count > 0"
+            "mask" -> conditions += "r.masked_count > 0"
+        }
+        if (blocked != null) {
+            conditions += "r.blocked = ?"
+            args += org.jetbrains.exposed.v1.core.BooleanColumnType() to blocked
+        }
+        if (unrecoveredOnly) {
+            conditions += "r.unrecovered_count > 0"
+        }
         if (!query.isNullOrBlank()) {
-            val like = "%" + query.trim().replace("%", "\\%").replace("_", "\\_") + "%"
-            conditions += "(r.request_id ilike ? or exists (select 1 from redaction_hits h where h.request_id = r.request_id and (h.placeholder ilike ? or h.kind ilike ?)))"
+            val like = "%" + escapeLike(query.trim()) + "%"
+            conditions += "(r.request_id ilike ? escape '\\' or exists (select 1 from redaction_hits h where h.request_id = r.request_id and (h.placeholder ilike ? escape '\\' or h.kind ilike ? escape '\\')))"
             args += TextColumnType() to like
             args += TextColumnType() to like
             args += TextColumnType() to like
@@ -427,10 +556,20 @@ class RedactionRepository(
     suspend fun listValues(
         days: Int,
         limit: Int,
+        offset: Int = 0,
         kind: String? = null,
         query: String? = null,
+        sort: String? = null,
+        unrecoveredOnly: Boolean = false,
+        timezoneOffsetMinutes: Int = 0,
+        timezone: String? = null,
     ): List<RedactionValueRecord> = suspendTransaction(database) {
-        val from = nowMs() - days.coerceIn(1, 90) * DAY_MS
+        val windowDays = days.coerceIn(1, 90)
+        val zone = timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            runCatching { ZoneId.of(name) }.getOrNull()
+        }
+        val tzOffset = timezoneOffsetMinutes.coerceIn(-840, 840) * 60_000L
+        val from = windowStartMs(nowMs(), windowDays, zone, tzOffset)
         val conditions = mutableListOf("created_at >= ?")
         val args = mutableListOf<Pair<org.jetbrains.exposed.v1.core.IColumnType<*>, Any?>>(LongColumnType() to from)
         if (!kind.isNullOrBlank()) {
@@ -438,18 +577,35 @@ class RedactionRepository(
             args += TextColumnType() to kind.trim().uppercase()
         }
         if (!query.isNullOrBlank()) {
-            val like = "%" + query.trim().replace("%", "\\%").replace("_", "\\_") + "%"
-            conditions += "(placeholder ilike ? or kind ilike ?)"
+            val like = "%" + escapeLike(query.trim()) + "%"
+            conditions += "(placeholder ilike ? escape '\\' or kind ilike ? escape '\\')"
             args += TextColumnType() to like
             args += TextColumnType() to like
         }
+        val havingClause = if (unrecoveredOnly) {
+            "having coalesce(sum(case when action = 'mask' and restored_count = 0 then 1 else 0 end), 0) > 0"
+        } else {
+            ""
+        }
+        val orderBy = when (sort?.trim()?.lowercase()) {
+            "recent" -> "last_seen desc, count desc, placeholder asc"
+            "unrecovered" -> "unrecovered_requests desc, count desc, last_seen desc, placeholder asc"
+            "requests" -> "request_count desc, count desc, last_seen desc, placeholder asc"
+            else -> "count desc, last_seen desc, placeholder asc"
+        }
         val sql = """
             select placeholder, kind, coalesce(sum(request_count), 0) as count,
-                   coalesce(sum(restored_count), 0) as restored_count, max(created_at) as last_seen
+                   coalesce(sum(restored_count), 0) as restored_count, max(created_at) as last_seen,
+                   count(distinct request_id) as request_count,
+                   coalesce(sum(case when action = 'mask' and restored_count = 0 then 1 else 0 end), 0) as unrecovered_requests
             from redaction_hits where ${conditions.joinToString(" and ")}
-            group by placeholder, kind order by count desc, last_seen desc limit ?
+            group by placeholder, kind
+            $havingClause
+            order by $orderBy
+            limit ? offset ?
         """.trimIndent()
         args += org.jetbrains.exposed.v1.core.IntegerColumnType() to limit.coerceIn(1, 200)
+        args += org.jetbrains.exposed.v1.core.IntegerColumnType() to offset.coerceAtLeast(0)
         exec(sql, args) { result ->
             buildList {
                 while (result.next()) add(
@@ -459,11 +615,31 @@ class RedactionRepository(
                         count = result.getLong("count"),
                         restoredCount = result.getLong("restored_count"),
                         lastSeenAt = result.getLong("last_seen"),
+                        requestCount = result.getLong("request_count"),
+                        unrecoveredRequests = result.getLong("unrecovered_requests"),
                     ),
                 )
             }
         }.orEmpty()
     }
+
+    private fun windowStartMs(now: Long, windowDays: Int, zone: ZoneId?, offsetMs: Long): Long {
+        if (windowDays <= 1) return now - DAY_MS
+        return if (zone != null) {
+            Instant.ofEpochMilli(now)
+                .atZone(zone)
+                .toLocalDate()
+                .minusDays((windowDays - 1).toLong())
+                .atStartOfDay(zone)
+                .toInstant()
+                .toEpochMilli()
+        } else {
+            (Math.floorDiv(now + offsetMs, DAY_MS) - (windowDays - 1).toLong()) * DAY_MS - offsetMs
+        }
+    }
+
+    private fun escapeLike(raw: String): String =
+        raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     suspend fun deleteOlderThan(cutoff: Long): Long = suspendTransaction(database) {
         RedactionHitsTable.deleteWhere { createdAt less cutoff }.toLong() +
@@ -510,6 +686,7 @@ class RedactionRepository(
 
     private companion object {
         const val SINGLETON_ID = 1
+        const val HOUR_MS = 3_600_000L
         const val DAY_MS = 86_400_000L
         const val UNASSIGNED_CLIENT_KEY = "__unassigned_key__"
     }

@@ -30,17 +30,17 @@
 
 ## 管理台与 API
 
-管理台「脱敏」页提供总览、按请求/按值记录、试一试预览和策略设置。对应接口：
+管理台「脱敏」页提供总览（含 1/7/30/90 天范围、1 天按小时与多天按日趋势、热门模型/密钥/高频值下钻）、按请求/按值记录（支持类型、协议、动作、未恢复、时段筛选及「按值」排序分页与反查请求）、纯文本/JSON 请求体「试一试」预览，以及支持按类型覆盖动作和草稿预览的策略设置。对应接口：
 
 - `GET /admin/api/redaction/settings`、`PUT /admin/api/redaction/settings`
-- `POST /admin/api/redaction/preview`
-- `GET /admin/api/redaction/stats?days=7`
-- `GET /admin/api/redaction/requests?days=7&limit=100`
-- `GET /admin/api/redaction/values?days=7&limit=100`
+- `POST /admin/api/redaction/preview`（支持 `mode: "text" | "json"` 与未保存 `settings` 草稿）
+- `GET /admin/api/redaction/stats?days=7`（含 `hourly`、`warnedCount`、`availableModels`、`availableClientKeys`）
+- `GET /admin/api/redaction/requests?days=7&limit=100`（支持 `beforeId`、`beforeCreatedAt`、`model`、`clientKeyId`、`kind`、`protocol`、`action`、`blocked`、`unrecoveredOnly`、`from`、`to`、`q`）
+- `GET /admin/api/redaction/values?days=7&limit=100`（支持 `offset`、`kind`、`sort`、`unrecoveredOnly`、`q`）
 
 「按请求」默认只展示最近 25 条，可选择每批 25、50 或 100 条。只有点击底部「加载更早记录」才会继续请求并追加下一批，不随滚动自动加载；筛选、时间范围、每批条数变更或手动刷新会重新从第一批开始。
 
-请求列表接口支持可选查询参数 `beforeId`，取上一批最后一条记录的 `id`，并保留原来的筛选参数即可读取下一批。排序仍为请求时间倒序，同一时间按 ID 倒序；未传游标时保持原有行为和默认条数。
+请求列表接口支持可选查询参数 `beforeId`（推荐同时传入 `beforeCreatedAt`，避免游标行恰好被并发清理导致翻页中断），取上一批最后一条记录的 `id` 与 `createdAt`，并保留原来的筛选参数即可读取下一批。排序仍为请求时间倒序，同一时间按 ID 倒序；未传游标时保持原有行为和默认条数。
 
 ## 存储与保留
 

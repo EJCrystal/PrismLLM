@@ -90,7 +90,26 @@ class RedactionSession(
             val previewHits = currentHits(includeValues = true)
             val wasBlocked = blocked
             val restoredText = restoreText(maskedText, escaped = false)
-            RedactionPreviewResult(maskedText, restoredText, previewHits, wasBlocked)
+            RedactionPreviewResult(maskedText, restoredText, previewHits, wasBlocked, unrecoveredPlaceholders.toList())
+        } finally {
+            collectPreviewValues = false
+        }
+    }
+
+    fun previewJson(request: JsonObject): RedactionPreviewResult {
+        collectPreviewValues = true
+        return try {
+            val masked = maskRequest(request).element
+            val previewHits = currentHits(includeValues = true)
+            val wasBlocked = blocked
+            val restored = restoreJsonElement(masked)
+            RedactionPreviewResult(
+                maskedText = PREVIEW_PRETTY_JSON.encodeToString(JsonElement.serializer(), masked),
+                restoredText = PREVIEW_PRETTY_JSON.encodeToString(JsonElement.serializer(), restored),
+                hits = previewHits,
+                blocked = wasBlocked,
+                unrecoveredPlaceholders = unrecoveredPlaceholders.toList(),
+            )
         } finally {
             collectPreviewValues = false
         }
@@ -790,6 +809,7 @@ class RedactionSession(
     private data class Wildcard(val parts: List<String>)
 
     private companion object {
+        val PREVIEW_PRETTY_JSON = Json { prettyPrint = true }
         val WILDCARD_KINDS = setOf(
             "SECRET", "EMAIL", "PHONE", "ID_CARD", "BANK_CARD", "SSN", "PASSPORT", "IBAN", "BIRTHDAY", "MAC", "IP", "TERM",
         )

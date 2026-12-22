@@ -248,4 +248,72 @@ class RedactionRepositoryTest {
         assertTrue(daily.any { it.bucketStart == expectedOct31 && it.maskedCount == 1L })
     }
 
+    @Test
+    fun `supports hourly stats, extended filters, cursor fallback with timestamp, and value sorting`() = runBlocking<Unit> {
+        val zone = ZoneId.of("UTC")
+        val repository = RedactionRepository(factory.database, nowMs = { now })
+        val maskSummary = RedactionSessionSummary(
+            hitCount = 1,
+            maskedCount = 1,
+            warnedCount = 0,
+            blocked = false,
+            restoredCount = 0,
+            unrecoveredCount = 1,
+            kinds = mapOf("API_KEY" to 1),
+            hits = listOf(RedactionHitSummary("{{API_KEY_x2k3m4n5}}", "API_KEY", "mask", 1, 0)),
+        )
+        val warnSummary = RedactionSessionSummary(
+            hitCount = 2,
+            maskedCount = 0,
+            warnedCount = 2,
+            blocked = false,
+            restoredCount = 0,
+            unrecoveredCount = 0,
+            kinds = mapOf("EMAIL" to 2),
+            hits = listOf(RedactionHitSummary("{{EMAIL_w2k3m4n5}}", "EMAIL", "warn", 2, 0)),
+        )
+        val blockedSummary = RedactionSessionSummary(
+            hitCount = 1,
+            maskedCount = 1,
+            warnedCount = 0,
+            blocked = true,
+            restoredCount = 0,
+            unrecoveredCount = 0,
+            kinds = mapOf("PRIVATE_KEY" to 1),
+            hits = listOf(RedactionHitSummary("{{PRIVATE_KEY_b2k3m4n5}}", "PRIVATE_KEY", "block", 1, 0)),
+        )
+        val reqMaskId = repository.record("req-mask", now - 1_000, "k1", "K1", "m1", "chat_completions", maskSummary)!!
+        repository.record("req-warn", now - 2_000, "k2", "K2", "m2", "responses", warnSummary)
+        repository.record("req-block", now - 3_000, "k3", "K3", "m3", "messages", blockedSummary)
+
+        val stats = repository.stats(1, 0, zone.id)
+        assertTrue(stats.hourly.isNotEmpty())
+        assertEquals(2L, stats.warnedCount)
+        assertEquals(1L, stats.blockedRequests)
+        assertEquals(3, stats.availableModels.size)
+        assertEquals(3, stats.availableClientKeys.size)
+
+        assertEquals(listOf("req-warn"), repository.listRequests(7, 10, action = "warn").map { it.requestId })
+        assertEquals(listOf("req-block"), repository.listRequests(7, 10, blocked = true).map { it.requestId })
+        assertEquals(listOf("req-mask"), repository.listRequests(7, 10, unrecoveredOnly = true).map { it.requestId })
+        assertEquals(listOf("req-warn"), repository.listRequests(7, 10, protocol = "responses", kind = "EMAIL").map { it.requestId })
+        assertEquals(
+            listOf("req-warn", "req-block"),
+            repository.listRequests(7, 10, beforeId = reqMaskId, beforeCreatedAt = now - 1_000).map { it.requestId },
+        )
+        // 即使游标行已不存在，携带 beforeCreatedAt 仍能继续向后翻页。
+        assertEquals(
+            listOf("req-warn", "req-block"),
+            repository.listRequests(7, 10, beforeId = reqMaskId, beforeCreatedAt = now - 1_500).map { it.requestId },
+        )
+
+        val unrecoveredValues = repository.listValues(7, 10, unrecoveredOnly = true, sort = "unrecovered")
+        assertEquals(listOf("{{API_KEY_x2k3m4n5}}"), unrecoveredValues.map { it.placeholder })
+        assertEquals(1L, unrecoveredValues.single().requestCount)
+        assertEquals(1L, unrecoveredValues.single().unrecoveredRequests)
+
+        val pagedValues = repository.listValues(7, 1, offset = 1, sort = "count")
+        assertEquals(1, pagedValues.size)
+    }
+
 }

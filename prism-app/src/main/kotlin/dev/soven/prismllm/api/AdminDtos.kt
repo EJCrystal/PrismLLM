@@ -1957,6 +1957,7 @@ data class RedactionSettingsResponse(
     val updatedAt: Long,
     val kinds: List<RedactionKindResponse>,
     val categoryOptions: List<RedactionCategoryResponse>,
+    val requestBodyLoggingEnabled: Boolean = true,
 )
 
 @Serializable
@@ -1977,6 +1978,7 @@ data class UpdateRedactionSettingsRequest(
 @Serializable
 data class RedactionPreviewRequest(
     val text: String,
+    val mode: String = "text",
     val settings: UpdateRedactionSettingsRequest? = null,
 )
 
@@ -1995,6 +1997,7 @@ data class RedactionPreviewResponse(
     val restoredText: String,
     val hits: List<RedactionPreviewHitResponse>,
     val blocked: Boolean,
+    val unrecoveredPlaceholders: List<String> = emptyList(),
 )
 
 @Serializable
@@ -2013,6 +2016,8 @@ data class RedactionDailyPointResponse(
     val bucketStart: Long,
     val requests: Long,
     val maskedCount: Long,
+    val warnedCount: Long = 0,
+    val blockedRequests: Long = 0,
 )
 
 @Serializable
@@ -2022,6 +2027,8 @@ data class RedactionValueResponse(
     val count: Long,
     val restoredCount: Long,
     val lastSeenAt: Long,
+    val requestCount: Long = 0,
+    val unrecoveredRequests: Long = 0,
 )
 
 @Serializable
@@ -2041,6 +2048,9 @@ data class RedactionStatsResponse(
     val byClientKey: List<RedactionGroupCountResponse>,
     val daily: List<RedactionDailyPointResponse>,
     val topValues: List<RedactionValueResponse>,
+    val hourly: List<RedactionDailyPointResponse> = emptyList(),
+    val availableModels: List<String> = emptyList(),
+    val availableClientKeys: List<RedactionGroupCountResponse> = emptyList(),
 )
 
 @Serializable
@@ -2072,7 +2082,7 @@ data class RedactionRequestResponse(
     val redactionComparisonAvailable: Boolean = false,
 )
 
-fun RedactionSettings.toResponse(): RedactionSettingsResponse = RedactionSettingsResponse(
+fun RedactionSettings.toResponse(requestBodyLoggingEnabled: Boolean = true): RedactionSettingsResponse = RedactionSettingsResponse(
     enabled = enabled,
     secretsEnabled = secretsEnabled,
     personalEnabled = personalEnabled,
@@ -2087,6 +2097,7 @@ fun RedactionSettings.toResponse(): RedactionSettingsResponse = RedactionSetting
     updatedAt = updatedAt,
     kinds = REDACTION_KINDS.map { RedactionKindResponse(it.id, it.label, it.group) },
     categoryOptions = REDACTION_CATEGORIES.map { RedactionCategoryResponse(it.id, it.label, it.defaultOn) },
+    requestBodyLoggingEnabled = requestBodyLoggingEnabled,
 )
 
 fun UpdateRedactionSettingsRequest.toDomain(): RedactionSettings {
@@ -2123,12 +2134,21 @@ fun RedactionStatsRecord.toResponse(): RedactionStatsResponse = RedactionStatsRe
     byKind = byKind.map { RedactionKindCountResponse(it.kind, it.count) },
     byModel = byModel.map { RedactionGroupCountResponse(it.id, it.name, it.requests, it.maskedCount) },
     byClientKey = byClientKey.map { RedactionGroupCountResponse(it.id, it.name, it.requests, it.maskedCount) },
-    daily = daily.map { RedactionDailyPointResponse(it.bucketStart, it.requests, it.maskedCount) },
-    topValues = topValues.map { RedactionValueResponse(it.placeholder, it.kind, it.count, it.restoredCount, it.lastSeenAt) },
+    daily = daily.map {
+        RedactionDailyPointResponse(it.bucketStart, it.requests, it.maskedCount, it.warnedCount, it.blockedRequests)
+    },
+    topValues = topValues.map { it.toResponse() },
+    hourly = hourly.map {
+        RedactionDailyPointResponse(it.bucketStart, it.requests, it.maskedCount, it.warnedCount, it.blockedRequests)
+    },
+    availableModels = availableModels,
+    availableClientKeys = availableClientKeys.map {
+        RedactionGroupCountResponse(it.id, it.name, it.requests, it.maskedCount)
+    },
 )
 
 fun RedactionValueRecord.toResponse(): RedactionValueResponse =
-    RedactionValueResponse(placeholder, kind, count, restoredCount, lastSeenAt)
+    RedactionValueResponse(placeholder, kind, count, restoredCount, lastSeenAt, requestCount, unrecoveredRequests)
 
 fun RedactionRequestRecord.toResponse(): RedactionRequestResponse = RedactionRequestResponse(
     id = id,
