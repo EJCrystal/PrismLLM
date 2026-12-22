@@ -527,7 +527,7 @@ private suspend fun handleProxyRequest(
         val fullSchedule = schedule(candidates)
         val regularSchedule = if (blocked.isEmpty()) fullSchedule else schedule(candidates.filterNot { it.key in blocked })
         val scoreSampledAt = System.currentTimeMillis()
-        // Session affinity may break ties, but cannot override scores or a pinned channel.
+        // Session affinity may break ties after quality and idle preference, but cannot override a pinned channel.
         val routed = app.cacheAffinityRouter.order(
             affinityKey,
             regularSchedule.candidates,

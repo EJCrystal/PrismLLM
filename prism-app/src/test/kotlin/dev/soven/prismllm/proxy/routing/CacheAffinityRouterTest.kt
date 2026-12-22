@@ -68,6 +68,28 @@ class CacheAffinityRouterTest {
     }
 
     @Test
+    fun cachedAffinityCannotPromoteACandidateBelowAnEquallyScoredIdleCredential() {
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val home = candidate("channel-a", "key-a")
+        val idle = candidate("channel-b", "key-b")
+        val key = assertNotNull(router.affinityKey("client", "m", 1, "cache", null))
+        fun score(load: Double) = CandidateScore(
+            total = 0.5, success = 0.25, latency = 0.25, load = load,
+            samples = 0, liveSamples = 0, successSource = "neutral", latencySource = "neutral",
+            groupSize = 1, applied = true, reason = null,
+        )
+        val scores = mapOf(home.key to score(0.0), idle.key to score(1.0))
+
+        val initial = router.order(key, listOf(idle, home), scores = scores)
+        router.recordSuccess(key, initial.version, home)
+
+        assertEquals(
+            listOf(idle, home),
+            router.order(key, listOf(idle, home), scores = scores).candidates,
+        )
+    }
+
+    @Test
     fun pinnedChannelAlwaysPrecedesCachedAffinityHome() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
         val pinned = candidate("channel-pinned", "key-pinned")

@@ -176,12 +176,12 @@ class CandidateSchedulerTest {
 
     @Test
     fun occupancyOnlyBreaksQualityScoreTies() {
-        val light = candidate("a", "light", 0)
-        val heavy = candidate("b", "heavy", 1)
+        val heavy = candidate("a", "heavy", 0)
+        val light = candidate("b", "light", 1)
         val stats = RouteCandidateStatsProvider { RouteCandidateStats() }
         val occupiedScores = scheduler.scores(
             listOf(light, heavy), stats,
-            mapOf(CandidateLoadKey("a", "light") to 0, CandidateLoadKey("b", "heavy") to 3),
+            mapOf(CandidateLoadKey("a", "heavy") to 3, CandidateLoadKey("b", "light") to 0),
             stream = false,
         )
 
@@ -193,7 +193,7 @@ class CandidateSchedulerTest {
             listOf(light, heavy),
             scheduler.schedule(
                 listOf(heavy, light), null, stats,
-                mapOf(CandidateLoadKey("a", "light") to 0, CandidateLoadKey("b", "heavy") to 3),
+                mapOf(CandidateLoadKey("a", "heavy") to 3, CandidateLoadKey("b", "light") to 0),
                 stream = false,
             ).candidates,
         )
@@ -202,6 +202,32 @@ class CandidateSchedulerTest {
         assertTrue(idleScores.values.all { it.load == 1.0 })
         assertTrue(idleScores.values.all { it.total == 0.5 })
         assertTrue(scheduler.scores(emptyList(), stats, emptyMap(), stream = false).isEmpty())
+    }
+
+    @Test
+    fun occupancyBreaksEqualQualityScoresIncludingAliasGroupAverages() {
+        val heavy = candidate("a", "heavy", 0)
+        val heavyAlias = heavy.copy(upstreamModel = "upstream-alias", position = 1)
+        val light = candidate("b", "light", 2)
+        val stats = RouteCandidateStatsProvider { candidate ->
+            when (candidate.key) {
+                heavy.key -> RouteCandidateStats(samples = 20, successRate = 0.0, totalP95Ms = 7.0)
+                heavyAlias.key -> RouteCandidateStats(samples = 20, successRate = 0.5, totalP95Ms = 40_007.0)
+                else -> RouteCandidateStats(samples = 20, successRate = 0.07, totalP95Ms = 5_607.0)
+            }
+        }
+        val occupancy = mapOf(
+            CandidateLoadKey("a", "heavy") to 1,
+            CandidateLoadKey("b", "light") to 0,
+        )
+        val scores = scheduler.scores(listOf(heavy, heavyAlias, light), stats, occupancy, stream = false)
+
+        assertEquals(scores.getValue(heavy.key).total, scores.getValue(light.key).total)
+        assertScore(0.428521428571, scores.getValue(light.key).total)
+        assertEquals(
+            listOf(light, heavy, heavyAlias),
+            scheduler.schedule(listOf(heavy, heavyAlias, light), null, stats, occupancy, stream = false).candidates,
+        )
     }
 
     @Test

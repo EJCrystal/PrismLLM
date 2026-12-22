@@ -99,7 +99,12 @@ class CacheAffinityRouter(
         }
         val preferred = if (pinned.isNotEmpty()) pinned else base
         val highestScore = preferred.maxOf { scores[it.key]?.total ?: 0.0 }
-        if (preferred.any { (scores[it.key]?.total ?: 0.0) == highestScore && it.credentialKey() == home.credential }) {
+        val highestQuality = preferred.filter { (scores[it.key]?.total ?: 0.0) == highestScore }
+        val highestLoad = highestQuality.maxOf { scores[it.key]?.load ?: 0.0 }
+        if (highestQuality.any {
+                (scores[it.key]?.load ?: 0.0) == highestLoad && it.credentialKey() == home.credential
+            }
+        ) {
             val preferredOrder = promote(home.credential, preferred)
             return Order(if (pinned.isNotEmpty()) preferredOrder + unpinned else preferredOrder, home.version)
         }

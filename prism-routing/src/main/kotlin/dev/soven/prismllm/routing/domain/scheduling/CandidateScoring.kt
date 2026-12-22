@@ -2,6 +2,10 @@ package dev.soven.prismllm.routing.domain.scheduling
 
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
+import java.math.BigDecimal
+import java.math.RoundingMode
+
+private const val QUALITY_SCORE_SCALE = 12
 
 data class CandidateScore(
     val total: Double,
@@ -71,7 +75,7 @@ internal class CandidateScoring {
                     val latency = latencyValue * (3.0 / 7.0)
                     val load = (1.0 - active.toDouble() / maxLoad).coerceIn(0.0, 1.0)
                     CandidateScore(
-                        total = success + latency,
+                        total = weightedQuality(successValue, latencyValue),
                         success = success,
                         latency = latency,
                         load = load,
@@ -87,7 +91,7 @@ internal class CandidateScoring {
                 fun source(select: (CandidateScore) -> String): String =
                     components.map(select).distinct().singleOrNull() ?: "mixed"
                 val groupScore = components.first().copy(
-                    total = components.map { it.total }.average(),
+                    total = averageQuality(components),
                     success = components.map { it.success }.average(),
                     latency = components.map { it.latency }.average(),
                     load = components.map { it.load }.average(),
@@ -101,4 +105,16 @@ internal class CandidateScoring {
             }
         }
     }
+
+    private fun weightedQuality(success: Double, latency: Double): Double =
+        BigDecimal.valueOf(success).multiply(BigDecimal.valueOf(4))
+            .add(BigDecimal.valueOf(latency).multiply(BigDecimal.valueOf(3)))
+            .divide(BigDecimal.valueOf(7), QUALITY_SCORE_SCALE, RoundingMode.HALF_EVEN)
+            .toDouble()
+
+    private fun averageQuality(scores: List<CandidateScore>): Double =
+        scores.map { BigDecimal.valueOf(it.total) }
+            .reduce { total, score -> total.add(score) }
+            .divide(BigDecimal.valueOf(scores.size.toLong()), QUALITY_SCORE_SCALE, RoundingMode.HALF_EVEN)
+            .toDouble()
 }
