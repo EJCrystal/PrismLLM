@@ -435,6 +435,7 @@ class GatewayApplication(
     val retentionSettingsRepository = RetentionSettingsRepository(databaseFactory.database)
     val redactionRepository = RedactionRepository(databaseFactory.database)
     internal val redactionBodyComparisonCache = RedactionBodyComparisonCache()
+    internal val redactionHitComparisonCache = RedactionHitComparisonCache()
     internal val redactionConversationCache = RedactionConversationCache()
     val modelTestSettingsRepository = ModelTestSettingsRepository(databaseFactory.database)
     val upstreamModelSyncSettingsRepository = UpstreamModelSyncSettingsRepository(databaseFactory.database)
@@ -665,6 +666,7 @@ class GatewayApplication(
             while (true) {
                 kotlinx.coroutines.delay(60_000)
                 redactionBodyComparisonCache.removeExpired()
+                redactionHitComparisonCache.removeExpired()
             }
         }
         runBlocking { fingerprintTestJobRepository.interruptRunning() }

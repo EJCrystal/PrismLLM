@@ -7,7 +7,7 @@
 1. 请求通过鉴权与参数校验后，按当前策略扫描可脱敏的文本内容。
 2. 命中的值在出站前替换为 `{{KIND_xxxxxxxx}}` 形式的占位符，同一值在多次请求中使用同一占位符。
 3. 上游响应中的占位符在返回客户端前换回原值，非流式 JSON、SSE 流式事件和工具调用参数都支持。
-4. 原值与占位符的映射只保存在本次请求的内存中，请求结束即丢弃；数据库只记录占位符、类型和次数。
+4. 原值与占位符的映射默认只保存在本次请求的内存中，请求结束即丢弃。会话缓存（见第 58 行）与命中对比缓存（见第 40 行）按各自条件在内存中另行保存原值；数据库只记录占位符、类型和次数。
 
 占位符由 `GATEWAY_MASTER_KEY` 通过 HMAC-SHA256 派生。主密钥变化会改变占位符，但不会影响任何已保存配置。
 
@@ -36,6 +36,8 @@
 - `POST /admin/api/redaction/preview`（支持 `mode: "text" | "json"` 与未保存 `settings` 草稿）
 - `GET /admin/api/redaction/stats?days=7`（含 `hourly`、`warnedCount`、`availableModels`、`availableClientKeys`）
 - `GET /admin/api/redaction/requests?days=7&limit=100`（支持 `beforeId`、`beforeCreatedAt`、`model`、`clientKeyId`、`kind`、`protocol`、`action`、`blocked`、`unrecoveredOnly`、`from`、`to`、`q`）
+- `GET /admin/api/redaction/requests/{id}/comparison`（完整请求正文比对；内存保留最近 32 条、单条估算 ≤ 2 MiB、30 分钟）
+- `GET /admin/api/redaction/requests/{id}/hit-comparison?placeholder=...`（单条命中值的脱敏前后对比，不保存完整上下文；仅在请求正文记录开启且非「仅提醒」/非拦截时写入轻量内存缓存，最多保留最近 512 条、8 MiB、单值截断 512 字符、30 分钟）
 - `GET /admin/api/redaction/values?days=7&limit=100`（支持 `offset`、`kind`、`sort`、`unrecoveredOnly`、`q`）
 
 「按请求」默认只展示最近 25 条，可选择每批 25、50 或 100 条。只有点击底部「加载更早记录」才会继续请求并追加下一批，不随滚动自动加载；筛选、时间范围、每批条数变更或手动刷新会重新从第一批开始。
@@ -46,7 +48,7 @@
 
 - 设置保存在 `redaction_settings`。
 - 请求元数据保存在 `redaction_request_logs`，每个占位符的命中与恢复次数保存在 `redaction_hits`。
-- 不保存提示词、响应正文或任何被脱敏的原值。
+- 数据库不保存提示词、响应正文或任何被脱敏的原值。内存中的保留路径见第 10 行与第 40 行。
 - 请求正文日志开启时，脱敏开启的请求保存的是替换占位符后的正文，而不是原值。
 - 脱敏统计与请求日志使用同一保留期限，自动或手动清理请求日志时一并删除。
 

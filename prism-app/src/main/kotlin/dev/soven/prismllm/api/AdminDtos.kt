@@ -2060,6 +2060,21 @@ data class RedactionRequestHitResponse(
     val action: String,
     val requestCount: Int,
     val restoredCount: Int,
+    val comparisonAvailable: Boolean = false,
+)
+
+@Serializable
+data class RedactionHitComparisonValueResponse(
+    val before: String,
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class RedactionHitComparisonResponse(
+    val placeholder: String,
+    val kind: String,
+    val values: List<RedactionHitComparisonValueResponse>,
+    val expiresAt: Long,
 )
 
 @Serializable

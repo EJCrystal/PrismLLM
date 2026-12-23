@@ -10,6 +10,7 @@ import type {
   RequestLogPageOptions,
   RequestLogFilterOptions,
   RedactionBodyComparison,
+  RedactionHitComparison,
   AdminAuditLog,
   AuditLogPageOptions,
   ApiErrorBody,
@@ -495,6 +496,10 @@ export const api = {
     return requestList<RedactionRequest>('/redaction/requests?' + params, options)
   },
   getRedactionRequestComparison: (id: number) => request<RedactionBodyComparison>('/redaction/requests/' + id + '/comparison'),
+  getRedactionHitComparison: (id: number, placeholder: string) => {
+    const params = new URLSearchParams({ placeholder })
+    return request<RedactionHitComparison>('/redaction/requests/' + id + '/hit-comparison?' + params)
+  },
   listRedactionValues: ({
     days = 7,
     limit = 100,
