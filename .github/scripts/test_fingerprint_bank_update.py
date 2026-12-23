@@ -54,6 +54,10 @@ class FingerprintBankUpdateTests(unittest.TestCase):
     def test_maps_ergo_to_amazon_ergo(self):
         self.assertEqual(("ergo", "Amazon Ergo"), model_family("ergo-1.0"))
 
+    def test_maps_mistral_family(self):
+        self.assertEqual(("mistral", "Mistral"), model_family("mistral-5-flash"))
+        self.assertEqual(("mistral", "Mistral"), model_family("mistral-5-nano"))
+
     def test_preserves_existing_display_metadata(self):
         binary = detector_fixture(["gpt-6-astra"], [72])
         header, start, float_count = parse_detector(binary)
