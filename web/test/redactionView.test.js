@@ -694,6 +694,100 @@ const FilterSelectStub = {
       globalThis.fetch = origFetch
     }
   })
+
+  it('keeps hit comparison collapsed when closed while loading, guards monotonic generations across row reopen, and updates TTL reactively', async () => {
+    let callIndex = 0
+    let resolveFirst = null
+    let rejectFirst = null
+    let resolveSecond = null
+    const now = Date.now()
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => {
+      const target = new URL(String(url), 'http://localhost')
+      if (target.pathname === '/admin/api/redaction/requests/8/hit-comparison') {
+        callIndex += 1
+        const idx = callIndex
+        return new Promise((resolve, reject) => {
+          if (idx === 1) {
+            resolveFirst = () => resolve(response({
+              placeholder: '{{EMAIL_seq12345}}',
+              kind: 'EMAIL',
+              values: [{ before: 'first@acme-corp.cn', truncated: false }],
+              expiresAt: now + 120_000,
+            }))
+          } else if (idx === 2) {
+            rejectFirst = () => reject(new Error('stale failure'))
+          } else if (idx === 3) {
+            resolveSecond = () => resolve(response({
+              placeholder: '{{EMAIL_seq12345}}',
+              kind: 'EMAIL',
+              values: [{ before: 'fresh@acme-corp.cn', truncated: false }],
+              expiresAt: now + 120_000,
+            }))
+          }
+        })
+      }
+      return origFetch(url, init)
+    }
+    try {
+      const root = await mount()
+      state.requests.value = [row(8, {
+        redactionComparisonAvailable: false,
+        hits: [{
+          placeholder: '{{EMAIL_seq12345}}',
+          kind: 'EMAIL',
+          action: 'mask',
+          requestCount: 1,
+          restoredCount: 0,
+          comparisonAvailable: true,
+        }],
+      })]
+      state.expandedRequestId.value = 8
+      await nextTick()
+
+      // Closing while loading must not re-open the panel when the response arrives.
+      const btn = root.querySelector('.hit-compare-chip')
+      btn.click()
+      await nextTick()
+      btn.click()
+      await nextTick()
+      assert.equal(root.querySelector('.hit-compare-panel'), null)
+      resolveFirst()
+      await settle()
+      assert.equal(root.querySelector('.hit-compare-panel'), null)
+      assert.match(btn.textContent, /查看对比/)
+
+      // Opening again shows the cached value and updates TTL when the reactive clock ticks.
+      btn.click()
+      await nextTick()
+      assert.match(root.querySelector('.hit-compare-panel').textContent, /first@acme-corp\.cn/)
+      state.hitComparisonNowTick.value = now + 90_000
+      await nextTick()
+      assert.match(root.querySelector('.hit-compare-ttl').textContent, /剩余 30 秒/)
+
+      // Collapsing and re-expanding the same row must not reuse generation 1.
+      state.toggleRequest(8)
+      await nextTick()
+      state.toggleRequest(8)
+      await nextTick()
+      root.querySelector('.hit-compare-chip').click()
+      await nextTick()
+      state.toggleRequest(8)
+      await nextTick()
+      state.toggleRequest(8)
+      await nextTick()
+      root.querySelector('.hit-compare-chip').click()
+      await nextTick()
+      resolveSecond()
+      await settle()
+      rejectFirst()
+      await settle()
+      assert.match(root.querySelector('.hit-compare-panel').textContent, /fresh@acme-corp\.cn/)
+      assert.doesNotMatch(root.querySelector('.hit-compare-panel').textContent, /stale failure/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })
 
 describe('redactionHelpers RE2 validation', () => {

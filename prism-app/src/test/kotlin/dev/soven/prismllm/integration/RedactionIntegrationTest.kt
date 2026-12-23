@@ -294,6 +294,77 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun warnHitDoesNotExposeComparisonWhenAnotherRequestSharesRequestId() = runBlocking {
+        app.redactionRepository.save(
+            RedactionSettings(
+                enabled = true,
+                secretsEnabled = false,
+                personalEnabled = true,
+                actions = mapOf("EMAIL" to RedactionAction.WARN),
+            ),
+        )
+        app.updateLogCleanupEnabled(false, true)
+        val key = prepareModel()
+        val sharedRequestId = "shared-warn-mask-id"
+        val requestBody = """{"model":"redact-model","stream":false,"messages":[{"role":"user","content":"email=$email"}]}"""
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            fun io.ktor.client.request.HttpRequestBuilder.adminHeaders() {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+            }
+
+            val first = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Request-Id", sharedRequestId)
+                contentType(ContentType.Application.Json)
+                setBody(requestBody)
+            }
+            assertEquals(HttpStatusCode.OK, first.status, first.bodyAsText())
+            awaitRequestLogCount(1)
+
+            app.redactionRepository.save(
+                RedactionSettings(
+                    enabled = true,
+                    secretsEnabled = false,
+                    personalEnabled = true,
+                    actions = mapOf("EMAIL" to RedactionAction.MASK),
+                ),
+            )
+
+            val second = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Request-Id", sharedRequestId)
+                contentType(ContentType.Application.Json)
+                setBody(requestBody)
+            }
+            assertEquals(HttpStatusCode.OK, second.status, second.bodyAsText())
+            awaitRequestLogCount(2)
+            awaitRedactionRequests(2)
+            awaitCondition("second request hit comparison attached") {
+                val rows = app.redactionRepository.listRequests(1, 10).sortedBy { it.id }
+                rows.size == 2 && app.redactionHitComparisonCache.availablePlaceholders(rows[1].id).isNotEmpty()
+            }
+
+            val requests = client.get("/admin/api/redaction/requests?days=7&q=$sharedRequestId") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, requests.status)
+            val rows = Json.parseToJsonElement(requests.bodyAsText()).jsonArray
+                .map { it.jsonObject }
+                .sortedBy { it["id"]!!.jsonPrimitive.content.toLong() }
+            assertEquals(2, rows.size)
+            val maskedRowHits = rows[1]["hits"]!!.jsonArray.map { it.jsonObject }
+            val warnHits = maskedRowHits.filter { it["action"]!!.jsonPrimitive.content == "warn" }
+            val maskHits = maskedRowHits.filter { it["action"]!!.jsonPrimitive.content == "mask" }
+            assertTrue(warnHits.isNotEmpty(), maskedRowHits.toString())
+            assertTrue(maskHits.isNotEmpty(), maskedRowHits.toString())
+            assertTrue(warnHits.all { it["comparisonAvailable"]!!.jsonPrimitive.content == "false" }, maskedRowHits.toString())
+            assertTrue(maskHits.all { it["comparisonAvailable"]!!.jsonPrimitive.content == "true" }, maskedRowHits.toString())
+        }
+    }
+
+    @Test
     fun hitComparisonRemainsAvailableWhenFullBodyExceedsBodyCacheLimit() = runBlocking {
         app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = false, personalEnabled = true))
         app.updateLogCleanupEnabled(false, true)

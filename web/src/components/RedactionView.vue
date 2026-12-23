@@ -100,8 +100,11 @@ interface HitComparisonState {
   data: RedactionHitComparison | null
 }
 const hitComparisons = ref<Record<string, HitComparisonState>>({})
+const hitComparisonNowTick = ref(Date.now())
 const hitComparisonGenerations = new Map<string, number>()
 const hitComparisonExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+let hitComparisonRequestSeq = 0
+let hitComparisonTickTimer: ReturnType<typeof setInterval> | undefined
 const statsRequests = createLatestRequestGuard()
 const listRequests = createLatestRequestGuard()
 let listAbort: AbortController | null = null
@@ -388,7 +391,22 @@ function toggleRequest(id: number): void {
   expandedRequestId.value = expandedRequestId.value === id ? null : id
 }
 
+function stopHitComparisonTicker(): void {
+  if (hitComparisonTickTimer != null) {
+    clearInterval(hitComparisonTickTimer)
+    hitComparisonTickTimer = undefined
+  }
+}
+
+function ensureHitComparisonTicker(): void {
+  if (hitComparisonTickTimer != null) return
+  hitComparisonTickTimer = setInterval(() => {
+    hitComparisonNowTick.value = Date.now()
+  }, 15_000)
+}
+
 function clearHitComparisons(): void {
+  stopHitComparisonTicker()
   for (const timer of hitComparisonExpiryTimers.values()) {
     clearTimeout(timer)
   }
@@ -410,7 +428,7 @@ function hitComparisonExpiresAt(placeholder: string): number | null {
 }
 
 function hitComparisonTtlLabel(expiresAt: number): string {
-  const remainingMs = expiresAt - Date.now()
+  const remainingMs = expiresAt - hitComparisonNowTick.value
   if (remainingMs <= 0) return '已过期'
   const totalSeconds = Math.ceil(remainingMs / 1000)
   if (totalSeconds < 60) return `剩余 ${totalSeconds} 秒`
@@ -428,16 +446,25 @@ async function toggleHitComparison(row: RedactionRequest, hit: RedactionRequestH
     }
     return
   }
-  if (existing?.data && existing.data.expiresAt > Date.now()) {
+  const now = Date.now()
+  hitComparisonNowTick.value = now
+  if (existing?.data && existing.data.expiresAt > now) {
+    ensureHitComparisonTicker()
     hitComparisons.value = {
       ...hitComparisons.value,
       [key]: { ...existing, open: true, error: '' },
     }
     return
   }
-  if (existing?.loading) return
+  if (existing?.loading) {
+    hitComparisons.value = {
+      ...hitComparisons.value,
+      [key]: { ...existing, open: true },
+    }
+    return
+  }
 
-  const generation = (hitComparisonGenerations.get(key) ?? 0) + 1
+  const generation = ++hitComparisonRequestSeq
   hitComparisonGenerations.set(key, generation)
   const previousTimer = hitComparisonExpiryTimers.get(key)
   if (previousTimer != null) {
@@ -451,35 +478,44 @@ async function toggleHitComparison(row: RedactionRequest, hit: RedactionRequestH
   try {
     const result = await api.getRedactionHitComparison(row.id, key)
     if (hitComparisonGenerations.get(key) !== generation || expandedRequestId.value !== row.id) return
-    const expiresIn = result.expiresAt - Date.now()
+    const current = hitComparisons.value[key]
+    if (!current) return
+    const responseNow = Date.now()
+    hitComparisonNowTick.value = responseNow
+    const expiresIn = result.expiresAt - responseNow
     if (expiresIn <= 0) {
       hitComparisons.value = {
         ...hitComparisons.value,
-        [key]: { open: true, loading: false, error: '该命中项的脱敏前后对比已过期，请刷新列表后重试。', data: null },
+        [key]: { open: current.open, loading: false, error: '该命中项的脱敏前后对比已过期，请刷新列表后重试。', data: null },
       }
+      if (hitComparisonExpiryTimers.size === 0) stopHitComparisonTicker()
       return
     }
     hitComparisons.value = {
       ...hitComparisons.value,
-      [key]: { open: true, loading: false, error: '', data: result },
+      [key]: { open: current.open, loading: false, error: '', data: result },
     }
+    ensureHitComparisonTicker()
     const timer = setTimeout(() => {
       if (hitComparisonGenerations.get(key) !== generation) return
       hitComparisonExpiryTimers.delete(key)
-      const current = hitComparisons.value[key]
-      if (!current) return
+      if (hitComparisonExpiryTimers.size === 0) stopHitComparisonTicker()
+      const latest = hitComparisons.value[key]
+      if (!latest) return
       hitComparisons.value = {
         ...hitComparisons.value,
-        [key]: { open: current.open, loading: false, error: '该命中项的脱敏前后对比已过期，请刷新列表后重试。', data: null },
+        [key]: { open: latest.open, loading: false, error: '该命中项的脱敏前后对比已过期，请刷新列表后重试。', data: null },
       }
     }, expiresIn)
     hitComparisonExpiryTimers.set(key, timer)
   } catch (cause) {
     if (hitComparisonGenerations.get(key) !== generation || expandedRequestId.value !== row.id) return
+    const current = hitComparisons.value[key]
+    if (!current) return
     hitComparisons.value = {
       ...hitComparisons.value,
       [key]: {
-        open: true,
+        open: current.open,
         loading: false,
         error: cause instanceof Error ? cause.message : String(cause),
         data: null,
@@ -2638,6 +2674,7 @@ onBeforeUnmount(() => {
   border-radius: 5px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 

@@ -1922,7 +1922,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     val response = record.toResponse()
                     response.copy(
                         hits = response.hits.map { hit ->
-                            hit.copy(comparisonAvailable = hit.placeholder in availablePlaceholders)
+                            hit.copy(comparisonAvailable = hit.action.equals("mask", ignoreCase = true) && hit.placeholder in availablePlaceholders)
                         },
                         redactionComparisonAvailable = app.redactionBodyComparisonCache.containsRedaction(record.id),
                     )
