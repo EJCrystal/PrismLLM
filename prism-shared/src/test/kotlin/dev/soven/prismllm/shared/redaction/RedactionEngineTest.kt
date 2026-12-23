@@ -954,4 +954,38 @@ class RedactionEngineTest {
         assertTrue(preview.unrecoveredPlaceholders.single().startsWith("{{EMAIL_"))
         assertEquals(0, session.summary().unrecoveredCount)
     }
+
+    @Test
+    fun `maskRequest captures compact hit comparison values only when requested and skips warn`() {
+        val longCustom = "A".repeat(600)
+        val settings = RedactionSettings(
+            enabled = true,
+            secretsEnabled = false,
+            personalEnabled = true,
+            customWords = listOf(longCustom),
+            actions = mapOf("EMAIL" to RedactionAction.WARN),
+        )
+        val request = buildJsonObject {
+            putJsonArray("messages") {
+                add(buildJsonObject {
+                    put("role", "user")
+                    put("content", "mail=alice@acme-corp.cn ip=8.8.8.8 secret=$longCustom")
+                })
+            }
+        }
+        val withoutCapture = RedactionSession(settings, key)
+        withoutCapture.maskRequest(request)
+        assertTrue(withoutCapture.capturedHitComparisons().isEmpty())
+
+        val withCapture = RedactionSession(settings.copy(categories = mapOf("ip" to true)), key)
+        withCapture.maskRequest(request, captureHitValues = true)
+        val captured = withCapture.capturedHitComparisons()
+        assertTrue(captured.none { it.kind == "EMAIL" }, "WARN hits must not be captured")
+        val ipEntry = captured.single { it.kind == "IP" }
+        assertEquals("8.8.8.8", ipEntry.values.single().before)
+        assertFalse(ipEntry.values.single().truncated)
+        val termEntry = captured.single { it.kind == "TERM" }
+        assertEquals(512, termEntry.values.single().before.length)
+        assertTrue(termEntry.values.single().truncated)
+    }
 }

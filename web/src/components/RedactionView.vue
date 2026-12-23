@@ -5,9 +5,11 @@ import { notify } from '../toast'
 import type {
   RedactionAction,
   RedactionBodyComparison,
+  RedactionHitComparison,
   RedactionPreview,
   RedactionPreviewMode,
   RedactionRequest,
+  RedactionRequestHit,
   RedactionSettings,
   RedactionStats,
   RedactionValue,
@@ -91,6 +93,15 @@ const lastAllowlistedSample = ref<string | null>(null)
 const redactionComparison = ref<RedactionBodyComparison | null>(null)
 const redactionComparisonLoading = ref(false)
 const redactionComparisonError = ref('')
+interface HitComparisonState {
+  open: boolean
+  loading: boolean
+  error: string
+  data: RedactionHitComparison | null
+}
+const hitComparisons = ref<Record<string, HitComparisonState>>({})
+const hitComparisonGenerations = new Map<string, number>()
+const hitComparisonExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const statsRequests = createLatestRequestGuard()
 const listRequests = createLatestRequestGuard()
 let listAbort: AbortController | null = null
@@ -332,12 +343,15 @@ const heroPrimaryLabel = computed(() => {
 
 const maskedPreviewSegments = computed(() => splitPlaceholderSegments(previewResult.value?.maskedText || ''))
 
-const comparisonUnavailableText = computed(() => {
+function requestComparisonUnavailableText(row: RedactionRequest): string {
   if (settings.value?.requestBodyLoggingEnabled === false) {
     return '未开启请求正文记录，不会生成脱敏前后比对（可在「系统配置 → 请求日志保留」中开启）。'
   }
-  return '该请求的脱敏前后比对已过期或不可用（仅保留最近 32 条、30 分钟）。'
-})
+  if (row.hits.some((hit) => hit.comparisonAvailable)) {
+    return '完整正文比对不可用（可能超过 512 KiB 或超出最近 32 条限制），可点击上方各命中项的「查看对比」直接查看脱敏前后的值。'
+  }
+  return '该请求的脱敏前后比对已过期或不可用（完整正文仅保留最近 32 条、单条约 512 KiB 以内；命中值对比仅保留最近 512 条，均保留 30 分钟）。'
+}
 
 function kindLabel(kind: string): string {
   return kindLabels.value[kind] || kind
@@ -374,6 +388,106 @@ function toggleRequest(id: number): void {
   expandedRequestId.value = expandedRequestId.value === id ? null : id
 }
 
+function clearHitComparisons(): void {
+  for (const timer of hitComparisonExpiryTimers.values()) {
+    clearTimeout(timer)
+  }
+  hitComparisonExpiryTimers.clear()
+  hitComparisonGenerations.clear()
+  hitComparisons.value = {}
+}
+
+function hitComparisonState(placeholder: string): HitComparisonState | undefined {
+  return hitComparisons.value[placeholder]
+}
+
+function hitComparisonValues(placeholder: string) {
+  return hitComparisons.value[placeholder]?.data?.values || []
+}
+
+function hitComparisonExpiresAt(placeholder: string): number | null {
+  return hitComparisons.value[placeholder]?.data?.expiresAt ?? null
+}
+
+function hitComparisonTtlLabel(expiresAt: number): string {
+  const remainingMs = expiresAt - Date.now()
+  if (remainingMs <= 0) return '已过期'
+  const totalSeconds = Math.ceil(remainingMs / 1000)
+  if (totalSeconds < 60) return `剩余 ${totalSeconds} 秒`
+  return `剩余 ${Math.ceil(totalSeconds / 60)} 分钟`
+}
+
+async function toggleHitComparison(row: RedactionRequest, hit: RedactionRequestHit): Promise<void> {
+  if (!hit.comparisonAvailable) return
+  const key = hit.placeholder
+  const existing = hitComparisons.value[key]
+  if (existing?.open) {
+    hitComparisons.value = {
+      ...hitComparisons.value,
+      [key]: { ...existing, open: false },
+    }
+    return
+  }
+  if (existing?.data && existing.data.expiresAt > Date.now()) {
+    hitComparisons.value = {
+      ...hitComparisons.value,
+      [key]: { ...existing, open: true, error: '' },
+    }
+    return
+  }
+  if (existing?.loading) return
+
+  const generation = (hitComparisonGenerations.get(key) ?? 0) + 1
+  hitComparisonGenerations.set(key, generation)
+  const previousTimer = hitComparisonExpiryTimers.get(key)
+  if (previousTimer != null) {
+    clearTimeout(previousTimer)
+    hitComparisonExpiryTimers.delete(key)
+  }
+  hitComparisons.value = {
+    ...hitComparisons.value,
+    [key]: { open: true, loading: true, error: '', data: null },
+  }
+  try {
+    const result = await api.getRedactionHitComparison(row.id, key)
+    if (hitComparisonGenerations.get(key) !== generation || expandedRequestId.value !== row.id) return
+    const expiresIn = result.expiresAt - Date.now()
+    if (expiresIn <= 0) {
+      hitComparisons.value = {
+        ...hitComparisons.value,
+        [key]: { open: true, loading: false, error: '该命中项的脱敏前后对比已过期，请刷新列表后重试。', data: null },
+      }
+      return
+    }
+    hitComparisons.value = {
+      ...hitComparisons.value,
+      [key]: { open: true, loading: false, error: '', data: result },
+    }
+    const timer = setTimeout(() => {
+      if (hitComparisonGenerations.get(key) !== generation) return
+      hitComparisonExpiryTimers.delete(key)
+      const current = hitComparisons.value[key]
+      if (!current) return
+      hitComparisons.value = {
+        ...hitComparisons.value,
+        [key]: { open: current.open, loading: false, error: '该命中项的脱敏前后对比已过期，请刷新列表后重试。', data: null },
+      }
+    }, expiresIn)
+    hitComparisonExpiryTimers.set(key, timer)
+  } catch (cause) {
+    if (hitComparisonGenerations.get(key) !== generation || expandedRequestId.value !== row.id) return
+    hitComparisons.value = {
+      ...hitComparisons.value,
+      [key]: {
+        open: true,
+        loading: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+        data: null,
+      },
+    }
+  }
+}
+
 function clearRedactionComparison(): void {
   redactionComparisonGeneration++
   if (redactionComparisonExpiryTimer != null) {
@@ -383,6 +497,7 @@ function clearRedactionComparison(): void {
   redactionComparison.value = null
   redactionComparisonLoading.value = false
   redactionComparisonError.value = ''
+  clearHitComparisons()
 }
 
 async function loadRedactionComparison(row: RedactionRequest): Promise<void> {
@@ -1372,23 +1487,64 @@ onBeforeUnmount(() => {
             </div>
             <div class="detail-hits">
               <div v-for="hit in row.hits" :key="hit.placeholder" class="detail-hit">
-                <span class="placeholder-cell">
-                  <code>{{ hit.placeholder }}</code>
-                  <CopyButton :text="hit.placeholder" title="复制占位符" success-tip="已复制占位符" />
-                </span>
-                <span class="kind-pill" :class="kindGroup(hit.kind)">{{ kindLabel(hit.kind) }}</span>
-                <span class="action-tag" :class="hit.action">{{ actionLabel(hit.action) }}</span>
-                <span class="hit-counts">请求 {{ hit.requestCount }} · 恢复 {{ hit.restoredCount }}</span>
-                <button
-                  type="button"
-                  class="allowlist-chip"
-                  :class="{ 'is-active': isAllowlisted(hit.placeholder) }"
-                  :disabled="!settings || allowlistingKey === hit.placeholder.toLowerCase()"
-                  title="点击切换白名单（会清空进程内会话缓存）"
-                  @click="toggleAllowlist(hit.placeholder, 'list')"
-                >
-                  {{ isAllowlisted(hit.placeholder) ? '已加白' : '从不脱敏' }}
-                </button>
+                <div class="detail-hit-row">
+                  <span class="placeholder-cell">
+                    <code>{{ hit.placeholder }}</code>
+                    <CopyButton :text="hit.placeholder" title="复制占位符" success-tip="已复制占位符" />
+                  </span>
+                  <span class="kind-pill" :class="kindGroup(hit.kind)">{{ kindLabel(hit.kind) }}</span>
+                  <span class="action-tag" :class="hit.action">{{ actionLabel(hit.action) }}</span>
+                  <button
+                    v-if="hit.comparisonAvailable"
+                    type="button"
+                    class="hit-compare-chip"
+                    :class="{ 'is-active': hitComparisonState(hit.placeholder)?.open }"
+                    :aria-expanded="Boolean(hitComparisonState(hit.placeholder)?.open)"
+                    @click="toggleHitComparison(row, hit)"
+                  >
+                    <Icon :name="hitComparisonState(hit.placeholder)?.open ? 'eye-off' : 'eye'" :size="12" />
+                    {{ hitComparisonState(hit.placeholder)?.open ? '收起对比' : '查看对比' }}
+                  </button>
+                  <span class="hit-counts">请求 {{ hit.requestCount }} · 恢复 {{ hit.restoredCount }}</span>
+                  <button
+                    type="button"
+                    class="allowlist-chip"
+                    :class="{ 'is-active': isAllowlisted(hit.placeholder) }"
+                    :disabled="!settings || allowlistingKey === hit.placeholder.toLowerCase()"
+                    title="点击切换白名单（会清空进程内会话缓存）"
+                    @click="toggleAllowlist(hit.placeholder, 'list')"
+                  >
+                    {{ isAllowlisted(hit.placeholder) ? '已加白' : '从不脱敏' }}
+                  </button>
+                </div>
+                <div v-if="hitComparisonState(hit.placeholder)?.open" class="hit-compare-panel" role="region" :aria-label="`${hit.placeholder} 脱敏前后对比`">
+                  <span v-if="hitComparisonState(hit.placeholder)?.loading" class="muted-copy">正在读取对比…</span>
+                  <p v-else-if="hitComparisonState(hit.placeholder)?.error" class="blocked-note hit-compare-error" role="alert">
+                    {{ hitComparisonState(hit.placeholder)?.error }}
+                  </p>
+                  <template v-else-if="hitComparisonExpiresAt(hit.placeholder) != null">
+                    <div
+                      v-for="(item, idx) in hitComparisonValues(hit.placeholder)"
+                      :key="idx"
+                      class="hit-compare-item"
+                    >
+                      <span class="hit-compare-side">
+                        <span class="hit-compare-label">脱敏前</span>
+                        <code class="hit-compare-value is-before">{{ item.before }}</code>
+                        <CopyButton :text="item.before" title="复制原值" success-tip="已复制原值" />
+                        <span v-if="item.truncated" class="hit-compare-truncated">已截断（前 512 字符）</span>
+                      </span>
+                      <Icon name="arrow" :size="12" class="hit-compare-arrow" />
+                      <span class="hit-compare-side">
+                        <span class="hit-compare-label">脱敏后</span>
+                        <code class="hit-compare-value is-after">{{ hit.placeholder }}</code>
+                      </span>
+                    </div>
+                    <span class="hit-compare-ttl">
+                      仅保留在内存中 · 过期时间 {{ formatTime(hitComparisonExpiresAt(hit.placeholder) || 0, { style: 'timeOnly' }) }}（{{ hitComparisonTtlLabel(hitComparisonExpiresAt(hit.placeholder) || 0) }}）
+                    </span>
+                  </template>
+                </div>
               </div>
             </div>
             <div v-if="row.redactionComparisonAvailable" class="redaction-comparison">
@@ -1399,7 +1555,7 @@ onBeforeUnmount(() => {
               <p v-if="redactionComparisonError" class="blocked-note" role="alert">{{ redactionComparisonError }}</p>
               <RedactionBodyComparisonPanel v-if="redactionComparison" :comparison="redactionComparison" />
             </div>
-            <p v-else class="muted-copy">{{ comparisonUnavailableText }}</p>
+            <p v-else class="muted-copy">{{ requestComparisonUnavailableText(row) }}</p>
           </div>
         </div>
       </div>
@@ -2398,9 +2554,7 @@ onBeforeUnmount(() => {
 }
 
 .detail-hit {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  display: grid;
   gap: 8px;
   padding: 7px 9px;
   border-radius: 8px;
@@ -2408,10 +2562,112 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.detail-hit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .detail-hit code {
   color: var(--ink);
   font-size: 11px;
   word-break: break-all;
+}
+
+.hit-compare-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--brand) 32%, var(--glass-line));
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hit-compare-chip:hover {
+  border-color: var(--brand);
+}
+
+.hit-compare-chip.is-active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.hit-compare-panel {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--glass-line);
+  border-radius: 8px;
+  background: var(--glass-field);
+}
+
+.hit-compare-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hit-compare-side {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hit-compare-label {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.hit-compare-value {
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.hit-compare-value.is-before {
+  background: var(--danger-soft);
+  color: var(--ink);
+}
+
+.hit-compare-value.is-after {
+  background: var(--success-soft);
+  color: var(--ink);
+}
+
+.hit-compare-truncated {
+  color: var(--warning);
+  font-size: 10px;
+}
+
+.hit-compare-arrow {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.hit-compare-ttl {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.hit-compare-error {
+  margin: 0;
 }
 
 .hit-counts {

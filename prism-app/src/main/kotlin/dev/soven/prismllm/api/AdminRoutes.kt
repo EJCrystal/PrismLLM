@@ -1918,7 +1918,12 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     timezoneOffsetMinutes = offset,
                     timezone = timezone,
                 ).map { record ->
-                    record.toResponse().copy(
+                    val availablePlaceholders = app.redactionHitComparisonCache.availablePlaceholders(record.id)
+                    val response = record.toResponse()
+                    response.copy(
+                        hits = response.hits.map { hit ->
+                            hit.copy(comparisonAvailable = hit.placeholder in availablePlaceholders)
+                        },
                         redactionComparisonAvailable = app.redactionBodyComparisonCache.containsRedaction(record.id),
                     )
                 },
@@ -1933,6 +1938,25 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val comparison = app.redactionBodyComparisonCache.getRedaction(id)
                 ?: throw notFound("redaction_comparison_unavailable", "脱敏前后比对已过期或不可用")
             call.respond(RedactionBodyComparisonResponse(comparison.before, comparison.after, comparison.expiresAt))
+        }
+
+        get("/redaction/requests/{id}/hit-comparison") {
+            call.requireAdmin(app)
+            call.response.headers.append("Cache-Control", "no-store")
+            val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 }
+                ?: throw badRequest("invalid_redaction_request_id", "脱敏请求 ID 无效")
+            val placeholder = call.request.queryParameters["placeholder"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 }
+                ?: throw badRequest("invalid_redaction_placeholder", "占位符无效")
+            val comparison = app.redactionHitComparisonCache.get(id, placeholder)
+                ?: throw notFound("redaction_hit_comparison_unavailable", "该命中项的脱敏前后对比已过期或不可用")
+            call.respond(
+                RedactionHitComparisonResponse(
+                    placeholder = comparison.placeholder,
+                    kind = comparison.kind,
+                    values = comparison.values.map { RedactionHitComparisonValueResponse(it.before, it.truncated) },
+                    expiresAt = comparison.expiresAt,
+                ),
+            )
         }
 
         get("/redaction/values") {

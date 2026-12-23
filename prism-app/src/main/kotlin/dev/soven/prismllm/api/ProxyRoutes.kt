@@ -273,6 +273,7 @@ private suspend fun handleProxyRequest(
     val deadlineNanos = startedAt + app.config.totalTimeoutMs * 1_000_000
     val state = ProxyState()
     var redactionComparisonCacheKey: String? = null
+    var redactionHitComparisonCacheKey: String? = null
     var clientKey: ClientKeyRecord? = null
     var requestLimitLease: RequestLimitLease? = null
     val channelQuotaCharges = mutableListOf<ChannelQuotaCharge>()
@@ -325,7 +326,7 @@ private suspend fun handleProxyRequest(
             } else emptyMap()
             val session = RedactionSession(redactionSettings, app.config.masterKey, priorMappings)
             val masked = try {
-                session.maskRequest(rawRequestJson)
+                session.maskRequest(rawRequestJson, captureHitValues = requestBodyCapture.enabled)
             } catch (cause: Throwable) {
                 requestBodyCapture.replaceWith("")
                 throw cause
@@ -354,6 +355,9 @@ private suspend fun handleProxyRequest(
                 redactionComparisonCacheKey = app.redactionBodyComparisonCache.put(
                     rawRequestJson.toString(),
                     masked.element.toString(),
+                )
+                redactionHitComparisonCacheKey = app.redactionHitComparisonCache.put(
+                    session.capturedHitComparisons(),
                 )
             }
             masked.element
@@ -1327,6 +1331,7 @@ private suspend fun handleProxyRequest(
                     }.onSuccess { redactionId ->
                         if (redactionId != null) {
                             app.redactionBodyComparisonCache.attachRedaction(redactionComparisonCacheKey, redactionId)
+                            app.redactionHitComparisonCache.attachRedaction(redactionHitComparisonCacheKey, redactionId)
                         }
                     }.onFailure { cause ->
                         proxyLogger.warn("redaction stats write failed, requestId={}", requestId, cause)

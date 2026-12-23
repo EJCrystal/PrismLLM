@@ -155,6 +155,18 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(redactionValues["before"]!!.jsonPrimitive.content.contains(email))
             assertFalse(redactionValues["after"]!!.jsonPrimitive.content.contains(secret))
             assertFalse(redactionValues["after"]!!.jsonPrimitive.content.contains(email))
+
+            val hits = redactionRow["hits"]!!.jsonArray.map { it.jsonObject }
+            assertTrue(hits.all { it["comparisonAvailable"]!!.jsonPrimitive.content == "true" })
+            val emailPlaceholder = hits.first { it["kind"]!!.jsonPrimitive.content == "EMAIL" }["placeholder"]!!.jsonPrimitive.content
+            val hitComparisonPath = "/admin/api/redaction/requests/$redactionId/hit-comparison?placeholder=${java.net.URLEncoder.encode(emailPlaceholder, Charsets.UTF_8)}"
+            assertEquals(HttpStatusCode.Unauthorized, client.get(hitComparisonPath).status)
+            val hitComparison = client.get(hitComparisonPath) { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, hitComparison.status, hitComparison.bodyAsText())
+            assertEquals("no-store", hitComparison.headers[HttpHeaders.CacheControl])
+            val hitPayload = Json.parseToJsonElement(hitComparison.bodyAsText()).jsonObject
+            assertEquals(emailPlaceholder, hitPayload["placeholder"]!!.jsonPrimitive.content)
+            assertEquals(email, hitPayload["values"]!!.jsonArray.single().jsonObject["before"]!!.jsonPrimitive.content)
         }
     }
 
@@ -200,6 +212,15 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(
                 HttpStatusCode.NotFound,
                 client.get("/admin/api/redaction/requests/$redactionId/comparison") { adminHeaders() }.status,
+            )
+            val hits = redactionRow["hits"]!!.jsonArray.map { it.jsonObject }
+            assertTrue(hits.all { it["comparisonAvailable"]!!.jsonPrimitive.content == "false" })
+            val emailPlaceholder = hits.first { it["kind"]!!.jsonPrimitive.content == "EMAIL" }["placeholder"]!!.jsonPrimitive.content
+            assertEquals(
+                HttpStatusCode.NotFound,
+                client.get(
+                    "/admin/api/redaction/requests/$redactionId/hit-comparison?placeholder=${java.net.URLEncoder.encode(emailPlaceholder, Charsets.UTF_8)}",
+                ) { adminHeaders() }.status,
             )
         }
     }
@@ -269,6 +290,57 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
             val secondBefore = Json.parseToJsonElement(secondComparison.bodyAsText()).jsonObject["before"]!!.jsonPrimitive.content
             assertTrue(secondBefore.contains(secondEmail), secondBefore)
             assertFalse(secondBefore.contains(firstEmail), secondBefore)
+        }
+    }
+
+    @Test
+    fun hitComparisonRemainsAvailableWhenFullBodyExceedsBodyCacheLimit() = runBlocking {
+        app.redactionRepository.save(RedactionSettings(enabled = true, secretsEnabled = false, personalEnabled = true))
+        app.updateLogCleanupEnabled(false, true)
+        val key = prepareModel()
+        val email = "large-body@acme-corp.cn"
+        // > 512 KiB JSON forces full-body comparison cache (2 MiB estimated) to skip this request.
+        val padding = "x".repeat(600_000)
+        val largeBody = """{"model":"redact-model","stream":false,"messages":[{"role":"user","content":"email=$email $padding"}]}"""
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            fun io.ktor.client.request.HttpRequestBuilder.adminHeaders() {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+            }
+
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(largeBody)
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+
+            awaitRedactionRequests(1)
+            awaitCondition("hit comparison attached") {
+                app.redactionRepository.listRequests(1, 10).singleOrNull()?.let { row ->
+                    app.redactionHitComparisonCache.availablePlaceholders(row.id).isNotEmpty()
+                } == true
+            }
+
+            val redactionRequests = client.get("/admin/api/redaction/requests?days=7") { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, redactionRequests.status)
+            val redactionRow = Json.parseToJsonElement(redactionRequests.bodyAsText()).jsonArray.single().jsonObject
+            assertEquals("false", redactionRow["redactionComparisonAvailable"]!!.jsonPrimitive.content)
+            val redactionId = redactionRow["id"]!!.jsonPrimitive.content.toLong()
+            val hit = redactionRow["hits"]!!.jsonArray.single().jsonObject
+            assertEquals("true", hit["comparisonAvailable"]!!.jsonPrimitive.content)
+            val placeholder = hit["placeholder"]!!.jsonPrimitive.content
+
+            val hitComparison = client.get(
+                "/admin/api/redaction/requests/$redactionId/hit-comparison?placeholder=${java.net.URLEncoder.encode(placeholder, Charsets.UTF_8)}",
+            ) { adminHeaders() }
+            assertEquals(HttpStatusCode.OK, hitComparison.status, hitComparison.bodyAsText())
+            assertEquals("no-store", hitComparison.headers[HttpHeaders.CacheControl])
+            val payload = Json.parseToJsonElement(hitComparison.bodyAsText()).jsonObject
+            assertEquals(email, payload["values"]!!.jsonArray.single().jsonObject["before"]!!.jsonPrimitive.content)
         }
     }
 

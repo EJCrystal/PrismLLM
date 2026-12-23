@@ -40,6 +40,8 @@ class RedactionSession(
     private var restoredCount = 0
     private var unrecoveredCount = 0
     private var collectPreviewValues = false
+    private var collectHitValues = false
+    private val hitComparisonValues = LinkedHashMap<String, MutableHitComparison>()
 
     init {
         val exact = HashSet<String>()
@@ -70,16 +72,30 @@ class RedactionSession(
         }
     }
 
-    fun maskRequest(request: JsonObject): RedactionRequestResult {
-        val masked = maskElement(request, key = null, parentKey = null, context = WalkContext(), topLevel = true) as? JsonObject ?: request
-        return RedactionRequestResult(
-            element = masked,
-            hits = currentHits(),
-            hitCount = hits.values.sumOf { it.requestCount },
-            maskedCount = maskedCount,
-            warnedCount = warnedCount,
-            blocked = blocked,
-            blockedKinds = blockedKinds.toSet(),
+    fun maskRequest(request: JsonObject, captureHitValues: Boolean = false): RedactionRequestResult {
+        collectHitValues = captureHitValues
+        return try {
+            val masked = maskElement(request, key = null, parentKey = null, context = WalkContext(), topLevel = true) as? JsonObject ?: request
+            RedactionRequestResult(
+                element = masked,
+                hits = currentHits(),
+                hitCount = hits.values.sumOf { it.requestCount },
+                maskedCount = maskedCount,
+                warnedCount = warnedCount,
+                blocked = blocked,
+                blockedKinds = blockedKinds.toSet(),
+            )
+        } finally {
+            collectHitValues = false
+        }
+    }
+
+    /** 仅当 maskRequest(..., captureHitValues = true) 时返回脱敏命中的原值对比（不含完整上下文，不含仅提醒项）。 */
+    fun capturedHitComparisons(): List<RedactionHitComparison> = hitComparisonValues.values.map { entry ->
+        RedactionHitComparison(
+            placeholder = entry.placeholder,
+            kind = entry.kind,
+            values = entry.values.map { (before, truncated) -> RedactionHitComparisonValue(before, truncated) },
         )
     }
 
@@ -258,6 +274,23 @@ class RedactionSession(
         }
         if (collectPreviewValues && rawValue != null && rawValue.length <= 256 && hit.values.size < 10) {
             hit.values += rawValue
+        }
+        if (collectHitValues && rawValue != null && action == RedactionAction.MASK) {
+            val entry = hitComparisonValues[placeholder] ?: if (hitComparisonValues.size < MAX_COMPARISON_HITS_PER_REQUEST) {
+                MutableHitComparison(placeholder, kind).also { hitComparisonValues[placeholder] = it }
+            } else {
+                null
+            }
+            if (entry != null && entry.values.size < MAX_COMPARISON_VALUES_PER_HIT) {
+                val truncated = rawValue.length > MAX_COMPARISON_VALUE_CHARS
+                val end = if (truncated && rawValue[MAX_COMPARISON_VALUE_CHARS - 1].isHighSurrogate()) {
+                    MAX_COMPARISON_VALUE_CHARS - 1
+                } else {
+                    minOf(rawValue.length, MAX_COMPARISON_VALUE_CHARS)
+                }
+                val snippet = rawValue.substring(0, end)
+                entry.values.putIfAbsent(snippet, truncated)
+            }
         }
         if (action == RedactionAction.WARN) {
             warnedCount += 1
@@ -800,6 +833,12 @@ class RedactionSession(
         val values: LinkedHashSet<String> = LinkedHashSet(),
     )
 
+    private data class MutableHitComparison(
+        val placeholder: String,
+        val kind: String,
+        val values: LinkedHashMap<String, Boolean> = LinkedHashMap(),
+    )
+
     private data class Span(
         val start: Int,
         val end: Int,
@@ -841,6 +880,9 @@ class RedactionSession(
             "created_at", "created", "service_tier", "logprobs", "approval_request_id",
         )
         const val MAX_TEXT_CANDIDATES = 512
+        const val MAX_COMPARISON_HITS_PER_REQUEST = 128
+        const val MAX_COMPARISON_VALUES_PER_HIT = 10
+        const val MAX_COMPARISON_VALUE_CHARS = 512
         val JSON_TEXT_KEYS = setOf("arguments", "partial_json")
         val SIGNATURE_KEYS = listOf("signature", "encrypted_content", "thoughtSignature", "thought_signature")
         val DEF_KEYS = setOf(

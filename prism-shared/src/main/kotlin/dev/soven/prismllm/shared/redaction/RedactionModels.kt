@@ -226,6 +226,17 @@ data class RedactionHitSummary(
     val restoredCount: Int,
 )
 
+data class RedactionHitComparisonValue(
+    val before: String,
+    val truncated: Boolean = false,
+)
+
+data class RedactionHitComparison(
+    val placeholder: String,
+    val kind: String,
+    val values: List<RedactionHitComparisonValue>,
+)
+
 data class RedactionSessionSummary(
     val hitCount: Int,
     val maskedCount: Int,

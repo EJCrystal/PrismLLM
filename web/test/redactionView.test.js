@@ -640,6 +640,60 @@ const FilterSelectStub = {
       globalThis.fetch = origFetch
     }
   })
+
+  it('loads and toggles compact per-hit before/after comparison even when full body comparison is unavailable', async () => {
+    const requestedUrls = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => {
+      const target = new URL(String(url), 'http://localhost')
+      if (target.pathname === '/admin/api/redaction/requests/7/hit-comparison') {
+        requestedUrls.push(target)
+        return response({
+          placeholder: target.searchParams.get('placeholder'),
+          kind: 'EMAIL',
+          values: [{ before: 'alice@acme-corp.cn', truncated: false }],
+          expiresAt: Date.now() + 60_000,
+        })
+      }
+      return origFetch(url, init)
+    }
+    try {
+      const root = await mount()
+      state.requests.value = [row(7, {
+        redactionComparisonAvailable: false,
+        hits: [{
+          placeholder: '{{EMAIL_ilwxlwzi}}',
+          kind: 'EMAIL',
+          action: 'mask',
+          requestCount: 3,
+          restoredCount: 0,
+          comparisonAvailable: true,
+        }],
+      })]
+      state.expandedRequestId.value = 7
+      await nextTick()
+
+      assert.match(root.querySelector('.request-detail').textContent, /完整正文比对不可用.*查看对比/)
+      const btn = root.querySelector('.hit-compare-chip')
+      assert.ok(btn)
+      assert.match(btn.textContent, /查看对比/)
+      btn.click()
+      await settle()
+
+      assert.equal(requestedUrls.length, 1)
+      assert.equal(requestedUrls[0].searchParams.get('placeholder'), '{{EMAIL_ilwxlwzi}}')
+      assert.match(root.querySelector('.hit-compare-panel').textContent, /alice@acme-corp\.cn/)
+      assert.match(root.querySelector('.hit-compare-panel').textContent, /\{\{EMAIL_ilwxlwzi\}\}/)
+      assert.match(btn.textContent, /收起对比/)
+
+      btn.click()
+      await nextTick()
+      assert.equal(root.querySelector('.hit-compare-panel'), null)
+      assert.match(btn.textContent, /查看对比/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })
 
 describe('redactionHelpers RE2 validation', () => {

@@ -36,6 +36,8 @@
 - `POST /admin/api/redaction/preview`（支持 `mode: "text" | "json"` 与未保存 `settings` 草稿）
 - `GET /admin/api/redaction/stats?days=7`（含 `hourly`、`warnedCount`、`availableModels`、`availableClientKeys`）
 - `GET /admin/api/redaction/requests?days=7&limit=100`（支持 `beforeId`、`beforeCreatedAt`、`model`、`clientKeyId`、`kind`、`protocol`、`action`、`blocked`、`unrecoveredOnly`、`from`、`to`、`q`）
+- `GET /admin/api/redaction/requests/{id}/comparison`（完整请求正文比对；内存保留最近 32 条、单条估算 ≤ 2 MiB、30 分钟）
+- `GET /admin/api/redaction/requests/{id}/hit-comparison?placeholder=...`（单条命中值的脱敏前后对比，不保存完整上下文；仅在请求正文记录开启且非「仅提醒」/非拦截时写入轻量内存缓存，最多保留最近 512 条、8 MiB、单值截断 512 字符、30 分钟）
 - `GET /admin/api/redaction/values?days=7&limit=100`（支持 `offset`、`kind`、`sort`、`unrecoveredOnly`、`q`）
 
 「按请求」默认只展示最近 25 条，可选择每批 25、50 或 100 条。只有点击底部「加载更早记录」才会继续请求并追加下一批，不随滚动自动加载；筛选、时间范围、每批条数变更或手动刷新会重新从第一批开始。

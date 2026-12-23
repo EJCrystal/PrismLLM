@@ -1613,12 +1613,25 @@ export interface RedactionStats {
   availableClientKeys?: RedactionGroupCount[]
 }
 
+export interface RedactionHitComparisonValue {
+  before: string
+  truncated?: boolean
+}
+
+export interface RedactionHitComparison {
+  placeholder: string
+  kind: string
+  values: RedactionHitComparisonValue[]
+  expiresAt: number
+}
+
 export interface RedactionRequestHit {
   placeholder: string
   kind: string
   action: string
   requestCount: number
   restoredCount: number
+  comparisonAvailable?: boolean
 }
 
 export interface RedactionRequest {
