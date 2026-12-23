@@ -682,7 +682,7 @@ const FilterSelectStub = {
 
       assert.equal(requestedUrls.length, 1)
       assert.equal(requestedUrls[0].searchParams.get('placeholder'), '{{EMAIL_ilwxlwzi}}')
-      assert.match(root.querySelector('.hit-compare-panel').textContent, /alice@acme-corp\.cn/)
+      assert.ok(root.querySelector('.hit-compare-panel').textContent.includes('alice@acme-corp.cn'))
       assert.match(root.querySelector('.hit-compare-panel').textContent, /\{\{EMAIL_ilwxlwzi\}\}/)
       assert.match(btn.textContent, /收起对比/)
 
@@ -760,7 +760,7 @@ const FilterSelectStub = {
       // Opening again shows the cached value and updates TTL when the reactive clock ticks.
       btn.click()
       await nextTick()
-      assert.match(root.querySelector('.hit-compare-panel').textContent, /first@acme-corp\.cn/)
+      assert.ok(root.querySelector('.hit-compare-panel').textContent.includes('first@acme-corp.cn'))
       state.hitComparisonNowTick.value = now + 90_000
       await nextTick()
       assert.match(root.querySelector('.hit-compare-ttl').textContent, /剩余 30 秒/)
@@ -782,7 +782,7 @@ const FilterSelectStub = {
       await settle()
       rejectFirst()
       await settle()
-      assert.match(root.querySelector('.hit-compare-panel').textContent, /fresh@acme-corp\.cn/)
+      assert.ok(root.querySelector('.hit-compare-panel').textContent.includes('fresh@acme-corp.cn'))
       assert.doesNotMatch(root.querySelector('.hit-compare-panel').textContent, /stale failure/)
     } finally {
       globalThis.fetch = origFetch
