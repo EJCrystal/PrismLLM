@@ -39,6 +39,7 @@
 ## 工具 Schema 出站规范化
 
 - 四协议共用出站处理，在协议转换、全局及渠道请求覆盖之后，仅为工具对象 Schema 中缺失或为 `null` 的 `required` 补入 `[]`；不新增管理选项。新增字段计入最终请求体大小限制。
+- Responses 的保留命名空间（当前为 `collaboration`）内的工具 Schema 保持原样，不补 `required`；上游模型会按配置 Schema 精确匹配这些保留函数名，改写会导致请求被拒绝。普通函数工具与自定义命名空间仍按上述规则补齐。
 - 已有 `required` 数组及非 `null` 的错误类型均保持原样；不改写 `strict`、`additionalProperties`、工具说明、消息、调用参数或业务元数据，也不为缺失的整个参数 Schema 伪造对象。
 - 只按工具声明和已知 Schema 关键字遍历。`$defs` 与 `definitions` 均视为跨方言的可复用 Schema 容器，包括未引用的定义；`default`、`examples`、`enum`、`const` 和未知扩展中的数据不递归清洗。不解析、展开或改写 `$ref`，不获取外部引用。
 - 显式声明 draft-04 及更早版本的 JSON Schema 或 Hyper-Schema 时，保留该 Schema 子树，避免生成旧方言不接受的空 `required` 数组。

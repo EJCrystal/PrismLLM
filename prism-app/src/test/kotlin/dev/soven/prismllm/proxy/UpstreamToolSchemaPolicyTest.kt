@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 
 @Tag("unit")
 class UpstreamToolSchemaPolicyTest {
@@ -53,6 +54,29 @@ class UpstreamToolSchemaPolicyTest {
         val normalized = policy.body(json("""{"input":"hello"}"""), "upstream")
 
         assertEquals(JsonArray(emptyList()), normalized["tools"]!!.jsonArray[0].jsonObject["parameters"]!!.jsonObject["required"])
+    }
+
+    @Test
+    fun `preserves reserved collaboration namespace while normalizing top-level tools`() {
+        val original = json(
+            """
+            {"tools":[
+                {"type":"function","name":"list_agent_models","parameters":{"type":"object","properties":{}}},
+                {"type":"namespace","name":"collaboration","tools":[
+                    {"type":"function","name":"list_agents","parameters":{"type":"object","properties":{"path_prefix":{"type":"string"}}}}
+                ]}
+            ]}
+            """.trimIndent(),
+        )
+        val policy = UpstreamRequestPolicy(
+            UpstreamRequestOverrides(), UpstreamRequestOverrides(), GatewayProtocol.RESPONSES, "bearer",
+        )
+
+        val normalized = policy.body(original, "gpt-6.3-astra")
+        val tools = normalized["tools"]!!.jsonArray
+
+        assertEquals(JsonArray(emptyList()), tools[0].jsonObject["parameters"]!!.jsonObject["required"])
+        assertSame(original["tools"]!!.jsonArray[1], tools[1])
     }
 
     @Test
