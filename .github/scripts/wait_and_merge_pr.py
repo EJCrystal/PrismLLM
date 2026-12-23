@@ -67,7 +67,8 @@ def fetch_check_runs(repo: str, sha: str, gh: Callable[[list[str]], str]) -> lis
 def fetch_statuses(repo: str, sha: str, gh: Callable[[list[str]], str]) -> dict[str, str]:
     raw = gh([
         "api",
-        f"repos/{repo}/commits/{sha}/status",
+        f"repos/{repo}/commits/{sha}/status?per_page=100",
+        "--paginate",
         "--jq",
         '.statuses[] | [.context, .state] | @tsv',
     ])
@@ -78,7 +79,7 @@ def fetch_statuses(repo: str, sha: str, gh: Callable[[list[str]], str]) -> dict[
         parts = line.split("\t")
         if len(parts) != 2:
             raise MergeError(f"Unexpected commit-status row: {line!r}")
-        statuses[parts[0]] = parts[1]
+        statuses.setdefault(parts[0], parts[1])
     return statuses
 
 
@@ -169,7 +170,10 @@ def wait_and_merge(
             print(progress, flush=True)
             last_progress = progress
 
+        now = monotonic()
         if not pending and mergeable == "MERGEABLE":
+            if now > deadline:
+                raise MergeError(f"Timed out after {timeout}s before merging PR #{pr}.")
             gh([
                 "pr", "merge", str(pr), "--repo", repo,
                 "--squash", "--delete-branch", "--match-head-commit", head_sha,
@@ -180,10 +184,10 @@ def wait_and_merge(
             print(f"Merged PR #{pr} with squash merge.", flush=True)
             return
 
-        if monotonic() >= deadline:
+        if now >= deadline:
             reason = ", ".join(pending) or f"mergeable={mergeable}"
             raise MergeError(f"Timed out after {timeout}s waiting for PR #{pr}: {reason}")
-        sleep(interval)
+        sleep(min(interval, deadline - now))
 
 
 def main(argv: list[str] | None = None) -> int:

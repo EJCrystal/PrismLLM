@@ -45,7 +45,7 @@ class FakeGh:
         if args[0] == "api" and "/check-runs" in args[1]:
             value = self.check_runs.pop(0) if len(self.check_runs) > 1 else self.check_runs[0]
             return value
-        if args[0] == "api" and args[1].endswith("/status"):
+        if args[0] == "api" and "/status?" in args[1]:
             value = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
             return value
         if args[:2] == ["pr", "merge"]:
@@ -120,6 +120,11 @@ def test_waits_for_required_check_and_ai_review_then_merges():
     assert "--match-head-commit" in calls[0]
     assert HEAD in calls[0]
     assert fake.merged
+
+    status_calls = [call for call in fake.calls if call[0] == "api" and "/status?" in call[1]]
+    assert status_calls
+    assert "per_page=100" in status_calls[0][1]
+    assert "--paginate" in status_calls[0]
 
 
 def test_fails_when_required_check_fails():
@@ -214,6 +219,63 @@ def test_times_out_when_checks_stay_pending():
     assert "Test backend" in message
     assert "AI Review Gate" in message
     assert len(sleeps) == 1
+    assert not merge_calls(fake)
+
+
+def test_sleep_is_bounded_by_remaining_time_and_allows_merge_within_deadline():
+    fake = FakeGh(
+        pr_states=[open_pr()],
+        check_runs=[
+            check_runs_tsv(
+                ("Test backend", "in_progress", ""),
+                ("Check migration immutability", "completed", "success"),
+            ),
+            check_runs_tsv(
+                ("Test backend", "completed", "success"),
+                ("Check migration immutability", "completed", "success"),
+            ),
+        ],
+        statuses=[
+            statuses_tsv(("AI Review Gate", "pending")),
+            statuses_tsv(("AI Review Gate", "success")),
+        ],
+    )
+    sleeps = []
+    ticks = iter([0, 10, 15])
+
+    run_wait(fake, timeout=15, interval=30, monotonic=lambda: float(next(ticks)), sleep=sleeps.append)
+
+    assert sleeps == [5.0]
+    assert len(merge_calls(fake)) == 1
+
+
+def test_does_not_merge_after_deadline_even_if_checks_become_ready():
+    fake = FakeGh(
+        pr_states=[open_pr()],
+        check_runs=[
+            check_runs_tsv(
+                ("Test backend", "in_progress", ""),
+                ("Check migration immutability", "completed", "success"),
+            ),
+            check_runs_tsv(
+                ("Test backend", "completed", "success"),
+                ("Check migration immutability", "completed", "success"),
+            ),
+        ],
+        statuses=[
+            statuses_tsv(("AI Review Gate", "pending")),
+            statuses_tsv(("AI Review Gate", "success")),
+        ],
+    )
+    sleeps = []
+    ticks = iter([0, 10, 16])
+
+    message = expect_merge_error(
+        lambda: run_wait(fake, timeout=15, interval=30, monotonic=lambda: float(next(ticks)), sleep=sleeps.append)
+    )
+
+    assert "Timed out" in message
+    assert sleeps == [5.0]
     assert not merge_calls(fake)
 
 
