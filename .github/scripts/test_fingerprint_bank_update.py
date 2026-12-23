@@ -218,10 +218,29 @@ class WorkflowBranchBaseTests(unittest.TestCase):
         # GITHUB_TOKEN 产生的 push/pull_request 事件不会启动其他工作流，
         # 自动更新 PR 必须用专用令牌推送与开 PR，否则永远等不到 CI 与审查。
         workflow = (ROOT / ".github/workflows/update-fingerprint-bank.yml").read_text(encoding="utf-8")
-        for header in ("      - name: Prepare update branch", "      - name: Commit and open pull request"):
+        for header in (
+            "      - name: Prepare update branch",
+            "      - name: Commit and open pull request",
+            "      - name: Wait for checks and merge pull request",
+        ):
             step = yaml_block(workflow, header)
             self.assertIn("secrets.PR_AGENT_TRIGGER_TOKEN", step)
             self.assertNotIn("github.token", step)
+
+    def test_merge_step_waits_for_tests_and_ai_review_gate(self):
+        workflow = (ROOT / ".github/workflows/update-fingerprint-bank.yml").read_text(encoding="utf-8")
+        commit_step = yaml_block(workflow, "      - name: Commit and open pull request")
+        merge_step = yaml_block(workflow, "      - name: Wait for checks and merge pull request")
+
+        self.assertIn("id: open_pr", commit_step)
+        self.assertIn('echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"', commit_step)
+        self.assertIn('echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"', commit_step)
+        self.assertIn("if: steps.open_pr.outputs.pr_number != ''", merge_step)
+        self.assertIn('--pr "${{ steps.open_pr.outputs.pr_number }}"', merge_step)
+        self.assertIn('--head-sha "${{ steps.open_pr.outputs.head_sha }}"', merge_step)
+        self.assertIn('--required-check "Test backend"', merge_step)
+        self.assertIn('--required-check "Check migration immutability"', merge_step)
+        self.assertIn('--required-status "AI Review Gate"', merge_step)
 
     def test_existing_update_branch_is_reset_to_main(self):
         with tempfile.TemporaryDirectory() as directory:
