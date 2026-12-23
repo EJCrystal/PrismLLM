@@ -169,6 +169,24 @@ class ToolSchemaNormalizerTest {
     }
 
     @Test
+    fun preservesReservedResponsesNamespaceSchemasForExactUpstreamMatch() {
+        val original = json(
+            """
+            {"tools":[
+                {"type":"namespace","name":"collaboration","tools":[
+                    {"type":"function","name":"list_agents","parameters":{"type":"object","additionalProperties":false,"properties":{"path_prefix":{"type":"string"},"filter":{"type":"object","properties":{"name":{"type":"string"}}}}}},
+                    {"type":"function","name":"wait_agent","parameters":{"type":"object","additionalProperties":false,"properties":{"timeout_ms":{"type":"number"}}}}
+                ]}
+            ]}
+            """.trimIndent(),
+        )
+
+        val normalized = ToolSchemaNormalizer.normalize(original, GatewayProtocol.RESPONSES)
+
+        assertSame(original, normalized)
+    }
+
+    @Test
     fun normalizesLegacyChatFunctions() {
         val original = json("""{"functions":[{"name":"run","parameters":{"type":"object","required":null}}],"function_call":{"name":"run"}}""")
 

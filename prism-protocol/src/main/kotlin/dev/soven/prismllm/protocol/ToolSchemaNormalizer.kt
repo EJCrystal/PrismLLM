@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 object ToolSchemaNormalizer {
     private val emptyRequired = JsonArray(emptyList())
+    private val reservedNamespaces = setOf("collaboration")
     private val legacyDialect = Regex("https?://json-schema.org/draft-0[0-4]/(?:hyper-)?schema#?")
     private val schemaMaps = setOf("properties", "patternProperties", "\$defs", "definitions", "dependentSchemas", "dependencies")
     private val schemaArrays = setOf("allOf", "anyOf", "oneOf", "prefixItems")
@@ -43,8 +44,15 @@ object ToolSchemaNormalizer {
             } else tool
             GatewayProtocol.RESPONSES -> when (tool.string("type")) {
                 "function" -> rewriteField(tool, "parameters") { normalizeSchema(it) }
-                "namespace" -> rewriteField(tool, "tools") { tools ->
-                    mapArray(tools) { normalizeTool(it, protocol) }
+                "namespace" -> {
+                    val namespace = tool.string("name")
+                    if (namespace != null && namespace in reservedNamespaces) {
+                        tool
+                    } else {
+                        rewriteField(tool, "tools") { tools ->
+                            mapArray(tools) { normalizeTool(it, protocol) }
+                        }
+                    }
                 }
                 else -> tool
             }
