@@ -168,6 +168,8 @@ jobs:
         run: |
           python3 -m py_compile scripts/update_fingerprint_bank.py
           python3 .github/scripts/test_fingerprint_bank_update.py
+          python3 -m py_compile .github/scripts/wait_and_merge_pr.py
+          python3 .github/scripts/test_wait_and_merge_pr.py
 
       - name: Validate review bot config
         run: |

@@ -22,7 +22,7 @@ jobs:
   update:
     name: Prepare fingerprint bank update
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     permissions:
       contents: write
       pull-requests: write
@@ -58,11 +58,14 @@ jobs:
         run: |
           python3 -m py_compile scripts/update_fingerprint_bank.py
           python3 .github/scripts/test_fingerprint_bank_update.py
+          python3 -m py_compile .github/scripts/wait_and_merge_pr.py
+          python3 .github/scripts/test_wait_and_merge_pr.py
 
       - name: Update embedded detector
         run: python3 scripts/update_fingerprint_bank.py --ref "$SOURCE_REF"
 
       - name: Commit and open pull request
+        id: open_pr
         env:
           # 同上：用专用令牌推送与开 PR，才能触发目标分支的 CI 和 AI 审查。
           GH_TOKEN: ${{ secrets.PR_AGENT_TRIGGER_TOKEN }}
@@ -80,7 +83,8 @@ jobs:
           git add prism-app/src/main/resources/fingerprint/models.json prism-app/src/main/resources/fingerprint/shared_detector.bin
           git commit -m "chore(fingerprint): update detector bank"
           git push --force-with-lease origin "$UPDATE_BRANCH"
-          if [ -z "$(gh pr list --head "$UPDATE_BRANCH" --base main --json url --jq '.[0].url')" ]; then
+          PR_NUMBER="$(gh pr list --head "$UPDATE_BRANCH" --base main --json number --jq '.[0].number')"
+          if [ -z "$PR_NUMBER" ]; then
             body_file="$(mktemp)"
             cat > "$body_file" <<EOF
           Automated update from Ikaleio/lm-detector ref $SOURCE_REF.
@@ -92,4 +96,31 @@ jobs:
               --head "$UPDATE_BRANCH" \
               --title "chore(fingerprint): update detector bank" \
               --body-file "$body_file"
+            PR_NUMBER="$(gh pr list --head "$UPDATE_BRANCH" --base main --json number --jq '.[0].number')"
           fi
+          if [ -z "$PR_NUMBER" ]; then
+            echo "::error::未能获取自动更新 PR 的编号" >&2
+            exit 1
+          fi
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for checks and merge pull request
+        if: steps.open_pr.outputs.pr_number != ''
+        env:
+          GH_TOKEN: ${{ secrets.PR_AGENT_TRIGGER_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::未配置 secret PR_AGENT_TRIGGER_TOKEN，无法等待检查并合并 PR"
+            exit 1
+          fi
+          git switch --detach
+          python3 .github/scripts/wait_and_merge_pr.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --pr "${{ steps.open_pr.outputs.pr_number }}" \
+            --head-sha "${{ steps.open_pr.outputs.head_sha }}" \
+            --required-check "Test backend" \
+            --required-check "Check migration immutability" \
+            --required-status "AI Review Gate" \
+            --timeout 2700 \
+            --interval 30
