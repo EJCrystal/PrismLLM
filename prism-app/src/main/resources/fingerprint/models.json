@@ -4,8 +4,8 @@
   "project": "https://github.com/Ikaleio/lm-detector",
   "license": "MIT",
   "detector_file": "shared_detector.bin",
-  "detector_sha256": "37c2117e6c96658a23affeb43fffe65504aef3ee50e29fc33c998e99c2e1fda7",
-  "bank_built_at": "2026-12-14T11:57:33.071Z",
+  "detector_sha256": "3910a6041914fdcee18b55bbd7e210a1d59164087365d81e934023549a8b0a82",
+  "bank_built_at": "2026-12-22T07:32:45.044Z",
   "reference_schema": "robust-number-fingerprint-bank"
  },
  "models": [
@@ -329,7 +329,7 @@
    "display_name": "gpt-6-astra/6.1-sol",
    "family": "gpt",
    "family_name": "GPT",
-   "response_count": 72
+   "response_count": 216
   },
   {
    "id": "gpt-5.4",
@@ -490,14 +490,14 @@
    "display_name": "gpt-6.2-sol",
    "family": "gpt",
    "family_name": "GPT",
-   "response_count": 36
+   "response_count": 108
   },
   {
    "id": "gpt-6.2-astra",
    "display_name": "gpt-6.2-astra",
    "family": "gpt",
    "family_name": "GPT",
-   "response_count": 36
+   "response_count": 108
   },
   {
    "id": "gemini-4-neon",
@@ -581,7 +581,7 @@
    "display_name": "gpt-6.3-astra",
    "family": "gpt",
    "family_name": "GPT",
-   "response_count": 36
+   "response_count": 108
   },
   {
    "id": "deepseek-v4.1-flash-1214",
@@ -589,6 +589,48 @@
    "family": "deepseek",
    "family_name": "DeepSeek",
    "response_count": 36
+  },
+  {
+   "id": "gemini-helium",
+   "display_name": "gemini-helium",
+   "family": "gemini",
+   "family_name": "Gemini",
+   "response_count": 144
+  },
+  {
+   "id": "claude-opus-5.6",
+   "display_name": "claude-opus-5.6",
+   "family": "claude",
+   "family_name": "Claude",
+   "response_count": 36
+  },
+  {
+   "id": "claude-sonnet-5.6",
+   "display_name": "claude-sonnet-5.6",
+   "family": "claude",
+   "family_name": "Claude",
+   "response_count": 36
+  },
+  {
+   "id": "mistral-5-flash",
+   "display_name": "mistral-5-flash",
+   "family": "mistral",
+   "family_name": "Mistral",
+   "response_count": 36
+  },
+  {
+   "id": "mistral-5-nano",
+   "display_name": "mistral-5-nano",
+   "family": "mistral",
+   "family_name": "Mistral",
+   "response_count": 36
+  },
+  {
+   "id": "kimi-k3.2-flash",
+   "display_name": "kimi-k3.2-flash",
+   "family": "kimi",
+   "family_name": "Kimi",
+   "response_count": 72
   }
  ]
 }
