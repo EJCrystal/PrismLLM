@@ -354,12 +354,15 @@ class RedactionIntegrationTest : GatewayIntegrationTestBase() {
                 .map { it.jsonObject }
                 .sortedBy { it["id"]!!.jsonPrimitive.content.toLong() }
             assertEquals(2, rows.size)
+            val warnedRowHits = rows[0]["hits"]!!.jsonArray.map { it.jsonObject }
             val maskedRowHits = rows[1]["hits"]!!.jsonArray.map { it.jsonObject }
-            val warnHits = maskedRowHits.filter { it["action"]!!.jsonPrimitive.content == "warn" }
+            val warnedRowWarnHits = warnedRowHits.filter { it["action"]!!.jsonPrimitive.content == "warn" }
+            val maskedRowWarnHits = maskedRowHits.filter { it["action"]!!.jsonPrimitive.content == "warn" }
             val maskHits = maskedRowHits.filter { it["action"]!!.jsonPrimitive.content == "mask" }
-            assertTrue(warnHits.isNotEmpty(), maskedRowHits.toString())
+            assertTrue(warnedRowWarnHits.isNotEmpty(), warnedRowHits.toString())
+            assertTrue(warnedRowHits.all { it["comparisonAvailable"]!!.jsonPrimitive.content == "false" }, warnedRowHits.toString())
             assertTrue(maskHits.isNotEmpty(), maskedRowHits.toString())
-            assertTrue(warnHits.all { it["comparisonAvailable"]!!.jsonPrimitive.content == "false" }, maskedRowHits.toString())
+            assertTrue(maskedRowWarnHits.all { it["comparisonAvailable"]!!.jsonPrimitive.content == "false" }, maskedRowHits.toString())
             assertTrue(maskHits.all { it["comparisonAvailable"]!!.jsonPrimitive.content == "true" }, maskedRowHits.toString())
         }
     }
