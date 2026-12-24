@@ -1000,8 +1000,6 @@ class RedactionEngineTest {
             this@toS3PutObjectRequest.checksum?.let { checksum -> }
             .id(this@outer.id)
             this@outer.id?.let { it }
-            this@myBuilder.app
-            super@Base.id
             super@base.method()
             foo@bar.metadata
             foo@bar.contentLength
@@ -1015,6 +1013,8 @@ class RedactionEngineTest {
             kw2=return@acme-corp.cn
             kw3=break@acme-corp.cn
             kw4=continue@acme-corp.cn
+            kw5=this@Acme.io
+            kw6=super@MyCompany.dev
             admin1=super@acme-corp.cn(管理员)
             admin2=super@acme-corp.cn!!
         """.trimIndent()
@@ -1027,8 +1027,6 @@ class RedactionEngineTest {
         assertTrue(preview.maskedText.contains("this@toS3PutObjectRequest.checksum"))
         assertTrue(preview.maskedText.contains(".id(this@outer.id)"))
         assertTrue(preview.maskedText.contains("this@outer.id?.let"))
-        assertTrue(preview.maskedText.contains("this@myBuilder.app"))
-        assertTrue(preview.maskedText.contains("super@Base.id"))
         assertTrue(preview.maskedText.contains("super@base.method()"))
         assertTrue(preview.maskedText.contains("foo@bar.metadata"))
         assertTrue(preview.maskedText.contains("foo@bar.contentLength"))
@@ -1042,8 +1040,10 @@ class RedactionEngineTest {
         assertFalse(preview.maskedText.contains("return@acme-corp.cn"))
         assertFalse(preview.maskedText.contains("break@acme-corp.cn"))
         assertFalse(preview.maskedText.contains("continue@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("this@Acme.io"))
+        assertFalse(preview.maskedText.contains("super@MyCompany.dev"))
         assertFalse(preview.maskedText.contains("super@acme-corp.cn"))
-        assertEquals(11, preview.hits.sumOf { it.count })
+        assertEquals(13, preview.hits.sumOf { it.count })
         assertEquals(input, preview.restoredText)
     }
 }

@@ -1066,11 +1066,6 @@ class RedactionSession(
                 "internal", "local", "corp",
             )
             if (tld in commonEmailTlds) return false
-            val receiverLabels = rawLabels.dropLast(1)
-            val hasMixedCaseReceiver = receiverLabels.any { label ->
-                label.any { it.isLowerCase() } && label.any { it.isUpperCase() }
-            }
-            if (hasMixedCaseReceiver) return true
             if (text.startsWith("?.", end) || text.startsWith("::", end) || text.startsWith("()", end) || text.startsWith("!!", end)) {
                 return true
             }
