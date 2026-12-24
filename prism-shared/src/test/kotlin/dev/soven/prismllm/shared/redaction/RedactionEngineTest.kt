@@ -998,11 +998,9 @@ class RedactionEngineTest {
             .contentLength(this@toS3PutObjectRequest.contentLength)
             this@toS3PutObjectRequest.contentType?.let { contentType(it) }
             this@toS3PutObjectRequest.checksum?.let { checksum -> }
-            this@outer.id
-            this@builder.app
-            return@map.name
-            break@loop.io
-            continue@outer.dev
+            .id(this@outer.id)
+            this@outer.id?.let { it }
+            this@myBuilder.app
             super@Base.id
             super@base.method()
             foo@bar.metadata
@@ -1010,9 +1008,15 @@ class RedactionEngineTest {
             foo@bar.kt
             real=alice@acme-corp.cn
             mixed=alice@MyCompany.com
+            mixedTld=alice@acme.cOm
             upper=alice@acme.COM
             cap=alice@acme.Com
-            admin=super@acme-corp.cn
+            kw1=this@acme-corp.cn
+            kw2=return@acme-corp.cn
+            kw3=break@acme-corp.cn
+            kw4=continue@acme-corp.cn
+            admin1=super@acme-corp.cn(管理员)
+            admin2=super@acme-corp.cn!!
         """.trimIndent()
 
         val preview = session.preview(input)
@@ -1021,11 +1025,9 @@ class RedactionEngineTest {
         assertTrue(preview.maskedText.contains("this@toS3PutObjectRequest.contentLength"))
         assertTrue(preview.maskedText.contains("this@toS3PutObjectRequest.contentType"))
         assertTrue(preview.maskedText.contains("this@toS3PutObjectRequest.checksum"))
-        assertTrue(preview.maskedText.contains("this@outer.id"))
-        assertTrue(preview.maskedText.contains("this@builder.app"))
-        assertTrue(preview.maskedText.contains("return@map.name"))
-        assertTrue(preview.maskedText.contains("break@loop.io"))
-        assertTrue(preview.maskedText.contains("continue@outer.dev"))
+        assertTrue(preview.maskedText.contains(".id(this@outer.id)"))
+        assertTrue(preview.maskedText.contains("this@outer.id?.let"))
+        assertTrue(preview.maskedText.contains("this@myBuilder.app"))
         assertTrue(preview.maskedText.contains("super@Base.id"))
         assertTrue(preview.maskedText.contains("super@base.method()"))
         assertTrue(preview.maskedText.contains("foo@bar.metadata"))
@@ -1033,10 +1035,15 @@ class RedactionEngineTest {
         assertTrue(preview.maskedText.contains("foo@bar.kt"))
         assertFalse(preview.maskedText.contains("alice@acme-corp.cn"))
         assertFalse(preview.maskedText.contains("alice@MyCompany.com"))
+        assertFalse(preview.maskedText.contains("alice@acme.cOm"))
         assertFalse(preview.maskedText.contains("alice@acme.COM"))
         assertFalse(preview.maskedText.contains("alice@acme.Com"))
+        assertFalse(preview.maskedText.contains("this@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("return@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("break@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("continue@acme-corp.cn"))
         assertFalse(preview.maskedText.contains("super@acme-corp.cn"))
-        assertEquals(5, preview.hits.sumOf { it.count })
+        assertEquals(11, preview.hits.sumOf { it.count })
         assertEquals(input, preview.restoredText)
     }
 }
