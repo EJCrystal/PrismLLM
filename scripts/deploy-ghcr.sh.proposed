@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+DEPLOY_DIR=/opt/prismllm
+COMPOSE_FILE="$DEPLOY_DIR/docker-compose.yml"
+BACKUP_DIR="$DEPLOY_DIR/backup"
+IMAGE_REPO=ghcr.io/ejcrystal/prismllm
+GATEWAY_CONTAINER=prism-llm-gateway-1
+POSTGRES_CONTAINER=prism-llm-postgres-1
+HEALTH_URL=http://127.0.0.1:8080/health/ready
+LOCK_FILE=/var/lock/prism-deploy.lock
+WAIT_SECONDS=1800
+SHA=""
+TMP_BACKUP=""
+TMP_COMPOSE=""
+TMP_JAR=""
+APPLIED_FILE=""
+CONTAINER_DUMP=""
+
+log() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
+usage() { echo "Usage: $0 [--wait SECONDS] <40-char-main-commit-sha>"; }
+
+cleanup() {
+  [ -n "${TMP_BACKUP:-}" ] && rm -rf -- "$TMP_BACKUP" || true
+  [ -n "${TMP_COMPOSE:-}" ] && rm -f -- "$TMP_COMPOSE" || true
+  [ -n "${TMP_JAR:-}" ] && rm -f -- "$TMP_JAR" || true
+  [ -n "${APPLIED_FILE:-}" ] && rm -f -- "$APPLIED_FILE" || true
+  if [ -n "${CONTAINER_DUMP:-}" ]; then
+    docker exec "$POSTGRES_CONTAINER" rm -rf -- "$CONTAINER_DUMP" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --wait)
+      [ $# -ge 2 ] || { usage >&2; exit 64; }
+      WAIT_SECONDS="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      usage >&2
+      exit 64
+      ;;
+    *)
+      [ -z "$SHA" ] || { usage >&2; exit 64; }
+      SHA="$1"
+      shift
+      ;;
+  esac
+done
+
+case "$WAIT_SECONDS" in
+  ''|*[!0-9]*) echo "invalid --wait value" >&2; exit 64 ;;
+esac
+WAIT_SECONDS=$((10#$WAIT_SECONDS))
+if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "invalid commit sha: expected 40 lowercase hex chars" >&2
+  exit 64
+fi
+
+IMAGE="$IMAGE_REPO:sha-$SHA"
+mkdir -p "$BACKUP_DIR" /var/lock
+
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  log "another Prism deployment holds $LOCK_FILE; exiting"
+  exit 2
+fi
+
+cd "$DEPLOY_DIR"
+log "target image: $IMAGE"
+
+deadline=$(( $(date +%s) + WAIT_SECONDS ))
+while :; do
+  if pull_output=$(docker pull "$IMAGE" 2>&1); then
+    printf '%s\n' "$pull_output" | tail -n 5
+    break
+  fi
+  if printf '%s\n' "$pull_output" | grep -iE 'unauthorized|denied|authentication required' >/dev/null; then
+    log "GHCR pull authentication failed for $IMAGE"
+    exit 1
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    log "timed out after ${WAIT_SECONDS}s waiting for $IMAGE"
+    exit 1
+  fi
+  log "image not available yet; retrying in 15s"
+  sleep 15
+done
+
+target_image_id=$(docker image inspect "$IMAGE" --format '{{.Id}}')
+image_revision=$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+if [ "$image_revision" != "$SHA" ]; then
+  log "image revision mismatch: expected $SHA, got $image_revision"
+  exit 1
+fi
+
+pg_health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$POSTGRES_CONTAINER" 2>/dev/null || true)
+if [ "$pg_health" != "healthy" ]; then
+  log "postgres container $POSTGRES_CONTAINER is not healthy: ${pg_health:-missing}"
+  exit 1
+fi
+
+current_image=$(docker inspect --format '{{.Config.Image}}' "$GATEWAY_CONTAINER" 2>/dev/null || true)
+current_image_id=$(docker inspect --format '{{.Image}}' "$GATEWAY_CONTAINER" 2>/dev/null || true)
+current_health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$GATEWAY_CONTAINER" 2>/dev/null || true)
+current_ready=$(curl -fsS --max-time 3 "$HEALTH_URL" 2>/dev/null || true)
+if [ "$current_image" = "$IMAGE" ] && [ "$current_image_id" = "$target_image_id" ] && [ "$current_health" = "healthy" ] && [ "$current_ready" = "ok" ]; then
+  log "already running $IMAGE with healthy status; nothing to do"
+  exit 0
+fi
+
+TIMESTAMP=$(date -u +%Y%m%dT%H%M%SZ)
+NEED_BACKUP=1
+if command -v python3 >/dev/null 2>&1; then
+  TMP_JAR=$(mktemp "$DEPLOY_DIR/.app-jar.XXXXXX")
+  APPLIED_FILE=$(mktemp "$DEPLOY_DIR/.pg-applied.XXXXXX")
+  if docker run --rm --entrypoint cat "$IMAGE" /app/app.jar > "$TMP_JAR" 2>/dev/null \
+    && [ -s "$TMP_JAR" ] \
+    && docker exec "$POSTGRES_CONTAINER" psql -U llm_gateway -d llm_gateway -Atq \
+      -c "SELECT version FROM flyway_schema_history WHERE success" > "$APPLIED_FILE" 2>/dev/null; then
+    MIGRATION_RC=0
+    python3 - "$TMP_JAR" "$APPLIED_FILE" <<'PY' || MIGRATION_RC=$?
+import re
+import sys
+import zipfile
+
+jar_path, applied_path = sys.argv[1], sys.argv[2]
+with open(applied_path, encoding="utf-8") as applied_file:
+    applied = {line.strip() for line in applied_file if line.strip()}
+pattern = re.compile(r"^db/migration/V([0-9]+(?:[._][0-9]+)*)__[^/]+\.sql$")
+try:
+    with zipfile.ZipFile(jar_path) as archive:
+        names = [
+            name for name in archive.namelist()
+            if name.startswith("db/migration/") and name.endswith(".sql")
+        ]
+except (OSError, zipfile.BadZipFile) as error:
+    print(f"migration check failed: {error}", file=sys.stderr)
+    sys.exit(3)
+if not names:
+    print("migration check found no migrations in image", file=sys.stderr)
+    sys.exit(3)
+versions = set()
+unknown = []
+for name in names:
+    match = pattern.match(name)
+    if match:
+        versions.add(match.group(1).replace("_", "."))
+    else:
+        unknown.append(name)
+if unknown:
+    print("unrecognized migration files: " + ", ".join(sorted(unknown)[:5]), file=sys.stderr)
+    sys.exit(3)
+pending = sorted(
+    versions - applied,
+    key=lambda value: [int(part) for part in re.findall(r"\d+", value)] or [0],
+)
+print(f"database migrations: image={len(versions)} applied={len(applied)} pending={len(pending)}")
+if pending:
+    print("pending migration versions: " + ", ".join(pending))
+    sys.exit(10)
+PY
+    case "$MIGRATION_RC" in
+      0) NEED_BACKUP=0 ;;
+      10) NEED_BACKUP=1 ;;
+      *) NEED_BACKUP=1; log "warning: migration check indeterminate; forcing PostgreSQL backup" ;;
+    esac
+  else
+    log "warning: could not inspect image/database migrations; forcing PostgreSQL backup"
+  fi
+  rm -f -- "$TMP_JAR" "$APPLIED_FILE"
+  TMP_JAR=""
+  APPLIED_FILE=""
+else
+  log "warning: python3 unavailable; forcing PostgreSQL backup"
+fi
+
+if [ "$NEED_BACKUP" -eq 1 ]; then
+  BACKUP_FILE="$BACKUP_DIR/postgres-$TIMESTAMP.dump"
+  if [ -e "$BACKUP_FILE" ] || [ -L "$BACKUP_FILE" ]; then
+    log "backup path already exists: $BACKUP_FILE; aborting"
+    exit 1
+  fi
+  TMP_BACKUP="$BACKUP_FILE.tmp"
+  PG_DUMP_JOBS="${PRISM_PG_DUMP_JOBS:-4}"
+  case "$PG_DUMP_JOBS" in
+    ''|*[!0-9]*) log "invalid PRISM_PG_DUMP_JOBS; using 4"; PG_DUMP_JOBS=4 ;;
+  esac
+  if [ "$PG_DUMP_JOBS" -lt 1 ]; then PG_DUMP_JOBS=4; fi
+  if [ "$PG_DUMP_JOBS" -gt 8 ]; then PG_DUMP_JOBS=8; fi
+  log "backing up PostgreSQL to $BACKUP_FILE with parallel jobs=$PG_DUMP_JOBS"
+  if ! CONTAINER_DUMP=$(docker exec "$POSTGRES_CONTAINER" mktemp -d /tmp/prism-pg-dump-XXXXXX) \
+    || [ -z "$CONTAINER_DUMP" ]; then
+    CONTAINER_DUMP=""
+    log "failed to prepare PostgreSQL backup staging directory"
+    exit 1
+  fi
+  DUMP_DIR="$CONTAINER_DUMP/dump"
+  if ! docker exec "$POSTGRES_CONTAINER" pg_dump -U llm_gateway -d llm_gateway \
+    -Fd -j "$PG_DUMP_JOBS" -f "$DUMP_DIR"; then
+    log "pg_dump failed; aborting without changing gateway"
+    exit 1
+  fi
+  rm -rf -- "$TMP_BACKUP"
+  mkdir -p "$TMP_BACKUP"
+  if ! docker cp "$POSTGRES_CONTAINER:$DUMP_DIR/." "$TMP_BACKUP/"; then
+    log "copying PostgreSQL backup from $POSTGRES_CONTAINER failed; aborting"
+    exit 1
+  fi
+  if [ ! -s "$TMP_BACKUP/toc.dat" ]; then
+    log "pg_dump produced an incomplete backup; aborting"
+    exit 1
+  fi
+  if ! docker exec "$POSTGRES_CONTAINER" rm -rf -- "$CONTAINER_DUMP"; then
+    log "warning: failed to remove PostgreSQL staging directory $CONTAINER_DUMP"
+  fi
+  CONTAINER_DUMP=""
+  mv -n -T -- "$TMP_BACKUP" "$BACKUP_FILE"
+  if [ -e "$TMP_BACKUP" ]; then
+    log "failed to move PostgreSQL backup into place (destination exists?)"
+    exit 1
+  fi
+  TMP_BACKUP=""
+  log "PostgreSQL backup completed: $BACKUP_FILE"
+  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -name 'postgres-*.dump' \
+    ! -name "$(basename "$BACKUP_FILE")" -print -exec rm -rf -- {} + || true
+else
+  log "no pending database migrations; skipping PostgreSQL backup"
+fi
+
+if [ -n "$current_image_id" ] && [ "$current_image_id" != "$target_image_id" ]; then
+  ROLLBACK_TAG="prism-llm-gateway:rollback-$TIMESTAMP"
+  if docker tag "$current_image_id" "$ROLLBACK_TAG"; then
+    log "tagged previous image as $ROLLBACK_TAG"
+  else
+    log "warning: could not tag previous image $current_image_id"
+  fi
+fi
+
+ATTEMPT_COMPOSE="$BACKUP_DIR/docker-compose.attempt-$TIMESTAMP.yml"
+cp -p "$COMPOSE_FILE" "$ATTEMPT_COMPOSE"
+if [ "$current_health" = "healthy" ] && [ "$current_ready" = "ok" ] && [ -n "$current_image" ] \
+  && docker compose --project-directory "$DEPLOY_DIR" -f "$ATTEMPT_COMPOSE" config --images 2>/dev/null \
+    | grep -xF -- "$current_image" >/dev/null; then
+  cp -p "$ATTEMPT_COMPOSE" "$BACKUP_DIR/docker-compose.before.yml"
+fi
+TMP_COMPOSE=$(mktemp "$DEPLOY_DIR/.docker-compose.XXXXXX")
+if ! awk -v img="$IMAGE" '
+  /^  gateway:[[:space:]]*$/ { in_gateway=1; print; next }
+  in_gateway && /^    image:[[:space:]]*/ { print "    image: " img; replaced=1; in_gateway=0; next }
+  in_gateway && /^  [^[:space:]]/ { in_gateway=0 }
+  { print }
+  END { if (!replaced) exit 3 }
+' "$COMPOSE_FILE" > "$TMP_COMPOSE"; then
+  log "failed to update gateway image in compose file"
+  exit 1
+fi
+chmod 644 "$TMP_COMPOSE"
+mv -f "$TMP_COMPOSE" "$COMPOSE_FILE"
+TMP_COMPOSE=""
+
+if ! docker compose -f "$COMPOSE_FILE" config >/dev/null 2>&1; then
+  cp -p "$ATTEMPT_COMPOSE" "$COMPOSE_FILE"
+  log "compose config validation failed; restored previous compose"
+  exit 1
+fi
+if ! docker compose -f "$COMPOSE_FILE" config --images | grep -xF -- "$IMAGE" >/dev/null; then
+  cp -p "$ATTEMPT_COMPOSE" "$COMPOSE_FILE"
+  log "compose config does not resolve target image; restored previous compose"
+  exit 1
+fi
+
+if ! docker compose -f "$COMPOSE_FILE" up -d --no-build --no-deps gateway; then
+  log "gateway recreate failed"
+  exit 1
+fi
+
+deadline=$(( $(date +%s) + 240 ))
+while :; do
+  health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$GATEWAY_CONTAINER" 2>/dev/null || true)
+  running_image=$(docker inspect --format '{{.Config.Image}}' "$GATEWAY_CONTAINER" 2>/dev/null || true)
+  running_image_id=$(docker inspect --format '{{.Image}}' "$GATEWAY_CONTAINER" 2>/dev/null || true)
+  running_revision=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$GATEWAY_CONTAINER" 2>/dev/null || true)
+  ready=$(curl -fsS --max-time 3 "$HEALTH_URL" 2>/dev/null || true)
+  if [ "$health" = "healthy" ] && [ "$running_image" = "$IMAGE" ] && [ "$running_image_id" = "$target_image_id" ] && [ "$running_revision" = "$SHA" ] && [ "$ready" = "ok" ]; then
+    log "deployment healthy: image=$IMAGE revision=$running_revision"
+    break
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    log "deployment failed health verification: health=${health:-unknown} image=${running_image:-none} revision=${running_revision:-none} ready=${ready:-fail}"
+    exit 1
+  fi
+  sleep 5
+done
+
+rollbacks=$(docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' prism-llm-gateway 2>/dev/null | awk '$1 ~ /:rollback-/ {print $1" "$2}' | sort -r || true)
+kept_id=""
+while read -r tag id; do
+  [ -z "${tag:-}" ] && continue
+  if [ -z "$kept_id" ]; then
+    kept_id="$id"
+    log "keeping rollback image $tag"
+    continue
+  fi
+  full_id=$(docker image inspect "$tag" --format '{{.Id}}' 2>/dev/null || true)
+  docker rmi "$tag" >/dev/null 2>&1 || true
+  if [ "$id" = "$kept_id" ] || [ "$full_id" = "$target_image_id" ] || [ "$full_id" = "$running_image_id" ]; then
+    continue
+  fi
+  for t in $(docker image inspect "$id" --format '{{range .RepoTags}}{{.}} {{end}}' 2>/dev/null || true); do
+    case "$t" in
+      ghcr.io/ejcrystal/prismllm:*|prism-llm-gateway:*) docker rmi "$t" >/dev/null 2>&1 || true ;;
+    esac
+  done
+  docker rmi "$id" >/dev/null 2>&1 || true
+done <<< "$rollbacks"
+
+digest=$(docker image inspect "$IMAGE" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}none{{end}}' 2>/dev/null || echo none)
+log "deployment complete: image=$IMAGE digest=$digest"
