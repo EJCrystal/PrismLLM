@@ -43,8 +43,6 @@ import dev.soven.prismllm.proxy.UpstreamHeaderCatalogService
 import dev.soven.prismllm.proxy.fingerprint.FingerprintDetector
 import dev.soven.prismllm.admin.persistence.AdminSessionRepository
 import dev.soven.prismllm.admin.persistence.AdminUserRepository
-import dev.soven.prismllm.admin.persistence.RedactionRepository
-import dev.soven.prismllm.shared.redaction.RedactionConversationCache
 import dev.soven.prismllm.admin.persistence.AdminAuditRepository
 import dev.soven.prismllm.repo.ChannelHealthDirectoryRepository
 import dev.soven.prismllm.repo.PricingChannelNames
@@ -433,10 +431,6 @@ class GatewayApplication(
     )
     private var channelHealthIndexJob: Job? = null
     val retentionSettingsRepository = RetentionSettingsRepository(databaseFactory.database)
-    val redactionRepository = RedactionRepository(databaseFactory.database)
-    internal val redactionBodyComparisonCache = RedactionBodyComparisonCache()
-    internal val redactionHitComparisonCache = RedactionHitComparisonCache()
-    internal val redactionConversationCache = RedactionConversationCache()
     val modelTestSettingsRepository = ModelTestSettingsRepository(databaseFactory.database)
     val upstreamModelSyncSettingsRepository = UpstreamModelSyncSettingsRepository(databaseFactory.database)
     val webSearchSettingsRepository = WebSearchSettingsRepository(databaseFactory.database, credentialCipher)
@@ -498,7 +492,6 @@ class GatewayApplication(
         insertRecord = { record ->
             val logId = requestLogRepository.insertWithId(record)
             if (logId != null) {
-                redactionBodyComparisonCache.attach(record.redactionComparisonCacheKey, logId)
                 adminEvents.requestLogWritten()
             }
         },
@@ -581,7 +574,6 @@ class GatewayApplication(
     val logRetentionService = LogRetentionService(
         requestLogRepository::deleteOlderThan,
         config.retention,
-        cleanupAuxiliary = { cutoff -> redactionRepository.deleteOlderThan(cutoff) },
     )
     private val logRetentionJob = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     private val logRetentionMutex = Mutex()
@@ -662,20 +654,12 @@ class GatewayApplication(
     fun install(app: Application) {
         databaseFactory.migrate()
         durableWriteOutbox.start(scope, databaseFactory::ping, ::replayDurableWrite)
-        launchBackground {
-            while (true) {
-                kotlinx.coroutines.delay(60_000)
-                redactionBodyComparisonCache.removeExpired()
-                redactionHitComparisonCache.removeExpired()
-            }
-        }
         runBlocking { fingerprintTestJobRepository.interruptRunning() }
         channelHealthIndexJob = dev.soven.prismllm.requestlog.infra.startChannelHealthIndexer(
             { cutoff -> requestLogRepository.indexHealthBatch(cutoff) },
             scope,
         )
         runBlocking { upstreamRequestSettingsRepository.load() }
-        runBlocking { redactionRepository.load() }
         runBlocking { upstreamHeaderCatalogService.initialize() }
         runBlocking { seedAdmin() }
         // 每次启动都处理 V54 留下的待搬迁账号；逐账号清除标记，上次失败的重启后继续。
@@ -1115,7 +1099,6 @@ class GatewayApplication(
                 try {
                     val logId = requestLogRepository.insertWithId(record, requireNotNull(payload.logReceiptId))
                     if (logId != null) {
-                        redactionBodyComparisonCache.attach(record.redactionComparisonCacheKey, logId)
                         adminEvents.requestLogWritten()
                     }
                 } catch (cause: CancellationException) {

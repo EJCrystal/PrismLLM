@@ -435,7 +435,6 @@ internal data class DurableRequestLog(
     val upstreamAttempts: Int? = null, val attemptsJson: String, val pricingModelId: String? = null, val id: Long = 0,
     val requestBody: String? = null, val requestBodySizeBytes: Long? = null, val requestBodySizeExact: Boolean = true,
     val requestBodyCaptured: Boolean = requestBody != null, val requestBodyTruncated: Boolean = false,
-    val redactionComparisonCacheKey: String? = null,
 ) {
     fun toRecord() = RequestLogRecord(
         requestId, traceId, clientKeyId, clientKeyName, clientIp, clientUserAgent, alias, channelId, channelName,
@@ -448,7 +447,6 @@ internal data class DurableRequestLog(
         errorCode, FailureStage.fromValue(failureStage), errorMessage, upstreamErrorCode, upstreamErrorBody, createdAt,
         upstreamAttempts, UpstreamAttemptCodec.decode(attemptsJson), pricingModelId, id, requestBody,
         requestBodySizeBytes, requestBodySizeExact, requestBodyCaptured, requestBodyTruncated,
-        redactionComparisonCacheKey,
     )
 
     companion object {
@@ -479,7 +477,6 @@ internal data class DurableRequestLog(
             id = record.id, requestBody = record.requestBody, requestBodySizeBytes = record.requestBodySizeBytes,
             requestBodySizeExact = record.requestBodySizeExact, requestBodyCaptured = record.requestBodyCaptured,
             requestBodyTruncated = record.requestBodyTruncated,
-            redactionComparisonCacheKey = record.redactionComparisonCacheKey,
         )
     }
 }

@@ -351,60 +351,6 @@ class FakeUpstream {
                 return
             }
         }
-        if (scenario == "redaction-echo") {
-            val content = (json?.get("messages") as? kotlinx.serialization.json.JsonArray)
-                ?.lastOrNull()
-                ?.let { (it as? kotlinx.serialization.json.JsonObject)?.get("content") }
-                ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                .orEmpty()
-            if (!stream) {
-                val response = buildJsonObject {
-                    put("id", "chatcmpl-redaction")
-                    put("object", "chat.completion")
-                    put("model", model ?: "fake")
-                    putJsonArray("choices") {
-                        add(buildJsonObject {
-                            put("index", 0)
-                            putJsonObject("message") {
-                                put("role", "assistant")
-                                put("content", "ECHO:$content")
-                            }
-                            put("finish_reason", "stop")
-                        })
-                    }
-                    putJsonObject("usage") {
-                        put("prompt_tokens", 10)
-                        put("completion_tokens", 5)
-                        put("total_tokens", 15)
-                    }
-                }
-                call.respondText(response.toString(), ContentType.Application.Json)
-                return
-            }
-            call.respondBytesWriter(ContentType.Text.EventStream) {
-                val prefix = "ECHO:"
-                val split = (prefix.length + content.length) / 2
-                writeEvent(buildJsonObject {
-                    putJsonArray("choices") {
-                        add(buildJsonObject {
-                            put("index", 0)
-                            putJsonObject("delta") { put("content", prefix + content.take(split)) }
-                        })
-                    }
-                }.toString())
-                writeEvent(buildJsonObject {
-                    putJsonArray("choices") {
-                        add(buildJsonObject {
-                            put("index", 0)
-                            putJsonObject("delta") { put("content", content.drop(split)) }
-                        })
-                    }
-                }.toString())
-                writeEvent(FINAL_WITH_USAGE)
-                writeDone()
-            }
-            return
-        }
         if (!stream) {
             call.respondText(
                 if (scenario == "reported-model") REPORTED_MODEL_NON_STREAM_BODY else NON_STREAM_BODY,

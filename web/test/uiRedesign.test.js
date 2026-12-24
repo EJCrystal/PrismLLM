@@ -12,7 +12,6 @@ describe('UI 重构：桌面与移动端结构及无障碍回退约束', () => {
       '模型路由',
       '实时路由',
       '调用方密钥',
-      '脱敏',
       '操作审计',
       '请求日志',
       '用量报表',
@@ -67,12 +66,6 @@ describe('UI 重构：桌面与移动端结构及无障碍回退约束', () => {
       assert.ok(source.includes(tableClass), `${file} 缺少桌面表格容器类名 ${tableClass}`)
       assert.match(source, /@media \(prefers-reduced-transparency: reduce\)/)
     }
-  })
-
-  it('RedactionView.vue 提供降低透明度回退且移除窄屏写死搜索宽度', () => {
-    const source = read('../src/components/RedactionView.vue')
-    assert.match(source, /@media \(prefers-reduced-transparency: reduce\)/)
-    assert.equal(source.includes('width: 140px;'), false, '移动端搜索框不应写死 140px 宽度')
   })
 
   it('LoginView.vue 包含移动端独立顶栏与棱镜能力介绍', () => {

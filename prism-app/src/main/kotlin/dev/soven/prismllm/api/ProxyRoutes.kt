@@ -10,8 +10,6 @@ import dev.soven.prismllm.shared.error.notFound
 import dev.soven.prismllm.shared.error.serviceUnavailable
 import dev.soven.prismllm.shared.error.toEnvelope
 import dev.soven.prismllm.shared.error.unauthorized
-import dev.soven.prismllm.shared.redaction.RedactionSession
-import dev.soven.prismllm.shared.redaction.SseRestoreWriter
 import dev.soven.prismllm.proxy.search.ConversationPart
 
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
@@ -272,8 +270,6 @@ private suspend fun handleProxyRequest(
     val startedAt = System.nanoTime()
     val deadlineNanos = startedAt + app.config.totalTimeoutMs * 1_000_000
     val state = ProxyState()
-    var redactionComparisonCacheKey: String? = null
-    var redactionHitComparisonCacheKey: String? = null
     var clientKey: ClientKeyRecord? = null
     var requestLimitLease: RequestLimitLease? = null
     val channelQuotaCharges = mutableListOf<ChannelQuotaCharge>()
@@ -309,61 +305,11 @@ private suspend fun handleProxyRequest(
     try {
         clientKey = authenticate(call, app, protocol)
         requestLimitLease = app.requestLimitService.acquire(clientKey)
-        val redactionSettings = app.redactionRepository.load()
-        val rawRequestJson = try {
-            call.receiveLimitedJson(app.config.requestBodyLimitBytes, requestBodyCapture)
-        } catch (cause: Throwable) {
-            if (redactionSettings.isActive()) requestBodyCapture.replaceWith("")
-            throw cause
-        }
+        val requestJson = call.receiveLimitedJson(app.config.requestBodyLimitBytes, requestBodyCapture)
         val conversation = UpstreamConversation.fromRequest(
-            { name -> call.request.headers[name] }, rawRequestJson, clientKey.id,
+            { name -> call.request.headers[name] }, requestJson, clientKey.id,
         )
         call.attributes.put(UPSTREAM_CONVERSATION, conversation)
-        val requestJson = if (redactionSettings.isActive()) {
-            val priorMappings = if (conversation.stable) {
-                app.redactionConversationCache.get(clientKey.id, conversation.sessionId)
-            } else emptyMap()
-            val session = RedactionSession(redactionSettings, app.config.masterKey, priorMappings)
-            val masked = try {
-                session.maskRequest(rawRequestJson, captureHitValues = requestBodyCapture.enabled)
-            } catch (cause: Throwable) {
-                requestBodyCapture.replaceWith("")
-                throw cause
-            }
-            if (masked.hitCount > 0) state.redaction = session
-            if (masked.blocked) {
-                requestBodyCapture.replaceWith("")
-                throw GatewayError(
-                    HttpStatusCode.BadRequest,
-                    "redaction_blocked",
-                    "请求包含被脱敏策略拦截的敏感信息：${masked.blockedKinds.joinToString("、")}",
-                    "invalid_request_error",
-                )
-            }
-            if (conversation.stable) {
-                val captured = session.capturedMappings()
-                if (captured.isNotEmpty()) {
-                    app.redactionConversationCache.put(clientKey.id, conversation.sessionId, captured)
-                }
-            }
-            if (session.hasRestorableBindings()) state.redaction = session
-            if (masked.hitCount > 0) {
-                requestBodyCapture.replaceWith(masked.element.toString())
-            }
-            if (masked.element != rawRequestJson && requestBodyCapture.enabled) {
-                redactionComparisonCacheKey = app.redactionBodyComparisonCache.put(
-                    rawRequestJson.toString(),
-                    masked.element.toString(),
-                )
-                redactionHitComparisonCacheKey = app.redactionHitComparisonCache.put(
-                    session.capturedHitComparisons(),
-                )
-            }
-            masked.element
-        } else {
-            rawRequestJson
-        }
         reasoningEffort = ReasoningEffort.fromRequest(requestJson, protocol)
         val modelElement = requestJson["model"] as? JsonPrimitive
         alias = nativeModel ?: modelElement
@@ -1306,7 +1252,6 @@ private suspend fun handleProxyRequest(
                 requestBodySizeBytes = requestBodyCapture.sizeBytes,
                 requestBodySizeExact = requestBodyCapture.sizeExact,
                 requestBodyTruncated = requestBodyCapture.truncated,
-                redactionComparisonCacheKey = redactionComparisonCacheKey,
             ),
             lease = requestLimitLease,
             channelQuotaCharges = channelQuotaCharges.toList(),
@@ -1314,31 +1259,6 @@ private suspend fun handleProxyRequest(
             priceSnapshot = pricingSnapshot,
             priceSnapshotCaptured = pricingSnapshotCaptured,
         )
-        state.redaction?.let { session ->
-            val summary = session.summary()
-            if (summary.hitCount > 0) {
-                withContext(NonCancellable) {
-                    runCatching {
-                        app.redactionRepository.record(
-                            requestId = requestId,
-                            createdAt = System.currentTimeMillis(),
-                            clientKeyId = clientKey?.id,
-                            clientKeyName = clientKey?.name,
-                            modelAlias = alias,
-                            protocol = protocol.value,
-                            summary = summary,
-                        )
-                    }.onSuccess { redactionId ->
-                        if (redactionId != null) {
-                            app.redactionBodyComparisonCache.attachRedaction(redactionComparisonCacheKey, redactionId)
-                            app.redactionHitComparisonCache.attachRedaction(redactionHitComparisonCacheKey, redactionId)
-                        }
-                    }.onFailure { cause ->
-                        proxyLogger.warn("redaction stats write failed, requestId={}", requestId, cause)
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1514,7 +1434,6 @@ private class ProxyState {
     var quotaDeniedRetryAfterMs: Long = 0
     var upstreamErrorBody: String? = null
     var liveTrace: RoutingLiveTraceHandle? = null
-    var redaction: RedactionSession? = null
 }
 
 internal suspend fun authenticate(
@@ -1584,17 +1503,6 @@ internal class RequestBodyCapture(
     }
 
     fun complete() {
-        sizeExact = true
-    }
-
-    /** 脱敏开启后用替换后的请求体覆盖采样，避免管理台请求体日志保留原值。 */
-    fun replaceWith(body: String) {
-        val sink = prefix ?: return
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        sink.reset()
-        val take = minOf(bytes.size, maxBodyBytes)
-        sink.write(bytes, 0, take)
-        sizeBytes = bytes.size.toLong()
         sizeExact = true
     }
 }
@@ -1716,30 +1624,19 @@ private suspend fun proxySearchStream(
             }
             // 先发 response.created，客户端立即拿到首个事件；搜索与文本产出时再增量发送。
             emitter.created().forEach { emit(it, markStreaming = false) }
-            val restorer = state.redaction?.let(::SearchPartRestorer)
-            val restoredParts = ArrayList<ConversationPart>()
-            suspend fun emitParts(parts: List<ConversationPart>, markStreaming: Boolean) {
-                for (part in parts) {
-                    restoredParts += part
-                    emitter.part(part).forEach { emit(it, markStreaming = markStreaming) }
-                }
-            }
             val result = try {
                 runSearchConversation(
                     app, call, requestJson, candidate, deadlineNanos, state, traceparent, globalOverrides,
                     headerProfiles, webSearch, quotaHooks,
                 ) { part ->
-                    emitParts(restorer?.accept(part) ?: listOf(part), markStreaming = true)
+                    emitter.part(part).forEach { emit(it, markStreaming = true) }
                 }
             } catch (e: GatewayError) {
                 state.errorCode = e.code
-                restorer?.finish()?.let { emitParts(it, markStreaming = false) }
                 emitter.failed(e).forEach { emit(it, markStreaming = false) }
                 return@respondBytesWriter
             }
-            restorer?.finish()?.let { emitParts(it, markStreaming = false) }
-            val finalResult = if (restorer != null) result.copy(parts = restoredParts) else result
-            emitter.completed(finalResult).forEach { emit(it, markStreaming = false) }
+            emitter.completed(result).forEach { emit(it, markStreaming = false) }
         }
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
@@ -1771,7 +1668,7 @@ private suspend fun proxySearchJson(
     try {
         try {
             call.respondText(
-                renderSearchResponse(restoreSearchResult(result, state.redaction), alias, responseId, createdAt).toString(),
+                renderSearchResponse(result, alias, responseId, createdAt).toString(),
                 ContentType.Application.Json,
                 HttpStatusCode.OK,
             )
@@ -1781,68 +1678,6 @@ private suspend fun proxySearchJson(
     } catch (e: ChannelWriteException) {
         throw clientDisconnected()
     }
-}
-
-private class SearchPartRestorer(private val session: RedactionSession) {
-    private data class Pending(val refusal: Boolean, val tail: String)
-
-    private var pending: Pending? = null
-
-    fun accept(part: ConversationPart): List<ConversationPart> = when (part) {
-        is ConversationPart.Text -> acceptText(part.text, refusal = false)
-        is ConversationPart.Refusal -> acceptText(part.text, refusal = true)
-        is ConversationPart.Search -> listOf(part.copy(query = session.restoreText(part.query)))
-        is ConversationPart.ToolCall -> listOf(
-            part.copy(arguments = session.restoreJsonOrText(part.arguments, escapedIfText = true)),
-        )
-    }
-
-    fun finish(): List<ConversationPart> {
-        val current = pending ?: return emptyList()
-        pending = null
-        val restored = session.restoreText(current.tail)
-        if (restored.isEmpty()) return emptyList()
-        return listOf(textPart(current.refusal, restored))
-    }
-
-    private fun acceptText(text: String, refusal: Boolean): List<ConversationPart> {
-        val output = ArrayList<ConversationPart>(1)
-        val previous = pending
-        if (previous != null && previous.refusal != refusal) {
-            output += textPart(previous.refusal, session.restoreText(previous.tail))
-            pending = null
-        }
-        val combined = (pending?.tail ?: "") + text
-        val tail = session.partialPlaceholderTail(combined)
-        if (tail == null) {
-            pending = null
-            val restored = session.restoreText(combined)
-            if (restored.isNotEmpty()) output += textPart(refusal, restored)
-            return output
-        }
-        pending = Pending(refusal, tail)
-        val prefix = combined.dropLast(tail.length)
-        if (prefix.isNotEmpty()) {
-            val restored = session.restoreText(prefix)
-            if (restored.isNotEmpty()) output += textPart(refusal, restored)
-        }
-        return output
-    }
-
-    private fun textPart(refusal: Boolean, text: String): ConversationPart =
-        if (refusal) ConversationPart.Refusal(text) else ConversationPart.Text(text)
-}
-
-private fun restoreSearchResult(
-    result: SearchConversationResult,
-    session: RedactionSession?,
-): SearchConversationResult {
-    if (session == null) return result
-    val restorer = SearchPartRestorer(session)
-    val parts = ArrayList<ConversationPart>()
-    for (part in result.parts) parts += restorer.accept(part)
-    parts += restorer.finish()
-    return result.copy(parts = parts)
 }
 
 private suspend fun runSearchConversation(
@@ -2342,7 +2177,6 @@ private suspend fun proxyStream(
                     state.statusCode = HttpStatusCode.OK.value
 
                     val completion = CompletableDeferred<Unit>()
-                    val restoreWriter = state.redaction?.let(::SseRestoreWriter)
                     try {
                         call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
                             try {
@@ -2356,11 +2190,7 @@ private suspend fun proxyStream(
                                     }
                                 }
                                 suspend fun emitLine(line: String) {
-                                    if (restoreWriter == null) {
-                                        writeRawLine(line)
-                                    } else {
-                                        restoreWriter.accept(line).forEach { writeRawLine(it) }
-                                    }
+                                    writeRawLine(line)
                                 }
                                 coroutineScope {
                                     // 流提交后立刻写出一条 SSE 注释强制 flush 响应头，避免转换器过滤思考块期间
@@ -2441,7 +2271,6 @@ private suspend fun proxyStream(
                                             }
                                         }
                                         converter?.finish()?.forEach { emitLine(it) }
-                                        restoreWriter?.finish()?.forEach { writeRawLine(it) }
                                         if (converter?.failed == true && state.errorCode == null) {
                                             lastDataLine?.let { markTerminalStreamFailure(it, upstreamProtocol, state) }
                                             if (state.errorCode == null) state.errorCode = "protocol_conversion_failed"
@@ -2589,11 +2418,8 @@ private suspend fun proxyJson(
                 }
                 state.committed = true
                 state.statusCode = response.status.value
-                val restoredBody = state.redaction?.let { session ->
-                    if (session.containsPlaceholderCandidate(clientBody)) session.restoreJsonText(clientBody) else clientBody
-                } ?: clientBody
                 try {
-                    call.respondText(restoredBody, ContentType.Application.Json, response.status)
+                    call.respondText(clientBody, ContentType.Application.Json, response.status)
                 } catch (e: ClosedByteChannelException) {
                     throw clientDisconnected()
                 }

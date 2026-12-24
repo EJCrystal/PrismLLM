@@ -18,8 +18,6 @@ import dev.soven.prismllm.shared.domain.UpstreamCredential
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.redaction.RedactionSession
-import dev.soven.prismllm.shared.redaction.normalizeRedactionSettings
 import dev.soven.prismllm.shared.domain.SUPPORTED_UPSTREAM_AUTH_TYPES
 import dev.soven.prismllm.shared.domain.effectiveAuthType
 import dev.soven.prismllm.shared.domain.effectiveBaseUrl
@@ -1671,13 +1669,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             val limit = call.queryInt("limit", default = 100, min = 1, max = 1000)
             val beforeId = call.queryLongOrNull("beforeId")
-            call.respond(
-                app.requestLogRepository.listForDisplay(limit, beforeId, call.requestLogQuery()).map { record ->
-                    record.toResponse().copy(
-                        redactionComparisonAvailable = app.redactionBodyComparisonCache.contains(record.id),
-                    )
-                },
-            )
+            call.respond(app.requestLogRepository.listForDisplay(limit, beforeId, call.requestLogQuery()).map { it.toResponse() })
         }
 
         get("/request-logs/{id}/body") {
@@ -1688,16 +1680,6 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 ?: throw notFound("request_body_not_recorded", "该请求没有已保存的请求正文")
             call.response.headers.append("Cache-Control", "no-store")
             call.respond(RequestLogBodyResponse(body))
-        }
-
-        get("/request-logs/{id}/redaction-comparison") {
-            call.requireAdmin(app)
-            call.response.headers.append("Cache-Control", "no-store")
-            val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 }
-                ?: throw badRequest("invalid_request_log_id", "请求日志 ID 无效")
-            val comparison = app.redactionBodyComparisonCache.get(id)
-                ?: throw notFound("redaction_comparison_unavailable", "脱敏前后比对已过期或不可用")
-            call.respond(RedactionBodyComparisonResponse(comparison.before, comparison.after, comparison.expiresAt))
         }
 
         get("/request-logs/filter-options") {
@@ -1799,188 +1781,6 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 call.queryLongOrNull("pauseMs")?.coerceIn(0, 5_000) ?: 50,
             )
             call.respond(HttpStatusCode.Accepted, status.toResponse())
-        }
-
-        get("/redaction/settings") {
-            call.requireAdmin(app)
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(
-                app.redactionRepository.load().toResponse(
-                    requestBodyLoggingEnabled = app.retentionSettingsRepository.isRequestBodyLoggingEnabled(),
-                ),
-            )
-        }
-
-        put("/redaction/settings") {
-            call.requireAdmin(app)
-            val request = call.receive<UpdateRedactionSettingsRequest>()
-            val saved = try {
-                app.redactionRepository.save(request.toDomain())
-            } catch (cause: IllegalArgumentException) {
-                throw badRequest("invalid_redaction_settings", cause.message ?: "脱敏设置无效")
-            }
-            app.redactionConversationCache.clear()
-            call.respond(
-                saved.toResponse(
-                    requestBodyLoggingEnabled = app.retentionSettingsRepository.isRequestBodyLoggingEnabled(),
-                ),
-            )
-        }
-
-        post("/redaction/preview") {
-            call.requireAdmin(app)
-            call.markAdminAuditHandled()
-            val request = call.receive<RedactionPreviewRequest>()
-            if (request.text.length > 200_000) {
-                throw badRequest("redaction_preview_too_large", "预览文本不能超过 200000 个字符")
-            }
-            val mode = request.mode.trim().lowercase()
-            if (mode != "text" && mode != "json") {
-                throw badRequest("invalid_redaction_preview_mode", "预览模式必须是 text 或 json")
-            }
-            val settings = try {
-                request.settings?.toDomain()?.let(::normalizeRedactionSettings) ?: app.redactionRepository.load()
-            } catch (cause: IllegalArgumentException) {
-                throw badRequest("invalid_redaction_settings", cause.message ?: "脱敏设置无效")
-            }
-            val session = RedactionSession(settings, app.config.masterKey)
-            val preview = if (mode == "json") {
-                val parsed = runCatching { Json.parseToJsonElement(request.text) }.getOrNull() as? JsonObject
-                    ?: throw badRequest("invalid_redaction_preview_json", "JSON 预览模式需要有效的 JSON 对象请求体")
-                session.previewJson(parsed)
-            } else {
-                session.preview(request.text)
-            }
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(
-                RedactionPreviewResponse(
-                    maskedText = preview.maskedText,
-                    restoredText = preview.restoredText,
-                    hits = preview.hits.map {
-                        RedactionPreviewHitResponse(
-                            kind = it.kind,
-                            placeholder = it.placeholder,
-                            action = it.action.name.lowercase(),
-                            count = it.count,
-                            values = it.values,
-                        )
-                    },
-                    blocked = preview.blocked,
-                    unrecoveredPlaceholders = preview.unrecoveredPlaceholders,
-                ),
-            )
-        }
-
-        get("/redaction/stats") {
-            call.requireAdmin(app)
-            val days = call.queryInt("days", default = 7, min = 1, max = 90)
-            val offset = call.queryInt("timezoneOffsetMinutes", default = 0, min = -840, max = 840)
-            val timezone = call.request.queryParameters["timezone"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(app.redactionRepository.stats(days, offset, timezone).toResponse())
-        }
-
-        get("/redaction/requests") {
-            call.requireAdmin(app)
-            val days = call.queryInt("days", default = 7, min = 1, max = 90)
-            val limit = call.queryInt("limit", default = 100, min = 1, max = 200)
-            val beforeId = call.queryLongOrNull("beforeId")
-            val beforeCreatedAt = call.queryLongOrNull("beforeCreatedAt")
-            val fromOverride = call.queryLongOrNull("from")
-            val toOverride = call.queryLongOrNull("to")
-            val offset = call.queryInt("timezoneOffsetMinutes", default = 0, min = -840, max = 840)
-            val timezone = call.request.queryParameters["timezone"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
-            val blockedParam = call.request.queryParameters["blocked"]?.trim()?.lowercase()?.let {
-                when (it) {
-                    "true", "1" -> true
-                    "false", "0" -> false
-                    else -> null
-                }
-            }
-            val unrecoveredOnly = call.request.queryParameters["unrecoveredOnly"]?.trim()?.lowercase() in setOf("true", "1")
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(
-                app.redactionRepository.listRequests(
-                    days = days,
-                    limit = limit,
-                    model = call.request.queryParameters["model"]?.takeIf { it.isNotBlank() },
-                    clientKeyId = call.request.queryParameters["clientKeyId"]?.takeIf { it.isNotBlank() },
-                    query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
-                    beforeId = beforeId,
-                    beforeCreatedAt = beforeCreatedAt,
-                    kind = call.request.queryParameters["kind"]?.takeIf { it.isNotBlank() },
-                    protocol = call.request.queryParameters["protocol"]?.takeIf { it.isNotBlank() },
-                    action = call.request.queryParameters["action"]?.takeIf { it.isNotBlank() },
-                    blocked = blockedParam,
-                    unrecoveredOnly = unrecoveredOnly,
-                    fromOverride = fromOverride,
-                    toOverride = toOverride,
-                    timezoneOffsetMinutes = offset,
-                    timezone = timezone,
-                ).map { record ->
-                    val availablePlaceholders = app.redactionHitComparisonCache.availablePlaceholders(record.id)
-                    val response = record.toResponse()
-                    response.copy(
-                        hits = response.hits.map { hit ->
-                            hit.copy(comparisonAvailable = hit.action.equals("mask", ignoreCase = true) && hit.placeholder in availablePlaceholders)
-                        },
-                        redactionComparisonAvailable = app.redactionBodyComparisonCache.containsRedaction(record.id),
-                    )
-                },
-            )
-        }
-
-        get("/redaction/requests/{id}/comparison") {
-            call.requireAdmin(app)
-            call.response.headers.append("Cache-Control", "no-store")
-            val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 }
-                ?: throw badRequest("invalid_redaction_request_id", "脱敏请求 ID 无效")
-            val comparison = app.redactionBodyComparisonCache.getRedaction(id)
-                ?: throw notFound("redaction_comparison_unavailable", "脱敏前后比对已过期或不可用")
-            call.respond(RedactionBodyComparisonResponse(comparison.before, comparison.after, comparison.expiresAt))
-        }
-
-        get("/redaction/requests/{id}/hit-comparison") {
-            call.requireAdmin(app)
-            call.response.headers.append("Cache-Control", "no-store")
-            val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 }
-                ?: throw badRequest("invalid_redaction_request_id", "脱敏请求 ID 无效")
-            val placeholder = call.request.queryParameters["placeholder"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 }
-                ?: throw badRequest("invalid_redaction_placeholder", "占位符无效")
-            val comparison = app.redactionHitComparisonCache.get(id, placeholder)
-                ?: throw notFound("redaction_hit_comparison_unavailable", "该命中项的脱敏前后对比已过期或不可用")
-            call.respond(
-                RedactionHitComparisonResponse(
-                    placeholder = comparison.placeholder,
-                    kind = comparison.kind,
-                    values = comparison.values.map { RedactionHitComparisonValueResponse(it.before, it.truncated) },
-                    expiresAt = comparison.expiresAt,
-                ),
-            )
-        }
-
-        get("/redaction/values") {
-            call.requireAdmin(app)
-            val days = call.queryInt("days", default = 7, min = 1, max = 90)
-            val limit = call.queryInt("limit", default = 100, min = 1, max = 200)
-            val offset = call.queryInt("offset", default = 0, min = 0, max = 100_000)
-            val tzOffset = call.queryInt("timezoneOffsetMinutes", default = 0, min = -840, max = 840)
-            val timezone = call.request.queryParameters["timezone"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
-            val unrecoveredOnly = call.request.queryParameters["unrecoveredOnly"]?.trim()?.lowercase() in setOf("true", "1")
-            call.response.headers.append("Cache-Control", "no-store")
-            call.respond(
-                app.redactionRepository.listValues(
-                    days = days,
-                    limit = limit,
-                    offset = offset,
-                    kind = call.request.queryParameters["kind"]?.takeIf { it.isNotBlank() },
-                    query = call.request.queryParameters["q"]?.takeIf { it.isNotBlank() },
-                    sort = call.request.queryParameters["sort"]?.takeIf { it.isNotBlank() },
-                    unrecoveredOnly = unrecoveredOnly,
-                    timezoneOffsetMinutes = tzOffset,
-                    timezone = timezone,
-                ).map { it.toResponse() },
-            )
         }
     }
 }

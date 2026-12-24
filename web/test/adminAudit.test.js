@@ -182,7 +182,7 @@ describe('adminAudit: 管理操作审计展示', () => {
     assert.equal(values.has('antigravity.agy.profile.delete'), false)
     assert.equal(values.has('channel_egress_settings.update'), false)
     assert.equal(values.has('system_prompt_settings.update'), true)
-    assert.equal(values.has('redaction.settings.update'), true)
+    assert.equal(values.has('redaction.settings.update'), false)
     assert.equal(values.has('model_routing_settings.update'), true)
   })
 })
