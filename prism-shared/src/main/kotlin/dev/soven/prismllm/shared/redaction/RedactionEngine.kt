@@ -1047,22 +1047,50 @@ class RedactionSession(
             return i >= 3 && text[i - 1] == '/' && text[i - 2] == '/' && text[i - 3] == ':'
         }
 
+        fun hasTrailingKotlinAccess(text: String, end: Int): Boolean {
+            if (end >= text.length) return false
+            return text[end] in "([{" ||
+                text.startsWith("?.", end) ||
+                text.startsWith("::", end) ||
+                text.startsWith("!!", end)
+        }
+
+        fun isCamelCaseTld(rawTld: String): Boolean =
+            rawTld.any { it.isLowerCase() } && rawTld.drop(1).any { it.isUpperCase() }
+
         fun isRealEmail(text: String, value: String, start: Int): Boolean {
             val at = value.lastIndexOf('@')
             if (at <= 0) return false
             val local = value.substring(0, at)
-            val host = value.substring(at + 1).lowercase()
+            val rawHost = value.substring(at + 1)
+            val host = rawHost.lowercase()
             if (local.equals("git", ignoreCase = true)) return false
             if (local.lowercase().contains("noreply")) return false
+            if (local in setOf("this", "return", "break", "continue")) return false
             if (!host.contains('.')) return false
+            val rawLabels = rawHost.split('.')
             val labels = host.split('.')
             if (labels.any { it.isEmpty() || !it.all { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '-' } }) return false
             val linker = setOf("plt", "got", "sec", "iplt", "igot")
             if (labels.all { it in linker }) return false
+            val rawTld = rawLabels.last()
             val tld = labels.last()
             if (tld.length < 2 || !tld.all { it in 'a'..'z' }) return false
-            val fileExt = setOf("jpg", "jpeg", "png", "gif", "webp", "svg", "pdf", "json", "yaml", "yml", "toml", "xml", "txt", "csv", "log", "html", "htm", "css", "js", "ts", "tsx", "jsx", "md", "zip", "mov", "map")
-            if (tld in fileExt || tld in setOf("example", "invalid", "test", "localhost")) return false
+            if (isCamelCaseTld(rawTld)) return false
+            val nonEmailTlds = setOf(
+                "jpg", "jpeg", "png", "gif", "webp", "svg", "pdf", "json", "yaml", "yml", "toml", "xml",
+                "txt", "csv", "log", "html", "htm", "css", "js", "ts", "tsx", "jsx", "md", "zip", "mov", "map",
+                "kt", "kts", "vue", "svelte", "gradle", "properties", "graphql", "gql", "proto",
+                "cpp", "hpp", "conf", "cfg", "ini", "env", "lock", "metadata", "checksum",
+                "example", "invalid", "test", "localhost",
+            )
+            if (tld in nonEmailTlds) return false
+            if (local == "super") {
+                val hasMixedCaseLabel = rawLabels.any { label ->
+                    label.any { it.isLowerCase() } && label.any { it.isUpperCase() }
+                }
+                if (hasMixedCaseLabel || hasTrailingKotlinAccess(text, start + value.length)) return false
+            }
             if (host in setOf("example.com", "example.org", "example.net", "localhost")) return false
             if (host.endsWith(".example.com") || host.endsWith(".example.org") || host.endsWith(".example.net")) return false
             if (inUrlUserinfo(text, start)) return false
