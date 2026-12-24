@@ -1047,22 +1047,64 @@ class RedactionSession(
             return i >= 3 && text[i - 1] == '/' && text[i - 2] == '/' && text[i - 3] == ':'
         }
 
+        fun isKotlinLabeledReceiver(
+            text: String,
+            local: String,
+            rawLabels: List<String>,
+            tld: String,
+            start: Int,
+            end: Int,
+        ): Boolean {
+            if (local != "this" && local != "super") return false
+            // Kotlin labels are identifiers (no hyphens, cannot start with a digit).
+            if (rawLabels.size < 2 || rawLabels.any { '-' in it || it.first().isDigit() }) return false
+            val commonEmailTlds = setOf(
+                "com", "cn", "net", "org", "edu", "gov", "mil", "int", "co",
+                "uk", "de", "jp", "hk", "tw", "sg", "fr", "au", "ca", "kr",
+                "ru", "br", "nl", "ch", "es", "it", "pl", "eu", "us", "in",
+                "se", "no", "fi", "dk", "be", "at", "nz", "mx",
+                "internal", "local", "corp",
+            )
+            if (tld in commonEmailTlds) return false
+            if (text.startsWith("?.", end) || text.startsWith("::", end) || text.startsWith("()", end) || text.startsWith("!!", end)) {
+                return true
+            }
+            var i = start - 1
+            while (i >= 0 && (text[i] == ' ' || text[i] == '\t')) i--
+            if (i >= 0 && text[i] == '(') {
+                var j = i - 1
+                while (j >= 0 && (text[j].isLetterOrDigit() || text[j] == '_')) j--
+                if (j < i - 1 && j >= 0 && text[j] == '.') return true
+            }
+            return false
+        }
+
         fun isRealEmail(text: String, value: String, start: Int): Boolean {
             val at = value.lastIndexOf('@')
             if (at <= 0) return false
             val local = value.substring(0, at)
-            val host = value.substring(at + 1).lowercase()
+            val rawHost = value.substring(at + 1)
+            val host = rawHost.lowercase()
             if (local.equals("git", ignoreCase = true)) return false
             if (local.lowercase().contains("noreply")) return false
             if (!host.contains('.')) return false
+            val rawLabels = rawHost.split('.')
             val labels = host.split('.')
             if (labels.any { it.isEmpty() || !it.all { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '-' } }) return false
             val linker = setOf("plt", "got", "sec", "iplt", "igot")
             if (labels.all { it in linker }) return false
             val tld = labels.last()
             if (tld.length < 2 || !tld.all { it in 'a'..'z' }) return false
-            val fileExt = setOf("jpg", "jpeg", "png", "gif", "webp", "svg", "pdf", "json", "yaml", "yml", "toml", "xml", "txt", "csv", "log", "html", "htm", "css", "js", "ts", "tsx", "jsx", "md", "zip", "mov", "map")
-            if (tld in fileExt || tld in setOf("example", "invalid", "test", "localhost")) return false
+            val nonEmailTlds = setOf(
+                "jpg", "jpeg", "png", "gif", "webp", "svg", "pdf", "json", "yaml", "yml", "toml", "xml",
+                "txt", "csv", "log", "html", "htm", "css", "js", "ts", "tsx", "jsx", "md", "zip", "mov", "map",
+                "kt", "kts", "vue", "svelte", "gradle", "properties", "graphql", "gql", "proto",
+                "cpp", "hpp", "conf", "cfg", "ini", "env", "lock",
+                "metadata", "checksum", "contentlength", "contenttype", "method", "headers",
+                "example", "invalid", "test", "localhost",
+            )
+            if (tld in nonEmailTlds) return false
+            if (isKotlinLabeledReceiver(text, local, rawLabels, tld, start, start + value.length)) return false
             if (host in setOf("example.com", "example.org", "example.net", "localhost")) return false
             if (host.endsWith(".example.com") || host.endsWith(".example.org") || host.endsWith(".example.net")) return false
             if (inUrlUserinfo(text, start)) return false

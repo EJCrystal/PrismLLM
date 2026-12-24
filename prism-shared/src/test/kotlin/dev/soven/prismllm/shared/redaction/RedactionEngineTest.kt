@@ -988,4 +988,62 @@ class RedactionEngineTest {
         assertEquals(512, termEntry.values.single().before.length)
         assertTrue(termEntry.values.single().truncated)
     }
+
+    @Test
+    fun `kotlin labeled expressions and code property identifiers are not masked as email`() {
+        val settings = RedactionSettings(enabled = true, secretsEnabled = false, personalEnabled = true)
+        val session = RedactionSession(settings, key)
+        val input = """
+            .metadata(this@toS3PutObjectRequest.metadata)
+            .contentLength(this@toS3PutObjectRequest.contentLength)
+            this@toS3PutObjectRequest.contentType?.let { contentType(it) }
+            this@toS3PutObjectRequest.checksum?.let { checksum -> }
+            .id(this@outer.id)
+            this@outer.id?.let { it }
+            super@base.method()
+            foo@bar.metadata
+            foo@bar.contentLength
+            foo@bar.kt
+            real=alice@acme-corp.cn
+            mixed=alice@MyCompany.com
+            mixedTld=alice@acme.cOm
+            upper=alice@acme.COM
+            cap=alice@acme.Com
+            kw1=this@acme-corp.cn
+            kw2=return@acme-corp.cn
+            kw3=break@acme-corp.cn
+            kw4=continue@acme-corp.cn
+            kw5=this@Acme.io
+            kw6=super@MyCompany.dev
+            admin1=super@acme-corp.cn(管理员)
+            admin2=super@acme-corp.cn!!
+        """.trimIndent()
+
+        val preview = session.preview(input)
+
+        assertTrue(preview.maskedText.contains("this@toS3PutObjectRequest.metadata"))
+        assertTrue(preview.maskedText.contains("this@toS3PutObjectRequest.contentLength"))
+        assertTrue(preview.maskedText.contains("this@toS3PutObjectRequest.contentType"))
+        assertTrue(preview.maskedText.contains("this@toS3PutObjectRequest.checksum"))
+        assertTrue(preview.maskedText.contains(".id(this@outer.id)"))
+        assertTrue(preview.maskedText.contains("this@outer.id?.let"))
+        assertTrue(preview.maskedText.contains("super@base.method()"))
+        assertTrue(preview.maskedText.contains("foo@bar.metadata"))
+        assertTrue(preview.maskedText.contains("foo@bar.contentLength"))
+        assertTrue(preview.maskedText.contains("foo@bar.kt"))
+        assertFalse(preview.maskedText.contains("alice@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("alice@MyCompany.com"))
+        assertFalse(preview.maskedText.contains("alice@acme.cOm"))
+        assertFalse(preview.maskedText.contains("alice@acme.COM"))
+        assertFalse(preview.maskedText.contains("alice@acme.Com"))
+        assertFalse(preview.maskedText.contains("this@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("return@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("break@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("continue@acme-corp.cn"))
+        assertFalse(preview.maskedText.contains("this@Acme.io"))
+        assertFalse(preview.maskedText.contains("super@MyCompany.dev"))
+        assertFalse(preview.maskedText.contains("super@acme-corp.cn"))
+        assertEquals(13, preview.hits.sumOf { it.count })
+        assertEquals(input, preview.restoredText)
+    }
 }
