@@ -24,7 +24,7 @@ Cindy 的 `github` preset 不保留原始正文，只提取固定元数据。通
 
 当前 Cindy 接收端沿用已有未签名 Webhook，接收地址只通过 Actions secret `CINDY_DEPLOY_WEBHOOK_URL` 注入。仅在接收端也配置相同签名密钥并启用签名后才设置 `CINDY_DEPLOY_WEBHOOK_SECRET`；只配置发送端密钥不会使接收端开启验签。接收地址与密钥均不写入仓库或日志。
 
-自动化提示词保存在 [cindy-image-ready-prompt.md](cindy-image-ready-prompt.md)。通过 GitHub 校验后，它仍独立核对服务器可读取的 SHA 标签、digest、平台与 revision，并继续执行健康去重、`/var/lock/prism-deploy.lock` 排他锁和部署前 `main` 复查，再调用 `/opt/prismllm/deploy-ghcr.sh --wait 60 <完整SHA>`。脚本保留 PostgreSQL 备份、旧镜像和 compose；compose 配置失败自动恢复配置，重建或健康检查失败保留材料供检查兼容性后手动回滚，不自动恢复数据库。
+自动化提示词保存在 [cindy-image-ready-prompt.md](cindy-image-ready-prompt.md)。通过 GitHub 校验后，它仍独立核对服务器可读取的 SHA 标签、digest、平台与 revision，并继续执行健康去重、`/var/lock/prism-deploy.lock` 排他锁和部署前 `main` 复查，再调用 `/opt/prismllm/deploy-ghcr.sh --wait 60 <完整SHA>`。脚本比对镜像内 Flyway 迁移版本与数据库 `flyway_schema_history`：仅存在待应用迁移或无法确认时执行并行 PostgreSQL 目录备份（`pg_dump -Fd -j`，保留最新 1 个 `postgres-*.dump`），确认无待应用迁移时跳过备份并保留既有 dump；同时保留旧镜像和 compose。compose 配置失败自动恢复配置，重建或健康检查失败保留材料供检查兼容性后手动回滚，不自动恢复数据库。
 
 ### 触发切换与补发
 
@@ -105,7 +105,7 @@ docker compose exec -T gateway sh -c 'curl --fail --silent --show-error "http://
 
 **不要执行 `docker compose down -v`、删除 `prism-llm_pgdata`、重新生成主密钥或用示例配置覆盖原 `.env`。** 私有仓库下载失败时先排查 GHCR 登录和服务器网络，不回退到现场构建，也不清理现有数据来重试。
 
-保留数据卷不等于没有数据库升级：新版本启动仍会执行 Flyway 迁移。回退旧镜像前必须检查数据库兼容性；必要时在维护窗口恢复匹配的数据库备份与主密钥，不能假定修改镜像标签就能撤销表结构迁移。
+保留数据卷不等于没有数据库升级：新版本启动仍会执行 Flyway 迁移。自动部署脚本仅在检测到待应用迁移或无法确认迁移状态时生成备份（并行目录格式，可直接作为目录交给 `pg_restore`）；无待应用迁移的部署会跳过备份，因此最新备份可能早于当前数据。回退旧镜像前必须检查数据库兼容性；必要时在维护窗口恢复匹配的数据库备份与主密钥，不能假定修改镜像标签就能撤销表结构迁移。
 
 ## 本地源码构建
 
