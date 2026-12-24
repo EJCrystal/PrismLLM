@@ -57,6 +57,7 @@ done
 case "$WAIT_SECONDS" in
   ''|*[!0-9]*) echo "invalid --wait value" >&2; exit 64 ;;
 esac
+WAIT_SECONDS=$((10#$WAIT_SECONDS))
 if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
   echo "invalid commit sha: expected 40 lowercase hex chars" >&2
   exit 64
@@ -242,7 +243,13 @@ if [ -n "$current_image_id" ] && [ "$current_image_id" != "$target_image_id" ]; 
   fi
 fi
 
-cp -p "$COMPOSE_FILE" "$BACKUP_DIR/docker-compose.before.yml"
+ATTEMPT_COMPOSE="$BACKUP_DIR/docker-compose.attempt-$TIMESTAMP.yml"
+cp -p "$COMPOSE_FILE" "$ATTEMPT_COMPOSE"
+if [ "$current_health" = "healthy" ] && [ "$current_ready" = "ok" ] && [ -n "$current_image" ] \
+  && docker compose --project-directory "$DEPLOY_DIR" -f "$ATTEMPT_COMPOSE" config --images 2>/dev/null \
+    | grep -xF -- "$current_image" >/dev/null; then
+  cp -p "$ATTEMPT_COMPOSE" "$BACKUP_DIR/docker-compose.before.yml"
+fi
 TMP_COMPOSE=$(mktemp "$DEPLOY_DIR/.docker-compose.XXXXXX")
 if ! awk -v img="$IMAGE" '
   /^  gateway:[[:space:]]*$/ { in_gateway=1; print; next }
@@ -259,12 +266,12 @@ mv -f "$TMP_COMPOSE" "$COMPOSE_FILE"
 TMP_COMPOSE=""
 
 if ! docker compose -f "$COMPOSE_FILE" config >/dev/null 2>&1; then
-  cp -p "$BACKUP_DIR/docker-compose.before.yml" "$COMPOSE_FILE"
+  cp -p "$ATTEMPT_COMPOSE" "$COMPOSE_FILE"
   log "compose config validation failed; restored previous compose"
   exit 1
 fi
 if ! docker compose -f "$COMPOSE_FILE" config --images | grep -xF -- "$IMAGE" >/dev/null; then
-  cp -p "$BACKUP_DIR/docker-compose.before.yml" "$COMPOSE_FILE"
+  cp -p "$ATTEMPT_COMPOSE" "$COMPOSE_FILE"
   log "compose config does not resolve target image; restored previous compose"
   exit 1
 fi
@@ -301,8 +308,9 @@ while read -r tag id; do
     log "keeping rollback image $tag"
     continue
   fi
+  full_id=$(docker image inspect "$tag" --format '{{.Id}}' 2>/dev/null || true)
   docker rmi "$tag" >/dev/null 2>&1 || true
-  if [ "$id" = "$kept_id" ] || [ "$id" = "$target_image_id" ] || [ "$id" = "$running_image_id" ]; then
+  if [ "$id" = "$kept_id" ] || [ "$full_id" = "$target_image_id" ] || [ "$full_id" = "$running_image_id" ]; then
     continue
   fi
   for t in $(docker image inspect "$id" --format '{{range .RepoTags}}{{.}} {{end}}' 2>/dev/null || true); do
