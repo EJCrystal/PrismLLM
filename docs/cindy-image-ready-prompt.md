@@ -14,14 +14,14 @@ PrismLLM 自动部署：仅在固定仓库的镜像就绪事件通过下列校�
 - 启动部署前，用已认证 gh api GET 再次读取固定仓库 main HEAD；不再等于验证结果 sha 时静默跳过，不追赶其他提交。
 
 固定远端部署：
-- 只调用既有脚本 /opt/prismllm/deploy-ghcr.sh --wait 60 <已验证完整SHA>，不覆盖或改写脚本，不改用源码构建。脚本负责拉取 SHA 镜像、校验 revision、PostgreSQL 备份、旧镜像保留、更新 compose、只重建 gateway 和部署后健康检查。
+- 只调用既有脚本 /opt/prismllm/deploy-ghcr.sh --wait 60 <已验证完整SHA>，不覆盖或改写脚本，不改用源码构建。脚本负责拉取 SHA 镜像、校验 revision、旧镜像保留、更新 compose、只重建 gateway 和部署后健康检查；并按镜像内 Flyway 迁移版本与数据库 flyway_schema_history 核对：仅当有待应用迁移或无法确认时，执行并行 PostgreSQL 目录备份（pg_dump -Fd -j，默认 4 并发），确认无待应用迁移时跳过备份。
 - 脚本自带 /var/lock/prism-deploy.lock 排他锁，不得绕过。锁占用或退出码 2 不是部署成功；核对当前健康与目标 SHA，未完成则报告，不能并发重试。
 - 保持 /opt/prismllm/docker-compose.yml、gateway 的 127.0.0.1:8080 监听和 prism-llm_default 网络。不得重建 PostgreSQL、修改 .env、删除数据卷或操作其他服务。
-- 保留策略为最新 1 个 /opt/prismllm/backup/postgres-*.dump 和最新 1 个 prism-llm-gateway:rollback-*。备份成功后才轮换旧 dump，部署健康后才轮换旧 rollback 镜像；保留失败诊断所需的备份、compose 快照和旧镜像，不额外手动清理。
+- 保留策略为最新 1 个 /opt/prismllm/backup/postgres-*.dump（目录格式备份，恢复时作为目录交给 pg_restore）和最新 1 个 prism-llm-gateway:rollback-*。仅本次实际完成备份后才轮换旧 dump；跳过备份或备份失败时不得删除既有 dump。部署健康后才轮换旧 rollback 镜像；保留失败诊断所需的备份、compose 快照和旧镜像，不额外手动清理。
 - 通过 SSH 在远端后台启动。用远端可信系统时钟 date -u +%Y%m%dT%H%M%SZ 生成 TS，不取自事件；执行 nohup sh -c '/opt/prismllm/deploy-ghcr.sh --wait 60 <已验证完整SHA>; echo $? > /opt/prismllm/backup/ghcr-run-<TS>.exit' > /opt/prismllm/backup/ghcr-run-<TS>.log 2>&1 &。使用独立 .exit 文件记录真实退出码，不能把后台启动成功当成部署成功。轮询日志、进程与退出文件直到结束；SSH 单次最多 600 秒，不得在后台未结束时结束本轮。
 - 成功必须退出码 0，实际运行 SHA/revision 和 digest 匹配，容器 healthy 且 readiness=ok。compose 配置失败时脚本恢复 compose；重建或健康检查失败时保留回滚材料，停止并报告失败阶段、退出码、日志位置和手动回滚方式。不得声称所有失败都会自动切回旧容器。
-- 手动回滚需先检查数据库迁移兼容性，再把 /opt/prismllm/backup/docker-compose.before.yml 恢复为 /opt/prismllm/docker-compose.yml，并在 /opt/prismllm 下仅执行 docker compose up -d --no-build --no-deps gateway。不得擅自恢复数据库。
+- 手动回滚需先检查数据库迁移兼容性，再把 /opt/prismllm/backup/docker-compose.before.yml 恢复为 /opt/prismllm/docker-compose.yml，并在 /opt/prismllm 下仅执行 docker compose up -d --no-build --no-deps gateway。无待应用迁移的部署不会刷新备份，最新 postgres-*.dump 可能早于当前数据；不得擅自恢复数据库，确需恢复时先评估数据丢失窗口。
 
-报告：成功时简要报告 PR 编号、SHA、镜像标签与 digest、发布运行及 attempt、容器 revision/健康、readiness、备份和日志路径。重复、过期或无关事件静默；实际部署完成或失败需要通知。不得输出密钥、token、接收地址、.env、数据库密码或敏感请求内容。该任务持续有效，不在首次成功后自行删除。
+报告：成功时简要报告 PR 编号、SHA、镜像标签与 digest、发布运行及 attempt、容器 revision/健康、readiness、备份和日志路径；未执行备份时说明因无待应用迁移而跳过、未生成新备份。重复、过期或无关事件静默；实际部署完成或失败需要通知。不得输出密钥、token、接收地址、.env、数据库密码或敏感请求内容。该任务持续有效，不在首次成功后自行删除。
 
 切换规则：发布端代码未进入 GitHub main 或恢复条件未完成时，任务保持 paused。不能改回 PR 触发来填补空窗。按 docs/container-deployment.md 的“触发切换与补发”顺序发布、只读核对、恢复，再补发当前 main 的镜像事件；手动审计本身不能恢复任务或触发发布。
