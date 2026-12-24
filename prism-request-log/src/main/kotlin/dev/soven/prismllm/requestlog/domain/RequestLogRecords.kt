@@ -66,7 +66,6 @@ data class RequestLogRecord(
     val requestBodySizeExact: Boolean = true,
     val requestBodyCaptured: Boolean = requestBody != null,
     val requestBodyTruncated: Boolean = false,
-    val redactionComparisonCacheKey: String? = null,
 )
 
 /**

@@ -133,7 +133,6 @@ describe('App navigation protects model route pin drafts', () => {
       ModelRouteLiveView: liveRoutingStub,
       ClientKeysView: inert,
       LogsView: inert,
-      RedactionView: inert,
       UsageReportsView: inert,
       AdminAuditLogsView: inert,
       SystemSettingsView: inert,

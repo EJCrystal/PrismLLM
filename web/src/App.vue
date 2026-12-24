@@ -13,7 +13,6 @@ const ModelRoutesView = defineAsyncComponent(() => import('./components/ModelRou
 const ModelRouteLiveView = defineAsyncComponent(() => import('./components/ModelRouteLiveView.vue'))
 const ClientKeysView = defineAsyncComponent(() => import('./components/ClientKeysView.vue'))
 const LogsView = defineAsyncComponent(() => import('./components/LogsView.vue'))
-const RedactionView = defineAsyncComponent(() => import('./components/RedactionView.vue'))
 const UsageReportsView = defineAsyncComponent(() => import('./components/UsageReportsView.vue'))
 const AdminAuditLogsView = defineAsyncComponent(() => import('./components/AdminAuditLogsView.vue'))
 const SystemSettingsView = defineAsyncComponent(() => import('./components/SystemSettingsView.vue'))
@@ -34,7 +33,6 @@ const navGroups = [
     label: '访问与安全',
     items: [
       { id: 'client-keys', label: '调用方密钥', icon: 'keys' },
-      { id: 'redaction', label: '脱敏', icon: 'shield-check' },
       { id: 'audit-logs', label: '操作审计', icon: 'shield' },
     ],
   },
@@ -56,7 +54,7 @@ const primaryMobileTabs = [
   { id: 'usage-reports', label: '报表', icon: 'chart' },
 ] as const
 
-const secondaryMobileViews = new Set(['live-routing', 'client-keys', 'redaction', 'audit-logs', 'system-config'])
+const secondaryMobileViews = new Set(['live-routing', 'client-keys', 'audit-logs', 'system-config'])
 
 const meta = {
   channels: {
@@ -78,10 +76,6 @@ const meta = {
   logs: {
     title: '请求日志',
     desc: '查看请求元数据、路由、用量与失败详情。日志不保存 Prompt 与成功响应正文；失败正文会截断脱敏保存。',
-  },
-  redaction: {
-    title: '脱敏',
-    desc: '请求离开网关前把密钥、密码与个人信息换成占位符，响应回来再换回原值；原值只保存在本次请求的内存中。',
   },
   'usage-reports': {
     title: '用量报表',
@@ -174,13 +168,6 @@ function selectView(id: keyof typeof meta) {
 function editProxyBinding(binding: ProxyBinding) {
   selectView('channels')
   pendingBinding.value = binding
-}
-
-function openLogByRequestId(requestId: string) {
-  const trimmed = requestId.trim()
-  if (!trimmed) return
-  pendingLogQuery.value = trimmed
-  selectView('logs')
 }
 
 async function logout() {
@@ -341,7 +328,6 @@ onBeforeUnmount(() => {
         <ModelRouteLiveView v-else-if="view === 'live-routing'" />
         <ClientKeysView v-else-if="view === 'client-keys'" />
         <LogsView v-else-if="view === 'logs'" :initial-query="pendingLogQuery" @initial-query-applied="pendingLogQuery = ''" />
-        <RedactionView v-else-if="view === 'redaction'" @open-log="openLogByRequestId" />
         <UsageReportsView v-else-if="view === 'usage-reports'" />
         <AdminAuditLogsView v-else-if="view === 'audit-logs'" />
         <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />

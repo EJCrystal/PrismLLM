@@ -87,8 +87,8 @@ async function submit() {
           <div class="login-capability-card">
             <span class="login-capability-icon"><Icon name="shield-check" :size="17" /></span>
             <div>
-              <strong>全链路用量与可选脱敏</strong>
-              <small>记录 Token 与 USD 费用快照，支持出站请求可逆脱敏。</small>
+              <strong>全链路用量与费用快照</strong>
+              <small>记录 Token 与 USD 费用快照，支持多维度用量报表与失败诊断。</small>
             </div>
           </div>
         </div>
