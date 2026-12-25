@@ -125,7 +125,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 `GET /admin/api/events` 使用与其他管理面 GET 相同的会话 Cookie 鉴权，不接收 URL 中的凭据，也不提供写操作。响应为 `text/event-stream`，设置 `Cache-Control: no-store` 和 `X-Accel-Buffering: no`。每个实例最多同时保留 32 条管理面事件连接，超出返回 429；未登录返回 401。
 
-- `ready`：首次连接和重新连接时发送，客户端应重新读取当前页面数据。
+- `ready` 在首次连接和重连时携带 `providerVersion`。提供商页首次连接时，将它与 `channels`、`model-prices`、`model-default-prices` 三个 GET 响应的 `X-Prism-Provider-Version` 逐一比较。只有三份数据都读取成功且版本与握手一致时才复用。版本缺失、不同或重连时重新校准。版本包含实例标识，仅用于相等性比较。
 - `request-logs`：异步日志成功提交数据库后递增变更版本，约一秒合并通知一次；数据为 `{}`，不推送请求正文、错误正文或凭据。
 - `providers`：已鉴权的管理面写操作成功后通知，客户端按原有接口重新读取配置。
 - `occupancy`：约每秒采样一次内存占用，仅在计数变化时发送与 `GET /admin/api/occupancy` 相同结构的完整快照，包括归零后的空列表。不查询数据库，没有订阅连接时不采样。

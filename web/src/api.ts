@@ -90,7 +90,10 @@ function readCookie(name: string): string | null {
   return item ? decodeURIComponent(item.slice(prefix.length)) : null
 }
 
-type RequestOptions = Omit<RequestInit, 'body'> & { body?: BodyInit | null }
+type RequestOptions = Omit<RequestInit, 'body'> & {
+  body?: BodyInit | null
+  onProviderVersion?: (version: string | null) => void
+}
 
 function waitForRetry(delayMs: number, signal?: AbortSignal | null): Promise<void> {
   signal?.throwIfAborted()
@@ -126,6 +129,7 @@ async function request<T>(path: string, options: RequestOptions = {}, maxRetries
 }
 
 async function requestOnce<T>(path: string, options: RequestOptions): Promise<T> {
+  const { onProviderVersion, ...fetchOptions } = options
   const method = (options.method || 'GET').toUpperCase()
   const headers = new Headers(options.headers || {})
   if (options.body != null && !headers.has('Content-Type')) {
@@ -140,7 +144,7 @@ async function requestOnce<T>(path: string, options: RequestOptions): Promise<T>
   let text: string
   try {
     response = await fetch(`${API_BASE}${path}`, {
-      ...options,
+      ...fetchOptions,
       method,
       headers,
       credentials: 'include',
@@ -179,6 +183,7 @@ async function requestOnce<T>(path: string, options: RequestOptions): Promise<T>
     throw new ApiError('网关返回了无效的 JSON 响应', response.status, 'invalid_response')
   }
 
+  onProviderVersion?.(response.headers.get('X-Prism-Provider-Version'))
   return data as T
 }
 
@@ -216,7 +221,7 @@ export const api = {
     request<ModelRouteDetail>('/model-routes/credential-policy', { method: 'PUT', body: JSON.stringify(payload) }),
   getRoutingLive: (options: RequestOptions = {}) => request<RoutingLiveSnapshot>('/routing/live', options),
 
-  listChannels: () => requestList<Channel>('/channels'),
+  listChannels: (options: RequestOptions = {}) => requestList<Channel>('/channels', options),
   getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),
   getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthReport>('/channel-health?' + new URLSearchParams({ window }), options, 2),
   getChannelHealthDetail: (id: string, window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthDetail>(`/channels/${encodeURIComponent(id)}/health?` + new URLSearchParams({ window }), options, 2),
@@ -374,7 +379,7 @@ export const api = {
     return requestList<AdminAuditLog>('/audit-logs?' + params)
   },
 
-  listModelPrices: () => requestList<ModelPrice>('/model-prices'),
+  listModelPrices: (options: RequestOptions = {}) => requestList<ModelPrice>('/model-prices', options),
   getModelPrices: () => requestList<ModelPrice>('/model-prices'),
   getModelPriceReference: (model: string) =>
     request<ModelPriceReference>(`/model-prices/reference?model=${encodeURIComponent(model)}`),
@@ -384,7 +389,7 @@ export const api = {
     request<ModelPrice>(`/model-prices/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteModelPrice: (id: string) =>
     request<null>(`/model-prices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  listModelDefaultPrices: () => requestList<ModelDefaultPrice>('/model-default-prices'),
+  listModelDefaultPrices: (options: RequestOptions = {}) => requestList<ModelDefaultPrice>('/model-default-prices', options),
   createModelDefaultPrice: (payload: ModelDefaultPriceRequest) =>
     request<ModelDefaultPrice>('/model-default-prices', { method: 'POST', body: JSON.stringify(payload) }),
   updateModelDefaultPrice: (id: string, payload: ModelDefaultPriceRequest) =>

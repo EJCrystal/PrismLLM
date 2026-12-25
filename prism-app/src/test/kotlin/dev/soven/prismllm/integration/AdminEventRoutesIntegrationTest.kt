@@ -28,6 +28,7 @@ import kotlinx.serialization.json.int
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Tag
@@ -61,7 +62,19 @@ class AdminEventRoutesIntegrationTest : GatewayIntegrationTestBase() {
                     assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
                     assertEquals("no", response.headers["X-Accel-Buffering"])
                     val stream = response.bodyAsChannel()
-                    assertEquals("ready", stream.nextEvent())
+                    val baseline = app.adminEvents.providerVersion()
+                    assertEquals("ready", stream.nextEvent { payload ->
+                        assertEquals(baseline, payload.getValue("providerVersion").jsonPrimitive.content)
+                    })
+                    suspend fun checkSnapshots(version: String) {
+                        for (path in listOf("channels", "model-prices", "model-default-prices")) {
+                            val snapshot = admin.get("/admin/api/$path") { header(HttpHeaders.Cookie, cookie) }
+                            assertEquals(HttpStatusCode.OK, snapshot.status)
+                            assertEquals("no-store", snapshot.headers[HttpHeaders.CacheControl])
+                            assertEquals(version, snapshot.headers["X-Prism-Provider-Version"])
+                        }
+                    }
+                    checkSnapshots(baseline)
                     repeat(31) { assertTrue(app.adminEvents.tryConnect()) }
                     assertFalse(app.adminEvents.tryConnect())
                     repeat(31) { app.adminEvents.disconnect() }
@@ -121,6 +134,9 @@ class AdminEventRoutesIntegrationTest : GatewayIntegrationTestBase() {
 
                     app.adminEvents.providersChanged()
                     assertEquals("providers", stream.nextEvent())
+                    val current = app.adminEvents.providerVersion()
+                    assertNotEquals(baseline, current)
+                    checkSnapshots(current)
 
                     assertEquals(HttpStatusCode.NoContent, admin.post("/admin/api/logout") {
                         header(HttpHeaders.Cookie, cookie)

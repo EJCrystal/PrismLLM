@@ -61,7 +61,8 @@ internal fun Route.adminEventRoutes(app: GatewayApplication) {
                     var routing = app.adminEvents.routing
                     var previousOccupancy: OccupancyResponse? = null
                     var heartbeatAt = System.nanoTime()
-                    write("retry: 3000\nevent: ready\ndata: {}\n\n")
+                    val baseline = app.adminEvents.providerVersion(providers)
+                    write("retry: 3000\nevent: ready\ndata: {\"providerVersion\":\"$baseline\"}\n\n")
                     flush()
                     while (currentCoroutineContext().isActive && !app.shuttingDown) {
                         if (app.sessions.get(token) == null) {

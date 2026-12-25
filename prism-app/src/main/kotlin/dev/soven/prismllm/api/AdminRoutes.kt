@@ -380,7 +380,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
         }
 
         get("/channels") {
-            call.requireAdmin(app)
+            call.beginProviderSnapshot(app)
             val channels = app.channelRepository.list()
             val dailyUsage = app.channelKeyDailyQuotaService.currentUsages(channels.flatMap { it.keys })
             call.respond(channels.map { channel ->
@@ -1444,13 +1444,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
         }
 
         get("/model-prices") {
-            call.requireAdmin(app)
+            call.beginProviderSnapshot(app)
             val prices = app.modelPriceRepository.list().map { price -> price.toResponse() }
             call.respond(prices)
         }
 
         get("/model-default-prices") {
-            call.requireAdmin(app)
+            call.beginProviderSnapshot(app)
             val prices = app.modelDefaultPriceRepository.list().map { price -> price.toResponse() }
             call.respond(prices)
         }
@@ -1832,6 +1832,13 @@ private fun CandidateCooldown.channelCooldownSummary(
         }
     }
     return ChannelCooldownSummary(earliest, reason, cooling, total)
+}
+
+// 在查询之前采样，避免把查询期间提交的新版本标到旧数据上。
+private suspend fun ApplicationCall.beginProviderSnapshot(app: GatewayApplication) {
+    requireAdmin(app)
+    response.headers.append("Cache-Control", "no-store")
+    response.headers.append("X-Prism-Provider-Version", app.adminEvents.providerVersion())
 }
 
 internal suspend fun ApplicationCall.requireAdmin(app: GatewayApplication): AdminSessions.Session {

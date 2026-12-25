@@ -2,7 +2,8 @@ import { api } from '../api'
 import type { RuntimeOccupancy } from '../types/api'
 
 export type AdminEvent =
-  | { type: 'ready' | 'providers' | 'request-logs' | 'routing' }
+  | { type: 'ready'; providerVersion?: string }
+  | { type: 'providers' | 'request-logs' | 'routing' }
   | { type: 'occupancy'; occupancy: RuntimeOccupancy }
 
 interface Subscriber {
@@ -50,11 +51,16 @@ function startConnection(): void {
   }
   alive()
   for (const type of ['ready', 'providers', 'request-logs', 'routing'] as const) {
-    connection.addEventListener(type, () => {
+    connection.addEventListener(type, event => {
       if (source !== connection) return
       alive()
-      if (type === 'ready') updateConnection(true)
-      publish({ type })
+      if (type !== 'ready') return publish({ type })
+      updateConnection(true)
+      let version: unknown
+      try {
+        version = JSON.parse((event as MessageEvent).data)?.providerVersion
+      } catch { /* 旧服务或异常帧仍按无版本的握手处理。 */ }
+      publish(typeof version === 'string' && version ? { type, providerVersion: version } : { type })
     })
   }
   connection.addEventListener('occupancy', (event) => {
