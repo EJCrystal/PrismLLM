@@ -28,8 +28,8 @@ class UpstreamRequestPolicyTest {
     fun `selects presets from outbound protocol not auth scheme`() {
         val expected = mapOf(
             GatewayProtocol.MESSAGES to "claude-cli/",
-            GatewayProtocol.CHAT_COMPLETIONS to "codex_cli_rs/",
-            GatewayProtocol.RESPONSES to "codex_cli_rs/",
+            GatewayProtocol.CHAT_COMPLETIONS to "codex-tui/",
+            GatewayProtocol.RESPONSES to "codex-tui/",
             GatewayProtocol.GEMINI to "google-genai-sdk/",
         )
         expected.forEach { (protocol, prefix) ->
@@ -37,6 +37,19 @@ class UpstreamRequestPolicyTest {
             UpstreamRequestPolicy(UpstreamRequestOverrides(), UpstreamRequestOverrides(), protocol, "bearer")
                 .applyHeaders(builder)
             assertTrue(builder.headers["User-Agent"]!!.startsWith(prefix))
+        }
+    }
+
+    @Test
+    fun `chat and responses send the same bundled Codex TUI identity`() {
+        val userAgent = "codex-tui/0.180.0 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.180.0)"
+        for (protocol in listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES)) {
+            val builder = HttpRequestBuilder()
+            UpstreamRequestPolicy(UpstreamRequestOverrides(), UpstreamRequestOverrides(), protocol, "bearer")
+                .applyHeaders(builder)
+            assertEquals(listOf(userAgent), builder.headers.getAll("User-Agent"))
+            assertEquals("codex-tui", builder.headers["originator"])
+            assertEquals("0.180.0", builder.headers["version"])
         }
     }
 

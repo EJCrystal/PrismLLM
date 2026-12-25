@@ -23,6 +23,14 @@ import kotlinx.serialization.json.longOrNull
 
 /** Bundled header templates and protocol-based profile selection. */
 object UpstreamHeaderProfiles {
+    internal const val DEFAULT_CODEX_VERSION = "0.180.0"
+
+    internal fun codexHeaders(version: String): Map<String, String> = linkedMapOf(
+        "User-Agent" to "codex-tui/$version (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; $version)",
+        "originator" to "codex-tui",
+        "version" to version,
+    )
+
     val defaults = listOf(
         UpstreamHeaderProfile(
             "claude", "Claude Code", "2.1.312", linkedMapOf(
@@ -35,11 +43,7 @@ object UpstreamHeaderProfiles {
             ), "npm:@anthropic-ai/claude-code",
         ),
         UpstreamHeaderProfile(
-            "codex", "Codex", "0.165.0", linkedMapOf(
-                "User-Agent" to "codex_cli_rs/0.165.0 (Linux; x86_64)",
-                "originator" to "codex_cli_rs",
-                "version" to "0.165.0",
-            ), "github:openai/codex",
+            "codex", "Codex", DEFAULT_CODEX_VERSION, codexHeaders(DEFAULT_CODEX_VERSION), "github:openai/codex",
         ),
         UpstreamHeaderProfile(
             "google", "Google Gen AI SDK", "2.32.0", linkedMapOf(

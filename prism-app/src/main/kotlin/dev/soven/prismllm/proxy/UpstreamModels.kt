@@ -295,7 +295,7 @@ internal fun validSyncModelId(id: String): Boolean =
 internal fun buildModelListUrl(baseUrl: String, versionHeader: String?): String {
     val base = baseUrl.trimEnd('/')
     if (!base.endsWith(CODEX_BASE_PATH_SUFFIX)) return base + "/models"
-    val version = versionHeader?.trim().takeUnless { it.isNullOrEmpty() } ?: DEFAULT_CODEX_CLIENT_VERSION
+    val version = versionHeader?.trim().takeUnless { it.isNullOrEmpty() } ?: UpstreamHeaderProfiles.DEFAULT_CODEX_VERSION
     return base + "/models?client_version=" + java.net.URLEncoder.encode(version, Charsets.UTF_8)
 }
 
@@ -303,7 +303,6 @@ private fun JsonObject.stringField(name: String, strict: Boolean = false): Strin
     (this[name] as? JsonPrimitive)?.takeIf { !strict || it.isString }?.contentOrNull
 
 private const val CODEX_BASE_PATH_SUFFIX = "/backend-api/codex"
-private const val DEFAULT_CODEX_CLIENT_VERSION = "0.165.0"
 
 private const val MODEL_LIST_TIMEOUT_MS = 15_000L
 private const val MODEL_LIST_MAX_BYTES = 2 * 1024 * 1024

@@ -258,20 +258,8 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
     fun headerCatalogSnapshotIsStableAcrossFailoverAttempts() = runBlocking {
         val repository = app.upstreamHeaderCatalogRepository
         val codex = UpstreamHeaderProfiles.defaults.first { it.id == "codex" }
-        val oldProfile = codex.copy(
-            version = "9.9.1",
-            headers = codex.headers + mapOf(
-                "User-Agent" to "codex_cli_rs/9.9.1 (Linux; x86_64)",
-                "version" to "9.9.1",
-            ),
-        )
-        val newProfile = oldProfile.copy(
-            version = "9.9.2",
-            headers = oldProfile.headers + mapOf(
-                "User-Agent" to "codex_cli_rs/9.9.2 (Linux; x86_64)",
-                "version" to "9.9.2",
-            ),
-        )
+        val oldProfile = codex.copy(version = "9.9.1", headers = UpstreamHeaderProfiles.codexHeaders("9.9.1"))
+        val newProfile = codex.copy(version = "9.9.2", headers = UpstreamHeaderProfiles.codexHeaders("9.9.2"))
         repository.saveRefresh(
             UpstreamHeaderProfiles.defaults.map { if (it.id == "codex") oldProfile else it },
             checkedAt = 1_000,
@@ -312,10 +300,7 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
                 result.bodyAsText()
                 assertEquals(2, fake.requests.size)
                 assertEquals(
-                    listOf(
-                        "codex_cli_rs/9.9.1 (Linux; x86_64)",
-                        "codex_cli_rs/9.9.1 (Linux; x86_64)",
-                    ),
+                    List(2) { "codex-tui/9.9.1 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 9.9.1)" },
                     fake.requests.map { it.requestHeaders["user-agent"]?.single() },
                 )
             } finally {
@@ -432,7 +417,7 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
     fun headerCatalogRefreshesPersistsAndPinsVersions() = runBlocking {
         var clock = 1_000L
         var claudeVersion = "2.1.400"
-        var codexVersion = "0.170.0"
+        var codexVersion = "0.180.0"
         var claudeFailure = false
         val repository = UpstreamHeaderCatalogRepository(app.databaseFactory.database)
         val sources = listOf(
@@ -455,19 +440,25 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
         catalog.initialize()
         val first = catalog.refreshNow()
         assertEquals("2.1.400", first.profiles.first { it.id == "claude" }.version)
-        assertEquals("0.170.0", first.profiles.first { it.id == "codex" }.version)
+        val firstCodex = first.profiles.first { it.id == "codex" }
+        assertEquals("0.180.0", firstCodex.version)
+        assertEquals(UpstreamHeaderProfiles.defaults.first { it.id == "codex" }.headers, firstCodex.headers)
         assertEquals(UpstreamHeaderProfiles.defaults.first { it.id == "google" }.version, first.profiles.first { it.id == "google" }.version)
         assertTrue(first.lastError!!.contains("google"))
 
         catalog.pin("claude", "2.1.400")
         clock = 2_000L
         claudeVersion = "2.1.401"
-        codexVersion = "0.171.0"
+        codexVersion = "0.181.1"
         val refreshed = catalog.refreshNow()
         assertEquals("2.1.400", refreshed.profiles.first { it.id == "claude" }.version)
         assertEquals("2.1.400", refreshed.pins["claude"])
         assertEquals("2.1.401", refreshed.history["claude"]!!.first().version)
-        assertEquals("0.171.0", refreshed.profiles.first { it.id == "codex" }.version)
+        val refreshedCodex = refreshed.profiles.first { it.id == "codex" }
+        assertEquals("0.181.1", refreshedCodex.version)
+        assertEquals("codex-tui/0.181.1 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.181.1)", refreshedCodex.headers["User-Agent"])
+        assertEquals("codex-tui", refreshedCodex.headers["originator"])
+        assertEquals("0.181.1", refreshedCodex.headers["version"])
 
         clock = 3_000L
         claudeFailure = true
@@ -476,6 +467,7 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
 
         val reloaded = service()
         reloaded.initialize()
+        assertEquals(refreshedCodex.headers, reloaded.profiles().first { it.id == "codex" }.headers)
         assertEquals("2.1.400", reloaded.profiles().first { it.id == "claude" }.version)
         val unpinned = reloaded.unpin("claude")
         assertEquals("2.1.401", unpinned.profiles.first { it.id == "claude" }.version)

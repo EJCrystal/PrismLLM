@@ -78,13 +78,15 @@
 | 出站协议 | `auto` 选择 | 内置默认 UA |
 | --- | --- | --- |
 | `messages` | `claude`（Claude Code） | `claude-cli/2.1.312 (external, cli)` |
-| `chat_completions` | `codex` | `codex_cli_rs/0.165.0 (Linux; x86_64)` |
-| `responses` | `codex` | `codex_cli_rs/0.165.0 (Linux; x86_64)` |
+| `chat_completions` | `codex` | `codex-tui/0.180.0 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.180.0)` |
+| `responses` | `codex` | `codex-tui/0.180.0 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.180.0)` |
 | `gemini` | `google`（Google Gen AI SDK） | `google-genai-sdk/2.32.0` |
 
 Claude 预设还提供 `x-app` 和 `x-stainless-*`；Codex 提供 `originator` / `version`；Google SDK 提供 `x-goog-api-client`。完整预设头可在管理面展开查看，也可从 `GET /admin/api/upstream-request-settings` 响应的 `profiles` 获取。
 
 网关每小时检查 Claude Code npm 包、Codex GitHub Release 和 Google Gen AI SDK npm 包的最新版本，并将版本写入完整请求头模板。刷新结果持久化到 PostgreSQL；远端失败时继续使用最近成功快照，进程重启后也不会丢失。当前请求只在开始时读取一次快照，因此同一请求的所有故障转移尝试使用同一组请求头。
+
+内置 Codex 预设自动刷新时，只更新 UA 中的两处 Codex 版本号和 `version` 请求头。`originator` 固定为 `codex-tui`，系统、架构和终端信息保持不变。例如升级到 `0.181.1` 后，UA 为 `codex-tui/0.181.1 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.181.1)`。
 
 管理面的「动态预设目录」可以立即刷新、查看当前与历史版本，并固定某个完整请求头快照。固定版本不会随自动刷新变化；恢复「跟随最新版本」后会立即采用历史中按抓取时间排序的最新快照，无需等待下一次刷新。每个 profile 保留最近 20 个版本。
 
