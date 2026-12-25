@@ -87,6 +87,8 @@ internal suspend fun syncUpstreamModelsOnce(app: GatewayApplication) {
                 launch {
                     syncTarget("channel key", key.id) {
                         syncChannelKeyModels(app, channel, key)
+                        // 定时同步不经过管理面写入钩子，事务成功提交后再通知订阅者。
+                        app.adminEvents.providersChanged()
                     }
                 }
             }

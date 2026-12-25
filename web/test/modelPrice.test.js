@@ -406,6 +406,11 @@ describe('modelPrice: 保存后定位渠道', () => {
     assert.equal(resolveSavedChannel(channels, null, null, ' 渠道二 '), channels[1])
   })
 
+  it('已知渠道 ID 时不能回退到同名的另一渠道', () => {
+    assert.equal(resolveSavedChannel(channels, { id: 'deleted', name: '渠道一' }, 'deleted'), null)
+    assert.equal(resolveSavedChannel(channels, null, 'deleted', '渠道一'), null)
+  })
+
   it('渠道已不存在时返回 null，避免陈旧提示', () => {
     assert.equal(resolveSavedChannel(channels, { id: 'missing' }, 'missing'), null)
     assert.equal(resolveSavedChannel([], null, null, '渠道一'), null)

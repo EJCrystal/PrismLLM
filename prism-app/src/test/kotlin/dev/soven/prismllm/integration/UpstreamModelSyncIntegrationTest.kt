@@ -53,7 +53,9 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(listOf("shared", "team-model"), app.modelCatalog.listEnabledModels())
 
         fake.modelListBodies["catalog-sync"] = """{"data":[{"id":"new-model"}]}"""
+        val beforeSync = app.adminEvents.providers
         syncUpstreamModelsOnce(app)
+        assertEquals(beforeSync + 1, app.adminEvents.providers)
         val updated = assertNotNull(app.channelRepository.find(channel.id))
         val updatedKey = updated.keys.single { it.name == "follow" }
         assertEquals(listOf("Bearer sync-key"), fake.modelRequests.map { it.authorization })
@@ -72,6 +74,7 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
         for (badCatalog in listOf("""{"data":[]}""", """{"data":[{"id":"wrong"},{"id":7}]}""")) {
             fake.modelListBodies["catalog-sync"] = badCatalog
             syncUpstreamModelsOnce(app)
+            assertEquals(beforeSync + 1, app.adminEvents.providers)
             assertEquals(updated, app.channelRepository.find(channel.id))
         }
         assertFalse(app.channelRepository.inTransaction {
@@ -86,6 +89,7 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
 
         fake.modelListBodies["catalog-sync"] = """{"data":[{"id":"retired"}]}"""
         syncUpstreamModelsOnce(app)
+        assertEquals(beforeSync + 2, app.adminEvents.providers)
         assertEquals(listOf("shared", "team-model"), app.modelCatalog.listEnabledModels())
         assertEquals("retired", app.modelCatalog.findCandidates("team-model", GatewayProtocol.CHAT_COMPLETIONS).single().upstreamModel)
     }

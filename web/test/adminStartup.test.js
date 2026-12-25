@@ -79,14 +79,19 @@ describe('管理台首屏加载', () => {
     assertRequests(0)
   })
 
+  function deferInitialList() {
+    const list = Promise.withResolvers()
+    api.listChannels.mock.mockImplementationOnce(async options => {
+      const data = await list.promise
+      reportVersion(options)
+      return data
+    })
+    return list
+  }
+
   for (const timing of ['前', '后']) {
     it('首次 ready 在列表返回' + timing + '到达时只加载一轮，重连后仍补刷', async () => {
-      const list = Promise.withResolvers()
-      api.listChannels.mock.mockImplementationOnce(async options => {
-        const data = await list.promise
-        reportVersion(options)
-        return data
-      })
+      const list = deferInitialList()
       mount()
       if (timing === '前') source.send('ready')
       list.resolve([channel])
@@ -101,16 +106,17 @@ describe('管理台首屏加载', () => {
     })
   }
 
-  it('首轮加载期间真正的配置变更不会被 ready 吞掉', async () => {
-    const list = Promise.withResolvers()
-    api.listChannels.mock.mockImplementationOnce(() => list.promise)
-    mount()
-    source.send('ready')
-    source.send('providers')
-    list.resolve([channel])
-    await flush()
-    assert.equal(api.listChannels.mock.callCount(), 2)
-  })
+  for (const changed of [false, true]) {
+    it('首轮版本一致时' + (changed ? '收到 providers 会补刷' : '仅收到 ready 不补刷'), async () => {
+      const list = deferInitialList()
+      mount()
+      source.send('ready')
+      if (changed) source.send('providers')
+      list.resolve([channel])
+      await flush()
+      assert.equal(api.listChannels.mock.callCount(), changed ? 2 : 1)
+    })
+  }
 
   it('首次握手失败后恢复连接，仍要补刷断线期间的变更', async () => {
     mount()
@@ -325,5 +331,17 @@ describe('管理台首屏加载', () => {
     assert.equal(state.pricePrompt.value, null)
     await state.loadPrices()
     assert.equal(state.pricePrompt.value.channelId, channel.id)
+  })
+
+  it('保存后原渠道被同名渠道替换，价格重试不会提示给替代渠道定价', async t => {
+    const state = await prepareSave(t)
+    const replacement = { ...channel, id: 'replacement' }
+    api.listChannels.mock.mockImplementationOnce(async () => [replacement])
+    api.listModelPrices.mock.mockImplementationOnce(async () => { throw new Error('断网') })
+    await state.save()
+    assert.equal(state.priceError.value, '断网')
+    await state.loadPrices()
+    assert.equal(state.priceSummary(replacement).count, 1)
+    assert.equal(state.pricePrompt.value, null)
   })
 })

@@ -319,15 +319,9 @@ export function resolveSavedChannel(
   fallbackName: string | null = null,
 ): Channel | null {
   const list = Array.isArray(channels) ? channels : []
-  const savedId = saved?.id || null
-  if (savedId) {
-    const byId = list.find((channel) => channel.id === savedId)
-    if (byId) return byId
-  }
-  if (editingId) {
-    const byEditing = list.find((channel) => channel.id === editingId)
-    if (byEditing) return byEditing
-  }
+  // 已知 ID 时，原渠道被删除后不能把定价提醒转给同名的新渠道。
+  const savedId = saved?.id || editingId
+  if (savedId) return list.find((channel) => channel.id === savedId) ?? null
   const name = (saved?.name || fallbackName || '').trim()
   if (name) return list.find((channel) => (channel.name || '').trim() === name) || null
   return null

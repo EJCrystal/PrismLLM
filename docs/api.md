@@ -127,7 +127,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 - `ready` 在首次连接和重连时携带 `providerVersion`。提供商页首次连接时，将它与 `channels`、`model-prices`、`model-default-prices` 三个 GET 响应的 `X-Prism-Provider-Version` 逐一比较。只有三份数据都读取成功且版本与握手一致时才复用。版本缺失、不同或重连时重新校准。版本包含实例标识，仅用于相等性比较。
 - `request-logs`：异步日志成功提交数据库后递增变更版本，约一秒合并通知一次；数据为 `{}`，不推送请求正文、错误正文或凭据。
-- `providers`：已鉴权的管理面写操作成功后通知，客户端按原有接口重新读取配置。
+- `providers` 在已鉴权的管理面写操作成功或后台定时同步模型目录提交后发送，客户端按原有接口重新读取配置。
 - `occupancy`：约每秒采样一次内存占用，仅在计数变化时发送与 `GET /admin/api/occupancy` 相同结构的完整快照，包括归零后的空列表。不查询数据库，没有订阅连接时不采样。
 - `heartbeat`：每 10 秒发送心跳；`session-expired` 表示会话失效，客户端应关闭连接并返回登录页。服务端每秒检查会话，停机时关闭事件流，不把它计入数据面 Drain。
 
