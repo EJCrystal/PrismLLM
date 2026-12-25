@@ -255,11 +255,7 @@ class UpstreamHeaderCatalogService(
         val headers = base.headers.toMutableMap()
         when (base.id) {
             "claude" -> headers["User-Agent"] = "claude-cli/" + version + " (external, cli)"
-            "codex" -> {
-                headers["User-Agent"] = "codex_cli_rs/" + version + " (Linux; x86_64)"
-                headers["version"] = version
-                headers["originator"] = "codex_cli_rs"
-            }
+            "codex" -> headers.putAll(UpstreamHeaderProfiles.codexHeaders(version))
             "google" -> {
                 headers["User-Agent"] = "google-genai-sdk/" + version
                 headers["x-goog-api-client"] = "google-genai-sdk/" + version

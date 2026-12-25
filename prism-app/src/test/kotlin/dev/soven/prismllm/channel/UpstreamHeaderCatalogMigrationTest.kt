@@ -1,5 +1,7 @@
 package dev.soven.prismllm.channel
 
+import dev.soven.prismllm.proxy.UpstreamHeaderProfiles
+import kotlinx.serialization.json.Json
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.MigrationVersion
 import org.junit.jupiter.api.AfterAll
@@ -104,13 +106,40 @@ class UpstreamHeaderCatalogMigrationTest {
         }
     }
 
-    private fun withDatabaseAt76(block: (Connection) -> Unit) {
+    @Test
+    fun `upgrades cached Codex defaults without changing pins or custom headers`() {
+        val source = "github:openai/codex"
+        fun legacy(version: String) =
+            """{"User-Agent":"codex_cli_rs/$version (Linux; x86_64)","originator":"codex_cli_rs","version":"$version"}"""
+        val custom = legacy("0.179.0").replace("Linux", "Custom")
+        withDatabaseAt("108") { connection ->
+            seed(
+                connection,
+                profile("codex", "0.180.0", "Codex", legacy("0.180.0"), source, 1234),
+                profile("codex", "0.179.0", "Codex", custom, source, 1100),
+                profile("codex", "0.178.0", "Codex", legacy("0.178.0"), "manifest", 1000),
+            )
+            pin(connection, "codex", "0.180.0")
+            flyway("latest").migrate()
+
+            val upgraded = headers(connection, "codex", "0.180.0", "Codex", source)
+            assertEquals(UpstreamHeaderProfiles.codexHeaders("0.180.0"), Json.decodeFromString<Map<String, String>>(upgraded))
+            assertEquals(1234L, fetchedAt(connection, "codex", "0.180.0", "Codex", source))
+            assertEquals("0.180.0", text(connection, "select version from upstream_header_profile_pins where profile_id = 'codex'"))
+            assertEquals(custom, headers(connection, "codex", "0.179.0", "Codex", source))
+            assertEquals(legacy("0.178.0"), headers(connection, "codex", "0.178.0", "Codex", "manifest"))
+        }
+    }
+
+    private fun withDatabaseAt76(block: (Connection) -> Unit) = withDatabaseAt("76", block)
+
+    private fun withDatabaseAt(version: String, block: (Connection) -> Unit) {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute("drop schema if exists public cascade")
                 statement.execute("create schema public")
             }
-            flyway("76").migrate()
+            flyway(version).migrate()
             block(connection)
         }
     }

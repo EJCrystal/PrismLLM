@@ -609,7 +609,7 @@ class AdminChannelIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(listOf("/agentrouter-like/v1/models"), fake.modelRequests.map { it.path })
             val listRequest = fake.modelRequests.single()
             assertEquals("Bearer upstream-secret", listRequest.authorization)
-            assertTrue(listRequest.requestHeaders["user-agent"]?.any { it.contains("codex_cli_rs") } == true)
+            assertTrue(listRequest.requestHeaders["user-agent"]?.single()?.startsWith("codex-tui/") == true)
 
             fake.modelRequests.clear()
             val discovered = client.post("/admin/api/channels/model-discovery") {

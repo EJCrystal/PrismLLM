@@ -232,7 +232,7 @@ class UpstreamModelsTest {
         val models = fetchUpstreamModels(
             "$UPSTREAM_HOST/backend-api/codex", "secret", client, authType = "bearer", protocol = GatewayProtocol.RESPONSES,
         )
-        assertEquals("0.165.0", requestedClientVersion)
+        assertEquals("0.180.0", requestedClientVersion)
         assertEquals(listOf("a-terra", "z-luna"), models.map { it.id })
         assertEquals("Luna", models.first { it.id == "z-luna" }.name)
     }
