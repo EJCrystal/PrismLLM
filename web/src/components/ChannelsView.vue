@@ -365,10 +365,14 @@ onBeforeUnmount(() => {
   healthController?.abort()
   healthController = null
   listRevision++
+  priceRevision++
   if (cooldownTimer != null) clearInterval(cooldownTimer)
 })
 const prices = ref<ModelPrice[]>([])
 const defaultPrices = ref<ModelDefaultPrice[]>([])
+let priceRevision = 0
+const pricesReady = ref(false)
+const priceError = ref('')
 const priceEditor = ref<PriceEditorTarget | null>(null)
 const showDefaultPrices = ref(false)
 const testTarget = ref<ChannelTestTarget | null>(null)
@@ -637,20 +641,20 @@ const displayedProviders = computed(() => {
     return rightLastObservedAt - leftLastObservedAt
   })
 })
-const priceSummaries = computed(() => channelPriceSummaries(
+const priceSummaries = computed(() => pricesReady.value ? channelPriceSummaries(
   providerItems.value.flatMap((item) => item.channel ? [item.channel] : []),
   prices.value,
   defaultPrices.value,
-))
+) : null)
 const pricePrompt = computed(() => {
   const channelId = pricePromptChannelId.value
   if (!channelId) return null
   const channel = channels.value.find((item) => item.id === channelId)
-  const summary = priceSummaries.value.get(channelId)
+  const summary = priceSummaries.value?.get(channelId)
   return buildPricePrompt(channel, summary?.count ?? 0)
 })
 watch(pricePrompt, (value) => {
-  if (!value && pricePromptChannelId.value) pricePromptChannelId.value = null
+  if (pricesReady.value && !value && pricePromptChannelId.value) pricePromptChannelId.value = null
 })
 const authorizedModels = computed(() => {
   const models = new Set<string>()
@@ -1014,6 +1018,7 @@ async function syncKeyModelsNow(key: ChannelKeyEditorDraft): Promise<void> {
     if (index >= 0) {
       listRevision++
       loading.value = false
+      refreshing.value = false
       channels.value[index] = updated
     }
     clearUpstreamModelCache(channelId)
@@ -1052,6 +1057,7 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
     const updated = await api.updateChannel(channel.id, buildChannelTogglePayload(channel, enabled))
     listRevision++
     loading.value = false
+    refreshing.value = false
     const index = channels.value.findIndex((item) => item.id === channel.id)
     if (index >= 0) channels.value[index] = updated
     clearUpstreamModelCache(channel.id)
@@ -1066,17 +1072,12 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
   }
 }
 
-async function load(): Promise<boolean> {
-  const request = ++listRevision
+async function loadChannels(request: number): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const [channelsData, pricesData, defaultPricesData] = await Promise.all([
-      api.listChannels(),
-      api.listModelPrices(),
-      api.listModelDefaultPrices(),
-    ])
-    if (request !== listRevision) return false
+    const channelsData = await api.listChannels()
+    if (request !== listRevision) return
     channels.value = channelsData ?? []
     const binding = props.pendingBinding
     if (binding && !listDisposed) {
@@ -1089,32 +1090,56 @@ async function load(): Promise<boolean> {
         activeFormSection.value = 'keys'
       }
     }
-    prices.value = pricesData ?? []
-    defaultPrices.value = defaultPricesData ?? []
     // 关闭自动刷新时相对时间不会自动推进；数据加载后校准，避免“x 分钟前”停留在旧时钟。
     relativeNow.value = Date.now()
     void loadHealth()
   } catch (cause) {
     if (request === listRevision) error.value = errorMessage(cause)
   } finally {
-    if (request === listRevision) loading.value = false
+    if (request === listRevision) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
+}
+
+async function loadPrices(scope: 'all' | 'channel' = 'all'): Promise<void> {
+  const request = ++priceRevision
+  priceError.value = ''
+  try {
+    // 两份价格齐备才能判断模型是否未定价。后台刷新时继续展示上次的完整结果。
+    const [channelPrices, defaults] = await Promise.all([
+      api.listModelPrices(),
+      scope === 'channel' && pricesReady.value ? defaultPrices.value : api.listModelDefaultPrices(),
+    ])
+    if (request !== priceRevision) return
+    prices.value = channelPrices
+    defaultPrices.value = defaults
+    pricesReady.value = true
+  } catch (cause) {
+    if (request !== priceRevision) return
+    pricesReady.value = false
+    priceError.value = errorMessage(cause)
+  }
+}
+
+async function load(): Promise<boolean> {
+  const request = ++listRevision
+  // 列表独立结束加载。保存流程仍要等价格返回，才能生成准确的定价提醒。
+  await Promise.all([loadChannels(request), loadPrices()])
   return request === listRevision
 }
 
 async function refresh(): Promise<void> {
   if (loading.value) return
   refreshing.value = true
-  try {
-    // 手动刷新也同步实时占用；关闭自动刷新后占用轮询不会运行。
-    void loadOccupancy()
-    await load()
-  } finally {
-    refreshing.value = false
-  }
+  // 手动刷新也同步实时占用；关闭自动刷新后占用轮询不会运行。
+  void loadOccupancy()
+  await load()
 }
 
 function openPrice(channel: Channel, upstreamModel: string | null = null): void {
+  if (!pricesReady.value) return
   const existingPrice = upstreamModel
     ? findModelPrice(prices.value, channel.id, upstreamModel)
     : null
@@ -1129,7 +1154,7 @@ function openPrice(channel: Channel, upstreamModel: string | null = null): void 
 }
 
 function priceSummary(channel: Channel): { unpriced: string[]; count: number } {
-  return priceSummaries.value.get(channel.id) || { unpriced: [], count: 0 }
+  return priceSummaries.value?.get(channel.id) || { unpriced: [], count: 0 }
 }
 
 function unpricedDisplayModels(channel: Channel, item: ChannelDisplayModel): string[] {
@@ -1137,11 +1162,14 @@ function unpricedDisplayModels(channel: Channel, item: ChannelDisplayModel): str
   return (item.upstreamModels || []).filter((model) => unpriced.includes(String(model).trim()))
 }
 
-function priceSourceForDisplay(channel: Channel, item: ChannelDisplayModel): 'channel' | 'default' | 'mixed' | 'none' {
+function priceSourceForDisplay(channel: Channel, item: ChannelDisplayModel) {
+  if (!pricesReady.value) return priceError.value ? 'unavailable' : 'loading'
   return resolveDisplayPriceSource(channel, item.upstreamModels, prices.value, defaultPrices.value)
 }
 
 function priceSourceLabel(source: string): string {
+  if (source === 'loading') return '单价加载中'
+  if (source === 'unavailable') return '单价暂不可用'
   if (source === 'channel') return '渠道价'
   if (source === 'default') return '默认价'
   if (source === 'mixed') return '混合价'
@@ -1187,32 +1215,18 @@ function configurePromptPrices() {
 async function onPriceSaved() {
   priceEditor.value = null
   notify('计费单价已保存')
-  try {
-    prices.value = await api.listModelPrices()
-  } catch {
-    notify('单价已保存，但刷新列表失败', 'warning')
-  }
+  await loadPrices('channel')
+  if (priceError.value) notify('单价已保存，但刷新列表失败', 'warning')
 }
 
 async function onPriceChanged() {
-  try {
-    prices.value = await api.listModelPrices()
-  } catch {
-    notify('单价已删除，但刷新列表失败', 'warning')
-  }
+  await loadPrices('channel')
+  if (priceError.value) notify('单价已删除，但刷新列表失败', 'warning')
 }
 
 async function onDefaultPricesSaved() {
-  try {
-    const [pricesData, defaultPricesData] = await Promise.all([
-      api.listModelPrices(),
-      api.listModelDefaultPrices(),
-    ])
-    prices.value = pricesData
-    defaultPrices.value = defaultPricesData
-  } catch {
-    notify('默认价已变更，但刷新列表失败', 'warning')
-  }
+  await loadPrices()
+  if (priceError.value) notify('默认价已变更，但刷新列表失败', 'warning')
 }
 
 function openCreate() {
@@ -1640,7 +1654,7 @@ function channelActionItems(channel: Channel) {
   const disableMode = channel.keyDisableMode ?? (channel.keyDisablePolicySet ? 'custom' : 'inherit')
   return [
     { id: 'quota', label: '查询账户额度', icon: 'price' },
-    { id: 'prices', label: '配置模型单价', icon: 'price' },
+    { id: 'prices', label: '配置模型单价', icon: 'price', disabled: !pricesReady.value },
     {
       id: 'disable-policy',
       label: {
@@ -1661,7 +1675,7 @@ function channelAction(id: string, channel: Channel) {
 }
 
 const autoRefreshPaused = computed(() => Boolean(
-  showForm.value
+  showForm.value || saving.value
   || priceEditor.value || showDefaultPrices.value || testTarget.value || healthTarget.value
   || quotaTarget.value || keyDisablePolicyTarget.value || rateLimitTarget.value
   || channelUpdateSavingIds.value.length,
@@ -1679,7 +1693,9 @@ async function flushRealtimeRefresh(): Promise<void> {
     await loadHealth()
   }
 }
-function receiveAdminEvent(event: AdminEvent): void {
+function receiveAdminEvent(event: AdminEvent, initialReady: boolean): void {
+  // 首次握手复用挂载请求。轮询已经启动、首屏失败或断线重连时仍需补刷。
+  if (initialReady && listRevision <= 1 && !error.value && !priceError.value) return
   if (event.type === 'occupancy') {
     occupancyRevision++
     occupancy.value = event.occupancy
@@ -1736,7 +1752,7 @@ onMounted(() => {
           </Teleport>
         </Menu>
         <span v-if="autoRefreshPaused && autoRefreshInterval" class="logs-refresh-paused muted small" role="status">查看或编辑时暂停自动刷新</span>
-        <button type="button" class="button ghost" @click="showDefaultPrices = true">
+        <button type="button" class="button ghost" :disabled="!pricesReady" @click="showDefaultPrices = true">
           <Icon name="price" :size="16" />
           模型默认价
         </button>
@@ -1748,6 +1764,7 @@ onMounted(() => {
     </div>
 
     <ErrorState v-if="error" :message="error" :busy="loading" @retry="load" />
+    <ErrorState v-if="priceError" title="模型单价读取失败" :message="priceError" @retry="loadPrices()" />
 
     <div v-if="pricePrompt" class="callout warning channel-price-callout">
       <div>

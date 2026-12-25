@@ -8,7 +8,10 @@ import LoginView from './components/LoginView.vue'
 import ThemeToggle from './components/ThemeToggle.vue'
 import InfoPopover from './components/InfoPopover.vue'
 
-const ChannelsView = defineAsyncComponent(() => import('./components/ChannelsView.vue'))
+const importChannelsView = () => import('./components/ChannelsView.vue')
+const preloadChannelsView = () => importChannelsView().catch(() => null)
+let channelsPreload: ReturnType<typeof preloadChannelsView> | undefined
+const ChannelsView = defineAsyncComponent(async () => (await channelsPreload) ?? importChannelsView())
 const ModelRoutesView = defineAsyncComponent(() => import('./components/ModelRoutesView.vue'))
 const ModelRouteLiveView = defineAsyncComponent(() => import('./components/ModelRouteLiveView.vue'))
 const ClientKeysView = defineAsyncComponent(() => import('./components/ClientKeysView.vue'))
@@ -206,7 +209,9 @@ function onGlobalKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
-  restoreSession()
+  void restoreSession()
+  // 只预加载首页模块，登录确认后才挂载并请求数据。预加载失败时由组件按需重试。
+  channelsPreload = preloadChannelsView()
   window.addEventListener('gateway:unauthorized', handleUnauthorized)
   window.addEventListener('keydown', onGlobalKeydown)
 })
