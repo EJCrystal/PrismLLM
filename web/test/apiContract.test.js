@@ -39,6 +39,24 @@ describe('API 契约的运行时形状', () => {
     })
   })
 
+  it('提供商和两份价格分别传回快照版本，兼容缺少版本头的响应', async t => {
+    const versions = []
+    const onProviderVersion = version => versions.push(version)
+    const headers = {
+      '/admin/api/channels': { 'X-Prism-Provider-Version': 'app:1' },
+      '/admin/api/model-prices': { 'X-Prism-Provider-Version': 'app:2' },
+      '/admin/api/model-default-prices': {},
+    }
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      assert.equal('onProviderVersion' in options, false)
+      return new Response('[]', { headers: headers[url] })
+    })
+    for (const read of [api.listChannels, api.listModelPrices, api.listModelDefaultPrices]) {
+      assert.deepEqual(await read({ onProviderVersion }), [])
+    }
+    assert.deepEqual(versions, ['app:1', 'app:2', null])
+  })
+
   it('审计查询把所有筛选项和游标一并传给服务端', async (t) => {
     const originalFetch = globalThis.fetch
     let requestedUrl = ''

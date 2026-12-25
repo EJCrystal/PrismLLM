@@ -5,11 +5,23 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Tag
 
 @Tag("unit")
 class AdminEventsTest {
+    @Test
+    fun providerVersionsIdentifyTheInstanceAndCapturedRevision() {
+        val events = AdminEvents()
+        val baseline = events.providers
+        val initial = events.providerVersion()
+        assertNotEquals(initial, AdminEvents().providerVersion())
+        events.providersChanged()
+        assertNotEquals(initial, events.providerVersion())
+        assertEquals(initial, events.providerVersion(baseline))
+    }
+
     @Test
     fun revisionsAreIndependentAndUpdatesDoNotWaitForSubscribers() {
         val events = AdminEvents()
