@@ -34,6 +34,10 @@ curl http://localhost:8080/v1/responses \
   }'
 ```
 
+#### 原生 WebSocket
+
+向 `GET /v1/responses` 发起 WebSocket 升级，握手使用调用方 Bearer 密钥。无可用 WebSocket 渠道时返回 426。升级成功后发送 UTF-8 文本消息，例如 `{"type":"response.create","model":"m1","input":"你好"}`。使用与上游相同的模型名，等待当前响应结束后再发下一轮。连接内可用 `previous_response_id` 续接，也可发送 `response.cancel` 取消正在生成的响应。详见[原生 Responses WebSocket](upstream-request-overrides.md#原生-responses-websocket)。
+
 ### 3. Anthropic Messages
 
 支持 Bearer Token 或 `x-api-key` 鉴权头：
@@ -149,6 +153,9 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   "protocolAuthTypes": { "responses": "anthropic" },
   "protocolBaseUrls": { "gemini": "https://api.example.com/v1beta" },
   "protocols": ["chat_completions", "responses"],
+  "requestPassthrough": false,
+  "requestPassthroughHeaders": [],
+  "responsesWebSocket": false,
   "enabled": true,
   "modelMappings": [
     { "upstreamModel": "gpt-4o-mini", "canonicalModelId": "fast-chat" }
@@ -184,6 +191,9 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
   - **客户端可提交状态**：`ACTIVE`（正常启用）、`MANUAL_DISABLED`（人工停用）。
   - **接口可返回的状态**：包含上述人工状态，以及由网关容灾规则自动触发的 `AUTO_TEMPORARY`（自动临时停用，到期后通过单探测抢占租约自愈）与 `AUTO_PERMANENT`（自动永久停用，需管理员人工重新启用）。客户端提交 `AUTO_*` 自动状态会被拒绝。
 - 凭据加密：网关入库前使用 `GATEWAY_MASTER_KEY` 进行 AES-256-GCM 加密，前端界面和读取接口永不回显明文。
+- `requestPassthrough` 默认关闭。开启后仅使用原生协议和同名模型，网关用渠道密钥鉴权，保留原始请求体及过滤后的查询串。
+- `requestPassthroughHeaders` 是按完整名称匹配的额外业务头名单，默认空数组。凭据、Cookie 和逐跳头等受保护字段不能放行。
+- `responsesWebSocket` 默认关闭，仅在启用透传且支持 Responses 时生效。以上三个字段在更新时省略会保留原配置。
 - `protocolBaseUrls`：可选的按协议基础地址覆盖，键为 `chat_completions`、`responses`、`messages` 或 `gemini`。未配置的协议继续使用渠道 `baseUrl`；模型发现、协议探测、连通性测试和数据面都使用解析后的地址。值必须以 `http://` 或 `https://` 开头，最长 500 个字符。更新时省略该字段保留原配置，传 `{}` 清除。
 - `keys[].rateLimit`：可选的渠道密钥主动限流规则，字段与调用方密钥的每日规则保持一致：`requestsPerMinute`、`maxConcurrentRequests`、`dailyRequestLimit`、`dailyTokenLimit`、`dailyUsdLimit`、`dailyResetTimezone`、`dailyResetTime`。`enabled=true` 时至少配置一项；默认时区 `UTC`、重置时刻 `00:00`，非法时区/时刻、负数或超过 `numeric(18,8)` 范围的金额返回 400 `invalid_channel`。每日请求数按实际上游尝试准入时原子占用；每日 token 与 USD 在响应结束后按准入周期结算。任一每日上限耗尽时密钥临时停用至下一次重置时间（`AUTO_TEMPORARY`，`autoDisableReason` 标明具体上限）。响应中的 `dailyUsage` 返回当前周期已用 `{requests, tokens, usdCost}`，渠道列表接口按各密钥重置规则计算周期。
 - 渠道密钥响应包含 `configVersion`；更新时提交该版本可拒绝基于旧快照覆盖规则（不匹配返回 409 `channel_key_config_changed`）。更新时省略 `rateLimit` 或其中的子字段沿用已有值；显式提交 `rateLimit: null` 需同时提交匹配的 `configVersion` 才会清除整条规则（旧客户端未带版本时仍保留原规则）；在已提交的 `rateLimit` 对象中显式将某子字段设为 `null` 会清空该限额；只提交 `dailyResetTimezone` 或 `dailyResetTime` 中的一项时，另一项沿用已有重置计划。

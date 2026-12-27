@@ -92,6 +92,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
         proxies: List<ChannelEgressProxy>,
         bindings: List<String?>,
         baseUrl: String = "${fake.baseUrl}/ok/v1",
+        requestPassthrough: Boolean = false,
     ): ChannelRecord = app.channelRepository.create(
         name = "egress-channel",
         baseUrl = baseUrl,
@@ -108,6 +109,7 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
         enabled = true,
         modelMappings = mappingsOf(*bindings.indices.map { "m${it + 1}" }.toTypedArray()),
         egressProxies = proxies,
+        requestPassthrough = requestPassthrough,
     )
 
     @Test
@@ -160,6 +162,32 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
                         setBody("""{"model":"m1","stream":$stream,"messages":[{"role":"user","content":"hi"}]}""")
                     }
                     assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                }
+            }
+            assertEquals(2, proxy.requests.size)
+            assertTrue(fake.requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun authenticatedHttpProxyPreservesRawQuotesAndEncodedQuotesOnRetry() = runBlocking {
+        RecordingProxy(username = "proxy-user", password = "local-test").use { proxy ->
+            val request = ChannelEgressProxyRequest("auth", "认证代理", proxy.url, "proxy-user", "local-test")
+            channel(normalizeChannelProxies(app, listOf(request)), listOf("auth"), requestPassthrough = true)
+            val key = createClientKey()
+            val query = "where=name%20eq%20'O%27Brien'&x=a+b&x=%2527&bare&flag=&"
+            testApplication {
+                application { app.install(this) }
+                for (stream in listOf(false, true)) {
+                    val body = """{"model":"m1","messages":[],"stream":$stream}"""
+                    val response = client.post("/v1/chat/completions") {
+                        url.encodedParameters.appendAll("%6bey=hidden'&$query", emptyList())
+                        header(HttpHeaders.Authorization, "Bearer $key")
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+                    assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                    assertEquals("POST ${fake.baseUrl}/ok/v1/chat/completions?$query $body", proxy.requests.last())
                 }
             }
             assertEquals(2, proxy.requests.size)

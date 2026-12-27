@@ -1,0 +1,366 @@
+package dev.soven.prismllm.integration
+
+import dev.soven.prismllm.api.GatewayApplication
+import dev.soven.prismllm.channel.domain.ChannelEgressProxy
+import dev.soven.prismllm.channel.persistence.NewChannelKey
+import dev.soven.prismllm.fake.RecordingSocks5Proxy
+import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
+import dev.soven.prismllm.shared.domain.GatewayProtocol
+import io.ktor.server.application.install
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import io.ktor.server.request.uri
+import io.ktor.server.routing.routing
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readText
+import io.ktor.websocket.send
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.TestInstance
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.WebSocket
+import java.net.http.WebSocketHandshakeException
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("integration")
+@Tag("shard-1")
+@Tag("channel")
+@Tag("protocol")
+class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
+    private val create = """ { "type":"response.create", "model":"m1", "input":"你好" } """
+    private val created = """{ "type":"response.created", "response":{"id":"resp_1"} }"""
+    private val completed = """{ "type":"response.completed", "response":{"id":"resp_1","usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}} }"""
+    private val cancelled = """{"type":"response.cancelled","response":{"id":"resp_1"}}"""
+    private val frames = ConcurrentLinkedQueue<String>()
+    private val headers = ConcurrentLinkedQueue<Map<String, String>>()
+    private val uris = ConcurrentLinkedQueue<String>()
+    private val closed = AtomicInteger()
+
+    private class Client : WebSocket.Listener, AutoCloseable {
+        private val events = LinkedBlockingQueue<String>()
+        private val buffer = StringBuilder()
+        lateinit var socket: WebSocket
+        override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+            buffer.append(data)
+            if (last) {
+                events.add(buffer.toString())
+                buffer.setLength(0)
+            }
+            webSocket.request(1)
+            return null
+        }
+        override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
+            events.add("closed $statusCode $reason")
+            return null
+        }
+        override fun onError(webSocket: WebSocket, error: Throwable) { events.add("failed $error") }
+        fun send(text: String) { socket.sendText(text, true).get(3, TimeUnit.SECONDS) }
+        fun receive() = assertNotNull(events.poll(6, TimeUnit.SECONDS), "no WebSocket response")
+        override fun close() {
+            // 对端已发关闭帧时，JDK 会自行应答。此时再次 sendClose 会与自动关闭竞争。
+            if (socket.isInputClosed || socket.isOutputClosed) return
+            try {
+                socket.sendClose(1000, "test done").get(2, TimeUnit.SECONDS)
+            } catch (failure: ExecutionException) {
+                if (!socket.isInputClosed || failure.cause !is java.io.IOException) throw failure
+            }
+        }
+    }
+
+    private inner class Fixture(val http: HttpClient, val gateway: String, val base: String) {
+        suspend fun channel(name: String = "native", enabled: Boolean = true, passthrough: Boolean = true) =
+            createChannelWithBaseUrl(name, base, listOf(GatewayProtocol.RESPONSES), mappingsOf("m1", "m2"),
+                requestPassthrough = passthrough, requestPassthroughHeaders = listOf("x-extra"), responsesWebSocket = enabled)
+        fun connect(key: String, query: String = ""): Client = Client().also { client ->
+            client.socket = http.newWebSocketBuilder()
+                .header("Authorization", "Bearer $key")
+                .header("X-Request-Id", "same-handshake")
+                .header("X-Extra", "allowed")
+                .header("X-Secret", "blocked")
+                .header("Cookie", "private=true")
+                .header("OpenAI-Beta", "responses_websockets=2026-02-06")
+                .header("X-Codex-Turn-State", "local-state")
+                .buildAsync(URI.create("$gateway/v1/responses$query"), client).get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun withServers(block: suspend Fixture.() -> Unit) = runBlocking {
+        frames.clear(); headers.clear(); uris.clear(); closed.set(0)
+        val upstream = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            install(WebSockets)
+            routing {
+                webSocket("/v1/responses") {
+                    headers.add(call.request.headers.entries().associate { it.key.lowercase() to it.value.single() })
+                    uris.add(call.request.uri)
+                    try {
+                        for (frame in incoming) {
+                            val text = (frame as Frame.Text).readText()
+                            frames.add(text)
+                            when {
+                                "response.cancel" in text -> send(cancelled)
+                                "disconnect" in text -> return@webSocket
+                                "hold" in text -> send(created)
+                                "reject" in text -> send("""{"type":"error","error":{"message":"limit"}}""")
+                                else -> { send(created); send(completed) }
+                            }
+                        }
+                    } finally { closed.incrementAndGet() }
+                }
+            }
+        }.start(false)
+        val gateway = embeddedServer(Netty, host = "127.0.0.1", port = 0) { app.install(this) }.start(false)
+        try {
+            val url = "ws://127.0.0.1:" + gateway.engine.resolvedConnectors().single().port
+            val base = "http://127.0.0.1:" + upstream.engine.resolvedConnectors().single().port + "/v1"
+            HttpClient.newHttpClient().use { Fixture(it, url, base).block() }
+        } finally {
+            gateway.stop(0, 1_000)
+            upstream.stop(0, 1_000)
+        }
+    }
+
+    @Test
+    fun authenticatesBeforeUpgradeAndForwardsWarmupAndContinuationOnOneConnection() = withServers {
+        val native = channel()
+        val wrong = assertFailsWith<ExecutionException> { connect("bad") }
+        assertEquals(401, (wrong.cause as WebSocketHandshakeException).response.statusCode())
+        val key = createClientKey()
+        val warmup = """ { "type":"response.create", "model":"m1", "generate":false, "input":[] } """
+        val next = """{"type":"response.create","model":"m1","previous_response_id":"resp_1","input":"你好"}"""
+        connect(key, "?a=%20&%6bey=local&b='%27'&a=+&bare").use { client ->
+            for (text in listOf(warmup, next)) {
+                client.send(text)
+                assertEquals(created, client.receive())
+                assertEquals(completed, client.receive())
+            }
+        }
+        assertEquals(listOf(warmup, next), frames.toList())
+        assertEquals("/v1/responses?a=%20&b='%27'&a=+&bare", uris.single())
+        val received = headers.single()
+        assertEquals("Bearer upstream-secret", received["authorization"])
+        assertEquals("allowed", received["x-extra"])
+        assertEquals("local-state", received["x-codex-turn-state"])
+        assertEquals("responses_websockets=2026-02-06", received["openai-beta"])
+        for (field in listOf("cookie", "x-secret", "content-type", "x-request-id")) assertNull(received[field], field)
+        awaitRequestLogCount(2)
+        val logs = app.requestLogRepository.list(10)
+        assertEquals(2, logs.map { it.requestId }.distinct().size)
+        assertTrue(logs.all { it.channelId == native.id && it.totalTokens == 6L && it.errorCode == null })
+        assertTrue(app.upstreamOccupancy.snapshot().isEmpty())
+    }
+
+    @Test
+    fun cancellationAndDisconnectReleaseTurnResources() = withServers {
+        channel()
+        val key = createClientKey(ClientKeyQuotaLimits(maxConcurrentRequests = 1))
+        val cancel = """{ "type": "response.cancel", "response_id": "resp_1" }"""
+        val hold = create.replace("你好", "hold")
+        connect(key).use { client ->
+            client.send(hold)
+            assertEquals(created, client.receive())
+            client.send(cancel)
+            assertEquals(cancelled, client.receive())
+            client.send(create)
+            assertEquals(created, client.receive())
+            assertEquals(completed, client.receive())
+            client.send(hold)
+            assertEquals(created, client.receive())
+        }
+        awaitRequestLogCount(3)
+        awaitCondition("upstream disconnected") { closed.get() == 1 }
+        assertTrue(app.requestLimitService.clientKeyOccupancy().values.all { it == 0 })
+        assertEquals(listOf(hold, cancel, create, hold), frames.toList())
+        assertTrue(app.upstreamOccupancy.snapshot().isEmpty())
+        assertEquals(setOf("responses_cancelled", null, "client_disconnect"), app.requestLogRepository.list(10).map { it.errorCode }.toSet())
+    }
+
+    @Test
+    fun rechecksRevocationAndRateLimitsWithoutOpeningAnotherUpstream() = withServers {
+        channel()
+        val key = createClientKey()
+        connect(key).use { client ->
+            client.send(create)
+            assertEquals(created, client.receive())
+            assertEquals(completed, client.receive())
+            app.clientKeyRepository.revoke(app.clientKeyRepository.list().single().id)
+            client.send(create)
+            assertTrue(client.receive().contains("invalid_api_key"))
+        }
+        connect(createClientKey(ClientKeyQuotaLimits(requestsPerMinute = 1))).use { client ->
+            client.send(create)
+            assertEquals(created, client.receive())
+            assertEquals(completed, client.receive())
+            client.send(create)
+            assertTrue(client.receive().contains("key_rate_limit_exceeded"))
+        }
+        assertEquals(listOf(create, create), frames.toList())
+        assertEquals(2, headers.size)
+    }
+
+    @Test
+    fun rejectsOverlappingCreatesAndForwardsUpstreamErrorsVerbatim() = withServers {
+        channel()
+        val key = createClientKey()
+        val hold = create.replace("你好", "hold")
+        connect(key).use { client ->
+            client.send(hold)
+            assertEquals(created, client.receive())
+            client.send(create)
+            assertTrue(client.receive().contains("invalid_websocket_event"))
+        }
+        val rejected = create.replace("你好", "reject")
+        connect(key).use { client ->
+            client.send(rejected)
+            assertEquals("""{"type":"error","error":{"message":"limit"}}""", client.receive())
+        }
+        assertEquals(listOf(hold, rejected), frames.toList())
+        awaitRequestLogCount(2)
+        assertTrue(app.requestLogRepository.list(10).any { it.errorCode == "responses_failed" })
+    }
+
+    @Test
+    fun neverUsesHttpOnlyOrNonPassthroughChannels() = withServers {
+        channel("http", enabled = false)
+        channel("standard", passthrough = false)
+        val key = createClientKey()
+        val denied = assertFailsWith<ExecutionException> { connect(key) }
+        assertEquals(426, (denied.cause as WebSocketHandshakeException).response.statusCode())
+        assertTrue(headers.isEmpty())
+        assertTrue(fake.requests.isEmpty())
+    }
+
+    @Test
+    fun rejectsInvalidRequestsAndForeignResponseIds() = withServers {
+        channel()
+        val key = createClientKey()
+        for ((body, code) in listOf("[]" to "invalid_json", "{}" to "invalid_websocket_event",
+            create.replace("\"input\"", "\"previous_response_id\":\"resp_foreign\",\"input\"") to "previous_response_not_found")) {
+            connect(key).use { client -> client.send(body); assertTrue(client.receive().contains(code), code) }
+        }
+        assertTrue(headers.isEmpty())
+        assertTrue(frames.isEmpty())
+    }
+
+    @Test
+    fun respectsConfiguredSocksProxyAndFailsClosedOnRefusal() = withServers {
+        val key = createClientKey()
+        for (refusing in listOf(false, true)) {
+            RecordingSocks5Proxy(refusing = refusing).use { proxy ->
+                val model = if (refusing) "blocked" else "proxied"
+                app.channelRepository.create(
+                    name = model, baseUrl = "http://socks-target.invalid:${URI(base).port}/v1", enabled = true,
+                    authType = "bearer", protocols = listOf(GatewayProtocol.RESPONSES), modelMappings = mappingsOf(model),
+                    requestPassthrough = true, responsesWebSocket = true,
+                    keys = listOf(NewChannelKey("one", app.credentialCipher.encrypt("local"), models = listOf(model), egressProxyId = model)),
+                    egressProxies = listOf(ChannelEgressProxy(model, model, proxy.url)),
+                )
+                connect(key).use { client ->
+                    client.send(create.replace("m1", model))
+                    if (refusing) {
+                        assertTrue(client.receive().contains("upstream_websocket_handshake_failed"))
+                    } else {
+                        assertEquals(created, client.receive())
+                        assertEquals(completed, client.receive())
+                    }
+                }
+                assertEquals("socks-target.invalid", proxy.targets.single().host)
+            }
+        }
+        assertEquals(listOf(create.replace("m1", "proxied")), frames.toList())
+    }
+
+    @Test
+    fun unapprovedModelOrDisabledChannelCannotReceiveTheNextTurn() = withServers {
+        val native = channel()
+        createChannelWithBaseUrl("only-http", base, listOf(GatewayProtocol.RESPONSES), mappingsOf("other"), requestPassthrough = true)
+        val key = createClientKey()
+        connect(key).use { client ->
+            client.send(create.replace("m1", "other"))
+            assertTrue(client.receive().contains("websocket_not_supported"))
+        }
+        connect(key).use { client ->
+            client.send(create)
+            assertEquals(created, client.receive())
+            assertEquals(completed, client.receive())
+            app.channelRepository.update(native.id, native.name, native.baseUrl, authType = native.authType,
+                enabled = true, responsesWebSocket = false)
+            client.send(create)
+            assertTrue(client.receive().contains("websocket_route_changed"))
+        }
+        assertEquals(listOf(create), frames.toList())
+    }
+
+    @Test
+    fun oversizedUpstreamEventIsRejectedBeforeItReachesTheClient() {
+        app.close()
+        app = GatewayApplication(config().copy(upstreamBodyLimitBytes = created.toByteArray().size - 1))
+        withServers {
+            channel()
+            connect(createClientKey()).use { client ->
+                client.send(create)
+                assertTrue(client.receive().contains("upstream_event_too_large"))
+            }
+            assertEquals(listOf(create), frames.toList())
+            awaitRequestLogCount(1)
+            assertEquals("upstream_event_too_large", app.requestLogRepository.list(1).single().errorCode)
+            assertTrue(app.upstreamOccupancy.snapshot().isEmpty())
+        }
+    }
+
+    @Test
+    fun rejectsBinaryAndOversizedMessagesAndTimesOutStalledTurns() = withServers {
+        channel()
+        val key = createClientKey()
+        connect(key).use { client ->
+            client.socket.sendBinary(java.nio.ByteBuffer.wrap(create.toByteArray()), true).join()
+            assertTrue(client.receive().contains("invalid_websocket_frame"))
+        }
+        connect(key).use { client ->
+            client.send(create + " ".repeat(1024 * 1024))
+            val error = client.receive()
+            assertTrue(error.contains("1009") || error.contains("request_too_large"), error)
+        }
+        assertTrue(headers.isEmpty())
+        connect(key).use { client ->
+            client.send(create.replace("你好", "hold"))
+            assertEquals(created, client.receive())
+            assertTrue(client.receive().contains("upstream_timeout"))
+        }
+        awaitCondition("stalled upstream released") { closed.get() == 1 && app.upstreamOccupancy.snapshot().isEmpty() }
+    }
+
+    @Test
+    fun neverReplaysAfterDisconnectOrSwitchesModelOnAnOpenConnection() = withServers {
+        channel()
+        channel("second")
+        val key = createClientKey()
+        connect(key).use { client ->
+            client.send(create)
+            assertEquals(created, client.receive())
+            assertEquals(completed, client.receive())
+            client.send(create.replace("m1", "m2"))
+            assertTrue(client.receive().contains("websocket_route_changed"))
+        }
+        val drop = create.replace("你好", "disconnect")
+        connect(key).use { client ->
+            client.send(drop)
+            assertTrue(client.receive().contains("upstream_websocket_closed"))
+        }
+        assertEquals(listOf(create, drop), frames.toList())
+    }
+}

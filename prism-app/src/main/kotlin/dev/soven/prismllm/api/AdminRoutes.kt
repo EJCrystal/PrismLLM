@@ -28,6 +28,7 @@ import dev.soven.prismllm.admin.domain.systemPromptSettingsError
 import dev.soven.prismllm.domain.effective
 import dev.soven.prismllm.domain.UpstreamModel
 import dev.soven.prismllm.proxy.validateUpstreamRequestOverrides
+import dev.soven.prismllm.proxy.normalizePassthroughHeaders
 import dev.soven.prismllm.proxy.UpstreamOccupancy
 import dev.soven.prismllm.pricing.domain.BILLING_CURRENCY
 import dev.soven.prismllm.pricing.domain.ModelPriceTier
@@ -1134,6 +1135,9 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 enabled = request.enabled,
                 modelMappings = modelMappings,
                 requestOverrides = request.requestOverrides ?: UpstreamRequestOverrides(),
+                requestPassthrough = request.requestPassthrough ?: false,
+                requestPassthroughHeaders = normalizePassthroughHeaders(request.requestPassthroughHeaders.orEmpty()),
+                responsesWebSocket = request.responsesWebSocket ?: false,
                 quota = request.quota?.toSettings() ?: ChannelQuotaSettings(),
                 quotaCredential = request.quota?.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt),
                 egressProxies = normalizeChannelProxies(app, request.egressProxies.orEmpty()),
@@ -1201,6 +1205,9 @@ fun Route.adminRoutes(app: GatewayApplication) {
                         enabled = request.enabled,
                         modelMappings = modelMappings,
                         requestOverrides = request.requestOverrides,
+                        requestPassthrough = request.requestPassthrough,
+                        requestPassthroughHeaders = request.requestPassthroughHeaders?.let(::normalizePassthroughHeaders),
+                        responsesWebSocket = request.responsesWebSocket,
                         quota = request.quota?.toSettings(),
                         quotaCredential = request.quota?.credential?.trim()?.takeIf { it.isNotEmpty() }?.let(app.credentialCipher::encrypt),
                         clearQuotaCredential = request.quota?.clearCredential == true,

@@ -5,23 +5,18 @@ import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.protocol.ProtocolConversionException
 import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.protocol.extractReportedModel
-import dev.soven.prismllm.proxy.applyUpstreamAuthentication
 import dev.soven.prismllm.proxy.search.addUsage
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.error.GatewayError
-import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
-import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.content.TextContent
 import io.ktor.http.isSuccess
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.util.cio.ChannelWriteException
 import io.ktor.utils.io.ClosedByteChannelException
@@ -29,7 +24,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
 /** 在请求剩余预算内读取有界 JSON 响应并按需转换协议。 */
@@ -56,21 +54,11 @@ internal suspend fun proxyJson(
     val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
         withTimeout(remainingMs(deadlineNanos)) {
-            withUpstreamClient(app, prepared.egressProxy) { egressClient ->
+            withUpstreamClient(app, prepared.egressProxy, prepared.passthrough) { egressClient ->
                 state.upstreamCallStarted = true
                 state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
                 egressClient.preparePost(prepared.upstreamUrl) {
-                    applyUpstreamAuthentication(
-                        credential = prepared.credential,
-                        authType = prepared.authType,
-                        protocol = upstreamProtocol,
-                        anthropicVersion = call.request.headers["anthropic-version"],
-                        anthropicBeta = call.request.headers["anthropic-beta"],
-                    )
-                    header("traceparent", traceparent)
-                    header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                    prepared.policy.applyHeaders(this)
-                    setBody(TextContent(prepared.body, ContentType.Application.Json))
+                    applyPreparedRequest(prepared, call, upstreamProtocol, traceparent, stream = false)
                 }.execute { response ->
                     state.upstreamStatus = response.status.value
                     val text = readBoundedBody(response.bodyAsChannel(), app.config.upstreamBodyLimitBytes)
@@ -114,6 +102,11 @@ internal suspend fun proxyJson(
                     state.committed = true
                     state.statusCode = response.status.value
                     try {
+                        if (json != null && (json["error"] ?: JsonNull) == JsonNull &&
+                            (json["status"] as? JsonPrimitive)?.contentOrNull != "failed"
+                        ) {
+                            call.forwardPassthroughResponseHeaders(candidate, protocol, response)
+                        }
                         call.respondText(clientBody, ContentType.Application.Json, response.status)
                     } catch (e: ClosedByteChannelException) {
                         throw clientDisconnected()

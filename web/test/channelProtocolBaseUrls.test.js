@@ -90,6 +90,58 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
     state.setProtocolBaseUrlFromEvent(protocol, { target: input })
   }
 
+  it('请求透传默认为关闭，回显后可以单独切换并保存，重新新建时复位', async () => {
+    await setup()
+    const saved = savedChannel({ protocols: ['responses'], requestPassthrough: true, responsesWebSocket: true, requestPassthroughHeaders: ['x-feature', 'x-other'] })
+    state.channels.value = [saved]
+    state.openEdit(saved)
+    await nextTick()
+    assert.equal(state.form.requestPassthrough, true)
+    assert.equal(state.form.requestPassthroughHeadersText, 'x-feature\nx-other')
+    assert.equal(state.form.responsesWebSocket, true)
+    assert.equal(state.isFormDirty.value, false)
+    state.form.responsesWebSocket = false
+    assert.equal(state.isFormDirty.value, true)
+    state.form.responsesWebSocket = true
+    state.form.requestPassthroughHeadersText = 'X-Feature, X-Added'
+    assert.equal(state.isFormDirty.value, true)
+    state.form.requestPassthroughHeadersText = 'x-feature\nx-other'
+    assert.equal(state.isFormDirty.value, false)
+    state.form.requestPassthrough = false
+    assert.equal(state.isFormDirty.value, true)
+    const requests = []
+    api.updateChannel = async (id, body) => { requests.push(body); return saved }
+    mockSaveApis(saved)
+    state.overrideEditor.value = { getValue: () => state.form.requestOverrides, getSnapshot: () => '' }
+    await state.save()
+    assert.equal(requests[0].requestPassthrough, false)
+    assert.equal(requests[0].responsesWebSocket, true)
+    assert.equal('requestPassthroughHeaders' in requests[0], false)
+    state.openEdit(saved)
+    assert.equal(state.form.requestPassthrough, true)
+    state.openCreate()
+    assert.equal(state.form.requestPassthrough, false)
+    assert.equal(state.form.requestPassthroughHeadersText, '')
+    assert.equal(state.form.responsesWebSocket, false)
+  })
+
+  it('新建渠道时保存本渠道额外请求头白名单', async () => {
+    await setup()
+    state.openCreate()
+    await nextTick()
+    fillNewChannel()
+    state.form.requestPassthrough = true
+    state.form.requestPassthroughHeadersText = 'X-App-Version, X-Feature\nx-feature'
+    const requests = []
+    const saved = savedChannel({ requestPassthrough: true, requestPassthroughHeaders: ['x-app-version', 'x-feature'] })
+    api.createChannel = async body => { requests.push(body); return saved }
+    mockSaveApis(saved)
+    state.overrideEditor.value = { getValue: () => state.form.requestOverrides, getSnapshot: () => '' }
+    await state.save()
+    assert.equal(requests[0].requestPassthrough, true)
+    assert.deepEqual(requests[0].requestPassthroughHeaders, ['x-app-version', 'x-feature'])
+  })
+
   it('创建渠道时编辑并保存各协议基础地址，留空协议不发送覆盖', async () => {
     await setup()
     state.openCreate()

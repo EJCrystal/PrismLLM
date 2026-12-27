@@ -3,6 +3,32 @@ import assert from 'node:assert/strict'
 import { buildChannelPayload, buildChannelTogglePayload, canonicalModelSnapshot, channelRoutingHint, channelRoutingStatus, isKeyRoutable, mergeProbedProtocols, modelProtocolSnapshot, normalizeModelProtocolList, normalizeProtocolBaseUrls, parseManualModelIds, pruneModelProtocolsToChannel, removeProbeAddedProtocols, sameProtocolBaseUrls, toggleModelProtocolOverride } from '../src/utils/channelForm'
 import { createQuotaDraft } from '../src/utils/channelQuota'
 
+describe('渠道请求透传', () => {
+  const base = { name: 'agent', baseUrl: 'https://upstream.example/v1', protocols: ['responses'], enabled: true }
+  it('显式开启和关闭都提交，编辑开关不会清除已保存的请求覆盖', () => {
+    const requestOverrides = { userAgent: 'stored' }
+    for (const requestPassthrough of [true, false]) {
+      const payload = buildChannelPayload({ ...base, requestPassthrough, requestOverrides }, ['m1'], {}, {}, [])
+      assert.equal(payload.requestPassthrough, requestPassthrough)
+      assert.deepEqual(payload.requestOverrides, requestOverrides)
+    }
+  })
+  it('附加白名单支持逗号、换行和去重，清空时显式提交空数组', () => {
+    const payload = requestPassthroughHeadersText => buildChannelPayload(
+      { ...base, requestPassthrough: true, requestPassthroughHeadersText }, ['m1'], {}, {}, [],
+    )
+    assert.deepEqual(payload(' X-Agent-Feature, X-App-Version\r\nx-agent-feature，X-Other ').requestPassthroughHeaders,
+      ['x-agent-feature', 'x-app-version', 'x-other'])
+    assert.deepEqual(payload(' , \n').requestPassthroughHeaders, [])
+  })
+  it('旧表单和单独启停渠道时省略透传字段', () => {
+    assert.equal('requestPassthrough' in buildChannelPayload(base, ['m1'], {}, {}, []), false)
+    assert.equal('requestPassthrough' in buildChannelTogglePayload({ ...base, requestPassthrough: true }, false), false)
+    assert.equal('requestPassthroughHeaders' in buildChannelPayload(base, ['m1'], {}, {}, []), false)
+    assert.equal('requestPassthroughHeaders' in buildChannelTogglePayload({ ...base, requestPassthroughHeaders: ['x-test'] }, false), false)
+  })
+})
+
 describe('供应商表单中的可选上游额度查询', () => {
   const form = { name: 'provider', baseUrl: 'https://upstream.example/v1', protocols: ['chat_completions'], enabled: true }
   const payload = keys => buildChannelPayload(form, ['model'], {}, {}, keys)

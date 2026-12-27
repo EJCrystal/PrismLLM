@@ -428,6 +428,9 @@ abstract class GatewayIntegrationTestBase {
         requestOverrides: UpstreamRequestOverrides = UpstreamRequestOverrides(),
         protocolAuthTypes: Map<String, String> = emptyMap(),
         protocolBaseUrls: Map<String, String> = emptyMap(),
+        requestPassthrough: Boolean = false,
+        requestPassthroughHeaders: List<String> = emptyList(),
+        responsesWebSocket: Boolean = false,
     ): ChannelRecord {
         val encrypted = app.credentialCipher.encrypt("upstream-secret")
         return app.channelRepository.create(
@@ -447,6 +450,9 @@ abstract class GatewayIntegrationTestBase {
             enabled = true,
             modelMappings = modelMappings,
             requestOverrides = requestOverrides,
+            requestPassthrough = requestPassthrough,
+            requestPassthroughHeaders = requestPassthroughHeaders,
+            responsesWebSocket = responsesWebSocket,
         )
     }
 

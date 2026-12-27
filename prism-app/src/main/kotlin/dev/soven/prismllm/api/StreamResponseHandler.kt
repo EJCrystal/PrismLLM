@@ -7,7 +7,8 @@ import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.protocol.ProtocolConversionException
 import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.protocol.extractReportedModel
-import dev.soven.prismllm.proxy.applyUpstreamAuthentication
+import dev.soven.prismllm.proxy.ChannelProxy
+import dev.soven.prismllm.proxy.applyUpstreamCredential
 import dev.soven.prismllm.proxy.parseRateLimitResetMs
 import dev.soven.prismllm.proxy.search.addUsage
 import dev.soven.prismllm.resilience.CandidateCooldown
@@ -17,17 +18,16 @@ import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.shared.error.GatewayError
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
-import io.ktor.client.request.setBody
+import io.ktor.client.request.url
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.content.TextContent
 import io.ktor.http.isSuccess
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.response.header
 import io.ktor.server.response.respondBytesWriter
 import io.ktor.util.cio.ChannelWriteException
 import io.ktor.utils.io.ByteWriteChannel
@@ -38,7 +38,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -89,22 +91,11 @@ internal suspend fun proxyStream(
     val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
         withTimeout(remainingMs(deadlineNanos)) {
-            withUpstreamClient(app, prepared.egressProxy) { egressClient ->
+            withUpstreamClient(app, prepared.egressProxy, prepared.passthrough) { egressClient ->
                 state.upstreamCallStarted = true
                 state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
                 egressClient.preparePost(prepared.upstreamUrl) {
-                    applyUpstreamAuthentication(
-                        credential = prepared.credential,
-                        authType = prepared.authType,
-                        protocol = upstreamProtocol,
-                        anthropicVersion = call.request.headers["anthropic-version"],
-                        anthropicBeta = call.request.headers["anthropic-beta"],
-                    )
-                    header("traceparent", traceparent)
-                    header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
-                    header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                    prepared.policy.applyHeaders(this)
-                    setBody(TextContent(prepared.body, ContentType.Application.Json))
+                    applyPreparedRequest(prepared, call, upstreamProtocol, traceparent, stream = true)
                 }.execute { response ->
                     state.upstreamStatus = response.status.value
                     if (!response.status.isSuccess()) {
@@ -200,6 +191,9 @@ internal suspend fun proxyStream(
 
                     val completion = CompletableDeferred<Unit>()
                     try {
+                        if (state.streamError == null) {
+                            call.forwardPassthroughResponseHeaders(candidate, protocol, response)
+                        }
                         call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
                             try {
                                 val writeLock = Mutex()
@@ -356,6 +350,65 @@ internal suspend fun ByteWriteChannel.writeSseLine(line: String): Int {
     return bytes.size
 }
 
+internal suspend fun proxyWebSocketTurn(
+    app: GatewayApplication,
+    turn: ResponsesWebSocketTurn,
+    prepared: PreparedUpstreamRequest,
+    candidate: RouteCandidate,
+    permit: CooldownPermit,
+    alias: String,
+    startedAt: Long,
+    attemptStartedNanos: Long,
+    deadlineNanos: Long,
+    state: ProxyState,
+    traceparent: String,
+) {
+    val slot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
+    try {
+        withTimeout(remainingMs(deadlineNanos)) {
+            state.upstreamCallStarted = true
+            state.liveTrace?.attemptStarted(candidate, GatewayProtocol.RESPONSES.value, null)
+            turn.connection.exchange(turn, candidate, open = {
+                val fields = checkNotNull(prepared.passthrough)
+                val request = HttpRequestBuilder().apply {
+                    url(prepared.upstreamUrl)
+                    header("traceparent", traceparent)
+                    applyUpstreamCredential(prepared.credential, prepared.authType)
+                    fields.applyTo(this)
+                }
+                ResponsesUpstream(
+                    request, prepared.egressProxy as ChannelProxy?, app.config.connectTimeoutMs,
+                    fields.proxyQueryInterceptor, app.config.upstreamBodyLimitBytes,
+                )
+            }) { event ->
+                state.committed = true
+                state.upstreamStatus = HttpStatusCode.SwitchingProtocols.value
+                val type = (event["type"] as? JsonPrimitive)?.content
+                if (type in RESPONSES_END_EVENTS || type == "response.done" || type?.endsWith(".delta") == true) {
+                    recordFirstToken(state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
+                }
+                extractReportedModel(GatewayProtocol.RESPONSES, event)?.let { state.upstreamReportedModel = it }
+                UsageParser.fromResponsesJson(event)?.let { usage ->
+                    state.attemptUsage = state.attemptUsage?.mergeWith(usage, GatewayProtocol.RESPONSES) ?: usage
+                    state.liveTrace?.updateUsage(addUsage(state.usage, state.attemptUsage))
+                }
+                when (type) {
+                    "response.cancelled", "response.canceled" -> state.errorCode = "responses_cancelled"
+                    "error", "response.failed", "response.incomplete" -> {
+                        state.errorCode = if (type == "response.incomplete") "responses_incomplete" else "responses_failed"
+                        state.upstreamErrorBody = extractResponsesDiagnosticPayload(event.toString())
+                    }
+                }
+            }
+        }
+    } catch (_: TimeoutCancellationException) {
+        currentCoroutineContext().ensureActive()
+        throw upstreamDeadlineExceeded()
+    } finally {
+        app.upstreamOccupancy.end(slot)
+    }
+}
+
 private fun markFirstToken(
     line: String,
     protocol: GatewayProtocol,
@@ -376,7 +429,14 @@ private fun markFirstToken(
         GatewayProtocol.MESSAGES -> isFirstAnthropicToken(line)
         GatewayProtocol.GEMINI -> isFirstGeminiToken(line)
     }
-    if (isFirst) {
+    if (isFirst) recordFirstToken(state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
+}
+
+private fun recordFirstToken(
+    state: ProxyState, startedAt: Long, attemptStartedNanos: Long, app: GatewayApplication,
+    alias: String, candidate: RouteCandidate, permit: CooldownPermit,
+) {
+    if (state.firstTokenMs == null) {
         val nowNanos = System.nanoTime()
         state.firstTokenMs = (nowNanos - startedAt) / 1_000_000
         app.metrics.firstToken(alias, candidate.channel.name, state.firstTokenMs!!)

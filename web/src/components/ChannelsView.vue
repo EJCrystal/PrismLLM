@@ -88,6 +88,9 @@ interface ChannelFormState extends Omit<ChannelFormDraft, 'requestOverrides' | '
   protocolAuthTypes: Record<string, string>
   protocolBaseUrls: Record<string, string>
   requestOverrides: UpstreamRequestOverrides
+  requestPassthrough: boolean
+  responsesWebSocket: boolean
+  requestPassthroughHeadersText: string
 }
 
 interface ChannelTestTarget {
@@ -416,6 +419,9 @@ function channelFormSnapshot(useEditor = true): string {
       protocolBaseUrls: normalizeProtocolBaseUrls(form.protocolBaseUrls),
       protocols: form.protocols,
       enabled: form.enabled,
+      requestPassthrough: form.requestPassthrough,
+      responsesWebSocket: form.responsesWebSocket,
+      requestPassthroughHeadersText: form.requestPassthroughHeadersText,
       requestOverrides: useEditor && overrideEditor.value
         ? overrideEditor.value.getSnapshot()
         : requestOverrideDraftSnapshot(
@@ -498,6 +504,9 @@ const form = reactive<ChannelFormState>({
   protocolBaseUrls: {},
   protocols: ['chat_completions'],
   enabled: true,
+  requestPassthrough: false,
+  responsesWebSocket: false,
+  requestPassthroughHeadersText: '',
   requestOverrides: normalizeRequestOverrides(),
 })
 
@@ -1304,6 +1313,9 @@ function openCreate() {
       protocolBaseUrls: {},
       protocols: ['chat_completions'],
       enabled: true,
+      requestPassthrough: false,
+      responsesWebSocket: false,
+      requestPassthroughHeadersText: '',
       requestOverrides: normalizeRequestOverrides(),
     })
   } finally {
@@ -1362,6 +1374,9 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
       protocolBaseUrls: { ...(channel.protocolBaseUrls || {}) },
       protocols: channelProtocols,
       enabled: channel.enabled,
+      requestPassthrough: channel.requestPassthrough ?? false,
+      responsesWebSocket: channel.responsesWebSocket ?? false,
+      requestPassthroughHeadersText: (channel.requestPassthroughHeaders ?? []).join('\n'),
       requestOverrides: channel.requestOverrides || {},
     })
   } finally {
@@ -1677,6 +1692,7 @@ async function save(): Promise<void> {
     const conflictCode = typeof cause === 'object' && cause !== null && 'code' in cause
       ? (cause as { code?: unknown }).code
       : undefined
+    if (conflictCode === 'invalid_passthrough_headers') focusFormSection('protocols')
     if (conflictCode === 'channel_key_state_changed' || conflictCode === 'channel_key_config_changed' || conflictCode === 'channel_models_changed') {
       await refreshUntilCurrent(load, () => listDisposed)
     }
@@ -2220,6 +2236,61 @@ onMounted(() => {
               </div>
             </div>
 
+            <div class="channel-passthrough">
+              <div>
+                <strong>请求透传</strong>
+                <p id="request-passthrough-hint" class="channel-form-note">
+                  同协议、同名模型下保留请求体、JSON 类型及普通查询参数。仅转发白名单内的业务请求头，使用渠道密钥鉴权。
+                </p>
+              </div>
+              <button
+                type="button"
+                class="channel-status-toggle"
+                role="switch"
+                aria-label="请求透传"
+                aria-describedby="request-passthrough-hint"
+                :aria-checked="form.requestPassthrough"
+                :class="form.requestPassthrough ? 'is-enabled' : 'is-disabled'"
+                :disabled="saving"
+                @click="form.requestPassthrough = !form.requestPassthrough"
+              >
+                <span class="channel-status-track" aria-hidden="true"><span></span></span>
+                <span class="channel-status-label">{{ form.requestPassthrough ? '开启' : '关闭' }}</span>
+              </button>
+            </div>
+
+            <div v-if="form.requestPassthrough && form.protocols.includes('responses')" class="channel-passthrough">
+              <div>
+                <strong>原生 Responses WebSocket</strong>
+                <p id="responses-ws-hint" class="channel-form-note">
+                  仅在上游支持 WebSocket 时开启。每条连接固定模型和渠道凭据，逐轮限流与计费。HTTP 请求仍走原通道。
+                </p>
+              </div>
+              <button
+                type="button" class="channel-status-toggle" role="switch"
+                aria-label="原生 Responses WebSocket" aria-describedby="responses-ws-hint"
+                :aria-checked="form.responsesWebSocket"
+                :class="form.responsesWebSocket ? 'is-enabled' : 'is-disabled'"
+                :disabled="saving"
+                @click="form.responsesWebSocket = !form.responsesWebSocket"
+              >
+                <span class="channel-status-track" aria-hidden="true"><span></span></span>
+                <span class="channel-status-label">{{ form.responsesWebSocket ? '开启' : '关闭' }}</span>
+              </button>
+            </div>
+
+            <label v-if="form.requestPassthrough" class="field">
+              <span>额外请求头白名单（可选）</span>
+              <textarea
+                v-model="form.requestPassthroughHeadersText"
+                rows="2"
+                placeholder="X-Agent-Feature, X-App-Version"
+                spellcheck="false"
+                :disabled="saving"
+              />
+              <small>仅填本渠道需要的业务头名称，用逗号或换行分隔，最多 64 个。留空仅使用内置白名单。禁止通配符、凭据、Cookie、代理来源及追踪头。</small>
+            </label>
+
             <div class="protocol-table">
               <div class="protocol-table-head" aria-hidden="true">
                 <span>启用</span>
@@ -2291,7 +2362,10 @@ onMounted(() => {
               <span v-else-if="!canProbeProtocols" class="muted small">保存地址（含协议级覆盖）、凭据、鉴权或出口代理后可探测。</span>
               <span v-else class="muted small">使用已保存密钥探测四种协议，每种最多 1 token。</span>
             </div>
-            <p class="channel-form-note">同协议优先；需要转换时按上方顺序选择目标协议。</p>
+            <p v-if="form.requestPassthrough" class="channel-form-note">
+              透传请求跳过全局和渠道覆盖、系统提示词替换与网关搜索。需要改写模型名时，此渠道不可用。模型同步和探测仍使用原配置。
+            </p>
+            <p v-else class="channel-form-note">同协议优先，需要转换时按上方顺序选择目标协议。</p>
             <p class="channel-form-note">基础地址留空时继承渠道基础地址；同一接入点的不同协议使用不同版本前缀时可按协议覆盖，例如 Gemini 填写 https://api.example.com/v1beta。</p>
 
             <details class="request-overrides-details">
@@ -2760,6 +2834,9 @@ onMounted(() => {
 .channel-form-section-head h3 { margin: 0; font-size: 15px; letter-spacing: -0.01em; }
 .channel-form-section-head p { margin: 4px 0 0; color: var(--form-muted); font-size: 12px; line-height: 1.5; }
 .channel-form-section-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.channel-passthrough { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.channel-passthrough .channel-status-toggle { flex-shrink: 0; }
+.channel-passthrough .channel-form-note { margin-top: 4px; }
 .channel-form-row { display: grid; gap: 12px; }
 .channel-form-row-two { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
 .channel-form .field small { color: var(--form-muted); }

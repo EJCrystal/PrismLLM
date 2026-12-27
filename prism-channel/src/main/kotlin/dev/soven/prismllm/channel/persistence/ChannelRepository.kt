@@ -96,7 +96,8 @@ class ChannelRepository(
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns -
-        setOf(Channels.egressProxies, Channels.protocolBaseUrls)
+        setOf(Channels.egressProxies, Channels.protocolBaseUrls, Channels.requestPassthrough,
+            Channels.requestPassthroughHeaders, Channels.responsesWebSocket)
 
     private fun channelRows() = Channels.select(channelReadColumns).where { Channels.kind eq "custom" }
 
@@ -165,6 +166,9 @@ class ChannelRepository(
         protocolAuthTypes: Map<String, String> = emptyMap(),
         protocolBaseUrls: Map<String, String> = emptyMap(),
         egressProxies: List<ChannelEgressProxy> = emptyList(),
+        requestPassthrough: Boolean = false,
+        requestPassthroughHeaders: List<String> = emptyList(),
+        responsesWebSocket: Boolean = false,
     ): ChannelRecord = suspendTransaction(database) {
         if (egressProxies.isNotEmpty()) validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
         val storedProtocols = protocols.distinct()
@@ -181,6 +185,9 @@ class ChannelRepository(
             it[Channels.protocols] = storedProtocols.joinToString(",") { protocol -> protocol.value }
             it[Channels.enabled] = enabled
             it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
+            it[Channels.requestPassthrough] = requestPassthrough
+            it[Channels.requestPassthroughHeaders] = Json.encodeToString(requestPassthroughHeaders)
+            it[Channels.responsesWebSocket] = responsesWebSocket
             it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clear = false)
             it[createdAt] = now
@@ -222,6 +229,9 @@ class ChannelRepository(
         protocolBaseUrls: Map<String, String>? = null,
         egressProxies: List<ChannelEgressProxy>? = null,
         expectedModelMappingRevision: Long? = null,
+        requestPassthrough: Boolean? = null,
+        requestPassthroughHeaders: List<String>? = null,
+        responsesWebSocket: Boolean? = null,
     ): ChannelRecord? = suspendTransaction(database) {
         val now = nowMs()
         val existingChannel = channelRows()
@@ -265,6 +275,9 @@ class ChannelRepository(
             }
             it[Channels.enabled] = enabled
             if (requestOverrides != null) it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
+            if (requestPassthrough != null) it[Channels.requestPassthrough] = requestPassthrough
+            if (requestPassthroughHeaders != null) it[Channels.requestPassthroughHeaders] = Json.encodeToString(requestPassthroughHeaders)
+            if (responsesWebSocket != null) it[Channels.responsesWebSocket] = responsesWebSocket
             if (quota != null) it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clearQuotaCredential)
             it[updatedAt] = now
@@ -668,6 +681,11 @@ class ChannelRepository(
         createdAt = row[Channels.createdAt],
         updatedAt = row[Channels.updatedAt],
         requestOverrides = requestOverridesJson.decodeFromString<UpstreamRequestOverrides>(row[Channels.requestOverrides]),
+        requestPassthrough = row.getOrNull(Channels.requestPassthrough) ?: false,
+        responsesWebSocket = row.getOrNull(Channels.responsesWebSocket) ?: false,
+        requestPassthroughHeaders = row.getOrNull(Channels.requestPassthroughHeaders)?.let {
+            Json.decodeFromString<List<String>>(it)
+        }.orEmpty(),
         quota = Json.decodeFromString<ChannelQuotaSettings>(row[Channels.quotaSettings]),
         quotaCredential = row[Channels.quotaCredentialCiphertext].takeIf { it.isNotEmpty() }?.let {
             EncryptedCredential(it, row[Channels.quotaCredentialNonce], row[Channels.quotaCredentialKeyVersion])

@@ -109,10 +109,13 @@ internal class ModelCredentialRouteDirectory(private val database: Database) {
             ChannelModels.channelId, ChannelModels.upstreamModel, ChannelModels.canonicalModelId,
             ChannelModels.catalogActive, ChannelModels.protocols,
         ).filter { it[ChannelModels.catalogActive] }.groupBy { it[ChannelModels.channelId] }
-        val channels = Channels.select(Channels.id, Channels.name, Channels.enabled, Channels.protocols)
+        val channels = Channels.select(Channels.id, Channels.name, Channels.enabled, Channels.protocols, Channels.requestPassthrough)
             .where { Channels.kind eq "custom" }.associate { row ->
             val id = row[Channels.id]
-            val channelMappings = mappings[id].orEmpty()
+            val channelMappings = mappings[id].orEmpty().filter { mapping ->
+                val canonical = mapping[ChannelModels.canonicalModelId]
+                !row[Channels.requestPassthrough] || canonical == null || canonical == mapping[ChannelModels.upstreamModel]
+            }
             id to ModelRouteChannel(
                 id = id,
                 name = row[Channels.name],

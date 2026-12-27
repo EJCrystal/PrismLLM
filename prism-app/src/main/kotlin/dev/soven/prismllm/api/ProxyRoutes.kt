@@ -42,13 +42,13 @@ import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.TraceContextFactory
+import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.shared.error.GatewayError
 import dev.soven.prismllm.shared.error.badRequest
 import dev.soven.prismllm.shared.error.notFound
 import dev.soven.prismllm.shared.error.serviceUnavailable
 import dev.soven.prismllm.shared.error.unauthorized
-import io.ktor.client.request.header
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -92,6 +92,7 @@ internal var sseKeepaliveIntervalMs: Long = 10_000L
  * @since 2026-10-21
  */
 fun Route.proxyRoutes(app: GatewayApplication) {
+    responsesWebSocketRoute(app)
     get("/v1/models") {
         val clientKey = authenticate(call, app)
         val models = listExposedModelIds(app, scope = clientKey.accessPolicy.toRoutingAccessScope())
@@ -170,16 +171,19 @@ private suspend fun handleProxy(
     }
 }
 
-private suspend fun handleProxyRequest(
+internal suspend fun handleProxyRequest(
     app: GatewayApplication,
     call: ApplicationCall,
     protocol: GatewayProtocol,
     nativeModel: String? = null,
     nativeStream: Boolean? = null,
+    wsTurn: ResponsesWebSocketTurn? = null,
 ) {
     val traceContext = TraceContextFactory.fromHeaderOrCreate(call.request.headers["traceparent"])
-    call.response.header("traceparent", traceContext.traceparent)
-    call.response.header("X-Trace-Id", traceContext.traceId)
+    if (wsTurn == null) {
+        call.response.header("traceparent", traceContext.traceparent)
+        call.response.header("X-Trace-Id", traceContext.traceId)
+    }
     // 在任何提前抛出的错误前捕获来源信息，保证失败请求的日志同样带 IP 与 User-Agent。
     val clientAccess = requestAccessLogMetadata(call, app.config.trustedProxyNetworks)
     // 复用访问日志的 IP 解析（信任代理、XFF 反向遍历）；UA 单独清洗，避免日志转义把空格变成 %20。
@@ -193,11 +197,12 @@ private suspend fun handleProxyRequest(
         app.retentionSettingsRepository.requestBodyLogLimitBytes(),
     )
 
-    val requestId = call.request.headers["X-Request-Id"]
+    // 同一 WebSocket 握手下的各轮必须独立结算，不能复用握手的请求 ID。
+    val requestId = call.request.headers["X-Request-Id"]?.takeIf { wsTurn == null }
         ?.take(64)
         ?.takeIf { it.isNotBlank() }
         ?: UUID.randomUUID().toString()
-    call.response.header("X-Request-Id", requestId)
+    if (wsTurn == null) call.response.header("X-Request-Id", requestId)
 
     val startedAt = System.nanoTime()
     val deadlineNanos = startedAt + app.config.totalTimeoutMs * 1_000_000
@@ -237,7 +242,15 @@ private suspend fun handleProxyRequest(
     try {
         clientKey = authenticate(call, app, protocol)
         requestLimitLease = app.requestLimitService.acquire(clientKey)
-        val requestJson = call.receiveLimitedJson(app.config.requestBodyLimitBytes, requestBodyCapture)
+        val received = if (wsTurn == null) {
+            call.receiveLimitedJson(app.config.requestBodyLimitBytes, requestBodyCapture)
+        } else {
+            requestBodyCapture.begin()
+            requestBodyCapture.append(wsTurn.bytes, wsTurn.bytes.size)
+            requestBodyCapture.complete()
+            ReceivedJson(wsTurn.json, wsTurn.bytes)
+        }
+        val requestJson = received.json
         val conversation = UpstreamConversation.fromRequest(
             { name -> call.request.headers[name] }, requestJson, clientKey.id,
         )
@@ -286,10 +299,14 @@ private suspend fun handleProxyRequest(
             val code = if (availability.modelAccessDenied) "model_access_denied" else "route_access_denied"
             val message = if (availability.modelAccessDenied) "调用方密钥无权访问模型 $alias"
                 else "调用方密钥无权使用模型 $alias 的渠道或密钥"
-            call.response.header("X-Prism-Error-Code", code)
+            if (wsTurn == null) call.response.header("X-Prism-Error-Code", code)
             throw GatewayError(HttpStatusCode.Forbidden, code, message, "permission_error")
         }
-        val candidates = availability.candidates
+        if (availability.passthroughModelMismatch) {
+            throw badRequest("passthrough_model_mismatch", "请求透传要求模型 ID 与上游模型名一致")
+        }
+        val candidates = wsTurn?.connection?.eligible(availability.candidates) ?: availability.candidates
+        if (candidates.any { it.channel.requestPassthrough }) state.passthroughBody = received.bytes
         if (candidates.isEmpty()) {
             // 当前协议本来就没有路可走（渠道既不原生支持也无法转换）时优先报协议错误，
             // 否则会把「换个协议就能用」误导成「凭据暂时不可用」。
@@ -307,7 +324,10 @@ private suspend fun handleProxyRequest(
         // 搜索准备只在目录已完成存在性和授权分类、且存在授权候选后执行。
         // 搜索设置每次请求读取一次：管理台保存后立即生效，未保存时沿用环境变量默认值。
         // 读取失败只代表搜索不可用，不能影响本来可以透传的请求；也不回退环境变量，避免意外重新开启搜索。
-        val webSearchRuntime = if (protocol == GatewayProtocol.RESPONSES && hasBuiltInWebSearch(requestJson)) {
+        val hasStandardChannel = candidates.any { !it.channel.requestPassthrough }
+        val webSearchRuntime = if (hasStandardChannel && protocol == GatewayProtocol.RESPONSES &&
+            hasBuiltInWebSearch(requestJson)
+        ) {
             val settings = try {
                 app.webSearchSettingsRepository.load().effective(app.config.webSearch)
             } catch (e: CancellationException) {
@@ -321,9 +341,10 @@ private suspend fun handleProxyRequest(
         } else {
             null
         }
-        val globalOverrides = app.upstreamRequestSettingsRepository.load().overrides
-        state.systemPromptSettings = app.systemPromptSettingsRepository.load()
-        val headerProfiles = app.upstreamHeaderCatalogService.profiles()
+        val globalOverrides = if (hasStandardChannel) app.upstreamRequestSettingsRepository.load().overrides
+            else UpstreamRequestOverrides()
+        if (hasStandardChannel) state.systemPromptSettings = app.systemPromptSettingsRepository.load()
+        val headerProfiles = if (hasStandardChannel) app.upstreamHeaderCatalogService.profiles() else emptyList()
 
         phase = FailureStage.ROUTING
 
@@ -453,7 +474,7 @@ private suspend fun handleProxyRequest(
             upstreamModel = candidate.upstreamModel
             // 内置 web_search 无法转成 Chat；有搜索后端时，统一走“合成函数工具 + 多轮搜索”的 Chat 代理。
             // 同时支持原生 Responses 与 Chat 的渠道也走代理，保证配置搜索后端后内置 web_search 一定被执行。
-            val searchRuntime = webSearchRuntime?.takeIf { it.available }
+            val searchRuntime = webSearchRuntime?.takeIf { it.available && !candidate.channel.requestPassthrough }
                 ?.takeIf { GatewayProtocol.CHAT_COMPLETIONS in candidate.channel.protocols }
             val webSearchProxy = searchRuntime != null
             val attemptProtocol = if (webSearchProxy) {
@@ -558,6 +579,7 @@ private suspend fun handleProxyRequest(
                         prepareUpstreamRequest(
                             app, call, requestJson, candidate, alias, state, protocol, attemptProtocol ?: protocol,
                             globalOverrides, headerProfiles, clientKey?.id, stream = stream,
+                            webSocket = wsTurn != null,
                         )
                     } else {
                         val probeRequest = prepareResponsesSearchRequest(requestJson, syntheticWebSearchName(requestJson))
@@ -610,7 +632,10 @@ private suspend fun handleProxyRequest(
                             is ChannelKeyDailyDecision.Allowed -> dailyLease = dailyDecision.lease
                         }
                     }
-                    if (searchRuntime != null) {
+                    if (wsTurn != null) {
+                        proxyWebSocketTurn(app, wsTurn, checkNotNull(preparedRequest), candidate, permit, alias,
+                            startedAt, attemptStartedNanos, deadlineNanos, state, traceContext.traceparent)
+                    } else if (searchRuntime != null) {
                         val searchQuota = if (candidate.channelKey?.rateLimit?.hasDailyLimit == true) SearchQuotaHooks(
                             initialLease = dailyLease,
                             acquire = {
@@ -698,8 +723,8 @@ private suspend fun handleProxyRequest(
                 if (state.errorCode == null) {
                     resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     recordKeyOutcome(app, candidate, KeyAttemptSignal.Success, requestId, resources.probeLease)
-                } else if (state.quotaDenied) {
-                    // 搜索后续轮次被每日额度拒绝：前序用量已记录，不计入密钥故障冷却。
+                } else if (state.quotaDenied || state.errorCode == "responses_cancelled") {
+                    // 每日额度拒绝、用户主动取消都不计入密钥故障冷却。
                 } else {
                     // 首 token 之后才出现的流异常不算凭据失效，只进入渠道冷却；
                     // 若未在提交前记账（如 200 流内错误不重试并原样透传给调用方），仍需按规则记一次密钥结果。
@@ -979,8 +1004,9 @@ private suspend fun handleProxyRequest(
                 app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
                 lastError = error
             }
-            if (state.committed || call.response.isCommitted) throw error
+            if (state.committed || (wsTurn == null && call.response.isCommitted)) throw error
             if (error.code == "no_candidate") continue
+            if (wsTurn != null) throw error
             if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
             retryFrom = candidate.channel.name
             retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
@@ -1011,8 +1037,9 @@ private suspend fun handleProxyRequest(
                 app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
                 lastError = error
             }
-            if (state.committed || call.response.isCommitted) throw error
+            if (state.committed || (wsTurn == null && call.response.isCommitted)) throw error
             if (error.code == "no_candidate") continue
+            if (wsTurn != null) throw error
             if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
             retryFrom = candidate.channel.name
             retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
@@ -1060,7 +1087,7 @@ private suspend fun handleProxyRequest(
             errorCode = e.code
             failureStage = FailureStage.CLIENT
             errorMessage = e.message.asLogMessage()
-            if (call.response.isCommitted) {
+            if (wsTurn == null && call.response.isCommitted) {
                 proxyLogger.debug("client disconnected after response committed, requestId={}", requestId)
                 return
             }
@@ -1120,6 +1147,7 @@ private suspend fun handleProxyRequest(
             errorMessage = when (state.errorCode) {
                 "responses_failed" -> "上游响应失败"
                 "responses_incomplete" -> "上游响应未完成"
+                "responses_cancelled" -> "客户端已取消生成"
                 "messages_failed" -> "上游响应失败"
                 "gemini_failed" -> "上游响应失败"
                 "protocol_conversion_failed" -> "上游流无法转换为调用方协议"
@@ -1368,6 +1396,7 @@ internal class ProxyState {
     var quotaDeniedRetryAfterMs: Long = 0
     var upstreamErrorBody: String? = null
     var liveTrace: RoutingLiveTraceHandle? = null
+    var passthroughBody: ByteArray? = null
 }
 
 internal suspend fun authenticate(
@@ -1404,7 +1433,7 @@ internal suspend fun authenticateClientKey(
         throw unauthorized("调用方密钥已过期")
     }
     if (!record.ipPolicy.allows(clientIp)) {
-        call.response.header("X-Prism-Error-Code", "ip_access_denied")
+        if (!call.response.isCommitted) call.response.header("X-Prism-Error-Code", "ip_access_denied")
         throw GatewayError(HttpStatusCode.Forbidden, "ip_access_denied", "当前 IP 不允许使用此调用方密钥", "permission_error")
     }
     return record
@@ -1443,10 +1472,12 @@ internal class RequestBodyCapture(
 
 private const val MAX_LOGGED_REQUEST_BODY_BYTES = 64 * 1024
 
-internal suspend fun ApplicationCall.receiveLimitedJson(
+private data class ReceivedJson(val json: JsonObject, val bytes: ByteArray)
+
+private suspend fun ApplicationCall.receiveLimitedJson(
     limit: Long,
     bodyCapture: RequestBodyCapture? = null,
-): JsonObject {
+): ReceivedJson {
     val declared = request.contentLength()
     if (declared != null && declared > limit) {
         throw GatewayError(
@@ -1477,7 +1508,8 @@ internal suspend fun ApplicationCall.receiveLimitedJson(
     bodyCapture?.complete()
     val bytes = output.toByteArray()
     val element = runCatching { Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) }.getOrNull()
-    return element as? JsonObject ?: throw badRequest("invalid_json", "请求体必须是 JSON 对象")
+    if (element !is JsonObject) throw badRequest("invalid_json", "请求体必须是 JSON 对象")
+    return ReceivedJson(element, bytes)
 }
 
 private fun protocolNotSupported(alias: String, protocol: GatewayProtocol): GatewayError =

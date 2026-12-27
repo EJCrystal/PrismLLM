@@ -15,6 +15,17 @@ class ModelRouteResolverTest {
     private val resolver = ModelRouteResolver()
 
     @Test
+    fun onlyExactMappingsOnPassthroughChannelsParticipateInMixedPools() {
+        val standard = channel("standard")
+        val native = channel("native").copy(requestPassthrough = true)
+        assertNull(resolver.resolve("model-a", listOf(native)))
+        val mixed = resolver.resolve("model-a", listOf(native, standard))
+        assertEquals(listOf("standard"), mixed?.entries?.map { it.channelId })
+        val exact = native.copy(modelMappings = listOf(ChannelModelRecord("upstream")))
+        assertEquals(listOf("native"), resolver.resolve("upstream", listOf(exact))?.entries?.map { it.channelId })
+    }
+
+    @Test
     fun buildsPoolFromEnabledMappingsAndKeyModelGrants() {
         val first = channel("a", name = "Alpha", keys = listOf(key("a", "a-key", "upstream"), key("a", "wrong-key", "other")))
         val second = channel("b", name = "Beta", mapping = ChannelModelRecord("upstream-b", "model-a"), keys = listOf(key("b", "b-key", "upstream-b")))

@@ -1,0 +1,1 @@
+ALTER TABLE channels ADD COLUMN request_passthrough BOOLEAN NOT NULL DEFAULT FALSE;

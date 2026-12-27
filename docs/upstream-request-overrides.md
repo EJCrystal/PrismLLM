@@ -2,6 +2,50 @@
 
 上游请求配置用于设置 UA、客户端请求头、JSON 请求体补丁（`body`）和 Magpie 风格的请求体补充（`extraBody`）。两者是并列的 JSON 对象，通用层和各协议层均可配置。它作用于实际发往上游的请求，不会将 Chat、Responses、Anthropic 或 Gemini 请求互相转换。
 
+## 渠道请求透传
+
+在新建或编辑渠道的「协议与请求」中打开「请求透传」。新渠道和已有渠道默认关闭。管理 API 在渠道对象顶层读写 `requestPassthrough` 布尔值，更新时省略该字段会保留当前状态。开关只影响该渠道的推理请求。关闭后恢复使用已保存的请求覆盖和转换配置。
+
+- 透传要求渠道或模型已启用客户端请求的原生协议，且对外模型 ID 与上游模型名一致。网关会从候选中排除需要转换协议或改写模型名的透传渠道。没有其他可用映射时，协议不匹配返回 `protocol_not_supported`，模型名不匹配返回 `passthrough_model_mismatch`。
+- 支持 Chat Completions、Responses、Messages 和 Gemini 的流式与非流式请求。网关仍解析 JSON 做路由和校验，向上游发送原始请求体字节。请求头预设、全局与渠道请求覆盖、系统提示词替换、工具格式调整和内置搜索代理不参与透传。
+- 普通查询参数保留原顺序、大小写、重复项、空值、无值项和百分号编码。例如 `a=one&b=x%20y&a=two&Flag&flag=` 保持原样。网关只解码参数名用于过滤，忽略大小写，剔除 `key`、`api_key`、`apikey`、`api-key`、`token`、`access_token`、`auth`、`authorization`、`signature` 以及与上游端点已有参数同名的项。Gemini 流式端点只保留网关生成的 `alt=sse`。
+- 直连、HTTP 和 SOCKS5 代理渠道都保留查询串中原有的单引号。例如 `q='a%27b'&q=%2527` 会原样转发。网关在发送前校验查询串，编码无效或代理客户端无法保留原始形式时返回 400 和 `invalid_passthrough_query`。代理渠道的单引号处理依赖 OkHttp 5.5 的内部构造接口，升级依赖时应重跑两种代理的透传回归测试。
+- `Content-Type` 保留 `application/json` 和 `application/*+json` 的原始大小写、参数、引号与顺序。未提供或被 `Connection` 指定为逐跳头时使用 `application/json`。重复的类型头、非 JSON 类型和与 UTF-8 不兼容的字符集会在转发前返回 400 和 `invalid_passthrough_content_type`。
+- 目标地址、渠道凭据、链路追踪和 HTTP 传输字段由网关管理。客户端鉴权、Cookie、代理来源、逐跳头和未列出的自定义请求头不会转发。请求体、允许的业务头和普通查询参数中不要放入不希望上游看到的敏感信息。
+- 调用方访问范围、请求大小限制、限流、计费和日志继续生效。
+- 重试按每个候选渠道自己的开关处理。如只允许原样请求，请用调用方密钥白名单限定可选渠道。此开关不验证客户端身份，模型同步、协议探测和连通性测试仍按原配置运行。
+
+### 原生 Responses WebSocket
+
+在渠道的「协议与请求」中启用 Responses 和「请求透传」，再打开「原生 Responses WebSocket」。管理 API 使用渠道顶层布尔字段 `responsesWebSocket`，默认关闭，更新时省略会保留原值。此开关只影响 WebSocket 连接，原有 `POST /v1/responses` 和 SSE 行为不变。
+
+客户端向 `GET /v1/responses` 发起 WebSocket 升级，使用网关 Bearer 密钥。若前面还有反向代理，需要允许 WebSocket 升级和长连接。Codex 自定义提供商可设置 `wire_api = "responses"` 和 `supports_websockets = true`。上游使用渠道的 Responses 基础地址并追加 `/responses`，HTTP 对应 WS，HTTPS 对应 WSS。
+
+- 网关先鉴权。调用方没有可用 WebSocket 渠道时，握手返回 426。客户端发出首个 `response.create` 后，网关才能按模型选定渠道并连接上游。两端独立握手，使用渠道凭据和下表的业务请求头白名单。上游握手响应头无法追加到已经完成的下游握手。
+- 每条连接固定一个同名模型、一条渠道和一个上游凭据。每轮都要求提供 `model`，检查权限、限流和额度。每个 `response.create` 单独记请求次数和用量，包含 `generate:false` 预热，按次定价的渠道会对成功预热计费。仅转发通过校验的原始 JSON 文本，单条客户端消息受 `REQUEST_BODY_LIMIT_BYTES` 限制。
+- 同时只允许一轮生成。支持 `response.cancel` 取消当前响应。使用 `previous_response_id` 时只能引用本连接最近 64 个成功响应。断线后需要重新连接并提供完整上下文。上游中断时网关不会重放请求、切换凭据或转成 HTTP。
+- 上游文本事件按原文回传，单条事件按 UTF-8 字节数检查 `UPSTREAM_BODY_LIMIT_BYTES`。网关本地拒绝会发送 `type=error` 事件并关闭连接。空闲连接受 `IDLE_TIMEOUT_MS` 限制，每轮受现有连接、首事件、空闲和总超时限制。
+
+### 透传请求头与响应头
+
+在「协议与请求」打开透传后，可在「额外请求头白名单」中填写业务头名称，用逗号或换行分隔。默认留空，只使用下表的内置白名单。配置按完整名称匹配，忽略大小写。只有客户端实际提供的字段才会复制，任何被 `Connection` 指定为逐跳的字段都会排除。
+
+例如上游要求客户端携带 `X-Agent-Feature: beta`，只需在该渠道填写 `X-Agent-Feature`。客户端传入什么值，上游就收到什么值。客户端没有发送这个头时，网关也不会补上。其他渠道的配置不受影响。
+
+管理 API 使用顶层字段 `"requestPassthroughHeaders": ["X-Agent-Feature", "X-App-Version"]`。更新时省略该字段会保留配置，传 `[]` 清空。关闭透传后，名单保留但不生效。重试会使用新渠道的名单。每个渠道最多配置 64 个名称，每个名称最多 128 个字符，以字母或数字开头，可包含英文字母、数字、点、连字符和下划线。保存时转为小写并去重。
+
+通配符、鉴权及 Cookie、代理来源、追踪、内部身份和网关管理的请求头不能加入额外白名单，否则保存时返回 `invalid_passthrough_headers`。仅放行确认不携带敏感信息的业务头，网关无法根据任意自定义名称判断其值是否保密。
+
+| 适用范围 | 允许透传的请求头 |
+| --- | --- |
+| 全部协议 | `Accept`、`User-Agent`、`Idempotency-Key`、`X-Client-Request-Id` |
+| Chat Completions 与 Responses | `OpenAI-Beta`、`Session-Id`、`Session_Id`、`Thread-Id` |
+| 仅 Responses | `Originator`、`Version`、`X-Codex-Window-Id`、`X-Codex-Turn-Metadata`、`X-Codex-Turn-State`、`X-Codex-Beta-Features`、`X-Codex-Exclude`、`X-Codex-Exclude-Stream-Fields` |
+| 仅 Messages | `anthropic-version`、`anthropic-beta`，透传时不会补齐缺失的版本头 |
+| 仅 Gemini | `x-goog-api-client` |
+
+Responses 透传在返回 JSON 或开始发送 SSE 时，仅回传最终选定上游的单个有效 `X-Codex-Turn-State` 和明确为 `true` 的 `X-Reasoning-Included`。失败重试的响应头不会沿用。网关不缓存轮次状态，客户端可在同一轮后续请求中携带该状态。已经发出的 SSE 响应头无法因后续流中断而撤回。
+
 ## 配置入口与保存行为
 
 | 范围 | 管理面入口 | API 配置字段 |
@@ -172,7 +216,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/channels/model-disco
 
 管理面「探测协议」是主动发现操作：会请求 Chat、Responses、Messages、Gemini 四种端点，包括尚未勾选的协议，帮助填写渠道支持协议。每个协议最多输出 1 token，可能产生少量费用；结果在编辑界面预选支持协议，保存后才修改渠道配置。数据面请求始终只选择声明了对应协议的渠道。
 
-Gemini 入站兼容 `?key=<gateway-key>`，出站仅使用渠道凭据，不转发调用方查询参数。应用访问日志显式只记录方法、路径、状态和耗时，省略全部查询参数；有反向代理或外部追踪时，也应将访问日志配置为不记录查询参数。支持请求头的调用方可使用 `x-goog-api-key` 或 Bearer 鉴权。
+Gemini 入站兼容 `?key=<gateway-key>`，出站仅使用渠道凭据。标准模式不转发调用方查询参数，透传模式会过滤 `key` 等鉴权参数并保留普通参数。应用访问日志只记录方法、路径、状态和耗时。使用反向代理或外部追踪时，也应将访问日志配置为不记录查询参数。支持请求头的调用方可使用 `x-goog-api-key` 或 Bearer 鉴权。
 
 ## 字段如何继承、覆盖和删除
 
