@@ -170,13 +170,22 @@ data class ChannelRecord(
     val protocolBaseUrls: Map<String, String> = emptyMap(),
     /** 渠道级密钥自动禁用策略的形态：继承全局、自定义（未命中回落全局）或关闭。 */
     val keyDisableMode: ChannelKeyDisableMode = ChannelKeyDisableMode.INHERIT,
-    /** 共享模型映射的独立乐观锁版本，不受渠道基础配置更新影响。 */
+    /** 共享模型映射和透传策略的乐观锁版本，单独启停渠道不影响版本。 */
     val modelMappingRevision: Long = 0,
+    /** 仅接受同协议、同名模型，转发调用方原始请求体。 */
+    val requestPassthrough: Boolean = false,
+    /** 仅在该渠道透传时额外放行的业务请求头名称。 */
+    val requestPassthroughHeaders: List<String> = emptyList(),
+    /** 仅在已开启透传且支持原生 Responses 的渠道生效。 */
+    val responsesWebSocket: Boolean = false,
 ) {
     /** 是否配置了渠道级策略；只有继承全局时为 false。 */
     val keyDisablePolicySet: Boolean get() = keyDisableMode != ChannelKeyDisableMode.INHERIT
 
     fun baseUrlFor(protocol: GatewayProtocol?): String = effectiveBaseUrl(baseUrl, protocolBaseUrls, protocol)
+
+    fun canForwardModel(mapping: ChannelModelRecord): Boolean =
+        !requestPassthrough || mapping.publicModelId == mapping.upstreamModel
 
     /** 解析该渠道下指定模型映射的有效协议列表；未配置覆盖时继承渠道协议。 */
     fun protocolsFor(mapping: ChannelModelRecord?): List<GatewayProtocol> {

@@ -78,13 +78,14 @@ class RequestAuthenticationIntegrationTest : GatewayIntegrationTestBase() {
             val response = client.options("/v1/chat/completions") {
                 header(HttpHeaders.Origin, "https://console.example.com")
                 header(HttpHeaders.AccessControlRequestMethod, "POST")
-                header(HttpHeaders.AccessControlRequestHeaders, "authorization,content-type,traceparent,x-prompt-cache-key")
+                header(HttpHeaders.AccessControlRequestHeaders, "authorization,content-type,traceparent,x-prompt-cache-key,x-codex-turn-state")
             }
 
             assertEquals(HttpStatusCode.OK, response.status)
             assertEquals("https://console.example.com", response.headers[HttpHeaders.AccessControlAllowOrigin])
             assertTrue(response.headers[HttpHeaders.AccessControlAllowHeaders].orEmpty().contains("traceparent"))
             assertTrue(response.headers[HttpHeaders.AccessControlAllowHeaders].orEmpty().contains("x-prompt-cache-key", ignoreCase = true))
+            assertTrue(response.headers[HttpHeaders.AccessControlAllowHeaders].orEmpty().contains("x-codex-turn-state", ignoreCase = true))
 
             val actual = client.post("/v1/chat/completions") {
                 header(HttpHeaders.Origin, "https://console.example.com")
@@ -97,6 +98,8 @@ class RequestAuthenticationIntegrationTest : GatewayIntegrationTestBase() {
             val exposed = actual.headers[HttpHeaders.AccessControlExposeHeaders].orEmpty()
             assertTrue(exposed.contains("traceparent"))
             assertTrue(exposed.contains("X-Trace-Id"))
+            assertTrue(exposed.contains("X-Codex-Turn-State", ignoreCase = true))
+            assertTrue(exposed.contains("X-Reasoning-Included", ignoreCase = true))
         }
     }
 

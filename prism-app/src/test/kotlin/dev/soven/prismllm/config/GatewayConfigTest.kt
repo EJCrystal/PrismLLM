@@ -18,6 +18,23 @@ class GatewayConfigTest {
 
 
     @Test
+    fun webSocketConnectionLimitsArePositiveAndBounded() {
+        val global = "RESPONSES_WS_MAX_CONNECTIONS"
+        val perKey = "RESPONSES_WS_MAX_CONNECTIONS_PER_KEY"
+        val defaults = GatewayConfig.fromEnv(requiredEnv)
+        assertEquals(128, defaults.responsesWsMaxConnections)
+        assertEquals(8, defaults.responsesWsMaxConnectionsPerKey)
+        val custom = GatewayConfig.fromEnv(requiredEnv + mapOf(global to "12", perKey to "2"))
+        assertEquals(12, custom.responsesWsMaxConnections)
+        assertEquals(2, custom.responsesWsMaxConnectionsPerKey)
+        for (name in listOf(global, perKey)) {
+            for (invalid in listOf("0", "-1", "100001", "4294967297")) {
+                assertFailsWith<IllegalArgumentException> { GatewayConfig.fromEnv(requiredEnv + (name to invalid)) }
+            }
+        }
+    }
+
+    @Test
     fun channelProxyAllowlistIsNotConfiguredThroughAnEnvironmentVariable() {
         val config = GatewayConfig.fromEnv(requiredEnv + mapOf(
             "CHANNEL_PROXY_ALLOWED_HOSTS" to "http://proxy.example:7897",

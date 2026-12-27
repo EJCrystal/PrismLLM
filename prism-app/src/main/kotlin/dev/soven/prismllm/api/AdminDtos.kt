@@ -172,6 +172,9 @@ data class ChannelRequest(
     val quota: ChannelQuotaSettingsRequest? = null,
     val egressProxies: List<ChannelEgressProxyRequest>? = null,
     val expectedModelMappingRevision: Long? = null,
+    val requestPassthrough: Boolean? = null,
+    val requestPassthroughHeaders: List<String>? = null,
+    val responsesWebSocket: Boolean? = null,
 )
 
 @Serializable
@@ -255,6 +258,9 @@ data class ChannelResponse(
     val keyDisablePolicySet: Boolean = false,
     /** inherit、custom 或 disabled，供渠道列表直接展示。 */
     val keyDisableMode: String = "inherit",
+    val requestPassthrough: Boolean = false,
+    val requestPassthroughHeaders: List<String> = emptyList(),
+    val responsesWebSocket: Boolean = false,
 )
 
 @Serializable
@@ -438,6 +444,9 @@ fun ChannelRecord.toResponse(
     egressProxies = egressProxies.map { it.toResponse() },
     modelMappingRevision = modelMappingRevision,
     requestOverrides = requestOverrides,
+    requestPassthrough = requestPassthrough,
+    requestPassthroughHeaders = requestPassthroughHeaders,
+    responsesWebSocket = responsesWebSocket,
     quota = ChannelQuotaSettingsResponse(quota.providerId, quota.config, quota.credentialSource, quotaCredential != null),
     keyDisablePolicySet = keyDisablePolicySet,
     keyDisableMode = keyDisableMode.value,

@@ -398,6 +398,9 @@ export interface Channel {
   keys: ChannelKey[]
   egressProxies?: ChannelEgressProxy[]
   requestOverrides: UpstreamRequestOverrides
+  requestPassthrough?: boolean
+  requestPassthroughHeaders?: string[]
+  responsesWebSocket?: boolean
   quota: ChannelQuotaSettings
   /** 是否配置了渠道级密钥自动禁用策略；false 表示继承全局设置。 */
   keyDisablePolicySet?: boolean
@@ -497,6 +500,9 @@ export interface ChannelRequest {
   expectedModelMappingRevision?: number
   keys?: ChannelKeyRequest[]
   requestOverrides?: UpstreamRequestOverrides
+  requestPassthrough?: boolean
+  requestPassthroughHeaders?: string[]
+  responsesWebSocket?: boolean
   quota?: ChannelQuotaSettingsRequest
   egressProxies?: ChannelEgressProxyRequest[]
 }

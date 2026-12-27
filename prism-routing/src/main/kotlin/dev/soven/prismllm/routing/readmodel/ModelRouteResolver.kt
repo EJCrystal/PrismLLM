@@ -25,7 +25,7 @@ class ModelRouteResolver {
         val preferredRank = preferredChannelIds.withIndex().associate { it.value to it.index }
         val mappedChannels = channels.filter { it.enabled }.mapNotNull { channel ->
             val upstreamModels = channel.modelMappings.asSequence()
-                .filter { it.catalogActive && it.publicModelId == model }
+                .filter { it.catalogActive && it.publicModelId == model && channel.canForwardModel(it) }
                 .map { it.upstreamModel }.distinct().sorted().toList()
             if (upstreamModels.isEmpty()) null else channel to upstreamModels
         }

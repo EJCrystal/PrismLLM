@@ -445,6 +445,14 @@ class FakeUpstream {
 
     private suspend fun handleResponses(call: ApplicationCall, scenario: String) {
         val body = call.receiveText()
+        if (scenario.startsWith("turn-state")) {
+            call.response.header("X-Codex-Turn-State", "state-$scenario")
+            call.response.header("X-Reasoning-Included", "true")
+            call.response.header("X-Codex-Private", "internal")
+            call.response.header(HttpHeaders.SetCookie, "upstream=private")
+            call.response.header(HttpHeaders.Authorization, "private")
+            call.response.header("X-Request-Id", "upstream-id")
+        }
         requests.add(
             FakeRequest(
                 scenario = scenario,
@@ -470,7 +478,7 @@ class FakeUpstream {
                 call.respondText(ERROR_429, ContentType.Application.Json, HttpStatusCode.TooManyRequests)
                 return
             }
-            "500" -> {
+            "500", "turn-state-500" -> {
                 call.respondText(ERROR_500, ContentType.Application.Json, HttpStatusCode.InternalServerError)
                 return
             }
@@ -540,7 +548,10 @@ class FakeUpstream {
             }
         }
         if (!stream) {
-            call.respondText(RESPONSES_NON_STREAM_BODY, ContentType.Application.Json)
+            val result = if (scenario == "turn-state-failed") {
+                """{"status":"failed","error":{"message":"upstream failed"}}"""
+            } else RESPONSES_NON_STREAM_BODY
+            call.respondText(result, ContentType.Application.Json)
             return
         }
 
@@ -573,7 +584,7 @@ class FakeUpstream {
                     completed = true
                     return@respondBytesWriter
                 }
-                if (scenario == "responses-custom-failed") {
+                if (scenario == "responses-custom-failed" || scenario == "turn-state-failed") {
                     writeSseEvent(
                         "response.failed",
                         """{"type":"response.failed","response":{"id":"resp_fake","status":"failed","error":{"code":"channel_overloaded","message":"channel_overloaded_custom"}}}""",
@@ -589,7 +600,7 @@ class FakeUpstream {
                     completed = true
                     return@respondBytesWriter
                 }
-                if (scenario == "responses-empty-stream") {
+                if (scenario == "responses-empty-stream" || scenario == "turn-state-empty-stream") {
                     completed = true
                     return@respondBytesWriter
                 }

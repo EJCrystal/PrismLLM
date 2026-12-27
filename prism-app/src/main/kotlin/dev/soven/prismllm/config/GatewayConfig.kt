@@ -66,6 +66,8 @@ data class GatewayConfig(
     val sseLineLimitBytes: Int = 4 * 1024 * 1024,
     val ssePrefixLimitBytes: Int = 2 * 1024 * 1024,
     val upstreamBodyLimitBytes: Int = 32 * 1024 * 1024,
+    val responsesWsMaxConnections: Int = 128,
+    val responsesWsMaxConnectionsPerKey: Int = 8,
     val durableWriteDirectory: Path = Path.of("data/compensation"),
     /** 动态参考价目录。后台预热和按需查询使用同一个数据源。 */
     val modelPriceCatalogUrl: String = DEFAULT_MODEL_PRICE_CATALOG_URL,
@@ -91,6 +93,10 @@ data class GatewayConfig(
                 require(bytes in 1 until Int.MAX_VALUE.toLong()) { "$name 必须在 1..2147483646 之间" }
                 return bytes.toInt()
             }
+
+            fun connectionLimit(name: String, default: Int) = longValue(name, default.toLong()).also {
+                require(it in 1..100_000) { "$name 必须在 1..100000 之间" }
+            }.toInt()
 
             val masterKeyText = value("GATEWAY_MASTER_KEY")
             val masterKey = runCatching { Base64.getDecoder().decode(masterKeyText) }
@@ -208,6 +214,8 @@ data class GatewayConfig(
                 sseLineLimitBytes = byteLimit("SSE_LINE_LIMIT_BYTES", 4),
                 ssePrefixLimitBytes = byteLimit("SSE_PREFIX_LIMIT_BYTES", 2),
                 upstreamBodyLimitBytes = byteLimit("UPSTREAM_BODY_LIMIT_BYTES", 32),
+                responsesWsMaxConnections = connectionLimit("RESPONSES_WS_MAX_CONNECTIONS", 128),
+                responsesWsMaxConnectionsPerKey = connectionLimit("RESPONSES_WS_MAX_CONNECTIONS_PER_KEY", 8),
                 durableWriteDirectory = Path.of(value("DURABLE_WRITE_DIRECTORY", "data/compensation")),
                 cookieSecure = value("COOKIE_SECURE", "false").toBooleanStrictOrNull()
                     ?: error("COOKIE_SECURE 必须是 true 或 false"),

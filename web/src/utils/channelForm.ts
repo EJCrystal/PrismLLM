@@ -21,6 +21,9 @@ export interface ChannelFormDraft {
   protocolBaseUrls?: Record<string, string> | null
   protocols: string[]
   enabled: boolean
+  requestPassthrough?: boolean
+  requestPassthroughHeadersText?: string
+  responsesWebSocket?: boolean
   requestOverrides?: ChannelRequest['requestOverrides'] | null
   egressProxies?: ChannelEgressProxyDraft[]
 }
@@ -272,6 +275,13 @@ export function buildChannelPayload(
     })
   }
   if (form.requestOverrides != null) payload.requestOverrides = form.requestOverrides
+  if (form.requestPassthrough != null) payload.requestPassthrough = form.requestPassthrough
+  if (form.responsesWebSocket != null) payload.responsesWebSocket = form.responsesWebSocket
+  // 开关只决定名单是否生效。即使保存前关闭透传，也要提交编辑或清空操作。
+  if (form.requestPassthroughHeadersText != null) {
+    const names = form.requestPassthroughHeadersText.split(/[,，\r\n]/).map(name => name.trim().toLowerCase()).filter(Boolean)
+    payload.requestPassthroughHeaders = [...new Set(names)]
+  }
   return payload
 }
 

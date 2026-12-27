@@ -6,7 +6,13 @@ import dev.soven.prismllm.channel.domain.authTypeFor
 import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.protocol.asChatUpstream
 import dev.soven.prismllm.proxy.ChannelProxy
+import dev.soven.prismllm.proxy.PassthroughFields
 import dev.soven.prismllm.proxy.UpstreamRequestPolicy
+import dev.soven.prismllm.proxy.applyUpstreamAuthentication
+import dev.soven.prismllm.proxy.applyUpstreamCredential
+import dev.soven.prismllm.proxy.channelProxyClient
+import dev.soven.prismllm.proxy.passthroughResponseHeaders
+import dev.soven.prismllm.proxy.preparePassthroughFields
 import dev.soven.prismllm.proxy.upstreamRequestUrl
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
@@ -16,13 +22,23 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.header
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.ByteArrayContent
+import io.ktor.http.content.OutgoingContent
+import io.ktor.http.content.TextContent
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.queryString
+import io.ktor.server.response.header
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -32,10 +48,45 @@ internal data class PreparedUpstreamRequest(
     val upstreamModel: String,
     val credential: String,
     val authType: String,
-    val policy: UpstreamRequestPolicy,
-    val body: String,
+    val policy: UpstreamRequestPolicy?,
+    val passthrough: PassthroughFields? = null,
+    val body: OutgoingContent.ByteArrayContent,
     val egressProxy: Proxy?,
 )
+
+internal fun HttpRequestBuilder.applyPreparedRequest(
+    prepared: PreparedUpstreamRequest,
+    call: ApplicationCall,
+    upstreamProtocol: GatewayProtocol,
+    traceparent: String,
+    stream: Boolean,
+) {
+    val incoming = call.request.headers
+    header("traceparent", traceparent)
+    if (prepared.policy == null) {
+        applyUpstreamCredential(prepared.credential, prepared.authType)
+        checkNotNull(prepared.passthrough).applyTo(this)
+    } else {
+        applyUpstreamAuthentication(
+            prepared.credential, prepared.authType, upstreamProtocol,
+            incoming["anthropic-version"], incoming["anthropic-beta"],
+        )
+        if (stream) header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
+        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+        prepared.policy.applyHeaders(this)
+    }
+    setBody(prepared.body)
+}
+
+/** 只在确定返回本次响应时写入，避免重试把失败渠道的状态带给客户端。 */
+internal fun ApplicationCall.forwardPassthroughResponseHeaders(
+    candidate: RouteCandidate,
+    protocol: GatewayProtocol,
+    upstream: HttpResponse,
+) {
+    if (!candidate.channel.requestPassthrough || protocol != GatewayProtocol.RESPONSES) return
+    upstream.headers.passthroughResponseHeaders().forEach { (name, value) -> response.header(name, value) }
+}
 
 /**
  * 上游请求准备：URL、凭据解密、请求头策略、跨协议请求转换、出口代理、
@@ -55,6 +106,7 @@ internal suspend fun prepareUpstreamRequest(
     headerProfiles: List<UpstreamHeaderProfile>,
     clientKeyId: String?,
     stream: Boolean,
+    webSocket: Boolean = false,
 ): PreparedUpstreamRequest {
     val upstreamUrl = upstreamRequestUrl(
         candidate.channel.baseUrlFor(upstreamProtocol),
@@ -64,6 +116,26 @@ internal suspend fun prepareUpstreamRequest(
     )
     val credential = decryptCredential(app, candidate)
     val authType = candidate.channel.authTypeFor(upstreamProtocol)
+    if (candidate.channel.requestPassthrough) {
+        check(protocol == upstreamProtocol && protocol in candidate.channel.protocols && alias == candidate.upstreamModel)
+        val bytes = checkNotNull(state.passthroughBody)
+        val egressProxy = channelEgressProxy(app, candidate.channel, candidate.credential)
+        return PreparedUpstreamRequest(
+            upstreamUrl = upstreamUrl,
+            upstreamModel = candidate.upstreamModel,
+            credential = credential,
+            authType = authType,
+            policy = null,
+            passthrough = preparePassthroughFields(
+                call.request.headers, call.request.queryString(), upstreamUrl, protocol,
+                candidate.channel.requestPassthroughHeaders, channelProxy = egressProxy != null,
+                webSocket = webSocket,
+            ),
+            // Content-Type 已按入站原值写入请求头，避免 Ktor 根据请求体重新序列化它。
+            body = ByteArrayContent(bytes),
+            egressProxy = egressProxy,
+        )
+    }
     val policy = outboundRequestPolicy(
         call, candidate, upstreamProtocol, authType, globalOverrides, headerProfiles, state.systemPromptSettings,
         inboundProtocol = protocol,
@@ -87,14 +159,13 @@ internal suspend fun prepareUpstreamRequest(
     }
     val bodyJson = policy.body(usageRequest, candidate.upstreamModel, app.config.requestBodyLimitBytes)
     val egressProxy = channelEgressProxy(app, candidate.channel, candidate.credential)
-    val body = bodyJson.toString()
     return PreparedUpstreamRequest(
         upstreamUrl = upstreamUrl,
         upstreamModel = candidate.upstreamModel,
         credential = credential,
         authType = authType,
         policy = policy,
-        body = body.toString(),
+        body = TextContent(bodyJson.toString(), ContentType.Application.Json),
         egressProxy = egressProxy,
     )
 }
@@ -140,9 +211,20 @@ internal fun upstreamClient(app: GatewayApplication, proxy: InetSocketAddress?):
         }
     } ?: app.httpClient
 
-internal suspend fun <Result> withUpstreamClient(app: GatewayApplication, proxy: Proxy?, block: suspend (HttpClient) -> Result): Result =
+internal suspend fun <Result> withUpstreamClient(
+    app: GatewayApplication,
+    proxy: Proxy?,
+    passthrough: PassthroughFields? = null,
+    block: suspend (HttpClient) -> Result,
+): Result =
     if (proxy is ChannelProxy) {
-        app.channelProxyClients.useClient(proxy, block)
+        // 仅专属请求可绑定原始查询串。不能让拦截器随池化客户端跨请求复用。
+        val interceptor = passthrough?.proxyQueryInterceptor
+        if (interceptor != null) {
+            channelProxyClient(proxy, app.config.connectTimeoutMs, interceptor).use { block(it) }
+        } else {
+            app.channelProxyClients.useClient(proxy, block)
+        }
     } else {
         block(upstreamClient(app, proxy?.address() as InetSocketAddress?))
     }

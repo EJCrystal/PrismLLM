@@ -53,7 +53,9 @@ class UpstreamModelCatalog(
         val now = System.currentTimeMillis()
         return channels.flatMap { channel ->
             channel.modelMappings.mapNotNull { mapping ->
-                if (!mapping.catalogActive || !scope.allowsModel(mapping.publicModelId)) return@mapNotNull null
+                if (!mapping.catalogActive || !channel.canForwardModel(mapping) ||
+                    !scope.allowsModel(mapping.publicModelId)
+                ) return@mapNotNull null
                 val effectiveProtocols = channel.protocolsFor(mapping)
                 if (effectiveProtocols.isEmpty()) return@mapNotNull null
                 val route = routes[mapping.publicModelId]
@@ -128,7 +130,10 @@ class UpstreamModelCatalog(
         }
         val modelAccessDenied = configuredModels.isNotEmpty() && !scope.allowsModel(model)
         val accessDenied = modelAccessDenied || (configuredModels.isNotEmpty() && diagnosticModels.isEmpty())
-        val protocolReachable = !accessDenied && diagnosticModels.any { supportsProtocol(protocol, it.channel.protocolsFor(it.mapping)) }
+        val compatibleModels = diagnosticModels.filter { it.channel.canForwardModel(it.mapping) }
+        val protocolReachable = !accessDenied && compatibleModels.any {
+            it.channel.supportsProtocol(protocol, it.channel.protocolsFor(it.mapping))
+        }
         val routeCredentials = route?.let { configuredRouteCredentials(model, it, snapshot) }.orEmpty()
         val candidates = if (route == null || accessDenied) emptyList() else routeCandidates(
             model = model,
@@ -141,7 +146,7 @@ class UpstreamModelCatalog(
         // 只用本模型列表中的静态密钥计算自动恢复提示。
         val retryAt = routeCredentials.asSequence()
             .filter { !accessDenied && !it.routeDisabled && it.channel.enabled }
-            .filter { supportsProtocol(protocol, it.protocols) }
+            .filter { it.channel.supportsProtocol(protocol, it.protocols) }
             .filter { scope.allowsCredential(it.channel.id, it.credential) }
             .mapNotNull { it.credential as? ChannelKeyRecord }
             .filter { it.state == ChannelKeyState.AUTO_TEMPORARY }
@@ -158,6 +163,7 @@ class UpstreamModelCatalog(
             routeFingerprint = route?.routeFingerprint,
             pinnedChannelId = route?.pinnedChannelId,
             preferredChannelIds = route?.preferredChannelIds ?: emptyList(),
+            passthroughModelMismatch = !accessDenied && diagnosticModels.isNotEmpty() && compatibleModels.isEmpty(),
         )
     }
 
@@ -171,7 +177,7 @@ class UpstreamModelCatalog(
         if (entry.routeDisabled || !entry.channel.enabled || entry.protocols.isEmpty() || !entry.credential.isRoutable(now) ||
             !scope.allowsModel(model) || !scope.allowsCredential(entry.channel.id, entry.credential)
         ) return@mapNotNull null
-        if (protocol != null && !supportsProtocol(protocol, entry.protocols)) return@mapNotNull null
+        if (protocol != null && !entry.channel.supportsProtocol(protocol, entry.protocols)) return@mapNotNull null
         RouteCandidate(
             channel = entry.channel.copy(protocols = entry.protocols),
             credential = entry.credential,
@@ -194,6 +200,7 @@ class UpstreamModelCatalog(
             val credential = credentials[identity] ?: return@flatMapIndexed emptyList()
             channel.modelMappings.asSequence()
                 .filter { it.catalogActive && it.publicModelId == model && credential.supports(it.upstreamModel) }
+                .filter(channel::canForwardModel)
                 .sortedBy { it.upstreamModel }
                 .map { mapping ->
                     val override = route.credentialOverrides[identity]
@@ -203,8 +210,8 @@ class UpstreamModelCatalog(
         }
     }
 
-    private fun supportsProtocol(requested: GatewayProtocol, available: List<GatewayProtocol>): Boolean =
-        requested in available || available.any { ProtocolConversion.supports(requested, it) }
+    private fun ChannelRecord.supportsProtocol(requested: GatewayProtocol, available: List<GatewayProtocol>): Boolean =
+        requested in available || (!requestPassthrough && available.any { ProtocolConversion.supports(requested, it) })
 
     private fun credentialIndex(channels: List<ChannelRecord>): Map<CredentialRouteIdentity, UpstreamCredential> {
         val index = HashMap<CredentialRouteIdentity, UpstreamCredential>()

@@ -78,7 +78,7 @@ data class ChannelKeyUpdate(
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
 class ChannelKeyConfigChangedException : RuntimeException("密钥配置已变化，请重新打开渠道编辑页面后再保存")
-class ChannelModelsChangedException : RuntimeException("渠道模型已变化，请重新打开渠道编辑页面后再保存")
+class ChannelModelsChangedException : RuntimeException("渠道模型或透传策略已变化，请重新打开渠道编辑页面后再保存")
 class ChannelModelProtocolsInvalidException(message: String) : RuntimeException(message)
 
 /**
@@ -96,7 +96,8 @@ class ChannelRepository(
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val channelReadColumns = if (includeEgressConfiguration) Channels.columns else Channels.columns -
-        setOf(Channels.egressProxies, Channels.protocolBaseUrls)
+        setOf(Channels.egressProxies, Channels.protocolBaseUrls, Channels.requestPassthrough,
+            Channels.requestPassthroughHeaders, Channels.responsesWebSocket)
 
     private fun channelRows() = Channels.select(channelReadColumns).where { Channels.kind eq "custom" }
 
@@ -165,6 +166,9 @@ class ChannelRepository(
         protocolAuthTypes: Map<String, String> = emptyMap(),
         protocolBaseUrls: Map<String, String> = emptyMap(),
         egressProxies: List<ChannelEgressProxy> = emptyList(),
+        requestPassthrough: Boolean = false,
+        requestPassthroughHeaders: List<String> = emptyList(),
+        responsesWebSocket: Boolean = false,
     ): ChannelRecord = suspendTransaction(database) {
         if (egressProxies.isNotEmpty()) validateChannelEgress(egressProxies, keys.map { it.egressProxyId })
         val storedProtocols = protocols.distinct()
@@ -181,6 +185,9 @@ class ChannelRepository(
             it[Channels.protocols] = storedProtocols.joinToString(",") { protocol -> protocol.value }
             it[Channels.enabled] = enabled
             it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
+            it[Channels.requestPassthrough] = requestPassthrough
+            it[Channels.requestPassthroughHeaders] = Json.encodeToString(requestPassthroughHeaders)
+            it[Channels.responsesWebSocket] = responsesWebSocket
             it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clear = false)
             it[createdAt] = now
@@ -222,6 +229,9 @@ class ChannelRepository(
         protocolBaseUrls: Map<String, String>? = null,
         egressProxies: List<ChannelEgressProxy>? = null,
         expectedModelMappingRevision: Long? = null,
+        requestPassthrough: Boolean? = null,
+        requestPassthroughHeaders: List<String>? = null,
+        responsesWebSocket: Boolean? = null,
     ): ChannelRecord? = suspendTransaction(database) {
         val now = nowMs()
         val existingChannel = channelRows()
@@ -231,6 +241,11 @@ class ChannelRepository(
         if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
             throw ChannelModelsChangedException()
         }
+        // 完整表单会回传三项授权。与模型共用行锁和版本，避免旧表单撤销其他管理员的变更。
+        val policyChanged = (requestPassthrough != null && requestPassthrough != existingChannel[Channels.requestPassthrough]) ||
+            (responsesWebSocket != null && responsesWebSocket != existingChannel[Channels.responsesWebSocket]) ||
+            (requestPassthroughHeaders != null && requestPassthroughHeaders !=
+                Json.decodeFromString<List<String>>(existingChannel[Channels.requestPassthroughHeaders]))
         val storedProtocols = protocols?.distinct()
         if (storedProtocols != null) require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
         val effectiveProtocols = storedProtocols ?: GatewayProtocol.parse(existingChannel[Channels.protocols])
@@ -265,6 +280,9 @@ class ChannelRepository(
             }
             it[Channels.enabled] = enabled
             if (requestOverrides != null) it[Channels.requestOverrides] = Json.encodeToString(requestOverrides)
+            if (requestPassthrough != null) it[Channels.requestPassthrough] = requestPassthrough
+            if (requestPassthroughHeaders != null) it[Channels.requestPassthroughHeaders] = Json.encodeToString(requestPassthroughHeaders)
+            if (responsesWebSocket != null) it[Channels.responsesWebSocket] = responsesWebSocket
             if (quota != null) it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clearQuotaCredential)
             it[updatedAt] = now
@@ -280,14 +298,16 @@ class ChannelRepository(
                 val dormant = modelsForInTransaction(id)
                     .filter { !it.catalogActive && it.upstreamModel !in submitted }
                     .map { pruneDormantProtocols(it, effectiveProtocols) }
-                saveModels(id, preparedMappings + dormant, now)
+                saveModels(id, preparedMappings + dormant, now, forceRevision = policyChanged)
             } else if (storedProtocols != null) {
                 val pruned = currentMappingsForProtocols.map { mapping ->
                     if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
                 }
-                if (pruned != currentMappingsForProtocols) {
-                    saveModels(id, pruned, now)
+                if (policyChanged || pruned != currentMappingsForProtocols) {
+                    saveModels(id, pruned, now, forceRevision = policyChanged)
                 }
+            } else if (policyChanged) {
+                advanceRevision(id, now)
             }
             if (keys != null) saveKeys(id, keys.map { key ->
                 imported[key.egressProxyId]?.let { key.copy(egressProxyId = it) } ?: key
@@ -455,12 +475,16 @@ class ChannelRepository(
                 }
             }
         }
+        advanceRevision(channelId, now)
+        if (mappingsChanged) pruneKeyModels(channelId, desired.values.filter { it.catalogActive }.map { it.upstreamModel }.toSet())
+    }
+
+    private fun advanceRevision(channelId: String, now: Long) {
         val revision = Channels.select(Channels.modelMappingRevision).where { Channels.id eq channelId }.single()[Channels.modelMappingRevision]
         Channels.update({ Channels.id eq channelId }) {
             it[modelMappingRevision] = revision + 1
             it[updatedAt] = now
         }
-        if (mappingsChanged) pruneKeyModels(channelId, desired.values.filter { it.catalogActive }.map { it.upstreamModel }.toSet())
     }
 
     /** 渠道目录收缩时同步清理密钥上已不存在的模型引用。 */
@@ -668,6 +692,11 @@ class ChannelRepository(
         createdAt = row[Channels.createdAt],
         updatedAt = row[Channels.updatedAt],
         requestOverrides = requestOverridesJson.decodeFromString<UpstreamRequestOverrides>(row[Channels.requestOverrides]),
+        requestPassthrough = row.getOrNull(Channels.requestPassthrough) ?: false,
+        responsesWebSocket = row.getOrNull(Channels.responsesWebSocket) ?: false,
+        requestPassthroughHeaders = row.getOrNull(Channels.requestPassthroughHeaders)?.let {
+            Json.decodeFromString<List<String>>(it)
+        }.orEmpty(),
         quota = Json.decodeFromString<ChannelQuotaSettings>(row[Channels.quotaSettings]),
         quotaCredential = row[Channels.quotaCredentialCiphertext].takeIf { it.isNotEmpty() }?.let {
             EncryptedCredential(it, row[Channels.quotaCredentialNonce], row[Channels.quotaCredentialKeyVersion])

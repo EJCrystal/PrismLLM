@@ -17,6 +17,8 @@ import dev.soven.prismllm.config.GatewayConfig
 import dev.soven.prismllm.config.TrustedProxyNetwork
 import dev.soven.prismllm.db.DatabaseFactory
 import dev.soven.prismllm.proxy.GatewayMetrics
+import dev.soven.prismllm.proxy.CODEX_TURN_STATE
+import dev.soven.prismllm.proxy.REASONING_INCLUDED
 import dev.soven.prismllm.proxy.ReasoningCarryCache
 import dev.soven.prismllm.proxy.RequestFinalizer
 import dev.soven.prismllm.proxy.ChannelQuotaCharge
@@ -345,6 +347,7 @@ class GatewayApplication(
     ): RequestBodyCompressionStatus = requestBodyCompressionService.resume(batchSize, pauseMs, scope)
 
     internal val requestDrain = RequestDrain()
+    internal val responsesWebSocketLimits = ResponsesWebSocketLimits(config.responsesWsMaxConnections, config.responsesWsMaxConnectionsPerKey)
     val shuttingDown: Boolean
         get() = requestDrain.shuttingDown
     /** 跨协议携带的 Responses 密封推理，按内容哈希暂存在进程内。 */
@@ -688,6 +691,14 @@ class GatewayApplication(
         app.install(ContentNegotiation) {
             json(gatewayJson)
         }
+        app.install(io.ktor.server.websocket.WebSockets) {
+            maxFrameSize = config.requestBodyLimitBytes
+            pingPeriodMillis = 20_000
+            channels {
+                incoming = bounded(4)
+                outgoing = bounded(16)
+            }
+        }
         app.install(StatusPages) {
             exception<ChannelEgressConfigurationException> { call, cause ->
                 call.markAdminAuditError("invalid_channel_proxy")
@@ -860,7 +871,10 @@ class GatewayApplication(
             allowHeader("X-CSRF-Token")
             allowHeader("X-Request-Id")
             allowHeader("X-Prompt-Cache-Key")
+            allowHeader(CODEX_TURN_STATE)
             allowHeader("traceparent")
+            exposeHeader(CODEX_TURN_STATE)
+            exposeHeader(REASONING_INCLUDED)
             exposeHeader("traceparent")
             exposeHeader("X-Trace-Id")
             exposeHeader("X-Request-Id")

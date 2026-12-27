@@ -25,4 +25,5 @@ data class CandidateSet(
     val routeFingerprint: Long? = null,
     val pinnedChannelId: String? = null,
     val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
+    val passthroughModelMismatch: Boolean = false,
 )

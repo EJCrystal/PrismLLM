@@ -35,7 +35,9 @@ openssl rand -base64 32
 | :--- | :--- | :--- |
 | `SSE_LINE_LIMIT_BYTES` | `4194304` | SSE 单行上限，跨协议仍受原有 1 MiB 事件约束 |
 | `SSE_PREFIX_LIMIT_BYTES` | `2097152` | 首数据行之前暂存的行按 UTF-8 字节累计，每个换行计一字节，不含触发提交的首数据行 |
-| `UPSTREAM_BODY_LIMIT_BYTES` | `33554432` | 普通非流式响应和流式 HTTP 错误体上限。搜索代理单轮仍不超过 8 MiB。上述三项支持 1 至 2147483646 字节，超限不重试 |
+| `UPSTREAM_BODY_LIMIT_BYTES` | `33554432` | 普通非流式响应、流式 HTTP 错误体和上游 WebSocket 单条消息的上限。搜索代理单轮仍不超过 8 MiB。上述三项支持 1 至 2147483646 字节，超限不重试 |
+| `RESPONSES_WS_MAX_CONNECTIONS` | `128` | 单个网关实例的 Responses WebSocket 连接上限，含空闲连接。支持 1 至 100000，达到上限时握手返回 503 |
+| `RESPONSES_WS_MAX_CONNECTIONS_PER_KEY` | `8` | 单个实例每个调用方密钥的 Responses WebSocket 连接上限，支持 1 至 100000。若密钥设置了更小的并发请求上限，则采用该值。达到上限时握手返回 429 |
 | `REQUEST_BODY_LIMIT_BYTES` | `10485760` | 请求体体积上限（默认 10 MB） |
 | `CONNECT_TIMEOUT_MS` | `30000` | 连接上游超时时间（毫秒，默认 30 秒） |
 | `FIRST_TOKEN_TIMEOUT_MS` | `120000` | 流式首数据等待超时（默认 120 秒；变量名沿用，不是等待有语义的文本 Token） |
