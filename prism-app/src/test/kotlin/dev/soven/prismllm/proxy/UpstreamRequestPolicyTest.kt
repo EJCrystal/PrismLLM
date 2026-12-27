@@ -79,6 +79,29 @@ class UpstreamRequestPolicyTest {
     }
 
     @Test
+    fun explicitCodexUserAgentPairsWithIdentityEvenForUserAgentOnlyCatalog() {
+        val incoming = Headers.build {
+            append("User-Agent", "codex-tui/0.179.0")
+            append("Originator", "codex-tui")
+            append("Version", "0.179.0")
+        }
+        val codex = UpstreamHeaderProfiles.defaults.single { it.id == "codex" }
+        val profiles = listOf(codex.copy(headers = mapOf("User-Agent" to "codex-tui/0.180.0")))
+        fun resolve(channel: UpstreamRequestOverrides) = UpstreamRequestPolicy(
+            UpstreamRequestOverrides(), channel, GatewayProtocol.RESPONSES, "bearer", profiles,
+            nativeResponsesHeaders = incoming,
+        ).resolvedHeaders()
+
+        val override = UpstreamRequestOverrides(userAgent = "codex_cli_rs/0.150.0")
+        val resolved = resolve(override)
+        assertEquals("codex_cli_rs", resolved["originator"])
+        assertEquals("0.150.0", resolved["version"])
+        val explicit = resolve(override.copy(headers = mapOf("Originator" to "custom", "Version" to null)))
+        assertEquals("custom", explicit["originator"])
+        assertNull(explicit["version"])
+    }
+
+    @Test
     fun codexForwardingExcludesAmbiguousInvalidAndConnectionSpecificFields() {
         val incoming = Headers.build {
             append("User-Agent", "codex_cli_rs/0.140.0")

@@ -128,7 +128,8 @@ class UpstreamRequestPolicy(
             layer.userAgent?.let { result["user-agent"] = it.takeIf(String::isNotEmpty) }
             layer.headers.forEach { (name, value) -> result[name.lowercase()] = value }
         }
-        if (selectedHeaders.keys.any { it.equals("originator", ignoreCase = true) }) {
+        // A custom Codex catalog may contain only a UA. In native mode result only holds an explicitly set UA.
+        if (clientHeaders != null || selectedHeaders.keys.any { it.equals("originator", ignoreCase = true) }) {
             val identity = CODEX_USER_AGENT.find(result["user-agent"].orEmpty())
             if (identity != null) {
                 val explicit = layers.flatMap { it.headers.keys }.map(String::lowercase).toSet()

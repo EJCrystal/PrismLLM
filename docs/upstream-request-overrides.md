@@ -88,7 +88,7 @@ Claude 预设还提供 `x-app` 和 `x-stainless-*`；Codex 提供 `originator` /
 
 入站和出站都是 Responses，且最终 `headerProfile` 为 `auto`（默认）时，网关会检查 `User-Agent` 和 `originator`。UA 以 Codex 开头且来源为已知的 Codex 客户端（如 `codex-tui`、`codex_exec`、`Codex Desktop`）时，流式和非流式请求都保留原始 UA 和来源。没有显式覆盖时，客户端未发送 `version`，网关也不会从预设或 UA 补入版本号。客户端声明仅用于判断协议兼容性，不能证明调用方身份。
 
-网关只从客户端读取下列附加请求头，并原样转发其中合法、非空、单值且未在 `Connection` 中声明的字段。不会展开客户端值里的模板变量。
+Codex 自动透传只额外读取下列请求头，原样转发其中合法、非空、单值且未在 `Connection` 中声明的字段。客户端值里的模板变量不会被展开。已有的会话亲和和渠道鉴权规则保持不变。例如，使用 `anthropic` 鉴权的渠道仍可从客户端读取 `anthropic-version`。
 
 - 会话和请求关联使用 `session-id`、`session_id`、`thread-id`、`x-client-request-id`、`x-codex-window-id`、`x-codex-turn-metadata`、`x-openai-subagent` 和 `x-codex-parent-thread-id`。
 - 版本及功能协商使用 `version`、`x-codex-beta-features`、`x-codex-exclude`、`x-codex-exclude-stream-fields` 和 `x-openai-internal-codex-responses-lite`。

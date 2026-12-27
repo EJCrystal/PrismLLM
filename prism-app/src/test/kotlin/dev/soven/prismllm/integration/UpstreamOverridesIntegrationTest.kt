@@ -73,8 +73,7 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
         val key = createClientKey()
         testApplication {
             application { app.install(this) }
-            for (stream in listOf(false, true)) {
-                val origin = if (stream) "codex_exec" else "Codex Desktop"
+            suspend fun verify(origin: String, stream: Boolean, lite: Boolean) {
                 val supplied = mapOf(
                     "user-agent" to "$origin/0.180.0 (test)", "originator" to origin,
                     "session-id" to "session-$stream", "thread-id" to "thread-$stream",
@@ -90,8 +89,8 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
                     header("ChatGPT-Account-Id", "private-account")
                     header("X-Codex-Installation-Id", "private-installation")
                     header("X-Codex-Private", "private-extension")
-                    if (stream) header("X-OpenAI-Internal-Codex-Responses-Lite", "true")
-                    val input = if (stream) """[{"type":"additional_tools","tools":[]}]""" else "[]"
+                    if (lite) header("X-OpenAI-Internal-Codex-Responses-Lite", "true")
+                    val input = if (lite) """[{"type":"additional_tools","tools":[]}]""" else "[]"
                     contentType(ContentType.Application.Json)
                     setBody("""{"model":"m1","input":$input,"stream":$stream,"client_metadata":{"originator":"$origin"}}""")
                 }
@@ -101,12 +100,18 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
                 assertNotNull(sent.traceparent)
                 val headers = sent.requestHeaders
                 supplied.forEach { (name, value) -> assertEquals(listOf(value), headers[name], name) }
-                assertEquals(if (stream) listOf("true") else null, headers["x-openai-internal-codex-responses-lite"])
+                assertEquals(if (lite) listOf("true") else null, headers["x-openai-internal-codex-responses-lite"])
                 for (name in listOf("version", "cookie", "chatgpt-account-id", "x-codex-installation-id", "x-codex-private")) {
                     assertNull(headers[name], name)
                 }
                 val metadata = Json.parseToJsonElement(sent.body).jsonObject.getValue("client_metadata").jsonObject
                 assertEquals(origin, metadata.getValue("originator").jsonPrimitive.content)
+            }
+            for (stream in listOf(false, true)) {
+                verify("Codex Desktop", stream, lite = false)
+                verify("codex_exec", stream, lite = true)
+                verify("codex_exec", stream, lite = false)
+                verify("Codex Desktop", stream, lite = true)
             }
         }
     }
