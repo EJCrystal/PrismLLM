@@ -276,17 +276,23 @@ async function closeOccupancy(): Promise<void> {
 const cooldownNow = ref(Date.now())
 let cooldownTimer: ReturnType<typeof setInterval> | null = null
 let cooldownRefreshAt = 0
+/** 只在报告变化时查找最近到期时间，忽略已恢复渠道残留的时间戳。 */
+const nextCooldownExpiry = computed(() => {
+  let next: number | null = null
+  for (const row of healthReport.value?.channels ?? []) {
+    if ((row.coolingCandidates ?? 0) <= 0 || row.cooldownUntil == null) continue
+    if (next == null || row.cooldownUntil < next) next = row.cooldownUntil
+  }
+  return next
+})
 function syncCooldownTimer() {
-  const cooling = automaticRefreshEnabled.value
-    && (healthReport.value?.channels.some(row => (row.coolingCandidates ?? 0) > 0) ?? false)
+  const cooling = automaticRefreshEnabled.value && nextCooldownExpiry.value != null
   if (cooling && cooldownTimer == null) {
     cooldownTimer = setInterval(() => {
+      if (document.hidden || !automaticRefreshEnabled.value) return
       const now = Date.now()
       cooldownNow.value = now
-      const nextExpiry = (healthReport.value?.channels ?? [])
-        .map(row => row.cooldownUntil)
-        .filter((value): value is number => typeof value === 'number')
-        .reduce<number | null>((min, value) => (min == null || value < min ? value : min), null)
+      const nextExpiry = nextCooldownExpiry.value
       // 最近一次冷却到期后重新拉取报告，避免列表长期停留在旧状态；限制刷新频率避免时钟偏快时每秒重复请求。
       // 健康度读取失败时交给 30 秒轮询重试，避免按冷却到期节奏放大失败请求。
       if (nextExpiry != null && now >= nextExpiry && !healthLoading.value && !healthError.value && now - cooldownRefreshAt >= 10_000) {

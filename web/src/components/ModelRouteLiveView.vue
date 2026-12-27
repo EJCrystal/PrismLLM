@@ -15,6 +15,7 @@ import {
   liveCandidateStatus,
   liveSourceKey,
   liveTraceActive,
+  liveTraceDiagnosis,
   liveTraceElapsed,
   liveTraceOutcome,
   liveTraceSpeed,
@@ -1396,6 +1397,7 @@ onBeforeUnmount(() => {
             </button>
 
             <div v-if="selectedTraceKey === traceIdentity(trace)" class="live-trace-detail">
+              <p class="live-diagnosis">{{ liveTraceDiagnosis(trace) }}</p>
               <ol v-if="trace.attempts.length" class="live-attempt-list">
                 <li v-for="(attempt, attemptIndex) in trace.attempts" :key="attempt.index" class="live-attempt-row">
                   <span class="live-attempt-index">#{{ attempt.index }}</span>
@@ -1644,6 +1646,7 @@ onBeforeUnmount(() => {
 .live-trace-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .live-trace-chevron { flex: 0 0 auto; color: var(--muted); transition: transform .18s ease; }
 .live-trace.is-selected .live-trace-chevron { transform: rotate(180deg); }
+.live-diagnosis { margin: 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .live-trace-detail { display: grid; gap: 10px; padding: 12px 13px; border-top: 1px solid var(--glass-line); background: var(--glass-field-strong); }
 .live-attempt-list { list-style: none; display: grid; gap: 6px; margin: 0; padding: 0; }
 .live-attempt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; padding: 8px 10px; border: 1px solid var(--glass-line); border-radius: 8px; background: var(--glass-field); font-size: 11.5px; }

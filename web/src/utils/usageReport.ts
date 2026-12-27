@@ -27,6 +27,25 @@ export function formatUsageCost(value: string | number | null | undefined): stri
   })
 }
 
+/** 每百万 Token 实际混合费用。费用或用量缺失时不给出单价。 */
+export function costPerMillion(row: UsageGroup): number | null {
+  if (row.costCoverageComplete !== true || !row.costUsd?.trim() || !Number.isFinite(row.totalTokens) || row.totalTokens <= 0) return null
+  const price = Number(row.costUsd) * 1_000_000 / row.totalTokens
+  return Number.isFinite(price) && price >= 0 ? price : null
+}
+
+/** 仅对同一模型的可比渠道按其历史用量估算与最低混合单价的差额。 */
+export function compareChannelCosts(rows: UsageGroup[]) {
+  const comparable = rows.flatMap(row => {
+    const rate = costPerMillion(row)
+    return rate == null || row.id === '__unrouted__' ? [] : [{ row, rate }]
+  })
+  if (comparable.length < 2) return null
+  const lowest = comparable.reduce((a, b) => a.rate <= b.rate ? a : b)
+  const difference = comparable.reduce((sum, item) => sum + (item.rate - lowest.rate) * item.row.totalTokens / 1_000_000, 0)
+  return { count: comparable.length, lowest, difference }
+}
+
 export function usageErrorRate(row: Pick<UsageTrend, 'requests' | 'errors'>): number | null {
   return row.requests > 0 ? Math.max(0, Math.min(100, row.errors / row.requests * 100)) : null
 }

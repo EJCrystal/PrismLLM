@@ -38,6 +38,30 @@ export function liveTraceStatusLabel(trace: Pick<RoutingLiveTrace, 'state' | 'fi
   return '成功'
 }
 
+/** 根据实际尝试和路由快照解释路径，不从评分推测跳过原因或显示凭据名称。 */
+export function liveTraceDiagnosis(trace: RoutingLiveTrace): string {
+  const parts: string[] = []
+  const first = trace.attempts[0]
+  const matches = (attempt: typeof first) => (candidate: typeof trace.candidates[number]) =>
+    candidate.channelId === attempt.channelId && candidate.credentialId === attempt.credentialId && candidate.upstreamModel === attempt.upstreamModel
+  const fallback = (attempt: typeof first) => trace.fallbackCandidates?.some(matches(attempt))
+  const rank = first && !fallback(first) ? (trace.candidates ?? []).findIndex(matches(first)) : -1
+  if (rank >= 0) parts.push('首试常规候选第 ' + (rank + 1) + ' 位')
+  if (trace.skipped.length) {
+    const reasons = [...new Set(trace.skipped.map(skip => skipReasonLabel(skip.reason)).filter(Boolean))]
+    parts.push('跳过 ' + trace.skipped.length + ' 次' + (reasons.length ? '（' + reasons.slice(0, 2).join('、') + (reasons.length > 2 ? '等' : '') + '）' : ''))
+  }
+  const switches = trace.attempts.filter(attempt => attempt.failoverFromIndex != null || attempt.failoverReason).length
+  if (switches) parts.push('故障切换 ' + switches + ' 次')
+  else if (trace.attempts.length > 1) parts.push('尝试 ' + trace.attempts.length + ' 次')
+  if (trace.attempts.some(fallback)) {
+    parts.push('使用冷却兜底')
+  }
+  if (!first && !liveTraceActive(trace)) parts.push('未发起上游调用')
+  parts.push(trace.state === 'attempting' ? '正在请求上游' : liveTraceStatusLabel(trace))
+  return parts.join('，') + '。'
+}
+
 export function liveTraceTone(trace: Pick<RoutingLiveTrace, 'state' | 'finishedAt' | 'statusCode' | 'errorCode' | 'attempts'>): LiveTraceTone {
   const outcome = liveTraceOutcome(trace)
   if (outcome === 'active') return 'active'
