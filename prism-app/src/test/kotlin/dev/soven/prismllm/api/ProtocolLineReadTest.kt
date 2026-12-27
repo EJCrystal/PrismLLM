@@ -1,8 +1,7 @@
 package dev.soven.prismllm.api
 
-import dev.soven.prismllm.shared.error.GatewayError
-
 import dev.soven.prismllm.protocol.MAX_PROTOCOL_EVENT_BYTES
+import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.runBlocking
@@ -15,6 +14,33 @@ import kotlin.test.assertNull
 
 @Tag("unit")
 class ProtocolLineReadTest {
+    @Test
+    fun lineLimitChecksUtf8BytesAndAllowsExactBoundaryWithOrWithoutDelimiter() = runBlocking {
+        for (delimiter in listOf("\n", "\r\n", "")) {
+            val line = "中🙂"
+            assertEquals(line, readProtocolLine(ByteReadChannel(line + delimiter), 7))
+            val error = assertFailsWith<GatewayError> { readProtocolLine(ByteReadChannel(line + delimiter), 6) }
+            assertEquals("upstream_event_too_large", error.code)
+        }
+    }
+
+    @Test
+    fun prefixAndBodiesCountUtf8BytesIncludingEmptyLines() = runBlocking {
+        val prefix = SsePrefix(5)
+        prefix.add("中")
+        prefix.add("")
+        assertEquals(listOf("中", ""), prefix.lines.toList())
+        assertEquals("upstream_prefix_too_large", assertFailsWith<GatewayError> { prefix.add("") }.code)
+        prefix.clear()
+        assertEquals(emptyList(), prefix.lines.toList())
+        repeat(5) { prefix.add("") }
+        assertEquals(List(5) { "" }, prefix.lines.toList())
+        assertEquals("中", readBoundedBody(ByteReadChannel("中"), 3))
+        val error = assertFailsWith<GatewayError> { readBoundedBody(ByteReadChannel("中x"), 3) }
+        assertEquals("upstream_response_too_large", error.code)
+        assertFalse(error.retryable)
+    }
+
     @Test
     fun boundedReadsClassifyOversizedLinesWithoutLeakingTheirContents() = runBlocking {
         val data = "data: private-upstream-payload-" + "x".repeat(MAX_PROTOCOL_EVENT_BYTES)
@@ -29,10 +55,10 @@ class ProtocolLineReadTest {
     }
 
     @Test
-    fun unlimitedNativeReadsStillAcceptLinesLargerThanProtocolLimit() = runBlocking {
+    fun boundedNativeReadsStillAcceptLinesLargerThanProtocolLimit() = runBlocking {
         val data = "data: " + "x".repeat(MAX_PROTOCOL_EVENT_BYTES + 32)
         val upstream = ByteReadChannel(data + "\n")
-        assertEquals(data, readProtocolLine(upstream, Int.MAX_VALUE))
-        assertNull(readProtocolLine(upstream, Int.MAX_VALUE))
+        assertEquals(data, readProtocolLine(upstream, 4 * MAX_PROTOCOL_EVENT_BYTES))
+        assertNull(readProtocolLine(upstream, 4 * MAX_PROTOCOL_EVENT_BYTES))
     }
 }

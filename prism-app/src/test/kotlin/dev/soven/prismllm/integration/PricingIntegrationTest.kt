@@ -47,6 +47,20 @@ import kotlin.test.assertTrue
 @Tag("shard-4")
 class PricingIntegrationTest : GatewayIntegrationTestBase() {
 
+    /** 通过管理接口读取假上游的动态参考价，确保集成测试无需访问公共价格目录。 */
+    @Test
+    fun referencePriceUsesLocalCatalog() = testApplication {
+        application { app.install(this) }
+        val (cookie, _) = client.loginAdmin()
+        val response = client.get("/admin/api/model-prices/reference?model=fixture-chat") {
+            header(HttpHeaders.Cookie, cookie)
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val price = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        assertEquals("1.25", price.getValue("inputPricePerMillion").jsonPrimitive.content)
+        assertEquals("3.5", price.getValue("outputPricePerMillion").jsonPrimitive.content)
+    }
+
     @Test
     fun `records request cost from configured model price`() = runBlocking {
         val channel = createChannel("openai", "ok")

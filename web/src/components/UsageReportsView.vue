@@ -22,6 +22,8 @@ import {
   fillTrendBuckets,
   buildTrendSegments,
   formatUsageCost,
+  costPerMillion,
+  compareChannelCosts,
   usageErrorRate,
   usageErrorDistribution,
   usageTrendMax,
@@ -138,6 +140,10 @@ const overallErrorRateText = computed(() => total.value.requests ? `${((total.va
 const cacheHitText = computed(() => formatCacheHit(total.value))
 const activeDimension = computed(() => dimensions.find((item) => item.id === dimension.value) || dimensions[0])
 const dimensionRows = computed<UsageGroup[]>(() => report.value?.[activeDimension.value.key] || [])
+const showRates = computed(() => ['channel', 'model'].includes(dimension.value) &&
+  !loading.value && !refreshing.value && !error.value && !rangeError.value)
+const channelComparison = computed(() => showRates.value && dimension.value === 'channel' && filters.value.model
+  ? compareChannelCosts(dimensionRows.value) : null)
 const trendRows = computed(() => fillTrendBuckets(
   report.value?.trend || [],
   report.value?.from ?? NaN,
@@ -469,25 +475,26 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
   if (quiet) refreshing.value = true
   else loading.value = true
   error.value = ''
-  const previousSpan = Math.max(to - from, 60_000)
+  // 服务端按毫秒闭区间查询，上一周期应与当前周期等长且不重叠。
+  const previousEnd = from - 1
+  const queryFilters = { ...filters.value, timezoneOffsetMinutes: reportTimezoneOffset() }
   comparisonRequests.invalidate()
   try {
     const result = await requests.run(async () => {
       return api.getUsageReport({
         from,
         to,
-        ...filters.value,
-        timezoneOffsetMinutes: reportTimezoneOffset(),
+        ...queryFilters,
       })
     })
     if (!result.isLatest) return
     report.value = result.value
     previousReport.value = null
     void comparisonRequests.run(async () => api.getUsageReport({
-      from: from - previousSpan,
-      to: from,
-      ...filters.value,
-      timezoneOffsetMinutes: reportTimezoneOffset(),
+      summaryOnly: true,
+      from: previousEnd - (to - from),
+      to: previousEnd,
+      ...queryFilters,
     }).catch(() => null)).then((comparison) => {
       if (comparison.isLatest) previousReport.value = comparison.value
     })
@@ -700,6 +707,13 @@ onBeforeUnmount(() => {
             <button v-for="item in dimensions" :key="item.id" type="button" :class="{ active: dimension === item.id }" @click="dimension = item.id">{{ item.label }}</button>
           </div>
         </div>
+        <div v-if="showRates && dimensionRows.length" class="small muted usage-rate-note">
+          <template v-if="channelComparison">
+            {{ filters.model }} 有 {{ channelComparison.count }} 个可比渠道。按最低混合单价（{{ displayName(channelComparison.lowest.row) }}，每百万 Token {{ formatUsageCost(channelComparison.lowest.rate) }}）折算，可比用量的费用差额约 {{ formatUsageCost(channelComparison.difference) }}。
+          </template>
+          <template v-else-if="dimension === 'channel'">{{ filters.model ? '可比渠道不足两个。' : '筛选单个模型后可比较渠道费用。' }}</template>
+          历史混合单价受输入、输出和缓存占比影响，请结合成功率与首 Token 耗时判断。费用或用量不完整时不计算单价。
+        </div>
         <TablePlaceholder v-if="!dimensionRows.length" :empty="true" compact title="该维度没有数据" desc="调整筛选条件或时间范围后再试。" />
         <div v-else-if="dimension === 'error'" v-scroll-hint class="table-scroll">
           <table class="data-table compact-table usage-dimension-table">
@@ -728,7 +742,9 @@ onBeforeUnmount(() => {
                 <td><span class="badge" :class="errorRateTone(row)">{{ errorRate(row) }}</span></td>
                 <td>{{ formatTokensCompact(row.totalTokens) }}<small class="muted"> 入 {{ formatTokensCompact(row.inputTokens) }} / 出 {{ formatTokensCompact(row.outputTokens) }}<template v-if="row.inputTokens > 0 && row.cachedTokens > 0"> · 缓存 {{ formatCacheHit(row) }}</template></small></td>
                 <td>{{ latency(row.avgTotalMs) }}<small class="muted"> 首 token {{ latency(row.avgFirstTokenMs) }}</small></td>
-                <td class="small"><span class="usage-exact-cost" tabindex="0" :data-exact="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'" :aria-label="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'">{{ costText(row) }}</span></td>
+                <td class="small"><span class="usage-exact-cost" tabindex="0" :data-exact="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'" :aria-label="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'">{{ costText(row) }}</span>
+                  <small v-if="showRates" class="muted usage-unit-price">每百万 Token {{ formatUsageCost(costPerMillion(row)) }}</small>
+                </td>
               </tr>
             </tbody>
           </table>

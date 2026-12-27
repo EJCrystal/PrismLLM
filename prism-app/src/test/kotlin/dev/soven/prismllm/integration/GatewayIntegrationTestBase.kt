@@ -123,6 +123,7 @@ abstract class GatewayIntegrationTestBase {
         if (::app.isInitialized) app.close()
     }
 
+    /** 确认超限正文被拒绝，且响应头到达不会被计为首 token。 */
     protected suspend fun assertOversizedSearchResponseRejected(scenario: String) {
         app.webSearchSettingsRepository.save(
             WebSearchSettingsRecord(
@@ -153,6 +154,9 @@ abstract class GatewayIntegrationTestBase {
             assertEquals(HttpStatusCode.BadGateway, response.status, body)
             assertTrue(body.contains("upstream_invalid_response"), "BODY=[$body]")
             assertTrue(body.contains("上限"), "BODY=[$body]")
+            val log = awaitRequestLog()
+            assertNull(log.firstTokenMs)
+            assertNull(log.attempts.single().firstTokenMs)
         }
     }
 
@@ -346,6 +350,7 @@ abstract class GatewayIntegrationTestBase {
         health = HealthPolicy(slowFirstTokenMs = 600_000, slowP50FirstTokenMs = 300_000),
         keyAutoRecoveryIntervalMs = keyAutoRecoveryIntervalMs,
         upstreamHeaderRefreshEnabled = false,
+        modelPriceCatalogUrl = fake.baseUrl + "/catalog.json",
         upstreamHeaderRefreshIntervalMs = 3_600_000,
     )
 

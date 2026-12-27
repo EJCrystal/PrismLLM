@@ -642,6 +642,24 @@ export interface ClientKeyOccupancy {
   concurrentRequests: number
 }
 
+/** 单个网关进程的采样结果。时间用毫秒，容量用字节。 */
+export interface RuntimeStatus {
+  sampledAt: number
+  uptimeMs: number
+  heapUsedBytes: number
+  heapMaxBytes?: number | null
+  gcTimeMs?: number | null
+  activeConnections: number
+  maxConnections: number
+  waitingConnections: number
+  activeStreams: number
+  pendingWrites: number
+  unpersistedWrites: number
+  oldestPendingMs: number
+  storageReady: boolean
+  diskFreeBytes?: number | null
+}
+
 export interface RuntimeOccupancy {
   sampledAt: number
   channels: ChannelOccupancy[]
@@ -753,6 +771,7 @@ export interface UsageTotal extends UsageDimensions, UsageCosts {
 }
 
 export interface UsageGroup extends UsageDimensions, UsageCosts {
+  costCoverageComplete?: boolean
   id: string
   name: string | null
   failovers: number
@@ -1470,6 +1489,7 @@ export interface RequestLogFilterOptions {
 }
 
 export interface UsageReportQuery {
+  summaryOnly?: boolean
   from: number
   to: number
   clientKeyId?: string | null

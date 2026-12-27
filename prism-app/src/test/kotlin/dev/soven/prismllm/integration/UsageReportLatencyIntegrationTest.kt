@@ -10,6 +10,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Tag
@@ -22,6 +23,31 @@ import kotlin.test.assertNull
 @Tag("integration")
 @Tag("shard-4")
 class UsageReportLatencyIntegrationTest : GatewayIntegrationTestBase() {
+    /** 环比只读取同筛选条件下的汇总，拒绝歧义参数和溢出时间跨度。 */
+    @Test
+    fun summaryEndpointRetainsFiltersAndRequiresAdmin() = testApplication {
+        application { app.install(this) }
+        val now = System.currentTimeMillis()
+        app.requestLogRepository.insert(requestLog("first", now).copy(upstreamModel = "first"))
+        app.requestLogRepository.insert(requestLog("second", now).copy(upstreamModel = "second"))
+        val url = "/admin/api/usage-report"
+        assertEquals(HttpStatusCode.Unauthorized, client.get("$url?summaryOnly=true").status)
+        val (cookie, _) = client.loginAdmin()
+        for (params in listOf("summaryOnly=1", "summaryOnly=", "from=${Long.MIN_VALUE}&to=${Long.MAX_VALUE}")) {
+            val invalid = client.get("$url?$params") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.BadRequest, invalid.status, params)
+        }
+        val response = client.get("$url?model=first&summaryOnly=true&from=$now&to=$now") {
+            header(HttpHeaders.Cookie, cookie)
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val json = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        assertEquals("1", json.getValue("total").jsonObject.getValue("requests").jsonPrimitive.content)
+        for (key in listOf("trend", "byClientKey", "byModel", "byChannel", "byChannelKey", "byProtocol", "byErrorCode")) {
+            assertEquals(0, json.getValue(key).jsonArray.size, key)
+        }
+    }
+
     @Test
     fun percentilesIncludeRecoveredSuccessAndExcludeUnsuccessfulOutcomes() = runBlocking {
         val now = System.currentTimeMillis()
@@ -42,6 +68,10 @@ class UsageReportLatencyIntegrationTest : GatewayIntegrationTestBase() {
             base.copy(requestId = "invalid-latency", totalMs = -1),
         ).forEach { app.requestLogRepository.insert(it) }
         val total = app.requestLogRepository.report(UsageReportQuery(now - 1, now + 1)).total
+        val summary = app.requestLogRepository.report(UsageReportQuery(now - 1, now + 1), summaryOnly = true)
+        assertEquals(total.copy(successfulLatencySamples = 0, p50TotalMs = null, p90TotalMs = null, p99TotalMs = null), summary.total)
+        assertEquals(emptyList(), summary.trend)
+        assertEquals(emptyList(), summary.byChannel)
         assertEquals(12L, total.requests)
         assertEquals(4L, total.successfulLatencySamples)
         assertEquals(250.0, total.p50TotalMs)

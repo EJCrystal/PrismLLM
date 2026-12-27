@@ -9,6 +9,39 @@ import kotlin.test.assertTrue
 
 @Tag("unit")
 class GatewayMetricsTest {
+    /** 连接池在运行时汇入同一个抓取端点，停止后不再持有应用的注册表。 */
+    @Test
+    fun poolMetricsDetachFromApplicationOnClose() {
+        val metrics = GatewayMetrics()
+        val pool = metrics.poolRegistry
+        metrics.use {
+            pool.counter("pool.test").increment()
+            assertTrue(it.scrape().contains("pool_test_total 1.0"))
+        }
+        assertTrue(pool.registries.isEmpty())
+        assertTrue(pool.isClosed)
+    }
+
+    /** 告警阈值与更高的有限桶应同时出现在实际抓取结果中。 */
+    @Test
+    fun streamGaugeAndFirstDataHistogramMatchAlertRules() {
+        GatewayMetrics().use { metrics ->
+            assertTrue(metrics.scrape().contains("gateway_active_streams 0.0"))
+            metrics.activeStreams.incrementAndGet()
+            metrics.firstToken("model", "channel", 31_000)
+            val output = metrics.scrape()
+            assertTrue(output.contains("gateway_active_streams 1.0"))
+            assertTrue(output.contains("gateway_ttft_seconds_count{"))
+            val buckets = output.lineSequence()
+                .filter { it.startsWith("gateway_ttft_seconds_bucket{") }
+                .associate { it.substringAfter("le=\"").substringBefore('"') to it.substringAfterLast(' ').toDouble() }
+            assertEquals(0.0, buckets["30.0"])
+            assertEquals(1.0, buckets["120.0"])
+            metrics.activeStreams.decrementAndGet()
+            assertTrue(metrics.scrape().contains("gateway_active_streams 0.0"))
+        }
+    }
+
     @Test
     fun `exports request outcomes latency quota and upstream health`() {
         val metrics = GatewayMetrics()

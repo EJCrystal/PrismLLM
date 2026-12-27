@@ -43,6 +43,40 @@ describe('usage reports layout and contracts', () => {
     return new JSDOM(html + (context.teleports?.body || '')).window.document
   }
 
+  it('only compares full samples of a single model and hides stale estimates', async () => {
+    const row = { ...group, id: 'a', name: '渠道甲', costCoverageComplete: true, totalTokens: 500000, costUsd: '2' }
+    const data = { ...report(), byChannel: [row, { ...row, id: 'b', name: '渠道乙', totalTokens: 1000000 }, { ...row, id: 'c', costCoverageComplete: false }] }
+    const configure = state => { state.dimension.value = 'channel' }
+    const all = await render(data, configure)
+    assert.match(all.querySelector('.usage-rate-note').textContent, /筛选单个模型/)
+    const filter = state => { configure(state); state.filters.value.model = 'model-a' }
+    const single = await render(data, filter)
+    assert.match(single.querySelector('.usage-rate-note').textContent, /2 个可比渠道.*渠道乙.*差额约 \$1.00/)
+    assert.deepEqual([...single.querySelectorAll('.usage-unit-price')].map(el => el.textContent), ['每百万 Token $4.00', '每百万 Token $2.00', '每百万 Token —'])
+    for (const flag of ['loading', 'refreshing', 'error', 'rangeError']) {
+      const stale = await render(data, state => { filter(state); state[flag].value = true })
+      assert.equal(stale.querySelector('.usage-rate-note'), null)
+    }
+  })
+
+  it('requests a non-overlapping summary for the previous period with identical filters', async () => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    const original = api.getUsageReport
+    const queries = []
+    api.getUsageReport = async query => { queries.push(query); return report() }
+    try {
+      let state
+      await render(report(), value => { state = value })
+      state.filters.value.model = 'one'
+      await state.load({ range: { from: 1000000, to: 1001000 } })
+      assert.equal(queries.length, 2)
+      assert.equal(queries[0].model, 'one')
+      assert.deepEqual(queries[1], { ...queries[0], from: 998999, to: 999999, summaryOnly: true })
+    } finally {
+      api.getUsageReport = original
+    }
+  })
+
   it('merges filters and embeds comparison in KPI cards without runtime summary', async () => {
     const document = await render(report(), state => { state.previousReport.value = report({ requests: 80, costUsd: '300' }) })
     assert.equal(document.querySelectorAll('.usage-filter-control').length, 1)

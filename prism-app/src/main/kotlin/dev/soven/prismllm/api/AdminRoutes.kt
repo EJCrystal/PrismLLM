@@ -74,7 +74,6 @@ import dev.soven.prismllm.shared.domain.parseDailyCostLimit
 import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import dev.soven.prismllm.requestlog.domain.ChannelCooldownSummary
 import dev.soven.prismllm.requestlog.domain.healthWindows
-import dev.soven.prismllm.requestlog.domain.UsageReportQuery
 import dev.soven.prismllm.resilience.CandidateCooldown
 import dev.soven.prismllm.security.AdminSessions
 import dev.soven.prismllm.security.credentialFingerprint
@@ -138,6 +137,8 @@ fun Route.adminRoutes(app: GatewayApplication) {
     val channelUpdateMutex = Mutex()
     route("/admin/api") {
         adminEventRoutes(app)
+        runtimeStatusRoutes(app)
+        usageReportRoutes(app)
         routingLiveRoutes(app)
         modelCredentialRoutes(app)
         notificationRoutes(app)
@@ -1685,27 +1686,6 @@ fun Route.adminRoutes(app: GatewayApplication) {
         get("/request-logs/filter-options") {
             call.requireAdmin(app)
             call.respond(app.requestLogRepository.filterOptions(call.requestLogQuery()))
-        }
-
-        get("/usage-report") {
-            call.requireAdmin(app)
-            val now = System.currentTimeMillis()
-            val to = call.queryLongOrNull("to") ?: now
-            val from = call.queryLongOrNull("from") ?: (to - 7 * 86_400_000L)
-            if (from > to) throw badRequest("invalid_report_range", "报表开始时间不能晚于结束时间")
-            if (to - from > 30 * 86_400_000L) throw badRequest("invalid_report_range", "报表时间范围不能超过 30 天")
-            val report = app.requestLogRepository.report(
-                UsageReportQuery(
-                    from = from,
-                    to = to,
-                    clientKeyId = call.request.queryParameters["clientKeyId"]?.takeIf { it.isNotBlank() },
-                    channelId = call.request.queryParameters["channelId"]?.takeIf { it.isNotBlank() },
-                    model = call.request.queryParameters["model"]?.takeIf { it.isNotBlank() },
-                    protocol = call.request.queryParameters["protocol"]?.takeIf { it.isNotBlank() },
-                    timezoneOffsetMinutes = call.queryInt("timezoneOffsetMinutes", default = 0, min = -840, max = 840),
-                ),
-            )
-            call.respond(report.toResponse())
         }
 
         get("/request-log-retention") {

@@ -27,6 +27,7 @@ PrismLLM 是 Maven 模块化单体：`prism-app` 负责组装运行时并承载 
 ## 组合根与边界
 
 - `prism-app` 是组合根，负责把路由、仓储、策略与服务装配为可运行服务。数据面和管理面的 HTTP 路由、跨模块请求编排及集成测试有意留在这里；不按旧包目录图把这些职责拆散到领域模块。
+- 在 `prism-app` 内，`ProxyRoutes` 负责请求编排和故障转移。`UpstreamRequestPreparation` 准备上游请求，`UpstreamResponseReader` 执行有界读取，`StreamResponseHandler` 和 `JsonResponseHandler` 分别处理流式与非流式响应。搜索代理与上游错误映射分别由 `SearchProxy` 和 `UpstreamErrors` 处理。
 - 独立模块提供可复用的领域、协议、持久化或策略能力，不因此自动拥有对应的 HTTP 路由。管理台也不直接访问数据库或共享 Kotlin 类型，只依赖管理 API 契约。
 - 请求来源元数据由 `prism-app` 从 Ktor 请求中解析，再交给请求日志流程；日志写入与持久化由 `prism-request-log` 承载。请求日志来源 IP 仅在直连对端属于 `TRUSTED_PROXY_CIDRS` 时采信转发头，解析顺序与链处理见 [已接受的边界](../CONTEXT.md#已接受的边界)。访问日志 User-Agent 上限为 512 字符；请求日志复用 IP 解析，但 User-Agent 单独清理并限制为 300 字符。管理操作审计独立记录直连对端地址，不复用请求日志的转发头解析规则。
 

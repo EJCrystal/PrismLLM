@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { usageChartBucketRange } from '../src/utils/usageChart'
 import {
   usageCostAmount,
+  costPerMillion,
+  compareChannelCosts,
   formatUsageCost,
   usageErrorRate,
   usageErrorDistribution,
@@ -17,6 +19,20 @@ import {
 } from '../src/utils/usageReport'
 
 describe('usageReport: 用量报表展示', () => {
+  it('缺价、缺用量和未路由的记录不参与渠道估算，保留真实零价', () => {
+    const row = { id: 'a', costUsd: '1.5', totalTokens: 500000, costCoverageComplete: true }
+    const free = { ...row, id: 'b', costUsd: '0' }
+    assert.equal(costPerMillion(row), 3)
+    assert.equal(costPerMillion(free), 0)
+    for (const invalid of [{ costUsd: null }, { costUsd: ' ' }, { costUsd: 'NaN' }, { costUsd: '-1' }, { totalTokens: 0 }, { totalTokens: Infinity }, { costCoverageComplete: false }, { costCoverageComplete: undefined }]) {
+      assert.equal(costPerMillion({ ...row, ...invalid }), null)
+    }
+    assert.equal(compareChannelCosts([row, { ...free, id: '__unrouted__' }]), null)
+    assert.deepEqual(compareChannelCosts([row, free, { ...row, id: 'c', costCoverageComplete: false }]), {
+      count: 2, lowest: { row: free, rate: 0 }, difference: 1.5,
+    })
+  })
+
   it('费用显示保留可读精度，微额费用不被舍入为免费', () => {
     assert.equal(formatUsageCost('387.92887372'), '$387.93')
     assert.equal(formatUsageCost('0.01234567'), '$0.0123')

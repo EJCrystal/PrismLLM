@@ -6,9 +6,11 @@ import io.micrometer.core.instrument.Timer
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.Tags
 import io.micrometer.core.instrument.binder.MeterBinder
+import io.micrometer.core.instrument.composite.CompositeMeterRegistry
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import org.slf4j.LoggerFactory
+import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -20,8 +22,17 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class GatewayMetrics : AutoCloseable {
     val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
+
+    /**
+     * HikariCP 的线程本地缓存可能比连接池存活更久。关闭时解除转发，避免连接条目
+     * 通过 Ktor 注册的 MeterFilter 持有整个应用，同时保留统一的 Prometheus 出口。
+     */
+    internal val poolRegistry = CompositeMeterRegistry().add(registry)
+
     private val logger = LoggerFactory.getLogger(GatewayMetrics::class.java)
     private val closeableMeterBinders = mutableListOf<AutoCloseable>()
+    /** 已识别为流式的在途请求，包含等待首数据、故障转移和发送响应阶段。 */
+    internal val activeStreams = java.util.concurrent.atomic.AtomicInteger()
     private val databaseReadyValue = AtomicReference(0.0)
     private val adminAuditWriteFailures =
         registry.counter("gateway_admin_audit_write_failures_total")
@@ -37,6 +48,7 @@ class GatewayMetrics : AutoCloseable {
         }
 
     init {
+        Gauge.builder("gateway_active_streams", activeStreams) { it.get().toDouble() }.register(registry)
         Gauge.builder("gateway_database_ready", databaseReadyValue) { it.get() }
             .description("Database readiness status")
             .register(registry)
@@ -57,10 +69,13 @@ class GatewayMetrics : AutoCloseable {
             .record(durationMs, TimeUnit.MILLISECONDS)
     }
 
+    /** 记录首 token 延迟，保留 30 秒告警桶以及阈值以上的有限桶。 */
     fun firstToken(alias: String, channel: String, millis: Long) {
         Timer.builder("gateway_ttft_seconds")
             .description("Time to first token")
             .publishPercentileHistogram()
+            .serviceLevelObjectives(Duration.ofSeconds(30))
+            .maximumExpectedValue(Duration.ofSeconds(120))
             .tags(Tags.of("alias", alias, "channel", channel))
             .register(registry)
             .record(millis, TimeUnit.MILLISECONDS)
@@ -179,6 +194,8 @@ class GatewayMetrics : AutoCloseable {
     }
 
     override fun close() {
+        poolRegistry.remove(registry)
+        poolRegistry.close()
         val bindersToClose = closeableMeterBinders.toList()
         closeableMeterBinders.clear()
         bindersToClose.forEach { binder ->

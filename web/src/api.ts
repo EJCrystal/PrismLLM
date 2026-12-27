@@ -76,6 +76,7 @@ import type {
   RequestLog,
   RetentionPolicy,
   RuntimeOccupancy,
+  RuntimeStatus,
   UpstreamRequestOverrides,
   UpstreamRequestSettings,
   UsageReport,
@@ -222,6 +223,7 @@ export const api = {
   getRoutingLive: (options: RequestOptions = {}) => request<RoutingLiveSnapshot>('/routing/live', options),
 
   listChannels: (options: RequestOptions = {}) => requestList<Channel>('/channels', options),
+  getRuntimeStatus: (options: RequestOptions = {}) => request<RuntimeStatus>('/runtime-status', options),
   getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),
   getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthReport>('/channel-health?' + new URLSearchParams({ window }), options, 2),
   getChannelHealthDetail: (id: string, window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthDetail>(`/channels/${encodeURIComponent(id)}/health?` + new URLSearchParams({ window }), options, 2),
@@ -412,13 +414,14 @@ export const api = {
     return request<RequestLogFilterOptions>('/request-logs/filter-options?' + params)
   },
   getRequestLogBody: (id: number) => request<{ body: string }>('/request-logs/' + id + '/body'),
-  getUsageReport: ({ from, to, clientKeyId = null, channelId = null, model = null, protocol = null, timezoneOffsetMinutes = 0 }: UsageReportQuery, options: RequestOptions = {}) => {
+  getUsageReport: ({ from, to, clientKeyId = null, channelId = null, model = null, protocol = null, timezoneOffsetMinutes = 0, summaryOnly = false }: UsageReportQuery, options: RequestOptions = {}) => {
     const params = new URLSearchParams({ from: String(from), to: String(to) })
     if (clientKeyId) params.set('clientKeyId', clientKeyId)
     if (channelId) params.set('channelId', channelId)
     if (model) params.set('model', model)
     if (protocol) params.set('protocol', protocol)
     if (timezoneOffsetMinutes) params.set('timezoneOffsetMinutes', String(timezoneOffsetMinutes))
+    if (summaryOnly) params.set('summaryOnly', 'true')
     return request<UsageReport>(`/usage-report?${params}`, options)
   },
   getRetentionPolicy: () => request<RetentionPolicy>('/request-log-retention'),

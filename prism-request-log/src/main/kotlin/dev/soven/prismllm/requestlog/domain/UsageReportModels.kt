@@ -48,6 +48,8 @@ data class UsageGroup(
     val avgFirstTokenMs: Long? = null,
     val avgTotalMs: Long? = null,
     val costUsd: BigDecimal?,
+    /** 仅当组内每条记录都有费用及总 Token 时，允许按百万 Token 比较。 */
+    val costCoverageComplete: Boolean = false,
 )
 
 data class UsageTrendPoint(

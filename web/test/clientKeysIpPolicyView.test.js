@@ -1,6 +1,7 @@
 import { after, afterEach, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
@@ -47,7 +48,7 @@ describe('调用方密钥页面 IP 规则交互', () => {
     await nextTick()
   }
   before(async () => {
-    server = await createServer({ root: new URL('..', import.meta.url).pathname, configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' })
+    server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' })
     const loaded = (await server.ssrLoadModule('/src/components/ClientKeysView.vue')).default
     toasts = (await server.ssrLoadModule('/src/toast.ts')).toasts
     const { descriptor } = parse(readFileSync(new URL('../src/components/ClientKeysView.vue', import.meta.url), 'utf8'))

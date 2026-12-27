@@ -349,7 +349,8 @@ class GatewayApplication(
         get() = requestDrain.shuttingDown
     /** 跨协议携带的 Responses 密封推理，按内容哈希暂存在进程内。 */
     val reasoningCarryCache = ReasoningCarryCache()
-    val databaseFactory = DatabaseFactory(config)
+    val metrics = GatewayMetrics()
+    val databaseFactory = DatabaseFactory(config, metrics.poolRegistry)
     val credentialCipher = CredentialCipher(config.masterKey)
     val notificationRepository = NotificationRepository(databaseFactory.database)
     val notificationCredentials = NotificationCredentials(notificationRepository, credentialCipher)
@@ -465,8 +466,10 @@ class GatewayApplication(
         policy = config.cooldown,
         onChange = cooldownStateWriter::submit,
     )
-    val metrics = GatewayMetrics()
     init {
+        io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_oldest_seconds", durableWriteOutbox) {
+            it.oldestPendingMillis() / 1_000.0
+        }.register(metrics.registry)
         io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_pending", durableWriteOutbox) {
             it.pendingCount().toDouble()
         }.register(metrics.registry)
@@ -579,6 +582,7 @@ class GatewayApplication(
     private val logRetentionMutex = Mutex()
     private val keyAutoRecoveryJob = AtomicReference<Job?>(null)
 
+    internal val channelProxyClients = dev.soven.prismllm.proxy.ChannelProxyClients(config.connectTimeoutMs)
     val httpClient = httpClientOverride ?: HttpClient(Java) {
         install(HttpTimeout) {
             connectTimeoutMillis = config.connectTimeoutMs
@@ -627,7 +631,7 @@ class GatewayApplication(
         timeoutMs = config.iqJudgeTimeoutMs,
     )
 
-    val modelPriceReferenceService = ModelPriceReferenceService(httpClient)
+    val modelPriceReferenceService = ModelPriceReferenceService(httpClient, catalogUrl = config.modelPriceCatalogUrl)
     val upstreamHeaderCatalogService = UpstreamHeaderCatalogService(
         httpClient = httpClient,
         repository = upstreamHeaderCatalogRepository,
@@ -1182,11 +1186,11 @@ class GatewayApplication(
         try {
             durableWriteOutbox.append(payload)
         } catch (cause: IOException) {
-            replayPendingWrites()
+            if (databaseFactory.ping()) durableWriteOutbox.replayImmediate(payload, ::replayDurableWrite)
             if (durableWriteOutbox.isUnpersisted(payload.id)) throw cause
             return
         }
-        if (replayImmediately) replayPendingWrites()
+        if (replayImmediately && databaseFactory.ping()) durableWriteOutbox.replayImmediate(payload, ::replayDurableWrite)
     }
 
     internal suspend fun persistAdminAudit(audit: DurableAdminAudit) {
@@ -1221,6 +1225,7 @@ class GatewayApplication(
         iqJudgeRegistry.close()
         accountEgressClients.values.forEach { runCatching { it.close() } }
         accountEgressClients.clear()
+        channelProxyClients.close()
         httpClient.close()
         searchHttpClient.close()
         channelQuotaService.close()

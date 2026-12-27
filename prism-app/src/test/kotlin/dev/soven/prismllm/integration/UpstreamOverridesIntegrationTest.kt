@@ -1,6 +1,5 @@
 package dev.soven.prismllm.integration
 
-import dev.soven.prismllm.db.DatabaseFactory
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
@@ -40,6 +39,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
 import java.sql.DriverManager
+import java.sql.SQLException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -861,20 +861,26 @@ class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(cleared, UpstreamRequestSettingsRepository(app.databaseFactory.database).load())
     }
 
+    /** PostgreSQL 拒绝更新时，缓存和数据库都应保留上一次提交的快照。 */
     @Test
     @Tag("upstream-request-overrides")
     fun failedGlobalSettingsSavePreservesTheCachedSnapshot() = runBlocking {
-        // 用独立连接池模拟数据库故障，避免关闭基类共享的 app.databaseFactory。
-        val failingFactory = DatabaseFactory(config())
-        try {
-            val repository = UpstreamRequestSettingsRepository(failingFactory.database)
-            val saved = repository.save(UpstreamRequestOverrides(userAgent = "working-UA"))
-            failingFactory.close()
-            assertSame(saved, repository.load(), "缓存命中不应访问数据库")
-            assertFailsWith<java.sql.SQLException> { repository.save(UpstreamRequestOverrides(userAgent = "failed-UA")) }
-            assertSame(saved, repository.load(), "失败的写入不应替换快照")
-        } finally {
-            failingFactory.close()
+        val repository = app.upstreamRequestSettingsRepository
+        val saved = repository.save(UpstreamRequestOverrides(userAgent = "working-UA"))
+        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute("alter table upstream_request_settings add constraint reject_test_write check (id < 0) not valid")
+                try {
+                    val error = assertFailsWith<SQLException> {
+                        repository.save(UpstreamRequestOverrides(userAgent = "failed-UA"))
+                    }
+                    assertEquals("23514", error.sqlState)
+                    assertSame(saved, repository.load(), "失败的写入不应替换快照")
+                    assertEquals(saved, UpstreamRequestSettingsRepository(app.databaseFactory.database).load())
+                } finally {
+                    statement.execute("alter table upstream_request_settings drop constraint reject_test_write")
+                }
+            }
         }
     }
 
