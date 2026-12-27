@@ -47,6 +47,30 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
     private val unrestricted = """{"channels":{"mode":"unrestricted","ids":[]},"channelKeys":{"mode":"unrestricted","keys":[]},"models":{"mode":"unrestricted","ids":[]}}"""
 
     @Test
+    fun previewDistinguishesHttpStreamAndSocketWithoutConsumingQuota() = runBlocking {
+        val protocols = listOf(GatewayProtocol.RESPONSES)
+        createChannelWithBaseUrl("http-only", fake.baseUrl + "/ok/v1", protocols, requestPassthrough = true)
+        createChannelWithBaseUrl("both", fake.baseUrl + "/ok/v1", protocols, requestPassthrough = true, responsesWebSocket = true)
+        testApplication {
+            application { app.install(this) }
+            val auth = client.loginAdmin()
+            val id = client.create(auth).id()
+            suspend fun preview(transport: String) = client.get(
+                "/admin/api/client-keys/$id/route-preview?model=m1&protocol=responses&transport=$transport",
+            ) { authenticate(auth) }
+            for (mode in listOf("http", "sse")) {
+                assertEquals(2, preview(mode).objectBody(HttpStatusCode.OK).getValue("candidates").jsonArray.size)
+            }
+            val result = preview("websocket").objectBody(HttpStatusCode.OK)
+            assertTrue(result.getValue("candidates").jsonArray.single().jsonPrimitive.content.startsWith("both · "))
+            assertTrue(result.getValue("excluded").jsonArray.single().jsonPrimitive.content.startsWith("http-only · "))
+            assertEquals(HttpStatusCode.BadRequest, preview("invalid").status)
+            assertEquals(0, app.requestLimitService.clientKeyUsage(id).currentMinuteRequests)
+            assertTrue(fake.requests.isEmpty())
+        }
+    }
+
+    @Test
     fun legacyUpdateMergesOmittedStrictFlagWithLockedRow() = runBlocking {
         val keys = app.clientKeyRepository
         val stale = keys.create("old", "hash", "prefix", true, null)

@@ -120,6 +120,12 @@ internal class RequestFinalizer(
         snapshot: ResolvedModelPrice? = null,
         snapshotCaptured: Boolean = false,
     ): RequestLogRecord {
+        // 不同尝试可能使用不同渠道价格、阶梯和缓存折扣，不能按末次价格重算总用量。
+        val bills = record.attempts.filterNot { it.skipped }.mapNotNull { it.billing }
+        if (bills.size > 1) {
+            val amount = bills.mapNotNull { it.costUsd?.toBigDecimal() }.reduceOrNull(BigDecimal::add)
+            return record.copy(costAmount = amount, costCurrency = amount?.let { "USD" })
+        }
         val price = if (snapshotCaptured) snapshot else resolvePrice(record)
         price ?: return record
         // BillingCalculator 的统一计价入口拒绝非 USD 价格；新请求保持费用未知，不把原币金额当美元结算。

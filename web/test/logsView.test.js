@@ -275,6 +275,22 @@ describe('request log hierarchy', () => {
     assert.ok(document.querySelector('.logs-filter-controls [aria-label^="按请求结果筛选"]'))
   })
 
+  it('按尝试展示透传细节和部分计价，不套用最后一次单价', async () => {
+    const selected = fixture({ upstreamAttempts: 2, costAmount: '0.12', attempts: [
+      { index: 1, elapsedMs: 20, statusCode: 429, billing: { costUsd: null } },
+      { index: 2, elapsedMs: 30, statusCode: 200, committed: true, forwardingMode: 'passthrough',
+        forwarding: { transport: 'sse', queryHandling: 'filtered', filteredHeaders: 3, forwardedHeaders: 2, bodyHandling: 'original' },
+        billing: { costUsd: '0.12000000', inputTokens: 4, outputTokens: 2 } },
+    ] })
+    const page = await render([selected], selected)
+    const detail = page.querySelector('[role="dialog"]')
+    assert.match(detail.textContent, /部分尝试未计价/)
+    assert.match(detail.textContent, /已过滤查询参数/)
+    assert.match(detail.textContent, /请求头转发 2 项，过滤 3 项/)
+    assert.ok(detail.textContent.includes('0.12000000 USD'))
+    assert.equal(detail.querySelector('.detail-price-snapshot'), null)
+  })
+
   it('hides inapplicable error fields and collapses only single successful attempts', async () => {
     const selected = fixture({ attempts: [{ index: 1, statusCode: 200, elapsedMs: 50, committed: true }] })
     const document = await render([selected], selected)

@@ -33,6 +33,29 @@ import kotlin.test.assertSame
 @Tag("unit")
 class RequestFinalizerTest {
     @Test
+    fun crossChannelCostsUseEachSnapshotAndIgnoreSkippedRoutes() = runBlocking {
+        val usage = dev.soven.prismllm.shared.domain.Usage(10000, 0, null, null, null, 10000)
+        fun attempt(index: Int, rate: String?) = dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord(
+            index = index, elapsedMs = 1, skipped = index == 0,
+            billing = if (index == 0) null else dev.soven.prismllm.api.attemptBilling(usage, rate?.let(::price), index == 2),
+        )
+        val logs = mutableListOf<RequestLogRecord>()
+        val charges = mutableListOf<BigDecimal>()
+        val finalizer = RequestFinalizer(
+            resolvePrice = { error("do not reprice retries") },
+            settleUsage = { _, _, cost -> charges.add(cost) }, recordMetrics = {}, submitRecord = logs::add,
+            onFailure = { _, _, cause -> throw cause },
+        )
+        for (first in listOf("10", null)) {
+            val attempts = listOf(attempt(1, first), attempt(0, null), attempt(2, "2"))
+            finalizer.finish(record().copy(attempts = attempts), lease())
+        }
+        assertEquals(listOf(BigDecimal("0.12000000"), BigDecimal("0.02000000")), charges)
+        assertEquals(charges, logs.map { it.costAmount })
+        assertNull(logs.first().inputPricePerMillion)
+    }
+
+    @Test
     fun `resolves price once and shares its snapshot with quota and logs`() = runBlocking {
         var currentPrice = price("1")
         var lookups = 0

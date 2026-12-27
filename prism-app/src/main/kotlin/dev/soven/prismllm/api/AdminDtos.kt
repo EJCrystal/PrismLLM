@@ -1,5 +1,7 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.requestlog.domain.ForwardingDetails
+import dev.soven.prismllm.requestlog.domain.AttemptBilling
 import dev.soven.prismllm.requestlog.domain.requestOutcome
 
 import dev.soven.prismllm.channel.domain.ChannelQuotaSettings
@@ -1217,6 +1219,8 @@ data class UpstreamAttemptResponse(
     val failoverReason: String? = null,
     val forwardingMode: String? = null,
     val modelRewritten: Boolean? = null,
+    val billing: AttemptBilling? = null,
+    val forwarding: ForwardingDetails? = null,
 )
 
 fun RequestLogRecord.toResponse() = RequestLogResponse(
@@ -1289,6 +1293,8 @@ fun RequestLogRecord.toResponse() = RequestLogResponse(
             failoverReason = attempt.failoverReason,
             forwardingMode = attempt.forwardingMode,
             modelRewritten = attempt.modelRewritten,
+            billing = attempt.billing,
+            forwarding = attempt.forwarding,
         )
     },
     requestBodySizeBytes = requestBodySizeBytes,

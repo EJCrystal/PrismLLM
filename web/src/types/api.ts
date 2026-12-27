@@ -969,6 +969,16 @@ export interface RequestLogAttempt {
   failoverReason?: string | null
   forwardingMode?: string | null
   modelRewritten?: boolean | null
+  billing?: {
+    costUsd?: string | null; pricingMode?: string | null; inputTokens?: number; outputTokens?: number
+    inputRate?: string; outputRate?: string; cachedRate?: string; writeRate?: string
+    cachedTokens?: number; cachedWriteTokens?: number; totalTokens?: number; perRequestPrice?: string
+    tiersJson?: string; source?: string
+  }
+  forwarding?: {
+    transport: string; queryHandling: string; bodyHandling: string
+    forwardedHeaders?: number; filteredHeaders?: number; systemPromptApplied?: boolean; overridesConfigured?: boolean
+  }
 }
 
 export interface ChannelModel {
@@ -1181,7 +1191,7 @@ export interface WebSearchSettingsRequest {
 }
 
 export interface ChannelModelTestRequest {
-  transport?: 'http' | 'websocket'
+  transport?: 'http' | 'websocket' | 'websocket_session'
   model: string
   protocol: string
   keyId?: string | null

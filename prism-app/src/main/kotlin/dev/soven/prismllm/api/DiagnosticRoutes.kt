@@ -1,6 +1,9 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.domain.channelKey
+import dev.soven.prismllm.quota.domain.checkClientKeyQuota
+import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitReason
 import dev.soven.prismllm.shared.error.badRequest
 import dev.soven.prismllm.shared.error.notFound
 import io.ktor.http.HttpStatusCode
@@ -9,7 +12,7 @@ import io.ktor.server.routing.*
 import kotlinx.serialization.Serializable
 
 @Serializable
-private data class RoutePreview(val model: String, val candidates: List<String>, val reason: String?)
+private data class RoutePreview(val model: String, val candidates: List<String>, val reason: String?, val excluded: List<String>)
 
 internal fun Route.diagnosticRoutes(app: GatewayApplication) {
     get("/responses-connections") {
@@ -30,7 +33,19 @@ internal fun Route.diagnosticRoutes(app: GatewayApplication) {
             ?: throw badRequest("invalid_model", "请输入模型 ID")
         val protocol = GatewayProtocol.fromValue(call.request.queryParameters["protocol"].orEmpty())
             ?: throw badRequest("invalid_protocol", "请选择入站协议")
-        val route = app.modelCatalog.resolve(model, protocol, scope = key.accessPolicy.toRoutingAccessScope())
+        val transport = call.request.queryParameters["transport"] ?: "http"
+        if (transport !in setOf("http", "sse", "websocket") ||
+            (transport != "http" && protocol != GatewayProtocol.RESPONSES)) {
+            throw badRequest("invalid_transport", "该协议不支持此传输方式")
+        }
+        val socket = transport == "websocket"
+        val excluded = mutableListOf<String>()
+        val route = app.modelCatalog.resolve(model, protocol, scope = key.accessPolicy.toRoutingAccessScope()) { channel, name, mapped, why ->
+            excluded += "$channel · $name · $mapped · $why"
+        }
+        val limits = key.quotas
+        val usage = app.requestLimitService.clientKeyUsage(key.id, limits.resetSchedule, limits.resetRevision)
+        val sockets = if (socket) app.responsesWebSocketLimits.snapshot() else null
         val reason = when {
             !key.enabled || key.revokedAt != null || (key.expiresAt ?: Long.MAX_VALUE) <= System.currentTimeMillis() -> "密钥已停用、撤销或过期"
             route.accessDenied -> "访问范围或严格透传策略不允许"
@@ -38,16 +53,44 @@ internal fun Route.diagnosticRoutes(app: GatewayApplication) {
             !route.configured -> "模型未配置"
             !route.protocolReachable -> "协议不兼容"
             route.candidates.isEmpty() -> "无可用的上游密钥"
-            else -> null
+            limits.requestsPerMinute?.let { usage.currentMinuteRequests >= it } == true -> "调用方每分钟请求数已满"
+            sockets != null && sockets.sessions.size >= sockets.limit -> "实例 WebSocket 连接已满"
+            sockets != null && sockets.sessions.count { it.clientKeyId == key.id } >=
+                minOf(sockets.perKeyLimit, limits.maxConcurrentRequests ?: sockets.perKeyLimit) -> "调用方 WebSocket 连接已满"
+            else -> checkClientKeyQuota(limits, usage).message.takeIf { it.isNotEmpty() }
         }
-        val candidates = if (reason != null) emptyList() else route.candidates.map { candidate ->
+        val daily = app.channelKeyDailyQuotaService.currentUsages(route.candidates.mapNotNull { it.channelKey }.distinctBy { it.id })
+        val candidates = if (reason != null) emptyList() else route.candidates.mapNotNull { candidate ->
+            val channel = candidate.channel
+            val credential = candidate.credential
+            val label = listOf(channel.name, credential.name, candidate.upstreamModel).joinToString(" · ")
+            val static = candidate.channelKey
+            val policy = static?.rateLimit?.takeIf { it.configured }
+            val used = daily[credential.id]
+            val blocked = when {
+                socket && !candidate.supportsResponsesSocket() -> "未启用原生 Responses WebSocket"
+                static != null && app.durableWriteOutbox.hasPendingOutcome(static.id) -> "密钥结果待确认"
+                used != null && policy?.dailyRequestLimit?.let { used.requests >= it } == true -> "今日请求数已满"
+                used != null && policy?.dailyTokenLimit?.let { used.tokens >= it } == true -> "今日 token 已用完"
+                used != null && policy?.dailyUsdLimit?.let { used.usdCost >= it } == true -> "今日 USD 已用完"
+                else -> when (static?.let { app.channelKeyRateLimiter.preview(it) }) {
+                    ChannelKeyRateLimitReason.CONCURRENCY -> "并发已满"
+                    ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> "每分钟请求数已满"
+                    else -> null
+                }
+            }
+            if (blocked != null) {
+                excluded += "$label · $blocked"
+                return@mapNotNull null
+            }
             val mode = when {
                 candidate.channel.requestPassthrough -> "原生透传"
                 protocol in candidate.channel.protocols -> "标准请求"
                 else -> "协议转换"
             }
-            listOf(candidate.channel.name, candidate.credential.name, candidate.upstreamModel, mode).joinToString(" · ")
+            val cooling = app.candidateCooldown.isBlocked(channel.id, credential.id, candidate.upstreamModel)
+            "$label · $mode · " + transport.uppercase() + if (cooling) " · 冷却中，仅可能回退使用" else ""
         }
-        call.respond(RoutePreview(model, candidates, reason))
+        call.respond(RoutePreview(model, candidates, reason ?: "当前没有可用候选".takeIf { candidates.isEmpty() }, excluded))
     }
 }

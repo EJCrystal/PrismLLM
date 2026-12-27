@@ -37,6 +37,7 @@ object RequestLogs : Table("request_logs") {
     val reasoningEffort = varchar("reasoning_effort", 40).nullable()
     val totalTokens = long("total_tokens").nullable()
     val usageKnown = bool("usage_known")
+    val partialCost = bool("partial_cost").default(false)
     val costAmount = decimal("cost_amount", 18, 8).nullable()
     val costCurrency = varchar("cost_currency", 8).nullable()
     val inputPricePerMillion = decimal("input_price_per_million", 18, 8).nullable()

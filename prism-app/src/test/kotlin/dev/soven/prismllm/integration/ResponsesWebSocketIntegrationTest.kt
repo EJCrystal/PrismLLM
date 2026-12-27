@@ -133,6 +133,9 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
                             frames.add(text)
                             when {
                                 "response.cancel" in text -> send(cancelled)
+                                "Count from 1 to 100." in text -> send(created)
+                                "Call prism_probe once." in text -> send("""{"type":"response.completed","response":{"id":"resp_tool","output":[{"type":"function_call","name":"prism_probe","call_id":"call_7"}]}}""")
+                                "empty-probe" in text -> send("""{"type":"response.completed","response":{}}""")
                                 "disconnect" in text -> return@webSocket
                                 "hold" in text -> send(created)
                                 "reject" in text -> send("""{"type":"error","error":{"message":"limit"}}""")
@@ -181,6 +184,16 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         awaitRequestLogCount(2)
         val logs = app.requestLogRepository.list(10)
         assertTrue(logs.all { it.attempts.single().forwardingMode == "websocket" && it.attempts.single().modelRewritten == false })
+        for (log in logs) {
+            val details = requireNotNull(log.attempts.single().forwarding)
+            assertEquals("filtered", details.queryHandling)
+            assertEquals("original", details.bodyHandling)
+            assertEquals("websocket", details.transport)
+            assertTrue(requireNotNull(details.filteredHeaders) >= 3)
+            assertTrue(requireNotNull(details.forwardedHeaders) >= 3)
+            val encoded = dev.soven.prismllm.requestlog.infra.UpstreamAttemptCodec.encode(log.attempts)
+            assertTrue(listOf("local-state", "private=true", "x-secret", "upstream-secret").none { it in encoded })
+        }
         assertEquals(2, logs.map { it.requestId }.distinct().size)
         assertTrue(logs.all { it.channelId == native.id && it.totalTokens == 6L && it.errorCode == null })
         assertTrue(app.upstreamOccupancy.snapshot().isEmpty())
@@ -236,6 +249,23 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(101, result.statusCode)
         assertTrue(frames.single().contains("response.create"))
         assertTrue(app.requestLogRepository.list(1).isEmpty())
+    }
+
+    @Test
+    fun fullSessionChecksIdleContinuationToolRoundTripAndCancellation() = withServers {
+        val native = channel()
+        val probe = dev.soven.prismllm.api.testNativeChannel(app, native, native.keys.single(),
+            GatewayProtocol.RESPONSES, "m1", "hi", "websocket_session")
+        assertTrue(probe.success, probe.errorMessage)
+        val sent = frames.toList()
+        assertEquals(1, headers.size)
+        assertEquals(5, sent.size)
+        assertTrue(sent[1].contains(""""previous_response_id":"resp_1""""))
+        assertTrue(sent[2].contains("function_call_output") && sent[2].contains("call_7") && sent[2].contains("resp_tool"))
+        assertTrue(sent.last().contains("response.cancel"))
+        val empty = dev.soven.prismllm.api.testNativeChannel(app, native, native.keys.single(),
+            GatewayProtocol.RESPONSES, "m1", "empty-probe", "websocket")
+        assertTrue(!empty.success)
     }
 
     @Test

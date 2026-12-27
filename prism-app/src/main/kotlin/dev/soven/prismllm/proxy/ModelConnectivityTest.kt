@@ -367,7 +367,7 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
             terminated = true
         }
         if (type.startsWith("response.failed")) {
-            failedError = event["response"] as? JsonObject
+            failedError = event["response"] as? JsonObject ?: event
             terminated = true
         }
         if (type.startsWith("response.incomplete")) {
@@ -379,9 +379,11 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
                 put("error", buildJsonObject { put("message", "响应因达到输出上限被截断（$reason）") })
             }
         }
-        if (type.startsWith("response.completed")) {
+        if (type == "response.completed" || type == "response.done") {
             terminated = true
             (event["response"] as? JsonObject)?.let { response ->
+                if ((response["status"] as? JsonPrimitive)?.contentOrNull?.let { it != "completed" } == true ||
+                    response["error"] is JsonObject) failedError = response
                 usage = response["usage"] as? JsonObject ?: usage
                 reportedModel = (response["model"] as? JsonPrimitive)?.contentOrNull ?: reportedModel
                 output = response["output"] ?: output

@@ -838,6 +838,13 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             scenario = "500",
             protocols = listOf(GatewayProtocol.RESPONSES),
         )
+        for ((channel, rate) in listOf(failed to "10", backup to "2")) {
+            app.modelPriceRepository.create(
+                channelId = channel.id, upstreamModel = "m1", currency = "USD",
+                inputPricePerMillion = BigDecimal(rate), outputPricePerMillion = BigDecimal(rate),
+                cachedInputPricePerMillion = null,
+            )
+        }
         exposeAsModel("usage-failover-model", failed to "m1", backup to "m1")
         val clientKey = createClientKey()
         val failedKey = failed.keys.single()
@@ -861,6 +868,14 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(0L, app.channelKeyDailyUsageRepository.usage(
                 backupKey.id, period, backupKey.rateLimit.resetRevision,
             ).tokens)
+            awaitRequestLogCount(1)
+            val log = app.requestLogRepository.list(1).single()
+            val attempts = log.attempts.filterNot { it.skipped }
+            assertEquals(2, attempts.size)
+            assertEquals("0.00009000", attempts.first().billing?.costUsd)
+            assertEquals(BigDecimal("0.00009000"), log.costAmount)
+            val caller = app.clientKeyRepository.list().single()
+            assertEquals(0, BigDecimal("0.00009000").compareTo(app.clientKeyQuotaRepository.usage(caller.id, period).dailyUsdCost))
             assertEquals(ChannelKeyState.AUTO_TEMPORARY, app.channelRepository.find(failed.id)!!.keys.single().state)
             assertEquals(ChannelKeyState.ACTIVE, app.channelRepository.find(backup.id)!!.keys.single().state)
         }

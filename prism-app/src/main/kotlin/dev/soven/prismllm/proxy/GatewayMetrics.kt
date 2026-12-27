@@ -23,6 +23,10 @@ import java.util.concurrent.atomic.AtomicReference
 class GatewayMetrics : AutoCloseable {
     val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
 
+    fun keyOutcomeWait(result: String, nanos: Long) {
+        registry.timer("gateway_key_outcome_wait", "result", result).record(nanos, TimeUnit.NANOSECONDS)
+    }
+
     /**
      * HikariCP 的线程本地缓存可能比连接池存活更久。关闭时解除转发，避免连接条目
      * 通过 Ktor 注册的 MeterFilter 持有整个应用，同时保留统一的 Prometheus 出口。

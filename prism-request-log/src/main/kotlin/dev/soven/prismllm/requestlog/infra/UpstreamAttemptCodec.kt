@@ -1,5 +1,7 @@
 package dev.soven.prismllm.requestlog.infra
 
+import dev.soven.prismllm.requestlog.domain.ForwardingDetails
+import dev.soven.prismllm.requestlog.domain.AttemptBilling
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import kotlinx.serialization.Serializable
@@ -33,6 +35,8 @@ object UpstreamAttemptCodec {
         val failoverReason: String? = null,
         val forwardingMode: String? = null,
         val modelRewritten: Boolean? = null,
+        val billing: AttemptBilling? = null,
+        val forwarding: ForwardingDetails? = null,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -65,6 +69,8 @@ object UpstreamAttemptCodec {
                 failoverReason = attempt.failoverReason,
                 forwardingMode = attempt.forwardingMode,
                 modelRewritten = attempt.modelRewritten,
+                billing = attempt.billing,
+                forwarding = attempt.forwarding,
             )
         },
     )
@@ -99,6 +105,8 @@ object UpstreamAttemptCodec {
                     failoverReason = attempt.failoverReason,
                     forwardingMode = attempt.forwardingMode,
                     modelRewritten = attempt.modelRewritten,
+                    billing = attempt.billing,
+                    forwarding = attempt.forwarding,
                 )
             }
     }

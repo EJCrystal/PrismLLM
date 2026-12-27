@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.requestlog.domain.ForwardingDetails
 import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
@@ -25,4 +26,17 @@ internal fun forwardingPlan(
         else -> "standard"
     }
     return ForwardingPlan(protocol, mode, model != candidate.upstreamModel)
+}
+
+internal fun PreparedUpstreamRequest?.describeForwarding(stream: Boolean, socket: Boolean): ForwardingDetails {
+    val native = this?.passthrough
+    return ForwardingDetails(
+        transport = when { socket -> "websocket"; stream -> "sse"; else -> "http" },
+        queryHandling = native?.queryHandling ?: "managed",
+        bodyHandling = when { this == null -> "search"; native != null -> "original"; else -> "serialized" },
+        forwardedHeaders = native?.forwardedCount,
+        filteredHeaders = native?.filteredCount,
+        systemPromptApplied = this?.policy?.replacesPrompt,
+        overridesConfigured = this?.policy?.configuredOverrides,
+    )
 }

@@ -79,6 +79,9 @@ describe('真实调用方密钥视图访问范围行为', () => {
         connections = []
         return new Response(null, { status: 204 })
       }
+      if (url === '/admin/api/client-keys/client-1/route-preview?model=Model-A&protocol=responses&transport=websocket') {
+        return Response.json({ model: 'Model-A', candidates: [], excluded: ['渠道 A · 未启用原生 Responses WebSocket'] })
+      }
       if (url === '/admin/api/client-keys/client-1/route-preview?model=Model-A&protocol=responses') {
         return Response.json({ model: 'Model-A', candidates: ['渠道 A · 凭据 A · Model-A · 原生透传'] })
       }
@@ -157,6 +160,12 @@ describe('真实调用方密钥视图访问范围行为', () => {
     model.dispatchEvent(new Event('input')); await nextTick()
     button('查看候选').click(); await settle()
     assert.match(document.querySelector('.modal').textContent, /凭据 A · Model-A · 原生透传/)
+    assert.equal(writes.length, 0)
+    const transport = document.querySelector('select[aria-label="预览协议"]')
+    transport.value = 'responses/websocket'
+    transport.dispatchEvent(new Event('change')); await nextTick()
+    button('查看候选').click(); await settle()
+    assert.match(document.querySelector('.modal').textContent, /排除 · 渠道 A · 未启用原生 Responses WebSocket/)
     assert.equal(writes.length, 0)
     const strict = () => [...document.querySelectorAll('.modal label')]
       .find(label => label.textContent.includes('严格透传')).querySelector('input')

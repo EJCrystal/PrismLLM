@@ -37,6 +37,7 @@ data class GatewayConfig(
     val cooldown: CooldownPolicy = CooldownPolicy(),
     /** 渠道健康度大盘的延迟判定阈值；与冷却阈值独立，互不影响。 */
     val health: HealthPolicy = HealthPolicy(),
+    val keyOutcomeWaitMs: Long = 150,
     val keyAutoRecoveryIntervalMs: Long = 30_000,
     val upstreamHeaderRefreshIntervalMs: Long = 3_600_000,
     val upstreamHeaderCatalogUrl: String? = null,
@@ -239,6 +240,9 @@ data class GatewayConfig(
                     slowFirstTokenMs = healthSlowFirstTokenMs,
                     slowP50FirstTokenMs = healthSlowP50FirstTokenMs,
                 ),
+                keyOutcomeWaitMs = longValue("KEY_OUTCOME_WAIT_MS", 150).also {
+                    require(it in 0L..5_000L) { "KEY_OUTCOME_WAIT_MS 必须在 0..5000 之间" }
+                },
                 keyAutoRecoveryIntervalMs = keyAutoRecoveryIntervalMs,
                 upstreamHeaderRefreshIntervalMs = upstreamHeaderRefreshIntervalMs,
                 upstreamHeaderCatalogUrl = env["UPSTREAM_HEADER_CATALOG_URL"]?.takeIf { it.isNotBlank() },

@@ -302,7 +302,10 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
                     .filterIsInstance<java.sql.SQLException>().any {
                         it.sqlState?.let { state -> state.startsWith("08") || state == "57P01" } == true
                     }
-                if (databaseFailure) return@withLock false
+                if (databaseFailure) {
+                    if (payload.kind == "outcome") payload.keyId?.let(events::databaseUnavailable)
+                    return@withLock false
+                }
             }
         }
         true
