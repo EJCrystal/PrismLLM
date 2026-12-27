@@ -387,13 +387,13 @@ private suspend fun searchChatCaller(
                         setBody(TextContent(requestBody, ContentType.Application.Json))
                     }.execute { response ->
                         state.upstreamStatus = response.status.value
+                        val text = readBoundedBody(response.bodyAsChannel(), minOf(app.config.upstreamBodyLimitBytes, SEARCH_BODY_LIMIT_BYTES), search = true)
                         if (state.attemptFirstTokenMs == null) {
                             val firstTokenMs = (System.nanoTime() - startedAt) / 1_000_000
                             state.attemptFirstTokenMs = firstTokenMs
                             state.firstTokenMs = firstTokenMs
                             state.liveTrace?.firstToken(firstTokenMs)
                         }
-                        val text = readBoundedBody(response.bodyAsChannel(), minOf(app.config.upstreamBodyLimitBytes, SEARCH_BODY_LIMIT_BYTES), search = true)
                         if (!response.status.isSuccess()) {
                             // 失败响应也可能携带已产生的用量；解析后仍要按原租约结算。
                             runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()?.let { errorJson ->

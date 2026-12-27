@@ -10,6 +10,7 @@ import io.micrometer.core.instrument.composite.CompositeMeterRegistry
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import org.slf4j.LoggerFactory
+import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -68,10 +69,13 @@ class GatewayMetrics : AutoCloseable {
             .record(durationMs, TimeUnit.MILLISECONDS)
     }
 
+    /** 记录首 token 延迟，保留 30 秒告警桶以及阈值以上的有限桶。 */
     fun firstToken(alias: String, channel: String, millis: Long) {
         Timer.builder("gateway_ttft_seconds")
             .description("Time to first token")
             .publishPercentileHistogram()
+            .serviceLevelObjectives(Duration.ofSeconds(30))
+            .maximumExpectedValue(Duration.ofSeconds(120))
             .tags(Tags.of("alias", alias, "channel", channel))
             .register(registry)
             .record(millis, TimeUnit.MILLISECONDS)

@@ -22,6 +22,7 @@ class GatewayMetricsTest {
         assertTrue(pool.isClosed)
     }
 
+    /** 告警阈值与更高的有限桶应同时出现在实际抓取结果中。 */
     @Test
     fun streamGaugeAndFirstDataHistogramMatchAlertRules() {
         GatewayMetrics().use { metrics ->
@@ -31,7 +32,11 @@ class GatewayMetricsTest {
             val output = metrics.scrape()
             assertTrue(output.contains("gateway_active_streams 1.0"))
             assertTrue(output.contains("gateway_ttft_seconds_count{"))
-            assertTrue(output.contains("gateway_ttft_seconds_bucket{"))
+            val buckets = output.lineSequence()
+                .filter { it.startsWith("gateway_ttft_seconds_bucket{") }
+                .associate { it.substringAfter("le=\"").substringBefore('"') to it.substringAfterLast(' ').toDouble() }
+            assertEquals(0.0, buckets["30.0"])
+            assertEquals(1.0, buckets["120.0"])
             metrics.activeStreams.decrementAndGet()
             assertTrue(metrics.scrape().contains("gateway_active_streams 0.0"))
         }

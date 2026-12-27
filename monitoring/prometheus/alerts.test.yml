@@ -7,7 +7,7 @@ tests:
     input_series:
       - series: 'gateway_ttft_seconds_bucket{instance="busy",le="30.0"}'
         values: '0+1x18'
-      - series: 'gateway_ttft_seconds_bucket{instance="busy",le="60.0"}'
+      - series: 'gateway_ttft_seconds_bucket{instance="busy",le="120.0"}'
         values: '0+10x18'
       - series: 'gateway_ttft_seconds_bucket{instance="busy",le="+Inf"}'
         values: '0+10x18'
@@ -15,7 +15,7 @@ tests:
         values: '0+10x18'
       - series: 'gateway_ttft_seconds_bucket{instance="quiet",le="30.0"}'
         values: '0+0x18'
-      - series: 'gateway_ttft_seconds_bucket{instance="quiet",le="60.0"}'
+      - series: 'gateway_ttft_seconds_bucket{instance="quiet",le="120.0"}'
         values: '0+1x18'
       - series: 'gateway_ttft_seconds_bucket{instance="quiet",le="+Inf"}'
         values: '0+1x18'
