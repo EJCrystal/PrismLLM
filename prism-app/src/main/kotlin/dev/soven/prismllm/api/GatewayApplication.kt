@@ -347,12 +347,14 @@ class GatewayApplication(
     ): RequestBodyCompressionStatus = requestBodyCompressionService.resume(batchSize, pauseMs, scope)
 
     internal val requestDrain = RequestDrain()
-    internal val responsesWebSocketLimits = ResponsesWebSocketLimits(config.responsesWsMaxConnections, config.responsesWsMaxConnectionsPerKey)
     val shuttingDown: Boolean
         get() = requestDrain.shuttingDown
     /** 跨协议携带的 Responses 密封推理，按内容哈希暂存在进程内。 */
     val reasoningCarryCache = ReasoningCarryCache()
     val metrics = GatewayMetrics()
+    internal val responsesWebSocketLimits = ResponsesWebSocketLimits(
+        config.responsesWsMaxConnections, config.responsesWsMaxConnectionsPerKey, metrics,
+    )
     val databaseFactory = DatabaseFactory(config, metrics.poolRegistry)
     val credentialCipher = CredentialCipher(config.masterKey)
     val notificationRepository = NotificationRepository(databaseFactory.database)

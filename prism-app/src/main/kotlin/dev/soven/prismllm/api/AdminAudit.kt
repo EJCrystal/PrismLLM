@@ -136,6 +136,7 @@ internal fun ApplicationCall.markAdminAuditHandled() {
 }
 
 internal fun auditAction(method: String, path: String): String = when {
+    method == "DELETE" && path.startsWith("/admin/api/responses-connections/") -> "websocket.disconnect"
     method == "POST" && path == "/admin/api/login" -> "admin.login"
     method == "POST" && path == "/admin/api/logout" -> "admin.logout"
     method == "PUT" && path == "/admin/api/account/avatar" -> "account.avatar.update"

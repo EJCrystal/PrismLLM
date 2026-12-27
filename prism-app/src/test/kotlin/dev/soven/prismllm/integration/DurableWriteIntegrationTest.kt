@@ -28,6 +28,48 @@ import kotlin.test.assertTrue
 @Tag("shard-4")
 class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
     @Test
+    fun restoresDatabaseAndEncryptedJournalToAnIsolatedInstance() = runBlocking {
+        val source = app.config
+        createClientKey()
+        val id = app.clientKeyRepository.list().single().id
+        val period = dailyQuotaPeriod(System.currentTimeMillis())
+        val event = app.durableWriteOutbox.requestPayload(
+            requestLog("restore-drill", System.currentTimeMillis()).copy(clientKeyId = id, totalTokens = 17),
+            id, period, 17, BigDecimal.ZERO,
+        )
+        app.close()
+        val database = databaseUrl.substringBefore('?').substringAfterLast('/')
+        require(database.matches(Regex("prism_test_[0-9]+")))
+        val target = database + "_restore"
+        val dump = "/tmp/$target.dump"
+        fun pg(vararg command: String) {
+            val result = postgres.execInContainer(*command)
+            assertEquals(0, result.exitCode, result.stderr)
+        }
+        val backup = dev.soven.prismllm.api.DurableWriteOutbox(source.masterKey, source.durableWriteDirectory)
+        try { backup.append(event) } finally { backup.close() }
+        pg("pg_dump", "-U", postgres.username, "-Fc", "-f", dump, database)
+        pg("createdb", "-U", postgres.username, target)
+        pg("pg_restore", "-U", postgres.username, "--exit-on-error", "-d", target, dump)
+        val journal = Files.createTempDirectory(source.durableWriteDirectory.parent, "restore-drill")
+        Files.newDirectoryStream(source.durableWriteDirectory, "*.event").use { files ->
+            files.forEach { Files.copy(it, journal.resolve(it.fileName)) }
+        }
+        app = GatewayApplication(source.copy(databaseUrl = databaseUrl.replace("/$database", "/$target"), durableWriteDirectory = journal))
+        app.databaseFactory.migrate()
+        assertEquals(1, app.durableWriteOutbox.pendingCount())
+        app.replayPendingWrites()
+        assertEquals(0, app.durableWriteOutbox.pendingCount())
+        assertEquals(17L, app.clientKeyQuotaRepository.usage(id, period).dailyTokens)
+        assertEquals("restore-drill", app.requestLogRepository.list(10).single().requestId)
+        app.durableWriteOutbox.append(event)
+        app.replayPendingWrites()
+        assertEquals(0, app.durableWriteOutbox.pendingCount())
+        assertEquals(17L, app.clientKeyQuotaRepository.usage(id, period).dailyTokens)
+        assertEquals("restore-drill", app.requestLogRepository.list(10).single().requestId)
+    }
+
+    @Test
     fun databaseCanCommitWhileLocalStorageIsUnavailableAndReplayRemainsIdempotent() = runBlocking {
         createClientKey()
         val client = app.clientKeyRepository.list().single()

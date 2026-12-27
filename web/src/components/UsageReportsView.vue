@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CostCoverage from './CostCoverage.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import type { Channel, ClientKey, UsageGroup, UsageReport, UsageTotal, UsageTrend } from '../types/api'
@@ -27,6 +28,7 @@ import {
   usageErrorRate,
   usageErrorDistribution,
   usageTrendMax,
+  trendCost,
   usageModelOptions,
   usagePercent,
   usageCacheHitRate,
@@ -90,6 +92,10 @@ const clientKeys = ref<ClientKey[]>([])
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
+const reportScope = computed(() => JSON.stringify([exactRange.value, filters.value, reportTimezoneOffset()]))
+const loadedScope = ref<string | null>(null)
+const canReconcile = computed(() => !!report.value && !loading.value && !refreshing.value && !error.value &&
+  !rangeError.value && loadedScope.value === reportScope.value)
 const requests = createLatestRequestGuard()
 const comparisonRequests = createLatestRequestGuard()
 const dimension = ref<DimensionId>('clientKey')
@@ -125,7 +131,7 @@ const trendMetrics: TrendMetric[] = [
   {
     id: 'cost',
     label: '费用',
-    series: [{ id: 'cost', label: '费用', value: (row) => Number(row.costUsd ?? '') || 0 }],
+    series: [{ id: 'cost', label: '费用', value: trendCost }],
   },
 ]
 const protocolLabels: Record<string, string> = { chat_completions: 'Chat Completions', responses: 'Responses', messages: 'Messages' }
@@ -156,9 +162,10 @@ const trendSeriesClasses = ['', 'secondary', 'tertiary', 'quaternary']
 function trendSeriesClass(index: number): string {
   return trendSeriesClasses[index] || ''
 }
-const trendSeriesMax = computed(() => activeTrendMetric.value.series.map((series) => (
-  Math.max(0, ...trendRows.value.map((row) => Number(series.value(row)) || 0))
-)))
+const trendSeriesMax = computed(() => activeTrendMetric.value.series.map((series) => {
+  const values = trendRows.value.map(series.value).filter((value): value is number => value != null && Number.isFinite(value))
+  return values.length ? Math.max(...values) : null
+}))
 const trendMaxValue = computed(() => usageTrendMax(
   trendRows.value,
   ...activeTrendMetric.value.series.map((series) => series.value),
@@ -298,16 +305,16 @@ const trendSeriesPoints = computed(() => activeTrendMetric.value.series.map((ser
   id: series.id,
   label: series.label,
   segments: buildTrendSegments(trendRows.value, series.value, chartScale.value.max),
-  max: trendSeriesMax.value[index] || 0,
+  max: trendSeriesMax.value[index] ?? null,
   className: trendSeriesClass(index),
 })))
-const trendArea = computed(() => {
-  const seriesPoints = trendSeriesPoints.value[0]?.segments[0]
-  if (!seriesPoints) return ''
-  const lastPoint = seriesPoints.split(' ').at(-1)
-  if (!lastPoint) return ''
-  return `8,142 ${seriesPoints} ${lastPoint.split(',')[0]},142`
-})
+const trendAreas = computed(() => (trendSeriesPoints.value[0]?.segments ?? []).flatMap(segment => {
+  const points = segment.split(' ')
+  if (points.length < 2) return []
+  const firstX = points[0].split(',')[0]
+  const lastX = points[points.length - 1].split(',')[0]
+  return [firstX + ',142 ' + segment + ' ' + lastX + ',142']
+}))
 const modelOptions = computed(() => usageModelOptions(report.value, channels.value))
 const hasFilters = computed(() => Object.values(filters.value).some(Boolean))
 const filterChips = computed(() => {
@@ -337,6 +344,7 @@ function deltaText(current: number, previous: number): string {
 const comparison = computed(() => {
   const previous = previousReport.value?.total
   if (!previous) return null
+  const complete = ![total.value, previous].some(item => item.unpricedRequests || item.unknownUsageRequests)
   const currentCost = Number(total.value.costUsd ?? '') || 0
   const previousCost = Number(previous.costUsd ?? '') || 0
   return {
@@ -349,8 +357,8 @@ const comparison = computed(() => {
     tokens: deltaText(total.value.totalTokens, previous.totalTokens),
     latency: total.value.avgFirstTokenMs != null && previous.avgFirstTokenMs != null ? deltaText(total.value.avgFirstTokenMs, previous.avgFirstTokenMs) : '—',
     latencyTone: total.value.avgFirstTokenMs != null && previous.avgFirstTokenMs != null ? usageDeltaTone(total.value.avgFirstTokenMs, previous.avgFirstTokenMs, true) : 'neutral',
-    cost: total.value.costUsd != null && previous.costUsd != null ? deltaText(currentCost, previousCost) : '—',
-    costTone: total.value.costUsd != null && previous.costUsd != null ? usageDeltaTone(currentCost, previousCost, true) : 'neutral',
+    cost: complete && total.value.costUsd != null && previous.costUsd != null ? deltaText(currentCost, previousCost) : '—',
+    costTone: complete && total.value.costUsd != null && previous.costUsd != null ? usageDeltaTone(currentCost, previousCost, true) : 'neutral',
   }
 })
 
@@ -477,6 +485,7 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
   error.value = ''
   // 服务端按毫秒闭区间查询，上一周期应与当前周期等长且不重叠。
   const previousEnd = from - 1
+  const scope = reportScope.value
   const queryFilters = { ...filters.value, timezoneOffsetMinutes: reportTimezoneOffset() }
   comparisonRequests.invalidate()
   try {
@@ -489,6 +498,7 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
     })
     if (!result.isLatest) return
     report.value = result.value
+    loadedScope.value = scope
     previousReport.value = null
     void comparisonRequests.run(async () => api.getUsageReport({
       summaryOnly: true,
@@ -629,7 +639,7 @@ onBeforeUnmount(() => {
           <strong v-if="total.costUsd != null" class="cost-amount report-cost usage-exact-cost" tabindex="0" :data-exact="total.costUsd + ' USD'" :aria-label="'费用 ' + total.costUsd + ' USD'">{{ formatUsageCost(total.costUsd) }}</strong>
           <strong v-else class="report-cost muted">—</strong>
           <span class="usage-kpi-delta" :title="comparisonTitle">较上期 <b :class="'text-' + (comparison?.costTone || 'neutral')">{{ comparison?.cost || '—' }}</b></span>
-          <small>USD 计费合计</small>
+          <small>已知费用合计（USD）</small>
         </div>
         <div class="stat-card">
           <span>平均首 token</span><strong>{{ latency(total.avgFirstTokenMs) }}</strong>
@@ -637,6 +647,7 @@ onBeforeUnmount(() => {
           <small>平均总耗时 {{ latency(total.avgTotalMs) }}</small>
         </div>
       </div>
+      <CostCoverage v-if="canReconcile" :key="reportScope" :total="total" />
       <div class="usage-support-metrics">
         <div class="usage-support-group"><span class="usage-support-label">缓存效率</span><strong title="缓存命中率 = 缓存读 token / 输入 token；输入 token 已包含缓存读写">命中率 {{ cacheHitText }}</strong><span>读 {{ formatTokensCompact(total.cachedTokens) }}</span><span>写 {{ formatTokensCompact(total.cachedWriteTokens) }}</span></div>
         <div class="usage-support-group"><span class="usage-support-label">推理用量</span><strong>{{ formatTokensCompact(total.reasoningTokens) }} token</strong><span>已含在输出用量中</span></div>
@@ -673,7 +684,7 @@ onBeforeUnmount(() => {
             <svg class="usage-chart" viewBox="0 0 640 150" preserveAspectRatio="none" role="slider" tabindex="0" aria-orientation="horizontal" :aria-valuemin="1" :aria-valuemax="trendRows.length" :aria-valuenow="chartSliderIndex + 1" :aria-valuetext="chartValueText" @focus="chartIndex = chartSliderIndex" :aria-label="`${activeTrendMetric.label}趋势，${trendMetric === 'cost' ? '单位 USD' : trendMetric === 'tokens' ? '单位 token' : '单位 次与百分比'}，点击图表或按 Enter 进入对应时间段，使用左右方向键查看读数`" @pointermove="inspectChart" @pointerdown="inspectChart" @click="clickChart" @keydown="chartKey">
               <defs><linearGradient id="usage-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="var(--brand)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--brand)" stop-opacity="0.01"/></linearGradient></defs>
               <line v-for="tick in chartScale.ticks" :key="tick" x1="8" :y1="142 - tick / chartScale.max * 134" x2="632" :y2="142 - tick / chartScale.max * 134" class="usage-chart-grid" />
-              <polygon v-if="trendArea" :points="trendArea" class="usage-chart-area" />
+              <polygon v-for="area in trendAreas" :key="area" :points="area" class="usage-chart-area" />
               <template v-for="series in trendSeriesPoints" :key="series.id"><polyline v-for="(points, index) in series.segments" :key="index" :points="points" :class="['usage-chart-line', series.className]" /></template>
               <polyline v-for="(points, index) in errorRateSegments" :key="'rate-' + index" :points="points" class="usage-chart-line rate" />
               <line v-if="chartSeriesPoints.length" :x1="chartSeriesPoints[0].x" :x2="chartSeriesPoints[0].x" y1="8" y2="142" class="usage-chart-crosshair" />

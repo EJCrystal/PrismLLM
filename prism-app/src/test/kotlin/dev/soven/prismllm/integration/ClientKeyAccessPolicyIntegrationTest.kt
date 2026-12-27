@@ -47,6 +47,49 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
     private val unrestricted = """{"channels":{"mode":"unrestricted","ids":[]},"channelKeys":{"mode":"unrestricted","keys":[]},"models":{"mode":"unrestricted","ids":[]}}"""
 
     @Test
+    fun legacyUpdateMergesOmittedStrictFlagWithLockedRow() = runBlocking {
+        val keys = app.clientKeyRepository
+        val stale = keys.create("old", "hash", "prefix", true, null)
+        val enabled = stale.accessPolicy.copy(strictPassthrough = true)
+        assertNotNull(keys.update(stale.id, "strict", enabled = true, expiresAt = null, accessPolicy = enabled))
+        val saved = assertNotNull(keys.update(
+            stale.id, "legacy", enabled = true, expiresAt = null,
+            accessPolicy = stale.accessPolicy.copy(allowedModelIds = setOf("m1")), strictPassthrough = null,
+        ))
+        assertTrue(saved.accessPolicy.strictPassthrough)
+        assertEquals(setOf("m1"), saved.accessPolicy.allowedModelIds)
+    }
+
+    @Test
+    fun strictPreviewUsesSavedPolicyAndLegacyUpdatesPreserveIt() = runBlocking {
+        createChannel("standard", "ok")
+        testApplication {
+            application { app.install(this) }
+            val auth = client.loginAdmin()
+            val strict = unrestricted.dropLast(1) + ""","strictPassthrough":true}"""
+            val created = client.create(auth, strict)
+            val path = "/admin/api/client-keys/${created.id()}"
+            val preview = "$path/route-preview?model=m1&protocol=chat_completions"
+            assertEquals(HttpStatusCode.Unauthorized, client.get(preview).status)
+            suspend fun update(policy: String) = client.put(path) {
+                authenticate(auth)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"updated","enabled":true,"accessPolicy":$policy}""")
+            }.objectBody(HttpStatusCode.OK)
+            suspend fun routes() = client.get(preview) { authenticate(auth) }.objectBody(HttpStatusCode.OK)
+            assertEquals(Json.parseToJsonElement(strict), update(unrestricted)["accessPolicy"])
+            val denied = routes()
+            assertTrue(denied.getValue("candidates").jsonArray.isEmpty())
+            assertTrue(denied.getValue("reason").jsonPrimitive.content.contains("严格透传"))
+            createChannelWithBaseUrl("native", "${fake.baseUrl}/ok/v1", requestPassthrough = true)
+            assertTrue(routes().getValue("candidates").jsonArray.single().jsonPrimitive.content.startsWith("native · "))
+            assertEquals(Json.parseToJsonElement(unrestricted), update(strict.replace("true", "false"))["accessPolicy"])
+            assertEquals(2, routes().getValue("candidates").jsonArray.size)
+            assertTrue(fake.requests.isEmpty())
+        }
+    }
+
+    @Test
     fun `repository normalizes scopes and preserves them through unrelated updates`() = runBlocking {
         val channel = createChannel("repository", "ok")
         val policy = ClientKeyAccessPolicy(

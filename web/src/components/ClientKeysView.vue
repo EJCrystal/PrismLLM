@@ -11,6 +11,8 @@ import { vScrollHint } from '../directives/scrollHint'
 import Modal from './Modal.vue'
 import TablePlaceholder from './TablePlaceholder.vue'
 import ErrorState from './ErrorState.vue'
+import ResponsesConnections from './ResponsesConnections.vue'
+import RoutePreview from './RoutePreview.vue'
 import ClientKeyAccessFields from './ClientKeyAccessFields.vue'
 import { formatTime } from '../utils/format'
 import { errorMessage } from '../utils/errorMessage'
@@ -298,6 +300,7 @@ onMounted(() => {
       </div>
     </div>
 
+    <ResponsesConnections :keys="keys" />
     <ErrorState v-if="error" :message="error" :busy="loading" @retry="load" />
 
     <div class="panel table-panel">
@@ -572,7 +575,10 @@ onMounted(() => {
             <small>停用后立即拒绝新的请求。</small>
           </span>
         </label>
-        <ClientKeyAccessFields v-model="form.accessPolicy" />
+        <RoutePreview v-if="editingId" :key="editingId" :client-id="editingId" />
+        <ClientKeyAccessFields :model-value="form.accessPolicy" @update:model-value="form.accessPolicy = { ...$event, strictPassthrough: form.accessPolicy.strictPassthrough }" />
+        <label class="checkbox-field"><input v-model="form.accessPolicy.strictPassthrough" type="checkbox" /> 严格透传</label>
+        <p class="muted small">仅使用已启用请求透传的同协议、同名模型渠道。重试同样受限，无匹配渠道时拒绝请求。</p>
         <section class="client-key-ip-policy" aria-labelledby="client-key-ip-policy-title">
           <h3 id="client-key-ip-policy-title">调用 IP 限制</h3>
           <p class="muted small">支持 IPv4、IPv6 和 CIDR 网段，每行一条或用逗号分隔，每份名单最多 256 条。两份名单同时生效，黑名单优先；拒绝的请求返回 403。</p>

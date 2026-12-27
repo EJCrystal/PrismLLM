@@ -688,6 +688,9 @@ data class UsageTotalResponse(
     val avgTotalMs: Long? = null,
     /** 费用合计（USD）；没有任何可计费请求时为 null。 */
     val costUsd: String? = null,
+    val pricedRequests: Long = 0,
+    val unpricedRequests: Long = 0,
+    val unknownUsageRequests: Long = 0,
     val successfulLatencySamples: Long = 0,
     val p50TotalMs: Double? = null,
     val p90TotalMs: Double? = null,
@@ -715,6 +718,7 @@ data class UsageGroupResponse(
 
 @Serializable
 data class UsageTrendResponse(
+    val missingCosts: Long = 0,
     val bucketStart: Long,
     val requests: Long,
     val errors: Long,
@@ -798,6 +802,9 @@ fun UsageReport.toResponse() = UsageReportResponse(
 )
 
 fun UsageTotal.toResponse() = UsageTotalResponse(
+    pricedRequests = pricedRequests,
+    unpricedRequests = unpricedRequests,
+    unknownUsageRequests = unknownUsageRequests,
     requests = requests,
     errors = errors,
     inputTokens = inputTokens,
@@ -836,6 +843,7 @@ fun UsageGroup.toResponse() = UsageGroupResponse(
 )
 
 fun UsageTrendPoint.toResponse() = UsageTrendResponse(
+    missingCosts = missingCosts,
     bucketStart = bucketStart,
     requests = requests,
     errors = errors,
@@ -1207,6 +1215,8 @@ data class UpstreamAttemptResponse(
     val skipReason: String? = null,
     val failoverFromIndex: Int? = null,
     val failoverReason: String? = null,
+    val forwardingMode: String? = null,
+    val modelRewritten: Boolean? = null,
 )
 
 fun RequestLogRecord.toResponse() = RequestLogResponse(
@@ -1277,6 +1287,8 @@ fun RequestLogRecord.toResponse() = RequestLogResponse(
             skipReason = attempt.skipReason,
             failoverFromIndex = attempt.failoverFromIndex,
             failoverReason = attempt.failoverReason,
+            forwardingMode = attempt.forwardingMode,
+            modelRewritten = attempt.modelRewritten,
         )
     },
     requestBodySizeBytes = requestBodySizeBytes,
@@ -1459,6 +1471,7 @@ fun UpstreamModelSyncSettingsRecord.toResponse(timeZone: String) = UpstreamModel
 @Serializable
 data class ChannelModelTestRequest(
     val model: String,
+    val transport: String = "http",
     val protocol: String,
     val keyId: String? = null,
     val prompt: String? = null,

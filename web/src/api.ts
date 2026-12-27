@@ -253,6 +253,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ model, keyId }),
     }),
+  responseConnections: () => request<{
+    limit: number; perKeyLimit: number
+    sessions: Array<{ id: string; clientKeyId: string; channel?: string; turns: number; ageMs: number; active: boolean }>
+  }>('/responses-connections'),
+  disconnectResponse: (id: string) => request<void>('/responses-connections/' + encodeURIComponent(id), { method: 'DELETE' }),
+  routePreview: (id: string, model: string, protocol: string) =>
+    request<{ model: string; candidates: string[]; reason?: string }>('/client-keys/' + encodeURIComponent(id) + '/route-preview?' + new URLSearchParams({ model, protocol })),
   testChannelModel: (id: string, payload: ChannelModelTestRequest) =>
     request<ChannelModelTestResult>(`/channels/${encodeURIComponent(id)}/model-test`, {
       method: 'POST',

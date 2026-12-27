@@ -276,3 +276,15 @@ V106 删除 `channel_egress_settings` 表，移除独立的渠道出口代理主
 V107 为 `model_route_pins` 增加 `preferred_channel_ids`，将旧 `pinned_channel_id` 回填为首选列表，并新增 `model_route_credential_policies` 表保存按模型、渠道和密钥区分的权重（1..100）与禁用状态。旧单渠道首选配置保持兼容，`pinned_channel_id` 继续保存首个首选渠道；删除渠道时触发器会同步从首选列表移除该渠道、把 `pinned_channel_id` 更新为剩余列表的首个渠道并递增 `revision`。
 
 - **回退前保全模型级策略**：旧版只识别 `pinned_channel_id`，不能执行按模型禁用或权重策略。回退前先停止流量并导出 `model_route_credential_policies` 与 `model_route_pins.preferred_channel_ids`。对每个 `disabled = true` 的策略，必须在旧版中通过停用对应渠道密钥或收紧该密钥的模型授权实现等价排除；无法在不影响该密钥其他模型的前提下等价排除时，应保持受影响模型流量阻断。放行前必须验证旧版不会再转发到被禁用的上游，否则不要恢复流量。多首选渠道顺序和权重在旧版中不会生效，需保留导出数据，重新升级后恢复。旧版不能识别这些列和表；若按 V99 方式恢复升级前数据库快照，上述策略不会随快照找回，必须从导出数据重放并在恢复流量前校验。
+
+### V113 调用方严格透传与恢复演练
+
+V113 增加 `client_keys.strict_passthrough`，存量密钥默认关闭。启用前用管理台预览候选并检查模型同名、协议和渠道配置。旧版无法执行严格透传策略，回退前先暂停相关密钥的流量。
+
+升级前停止写入，配套保存 PostgreSQL 备份和各实例的 `DURABLE_WRITE_DIRECTORY` 补偿卷，独立保管匹配的主密钥。恢复演练应使用隔离数据库和补偿卷副本，避免连接生产上游。校验迁移成功、待写事件清空、用量及日志一致，保留原快照直至完成核对。
+
+在有 Docker 的开发环境中可运行以下回归。测试在 PostgreSQL 16 容器中备份测试库，恢复到另一个库，复制加密事件后首次回放，再重复提交同一事件，检查日志和额度只记一次。它不读取生产备份。
+
+```bash
+mvn -pl prism-app -am test -Dtest=DurableWriteIntegrationTest#restoresDatabaseAndEncryptedJournalToAnIsolatedInstance -Dsurefire.failIfNoSpecifiedTests=false
+```

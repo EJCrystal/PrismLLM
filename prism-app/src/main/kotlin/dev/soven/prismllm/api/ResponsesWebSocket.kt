@@ -51,31 +51,7 @@ import java.util.concurrent.TimeUnit
 
 private val responses = GatewayProtocol.RESPONSES
 
-/** 连接名额独立于每轮的请求配额，覆盖握手、等待首帧和轮次之间的空闲期。 */
-internal class ResponsesWebSocketLimits(private val totalLimit: Int, private val keyLimit: Int) {
-    private val byKey = mutableMapOf<String, Int>()
-    private var total = 0
-
-    @Synchronized
-    fun acquire(keyId: String, maxConcurrentRequests: Int?, callJob: Job) {
-        val count = byKey[keyId] ?: 0
-        if (count >= minOf(keyLimit, maxConcurrentRequests ?: keyLimit)) {
-            throw GatewayError(HttpStatusCode.TooManyRequests, "key_websocket_limit_exceeded", "调用方 WebSocket 连接已满", "rate_limit_error")
-        }
-        if (total >= totalLimit) throw serviceUnavailable("websocket_capacity_exceeded", "网关 WebSocket 连接已满")
-        byKey[keyId] = count + 1
-        total++
-        // Netty 的升级请求等待 WebSocket 会话结束。绑定请求 Job，握手失败和取消也会释放。
-        callJob.invokeOnCompletion { release(keyId) }
-    }
-
-    @Synchronized
-    private fun release(keyId: String) {
-        val count = byKey.getValue(keyId)
-        if (count == 1) byKey.remove(keyId) else byKey[keyId] = count - 1
-        total--
-    }
-}
+private val socketSlot = io.ktor.util.AttributeKey<SocketSlot>("responses-ws-slot")
 
 internal fun Route.responsesWebSocketRoute(app: GatewayApplication) {
     route("/v1/responses", HttpMethod.Get) {
@@ -93,13 +69,18 @@ internal fun Route.responsesWebSocketRoute(app: GatewayApplication) {
                 if (models.none { it.channel.responsesWebSocket && it.channel.requestPassthrough && responses in it.channel.protocols }) {
                     throw GatewayError(HttpStatusCode.UpgradeRequired, "websocket_not_supported", "没有可用的原生 Responses WebSocket 渠道")
                 }
-                app.responsesWebSocketLimits.acquire(key.id, key.quotas.maxConcurrentRequests, checkNotNull(call.coroutineContext[Job]))
+                val slot = app.responsesWebSocketLimits.acquire(key.id, key.quotas.maxConcurrentRequests, checkNotNull(call.coroutineContext[Job]))
+                call.attributes.put(socketSlot, slot)
             }
         })
         webSocket {
             val lease = app.requestDrain.acquire(checkNotNull(currentCoroutineContext()[Job]))
                 ?: return@webSocket close(CloseReason(CloseReason.Codes.GOING_AWAY, "Gateway stopping"))
-            lease.use { ResponsesWebSocketConnection(app, this).run() }
+            lease.use {
+                val slot = call.attributes[socketSlot]
+                slot.attach(checkNotNull(currentCoroutineContext()[Job]))
+                ResponsesWebSocketConnection(app, this, slot).run()
+            }
         }
     }
 }
@@ -127,6 +108,7 @@ private fun ChannelResult<String>.getOrThrowEvent(): String =
 internal class ResponsesWebSocketConnection(
     private val app: GatewayApplication,
     private val downstream: DefaultWebSocketServerSession,
+    private val slot: SocketSlot,
 ) {
     private var bound: RouteCandidate? = null
     private var remote: ResponsesUpstream? = null
@@ -163,8 +145,14 @@ internal class ResponsesWebSocketConnection(
                     event.stringValue("previous_response_id") !in responseIds) {
                     throw badRequest("previous_response_not_found", "当前连接没有对应的历史响应")
                 }
-                handleProxyRequest(app, downstream.call, responses, nativeStream = true,
-                    wsTurn = ResponsesWebSocketTurn(this, frame.data, event))
+                slot.active = true
+                try {
+                    handleProxyRequest(app, downstream.call, responses, nativeStream = true,
+                        wsTurn = ResponsesWebSocketTurn(this, frame.data, event))
+                    slot.turns++
+                } finally {
+                    slot.active = false
+                }
             }
         } catch (e: GatewayError) {
             if (e.code != "client_disconnect") reject(e)
@@ -234,6 +222,7 @@ internal class ResponsesWebSocketConnection(
             remote = it
             withTimeout(app.config.connectTimeoutMs) { it.opened.await() }
             bound = candidate
+            slot.channel = candidate.channel.name
         }
         upstream.send(turn.bytes)
         var currentId: String? = null

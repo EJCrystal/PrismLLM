@@ -104,6 +104,7 @@ class ClientKeyRepository(
         accessPolicy: ClientKeyAccessPolicy? = null,
         ipPolicy: ClientKeyIpPolicy? = null,
         expectedConfigVersion: Long? = null,
+        strictPassthrough: Boolean? = accessPolicy?.strictPassthrough,
     ): ClientKeyRecord? =
         suspendTransaction(database) {
             exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -128,7 +129,10 @@ class ClientKeyRepository(
                 val nextPeriod = dailyQuotaPeriod(current, quotas.resetSchedule)
                 if (previousPeriod != nextPeriod) previousRevision + 1 else previousRevision
             } else previousRevision
-            val policy = accessPolicy?.normalized()
+            // 旧客户端省略该字段时以当前锁定行合并，避免覆盖验证期间并发启用的限制。
+            val policy = accessPolicy?.copy(
+                strictPassthrough = strictPassthrough ?: previous[ClientKeys.strictPassthrough],
+            )?.normalized()
             val normalizedIpPolicy = ipPolicy?.normalized()
             val updated = ClientKeys.update({
                 (ClientKeys.id eq id) and ClientKeys.revokedAt.isNull() and
@@ -235,6 +239,7 @@ class ClientKeyRepository(
         statement[ClientKeys.accessModelsRestricted] = policy.allowedModelIds != null
         statement[ClientKeys.accessChannelsDenied] = policy.deniedChannelIds != null
         statement[ClientKeys.accessChannelKeysDenied] = policy.deniedChannelKeys != null
+        statement[ClientKeys.strictPassthrough] = policy.strictPassthrough
         statement[ClientKeys.accessModelsDenied] = policy.deniedModelIds != null
     }
 
@@ -321,6 +326,7 @@ class ClientKeyRepository(
         return rows.map { row ->
             val id = row[ClientKeys.id]
             toRecord(row, ClientKeyAccessPolicy(
+                strictPassthrough = row[ClientKeys.strictPassthrough],
                 allowedChannelIds = if (row[ClientKeys.accessChannelsRestricted]) channels[id].orEmpty().toSet() else null,
                 allowedChannelKeys = if (row[ClientKeys.accessChannelKeysRestricted]) keys[id].orEmpty().toSet() else null,
                 allowedModelIds = if (row[ClientKeys.accessModelsRestricted]) models[id].orEmpty().toSet() else null,

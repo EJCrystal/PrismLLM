@@ -27,6 +27,9 @@ data class UsageTotal(
     val avgTotalMs: Long? = null,
     /** 区间内费用合计（USD）；没有任何可计费请求时为 null。 */
     val costUsd: BigDecimal? = null,
+    val pricedRequests: Long = 0,
+    val unpricedRequests: Long = 0,
+    val unknownUsageRequests: Long = 0,
     val successfulLatencySamples: Long = 0,
     val p50TotalMs: Double? = null,
     val p90TotalMs: Double? = null,
@@ -63,6 +66,7 @@ data class UsageTrendPoint(
     val reasoningTokens: Long,
     val totalTokens: Long,
     val costUsd: BigDecimal?,
+    val missingCosts: Long = 0,
 )
 
 data class UsageReport(

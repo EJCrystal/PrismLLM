@@ -49,6 +49,23 @@ import kotlin.test.assertTrue
 @Tag("protocol")
 class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
     @Test
+    fun strictKeyCannotFailOverToStandardChannels() = runBlocking {
+        accessChannel("normal", models = listOf("m1", "m2"), protocols = GatewayProtocol.entries.toList())
+        createChannelWithBaseUrl("native", fake.baseUrl + "/500/v1", listOf(GatewayProtocol.CHAT_COMPLETIONS),
+            mappingsOf("m1"), requestPassthrough = true)
+        val key = scopedKey(ClientKeyAccessPolicy(strictPassthrough = true))
+        testApplication {
+            application { app.install(this) }
+            assertRejected(client.chat(key, "m2"), "route_access_denied")
+            val models = client.get("/v1/models") { header(HttpHeaders.Authorization, "Bearer $key") }.bodyAsText()
+            assertTrue(models.contains("m1"))
+            assertFalse(models.contains("m2"))
+            assertTrue(client.chat(key, "m1").status.value >= 500)
+            assertEquals(1, fake.requests.size)
+        }
+    }
+
+    @Test
     fun `access denial precedes all four protocols Gemini versions and search preparation`() = runBlocking {
         accessChannel("all", models = listOf("allowed", "denied"), protocols = GatewayProtocol.entries.toList())
         val key = scopedKey(ClientKeyAccessPolicy(allowedModelIds = setOf("allowed")))

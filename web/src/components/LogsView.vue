@@ -588,6 +588,12 @@ onBeforeUnmount(() => {
   requestBodyGeneration++
   mediaQuery?.removeEventListener('change', updateLayout)
 })
+function forwardingLabel(mode: string) {
+  const labels: Record<string, string> = {
+    passthrough: 'HTTP 透传', websocket: 'WebSocket 透传', search: '内置搜索', conversion: '协议转换', standard: '标准请求',
+  }
+  return labels[mode] ?? '未知模式'
+}
 </script>
 
 <template>
@@ -1135,6 +1141,11 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
                   <template v-else>
+                    <p v-if="attempt.forwardingMode" class="muted small">
+                      转发详情 · {{ forwardingLabel(attempt.forwardingMode) }} · {{ attempt.modelRewritten ? '已映射模型名' : '模型名未变' }}
+                      <span v-if="['passthrough', 'websocket'].includes(attempt.forwardingMode)"> · 原始请求体 · 跳过请求覆盖与系统提示词替换 · 按白名单转发请求头</span>
+                      · 使用渠道鉴权
+                    </p>
                     <div class="attempt-head">
                       <span class="attempt-index">#{{ attempt.index }}</span>
                       <span

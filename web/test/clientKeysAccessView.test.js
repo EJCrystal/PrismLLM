@@ -57,7 +57,7 @@ describe('真实调用方密钥视图访问范围行为', () => {
     server = await createServer({ root: new URL('..', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'), configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' })
     const icon = await component('Icon')
     const overrides = { Icon: icon }
-    for (const name of ['Modal', 'CopyButton', 'ActionMenu', 'TablePlaceholder', 'ErrorState']) overrides[name] = await component(name, { Icon: icon })
+    for (const name of ['RoutePreview', 'ResponsesConnections', 'Modal', 'CopyButton', 'ActionMenu', 'TablePlaceholder', 'ErrorState']) overrides[name] = await component(name, { Icon: icon })
     for (const name of ['AccessModeToggle', 'ClientKeyAccessTree']) overrides[name] = await component(name, { Icon: icon })
     if (existsSync(new URL('../src/components/ClientKeyAccessFields.vue', import.meta.url))) {
       overrides.ClientKeyAccessFields = await component('ClientKeyAccessFields', {
@@ -72,7 +72,16 @@ describe('真实调用方密钥视图访问范围行为', () => {
 
   async function mount() {
     saved = record(); writes = []; calls = []; failSave = false
+    let connections = [{ id: 'conn1', clientKeyId: saved.id, channel: '渠道 A', active: true, turns: 2, ageMs: 1000 }]
     globalThis.fetch = async (url, options = {}) => {
+      if (url === '/admin/api/responses-connections') return Response.json({ limit: 4, perKeyLimit: 2, sessions: connections })
+      if (url === '/admin/api/responses-connections/conn1' && options.method === 'DELETE') {
+        connections = []
+        return new Response(null, { status: 204 })
+      }
+      if (url === '/admin/api/client-keys/client-1/route-preview?model=Model-A&protocol=responses') {
+        return Response.json({ model: 'Model-A', candidates: ['渠道 A · 凭据 A · Model-A · 原生透传'] })
+      }
       calls.push(url)
       if (url === '/admin/api/occupancy') return new Response(JSON.stringify({ sampledAt: 1, channels: [], clientKeys: [] }))
       if (url === '/admin/api/channels') return new Response(JSON.stringify(catalog))
@@ -131,7 +140,7 @@ describe('真实调用方密钥视图访问范围行为', () => {
 
   it('编辑回显树形勾选，保存完整范围和原有额度字段', async () => {
     await mount(); await edit(); await expandAll()
-    assert.equal(document.querySelectorAll('.modal select').length, 0)
+    assert.deepEqual([...document.querySelectorAll('.modal select')].map(node => node.getAttribute('aria-label')), ['预览协议'])
     assert.equal(checkedCount(), 6)
     assert.equal(document.querySelectorAll('.modal [role="radiogroup"]').length, 2)
     assert.match(document.querySelector('.modal').textContent, /最终可调用的模型与密钥取以上两个维度的交集/)
@@ -139,6 +148,42 @@ describe('真实调用方密钥视图访问范围行为', () => {
     assert.deepEqual(writes[0].accessPolicy, policy)
     assert.equal(writes[0].enabled, true)
     assert.equal(writes[0].dailyTokenLimit, null)
+  })
+
+  it('预览不会保存表单，修改访问范围后仍提交严格透传设置', async () => {
+    await mount(); await edit()
+    const model = document.querySelector('input[aria-label="预览模型"]')
+    model.value = 'Model-A'
+    model.dispatchEvent(new Event('input')); await nextTick()
+    button('查看候选').click(); await settle()
+    assert.match(document.querySelector('.modal').textContent, /凭据 A · Model-A · 原生透传/)
+    assert.equal(writes.length, 0)
+    const strict = () => [...document.querySelectorAll('.modal label')]
+      .find(label => label.textContent.includes('严格透传')).querySelector('input')
+    strict().click(); await nextTick()
+    await modelMode('unrestricted')
+    button('保存修改').click(); await settle()
+    assert.equal(writes[0].accessPolicy.strictPassthrough, true)
+    await edit(); assert.equal(strict().checked, true)
+    strict().click(); await nextTick()
+    button('保存修改').click(); await settle()
+    assert.equal(writes[1].accessPolicy.strictPassthrough, false)
+  })
+
+  it('只在确认后断开指定的 WebSocket 并刷新连接列表', async () => {
+    await mount()
+    const panel = document.querySelector('.ws-panel')
+    panel.open = true; await settle()
+    assert.match(panel.textContent, /测试调用方 · 渠道 A/)
+    const confirm = window.confirm
+    try {
+      window.confirm = () => false
+      button('断开').click(); await settle()
+      assert.match(panel.textContent, /已用 1 \/ 4/)
+      window.confirm = () => true
+      button('断开').click(); await settle()
+      assert.match(panel.textContent, /已用 0 \/ 4/)
+    } finally { window.confirm = confirm }
   })
 
   it('显式切换不限制时提交空数组，不通过省略字段清除访问范围', async () => {

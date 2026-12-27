@@ -2,6 +2,27 @@ import type { PriceChannel } from './modelPrice'
 import type { UsageGroup, UsageReport, UsageTrend } from '../types/api'
 import { durationSeconds } from './format'
 
+export function trendCost(row: Pick<UsageTrend, 'costUsd' | 'missingCosts'>): number | null {
+  if (!row.costUsd?.trim() || row.missingCosts) return null
+  const amount = Number(row.costUsd)
+  return Number.isFinite(amount) ? amount : null
+}
+
+/** 费用保存到小数点后八位。账单差额按最小单位做整数运算。 */
+export function invoiceDifference(invoice: string, recorded: string | null): string | null {
+  function units(value: string) {
+    const match = /^(\d{1,20})(?:\.(\d{1,8}))?$/.exec(value.trim())
+    if (!match) return null
+    return BigInt(match[1] + (match[2] ?? '').padEnd(8, '0'))
+  }
+  const a = units(invoice)
+  const b = units(recorded ?? '')
+  if (a == null || b == null) return null
+  const delta = a - b
+  const digits = (delta < 0n ? -delta : delta).toString().padStart(9, '0')
+  return (delta < 0n ? '-' : '') + digits.slice(0, -8) + '.' + digits.slice(-8)
+}
+
 export function usageCostAmount(value: unknown): string {
   return String(value ?? '')
     .trim()

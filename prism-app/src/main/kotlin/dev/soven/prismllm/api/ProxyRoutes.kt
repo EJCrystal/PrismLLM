@@ -210,6 +210,7 @@ internal suspend fun handleProxyRequest(
     var clientKey: ClientKeyRecord? = null
     var requestLimitLease: RequestLimitLease? = null
     val channelQuotaCharges = mutableListOf<ChannelQuotaCharge>()
+    var keyOutcomePending = false
     var quotaSettlementPending = false
     var alias = "unknown"
     var channelId: String? = null
@@ -408,6 +409,8 @@ internal suspend fun handleProxyRequest(
             }
         }
 
+        // 有备用渠道时沿用原有快速回退。只有单一候选时短暂等候，并在准入锁内再次检查。
+        candidates.singleOrNull()?.channelKey?.let { app.durableWriteOutbox.awaitPendingSuccess(it.id, remainingMs(deadlineNanos)) }
         val activeByCredential = app.upstreamOccupancy.snapshot().entries
             .groupBy { it.key.channelId to it.key.keyId }
             .mapValues { (_, entries) -> entries.sumOf { it.value } }
@@ -477,13 +480,8 @@ internal suspend fun handleProxyRequest(
             val searchRuntime = webSearchRuntime?.takeIf { it.available && !candidate.channel.requestPassthrough }
                 ?.takeIf { GatewayProtocol.CHAT_COMPLETIONS in candidate.channel.protocols }
             val webSearchProxy = searchRuntime != null
-            val attemptProtocol = if (webSearchProxy) {
-                GatewayProtocol.CHAT_COMPLETIONS
-            } else if (protocol in candidate.channel.protocols) {
-                protocol
-            } else {
-                candidate.channel.protocols.firstOrNull { ProtocolConversion.supports(protocol, it) }
-            }
+            val plan = forwardingPlan(candidate, protocol, alias, webSearchProxy, wsTurn != null)
+            val attemptProtocol = plan.protocol
             attemptProtocol?.takeIf { it != protocol }?.let { target ->
                 app.metrics.protocolConversion(protocol.value, target.value)
             }
@@ -557,6 +555,8 @@ internal suspend fun handleProxyRequest(
                     retryable = error?.retryable ?: false,
                     failoverFromIndex = failoverFromIndex,
                     failoverReason = failoverReason,
+                    forwardingMode = plan.mode,
+                    modelRewritten = plan.modelRewritten,
                 )
                 attemptEvents += attempt
                 state.liveTrace?.attemptFinished(attempt, addUsage(state.usage, state.attemptUsage))
@@ -568,6 +568,7 @@ internal suspend fun handleProxyRequest(
                     val channelKey = candidate.channelKey
                     if (channelKey != null) {
                         if (app.durableWriteOutbox.hasPendingOutcome(channelKey.id)) {
+                            keyOutcomePending = true
                             throw CandidateUnavailableException(RouteSkipReasons.KEY_PENDING_OUTCOME)
                         }
                         if (!app.keyAutoDisableRepository.isAvailable(channelKey)) {
@@ -1044,6 +1045,9 @@ internal suspend fun handleProxyRequest(
             retryFrom = candidate.channel.name
             retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
             retryReason = error.code
+        }
+        if (lastError == null && keyOutcomePending) {
+            throw serviceUnavailable("key_outcome_pending", "密钥结果待确认，请稍后重试", 1000)
         }
         if (lastError == null && quotaSettlementPending) {
             throw serviceUnavailable("quota_settlement_pending", "用量结算正在恢复，请稍后重试")
