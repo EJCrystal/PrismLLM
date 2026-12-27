@@ -39,7 +39,6 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
-import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.ConcurrentSkipListSet
 
 internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: Path) {
@@ -47,7 +46,7 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
     private val cipher = CredentialCipher(masterKey)
     private val replayMutex = Mutex()
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
-    private val events = ConcurrentSkipListMap<String, DurableWritePayload>()
+    private val events = PendingWrites()
     private val wakeup = Channel<Unit>(Channel.CONFLATED)
     private val lockChannel: FileChannel
     private val directoryLock: FileLock
@@ -88,7 +87,7 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
                     val payload = json.decodeFromString<DurableWritePayload>(plaintext)
                     require(payload.id == envelope.id && file.fileName.toString().endsWith("-" + payload.id + ".event"))
                     sequence = maxOf(sequence, file.fileName.toString().substringBefore('-').toLong())
-                    events[file.fileName.toString()] = payload
+                    events.add(file.fileName.toString(), payload)
                 }
             }
             forceDirectory(directory)
@@ -166,7 +165,7 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
             logger.error("Compensation event not confirmed on disk, pending retry event={}, kind={}", id, payload.kind)
             throw cause
         } finally {
-            events[filename] = payload
+            events.add(filename, payload)
             wakeup.trySend(Unit)
         }
         return id
@@ -270,28 +269,44 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
     fun appendOutcome(key: ChannelKeyRecord, signal: KeyAttemptSignal, requestId: String, probeLease: KeyProbeLease?) =
         outcomePayload(key, signal, requestId, probeLease).also { append(it) }
 
-    suspend fun replay(handler: suspend (DurableWritePayload) -> Unit) = replayMutex.withLock {
-        if (closed) return@withLock
-        val blockedKeys = mutableSetOf<String>()
-        for ((filename, payload) in events.entries.toList()) {
-            if (payload.kind == "outcome" && payload.keyId in blockedKeys) continue
+    /** 分批释放互斥锁，让即时密钥结果和审计写入可以穿插执行。 */
+    suspend fun replay(handler: suspend (DurableWritePayload) -> Unit) {
+        val end = events.lastFile() ?: return
+        var cursor: String? = null
+        while (!closed) {
+            val batch = events.batch(cursor, end, BATCH_SIZE)
+            if (batch.isEmpty() || !replayBatch(batch, handler)) return
+            cursor = batch.last()
+            if (cursor == end) return
+        }
+    }
+
+    /** 请求线程只等待当前事件及其必要的前序结果，其余积压留给后台回放。 */
+    suspend fun replayImmediate(event: DurableWritePayload, handler: suspend (DurableWritePayload) -> Unit) {
+        replayBatch(events.immediate(event, BATCH_SIZE), handler)
+    }
+
+    private suspend fun replayBatch(files: List<String>, handler: suspend (DurableWritePayload) -> Unit): Boolean = replayMutex.withLock {
+        if (closed) return@withLock false
+        for (filename in files) {
+            val payload = events.ready(filename) ?: continue
             try {
                 handler(payload)
                 acknowledge(filename)
-            } catch (cause: DurableWriteDeferredException) {
-                if (payload.kind == "outcome") payload.keyId?.let(blockedKeys::add)
+            } catch (_: DurableWriteDeferredException) {
+                // 未确认的队首会阻止同一密钥的后续事件越序处理。
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Exception) {
-                if (payload.kind == "outcome") payload.keyId?.let(blockedKeys::add)
                 logger.warn("durable write remains pending event={}, kind={}, exceptionType={}", payload.id, payload.kind, cause.javaClass.simpleName)
                 val databaseFailure = generateSequence<Throwable>(cause) { it.cause }
                     .filterIsInstance<java.sql.SQLException>().any {
                         it.sqlState?.let { state -> state.startsWith("08") || state == "57P01" } == true
                     }
-                if (databaseFailure) break
+                if (databaseFailure) return@withLock false
             }
         }
+        true
     }
 
     fun start(scope: CoroutineScope, available: suspend () -> Boolean, handler: suspend (DurableWritePayload) -> Unit) {
@@ -305,35 +320,21 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         }
     }
 
-    fun pendingQuotaEvents(clientKeyId: String, resetRevision: Long, period: Long): List<DurableWritePayload> =
-        events.values.filter { it.hasPendingQuotaFor(clientKeyId, resetRevision, period) }
+    fun pendingQuotaEvents(clientKeyId: String, resetRevision: Long, period: Long) =
+        events.quota(clientKeyId, resetRevision, period, channel = false)
 
     fun hasPendingQuota(clientKeyId: String, resetRevision: Long, period: Long): Boolean =
-        events.values.any { it.hasPendingQuotaFor(clientKeyId, resetRevision, period) }
+        pendingQuotaEvents(clientKeyId, resetRevision, period).isNotEmpty()
 
-    private fun DurableWritePayload.hasPendingQuotaFor(clientKeyId: String, resetRevision: Long, period: Long): Boolean =
-        kind == "request" && this.clientKeyId == clientKeyId && this.quotaRevision == resetRevision && this.period == period &&
-            (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
+    fun pendingChannelQuotaEvents(channelKeyId: String, resetRevision: Long, period: Long) =
+        events.quota(channelKeyId, resetRevision, period, channel = true)
 
-    fun pendingChannelQuotaEvents(channelKeyId: String, resetRevision: Long, period: Long): List<DurableWritePayload> =
-        events.values.filter { it.hasPendingChannelQuotaFor(channelKeyId, resetRevision, period) }
-
-    private fun DurableWritePayload.hasPendingChannelQuotaFor(channelKeyId: String, resetRevision: Long, period: Long): Boolean =
-        kind == "request" && if (channelQuotaCharges.isNotEmpty()) {
-            channelQuotaCharges.any {
-                it.channelKeyId == channelKeyId && it.resetRevision == resetRevision && it.period == period &&
-                    (it.tokens > 0 || it.usdCost.toBigDecimal().signum() > 0)
-            }
-        } else {
-            channelQuotaKeyId == channelKeyId && channelQuotaRevision == resetRevision && channelQuotaPeriod == period &&
-                (tokens > 0 || usdCost.toBigDecimal().signum() > 0)
-        }
-
-    fun hasPendingOutcome(keyId: String): Boolean = events.values.any { it.kind == "outcome" && it.keyId == keyId }
-    fun pendingCount(): Int = events.size
+    fun hasPendingOutcome(keyId: String) = events.hasOutcome(keyId)
+    fun pendingCount() = events.count()
+    fun oldestPendingMillis() = events.oldestMillis(System.currentTimeMillis())
     fun unpersistedCount(): Int = awaitingSync.size
-    fun isPending(eventId: String): Boolean = events.values.any { it.id == eventId }
-    fun isUnpersisted(eventId: String): Boolean = awaitingSync.any { events[it]?.id == eventId }
+    fun isPending(eventId: String) = events.pending(eventId)
+    fun isUnpersisted(eventId: String): Boolean = awaitingSync.any { events.contains(it, eventId) }
 
     suspend fun close() {
         synchronized(this) {
@@ -354,6 +355,7 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
     }
 
     private companion object {
+        const val BATCH_SIZE = 32
         val PENDING_FILE = Regex("[.]pending-[0-9]+[.]tmp")
         const val RESERVE_BYTES = 4 * 1024 * 1024
         const val MIN_FREE_BYTES = 1024L * 1024

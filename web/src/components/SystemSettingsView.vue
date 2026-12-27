@@ -18,6 +18,7 @@ import { formatTime } from '../utils/format'
 import { countUpstreamOverrides } from '../utils/systemConfig'
 import { clearAllUpstreamModelCache } from '../upstreamModelCache'
 import Icon from './Icon.vue'
+import RuntimeStatusPanel from './RuntimeStatusPanel.vue'
 
 const EgressProxyPoolModal = defineAsyncComponent(() => import('./EgressProxyPoolModal.vue'))
 const KeyAutoDisableSettingsModal = defineAsyncComponent(() => import('./KeyAutoDisableSettingsModal.vue'))
@@ -29,6 +30,7 @@ const UpstreamRequestSettingsModal = defineAsyncComponent(() => import('./Upstre
 const WebSearchSettingsModal = defineAsyncComponent(() => import('./WebSearchSettingsModal.vue'))
 
 const emit = defineEmits<{ (event: 'edit-binding', binding: ProxyBinding): void }>()
+const runtimePanel = ref<InstanceType<typeof RuntimeStatusPanel> | null>(null)
 const refreshing = ref(false)
 
 const cards = reactive({
@@ -196,6 +198,7 @@ async function loadRetention() {
 async function loadAll(refresh = false) {
   if (refresh) refreshing.value = true
   await Promise.allSettled([
+    refresh && runtimePanel.value?.refresh(),
     loadModelTest(),
     loadModelSync(),
     loadUpstream(),
@@ -458,6 +461,8 @@ onMounted(() => { void loadAll() })
         {{ refreshing ? '刷新中…' : '刷新' }}
       </button>
     </div>
+
+    <RuntimeStatusPanel ref="runtimePanel" />
 
     <div v-for="group in settingGroups" :key="group.id" class="panel system-config-group">
       <div class="system-config-group-head">

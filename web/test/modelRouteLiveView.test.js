@@ -468,6 +468,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.ok(host.querySelector('.live-wire.is-failed'), 'failed attempt should draw a failed wire when its trace is selected')
     assert.match(host.querySelector('.live-wire.is-failed').getAttribute('d'), /540 166$/)
     assert.match(text(host.querySelector('.live-trace-detail')), /故障切换自 #1/)
+    assert.match(text(host.querySelector('.live-diagnosis')), /故障切换 1 次.*重试成功/)
 
     const activeTrace = host.querySelector('.live-trace-button')
     activeTrace.click()

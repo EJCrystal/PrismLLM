@@ -75,6 +75,48 @@ describe('channel health refresh isolation', () => {
     }
   })
 
+  it('只在可见且冷却到期时刷新，同一份过期报告至少间隔十秒重试', async t => {
+    const state = await setup()
+    let now = report.to
+    let calls = 0
+    t.mock.method(Date, 'now', () => now)
+    t.after(() => { document.hidden = false })
+    const tick = async ms => {
+      now += ms
+      mock.timers.tick(ms)
+      await nextTick()
+    }
+    state.autoRefreshInterval.value = 30_000
+    api.getChannelHealth = async () => {
+      calls++
+      const row = report.channels[0]
+      return { ...report, channels: [
+        { ...row, channelId: 'recovered', coolingCandidates: 0, cooldownUntil: report.to - 1 },
+        row,
+        { ...row, channelId: 'soon', cooldownUntil: report.to + 2000 },
+      ] }
+    }
+    await state.loadHealth()
+    await tick(1000)
+    assert.equal(calls, 1)
+    document.hidden = true
+    await tick(1000)
+    assert.equal(calls, 1)
+    assert.equal(state.cooldownNow.value, report.to + 1000)
+    document.hidden = false
+    await tick(1000)
+    assert.equal(calls, 2)
+    await tick(9000)
+    assert.equal(calls, 2)
+    await tick(1000)
+    assert.equal(calls, 3)
+    state.autoRefreshInterval.value = 0
+    state.syncCooldownTimer()
+    assert.equal(state.cooldownTimer, null)
+    await tick(10_000)
+    assert.equal(calls, 3)
+  })
+
   it('关闭自动刷新时手动刷新健康度仍校准冷却时钟但不启动计时器', async () => {
     const state = await setup()
     state.cooldownNow.value = 1

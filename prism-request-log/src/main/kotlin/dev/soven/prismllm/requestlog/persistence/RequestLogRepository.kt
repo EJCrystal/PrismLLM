@@ -408,16 +408,21 @@ class RequestLogRepository(
         end
     """.trimIndent()
 
-    suspend fun report(query: UsageReportQuery): UsageReport = suspendTransaction(database) {
+    /** 环比只需总量，跳过百分位排序、时间序列、分组和名称解析。 */
+    suspend fun report(query: UsageReportQuery, summaryOnly: Boolean = false): UsageReport = suspendTransaction(database) {
         val where = reportWhere(query)
         val totals = totalQuery(where).singleOrNull()?.toUsageTotal() ?: UsageTotal()
+        if (summaryOnly) return@suspendTransaction UsageReport(
+            from = query.from, to = query.to, granularity = reportGranularity(query.from, query.to), total = totals,
+            trend = emptyList(), byClientKey = emptyList(), byChannel = emptyList(), byModel = emptyList(),
+            byChannelKey = emptyList(), byProtocol = emptyList(), byErrorCode = emptyList(),
+        )
         val latency = latencyQuery(this, query)
         UsageReport(
             from = query.from,
             to = query.to,
             granularity = reportGranularity(query.from, query.to),
             total = totals.copy(
-                costUsd = costUsd(where),
                 successfulLatencySamples = latency.samples,
                 p50TotalMs = latency.p50,
                 p90TotalMs = latency.p90,
@@ -516,18 +521,12 @@ class RequestLogRepository(
             RequestLogs.cachedWriteTokens.sum(),
             RequestLogs.reasoningTokens.sum(),
             RequestLogs.totalTokens.sum(),
+            RequestLogs.costAmount.sum(),
             RequestLogs.clientKeyId.countDistinct(),
             failovers,
             RequestLogs.firstTokenMs.avg(),
             RequestLogs.totalMs.avg(),
         ).where { where }
-    }
-
-    private fun costUsd(where: Op<Boolean>): BigDecimal? {
-        val cost = RequestLogs.costAmount.sum()
-        return RequestLogs.select(cost)
-            .where { where }
-            .singleOrNull()?.let { row -> row[cost] }
     }
 
     private fun ResultRow.toUsageTotal(): UsageTotal {
@@ -549,7 +548,7 @@ class RequestLogRepository(
             failovers = (this[failoverAggregate]?.toLong() ?: 0L).coerceAtLeast(0L),
             avgFirstTokenMs = this[RequestLogs.firstTokenMs.avg()]?.toLong(),
             avgTotalMs = this[RequestLogs.totalMs.avg()]?.toLong(),
-            costUsd = null,
+            costUsd = this[RequestLogs.costAmount.sum()],
         )
     }
 
@@ -577,6 +576,9 @@ class RequestLogRepository(
         val firstTokenCount = RequestLogs.firstTokenMs.count()
         val totalSum = RequestLogs.totalMs.sum()
         val totalCount = RequestLogs.totalMs.count()
+        val cost = RequestLogs.costAmount.sum()
+        val priced = RequestLogs.costAmount.count()
+        val measured = RequestLogs.totalTokens.count()
         val rows = RequestLogs.select(
             idColumn,
             nameColumn,
@@ -593,11 +595,13 @@ class RequestLogRepository(
             firstTokenCount,
             totalSum,
             totalCount,
+            cost,
+            priced,
+            measured,
         )
             .where { where }
             .groupBy(idColumn, nameColumn)
             .toList()
-        val costs = groupedCosts(idColumn, where, unassignedId)
         val groups = rows.groupBy { row ->
             row[idColumn]?.takeIf { it.isNotBlank() } ?: unassignedId
         }
@@ -622,28 +626,11 @@ class RequestLogRepository(
                     ?.let { count -> grouped.sumOf { row -> row[firstTokenSum] ?: 0L } / count },
                 avgTotalMs = grouped.sumOf { it[totalCount] }.takeIf { it > 0 }
                     ?.let { count -> grouped.sumOf { row -> row[totalSum] ?: 0L } / count },
-                costUsd = costs[id],
+                // 同一 ID 可能有多个历史名称。合并金额时区分没有计价和实际零费用。
+                costUsd = grouped.mapNotNull { it[cost] }.reduceOrNull(BigDecimal::add),
+                costCoverageComplete = grouped.all { it[priced] == it[count] && it[measured] == it[count] },
             )
         }.sortedByDescending { it.totalTokens }
-    }
-
-    private fun <T : String?> groupedCosts(
-        idColumn: org.jetbrains.exposed.v1.core.Column<T>,
-        where: Op<Boolean>,
-        unassignedId: String,
-    ): Map<String, BigDecimal> {
-        val cost = RequestLogs.costAmount.sum()
-        // 空串与 NULL 是不同的 SQL 分组值，映射后都落到 unassignedId，必须累加而不是覆盖。
-        return RequestLogs.select(idColumn, cost)
-            .where { where }
-            .groupBy(idColumn)
-            .mapNotNull { row ->
-                val groupId = row[idColumn]?.takeIf { value -> value.isNotBlank() } ?: unassignedId
-                val amount = row[cost] ?: return@mapNotNull null
-                groupId to amount
-            }
-            .groupingBy { it.first }
-            .fold(BigDecimal.ZERO) { total, (_, amount) -> total.add(amount) }
     }
 
     private fun trendQuery(transaction: JdbcTransaction, query: UsageReportQuery): List<UsageTrendPoint> {

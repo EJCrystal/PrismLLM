@@ -701,6 +701,7 @@ data class UsageGroupResponse(
     val avgFirstTokenMs: Long? = null,
     val avgTotalMs: Long? = null,
     val costUsd: String? = null,
+    val costCoverageComplete: Boolean = false,
 )
 
 @Serializable
@@ -808,6 +809,7 @@ fun UsageTotal.toResponse() = UsageTotalResponse(
 )
 
 fun UsageGroup.toResponse() = UsageGroupResponse(
+    costCoverageComplete = costCoverageComplete,
     id = id,
     name = name,
     requests = requests,

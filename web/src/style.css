@@ -7046,6 +7046,8 @@ textarea:disabled {
   text-align: center;
 }
 
+.usage-rate-note { line-height: 1.65; overflow-wrap: anywhere; }
+
 .usage-dimension-head {
   align-items: flex-start;
   flex-wrap: wrap;

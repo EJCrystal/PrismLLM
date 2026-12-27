@@ -362,7 +362,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
   - `scope=candidate`：需同时提供 `keyId` 与 `upstreamModel`，只清除该候选。
   - 操作写入管理操作审计，动作为 `channel.cooldown.clear`。
 
-### 6. 实时占用
+### 6. 实时占用与运行状态
 
 `GET /admin/api/occupancy` 返回当前实例内存中的实际在途请求数，管理台通过实时推送展示，断线时每 5 秒轮询兜底：
 
@@ -393,6 +393,19 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 - 调用方密钥计数从请求通过鉴权与额度检查开始，到响应结束、失败或客户端断开后释放。
 - 计数只保存在单实例进程内存中，进程重启或切换实例后归零，不做跨实例聚合。
 
+`GET /admin/api/runtime-status` 需管理员会话，返回当前实例的运行快照并设置 `Cache-Control: no-store`。在管理台「系统设置」展开「网关运行状态」或点击刷新时读取。响应不包含数据库地址、磁盘路径或补偿内容。
+
+| 字段 | 语义 |
+| --- | --- |
+| `sampledAt` / `uptimeMs` | 采样的 Unix 毫秒时间戳与进程运行毫秒数 |
+| `heapUsedBytes` / `heapMaxBytes` / `gcTimeMs` | 已用堆、堆上限和进程启动以来累计 GC 毫秒数 |
+| `activeConnections` / `maxConnections` / `waitingConnections` | 已借出连接数、连接池上限和等待连接的线程数 |
+| `activeStreams` | 在途的流式请求数，含等待首数据的请求 |
+| `pendingWrites` / `oldestPendingMs` | 待回放事件数和队首事件的等待毫秒数，队列为空时均为 0 |
+| `unpersistedWrites` / `storageReady` / `diskFreeBytes` | 未确认持久化的事件数、补偿存储就绪状态与该文件系统的可用字节数 |
+
+堆上限、GC 时间或可用磁盘空间无法采集时字段可为空或省略。磁盘空间为 `0` 表示确实没有可用空间。`unpersistedWrites` 大于零时请勿强制停止网关，应先恢复数据库或补偿存储并确认积压已处理。
+
 ### 7. 请求日志查询
 
 `GET /admin/api/request-logs` 返回按记录 ID 倒序排列的日志数组，需管理员会话。所有筛选先在服务端执行，再应用游标与条数限制：
@@ -418,7 +431,9 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 `GET /admin/api/usage-report` 返回 `from` / `to` 毫秒时间戳范围内的请求、token、费用、趋势和维度聚合（当前接口两端均包含，最长 30 天）。可按 `clientKeyId`、`channelId`、`model`（上游模型）、`protocol` 精确筛选，并用 `timezoneOffsetMinutes` 指定趋势桶的本地时区偏移。
 
-响应 `total` 新增：
+`summaryOnly` 默认 `false`，仅接受小写 `true` 和 `false`。传 `true` 时仍按相同条件计算 `total`，跳过耗时分位数、趋势和维度聚合，分位数样本数为 `0`，分位值为空，趋势与分组数组为空。管理台环比查询采用此模式，上一周期与当前周期等长，结束于当前 `from` 前 1 毫秒。
+
+完整报表的 `total` 包含以下耗时字段。
 
 | 字段 | 语义 |
 | --- | --- |
@@ -428,6 +443,8 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 样本仅包含最终 HTTP 2xx、没有网关或上游错误码且总耗时非负的请求，包含重试后成功；失败、取消、中断及其他结果不参与。数据库按当前完整筛选条件聚合，不在前端估算。真实 `0 ms` 不视为空值；既有平均耗时的统计口径不变。
 
 管理台的错误率为每个时间桶的错误数 / 请求数，无请求桶显示为空并断线；错误分布百分比以全部错误数为分母，前六类以外合并为“其他”。费用仍按 USD 返回原始十进制字符串；界面舍入不改变 API 或 CSV 精度，悬停、聚焦或点按金额可查看原始值。
+
+分组的 `costCoverageComplete` 仅当组内每条请求均有 USD 费用和总 Token 数时为 `true`。未定价与真实零费用分开处理。管理台只为覆盖完整且总 Token 数大于零的渠道或模型计算每百万 Token 混合单价。选择单一上游模型并查看渠道维度时，至少有两个可比渠道才估算差额，未路由请求不参与。差额按各渠道历史用量乘以其单价与最低可比单价之差再求和。输入、输出和缓存占比会影响混合单价，该数值只供回顾历史费用。
 
 ---
 

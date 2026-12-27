@@ -62,9 +62,17 @@ data class GatewayConfig(
     val trustedProxyNetworks: List<TrustedProxyNetwork> = emptyList(),
     /** Responses 内置 web_search 的网关代执行配置。 */
     val webSearch: WebSearchConfig = WebSearchConfig(),
+    val databasePoolSize: Int = 10,
+    val sseLineLimitBytes: Int = 4 * 1024 * 1024,
+    val ssePrefixLimitBytes: Int = 2 * 1024 * 1024,
+    val upstreamBodyLimitBytes: Int = 32 * 1024 * 1024,
     val durableWriteDirectory: Path = Path.of("data/compensation"),
+    /** 动态参考价目录。后台预热和按需查询使用同一个数据源。 */
+    val modelPriceCatalogUrl: String = DEFAULT_MODEL_PRICE_CATALOG_URL,
 ) {
     companion object {
+        internal const val DEFAULT_MODEL_PRICE_CATALOG_URL = "https://models.dev/catalog.json"
+
         /** 智商检测单次等待上游的硬上限；题目默认、环境变量与单次请求覆盖都不能超过它。 */
         const val IQ_TEST_TIMEOUT_MAX_MS = 600_000L
 
@@ -77,6 +85,12 @@ data class GatewayConfig(
             fun longValue(name: String, default: Long): Long =
                 value(name, default.toString()).toLongOrNull()
                     ?: error("环境变量 $name 必须是整数")
+
+            fun byteLimit(name: String, defaultMiB: Int): Int {
+                val bytes = longValue(name, defaultMiB * 1024L * 1024)
+                require(bytes in 1 until Int.MAX_VALUE.toLong()) { "$name 必须在 1..2147483646 之间" }
+                return bytes.toInt()
+            }
 
             val masterKeyText = value("GATEWAY_MASTER_KEY")
             val masterKey = runCatching { Base64.getDecoder().decode(masterKeyText) }
@@ -188,6 +202,12 @@ data class GatewayConfig(
                 routingAffinity = RoutingAffinityConfig.fromEnv(env),
                 drainTimeoutMs = longValue("DRAIN_TIMEOUT_MS", 30_000),
                 staticDir = Path.of(value("STATIC_DIR", "web/dist")),
+                databasePoolSize = longValue("DATABASE_POOL_SIZE", 10).also {
+                    require(it in 1..1024) { "DATABASE_POOL_SIZE 必须在 1..1024 之间" }
+                }.toInt(),
+                sseLineLimitBytes = byteLimit("SSE_LINE_LIMIT_BYTES", 4),
+                ssePrefixLimitBytes = byteLimit("SSE_PREFIX_LIMIT_BYTES", 2),
+                upstreamBodyLimitBytes = byteLimit("UPSTREAM_BODY_LIMIT_BYTES", 32),
                 durableWriteDirectory = Path.of(value("DURABLE_WRITE_DIRECTORY", "data/compensation")),
                 cookieSecure = value("COOKIE_SECURE", "false").toBooleanStrictOrNull()
                     ?: error("COOKIE_SECURE 必须是 true 或 false"),

@@ -81,6 +81,12 @@ class FakeUpstream {
 
     private fun Application.fakeModule() {
         routing {
+            get("/catalog.json") {
+                call.respondText(
+                    """{"providers":{"fixture":{"models":{"fixture-chat":{"cost":{"input":1.25,"output":3.5}}}}}}""",
+                    ContentType.Application.Json,
+                )
+            }
             post("/manxue/api/v1/tests") {
                 manxueRequests.add(
                     FakeRequest(
@@ -369,6 +375,11 @@ class FakeUpstream {
             }
             call.respondBytesWriter(ContentType.Text.EventStream) {
                 when (scenario) {
+                    "oversized-prefix" -> {
+                        repeat(4) { writeFully(": ping\n\n".toByteArray()) }
+                        writeEvent(CHUNK_HEL)
+                        writeDone()
+                    }
                     "oversized-line-before-content", "oversized-line-after-content" -> {
                         if (scenario == "oversized-line-after-content") writeEvent(CHUNK_HEL)
                         writeEvent(oversizedPayload())

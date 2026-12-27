@@ -36,18 +36,34 @@ groups:
           summary: PrismLLM error rate exceeds 5%
           description: Error requests are {{ $value | humanizePercentage }} of traffic over the last 5 minutes.
 
-      - alert: PrismLlmHighLatency
+      - alert: PrismLlmSlowFirstData
         expr: |
-          histogram_quantile(
-            0.95,
-            sum by (le) (rate(gateway_request_duration_seconds_bucket[5m]))
-          ) > 10
+          histogram_quantile(0.95, sum by (instance, le) (rate(gateway_ttft_seconds_bucket[5m]))) > 30
+          and on(instance) sum by (instance) (increase(gateway_ttft_seconds_count[5m])) >= 20
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: PrismLLM p95 latency exceeds 10 seconds
-          description: The complete-request p95 latency is {{ $value | humanizeDuration }}.
+          summary: PrismLLM streaming p95 time to first data exceeds 30 seconds
+          description: Inspect upstream latency and retries before the first stream event.
+
+      - alert: PrismLlmUnpersistedWrites
+        expr: gateway_durable_write_unpersisted > 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: PrismLLM has unconfirmed writes in memory
+          description: Restore storage and database access before restarting the gateway.
+
+      - alert: PrismLlmDurableBacklog
+        expr: gateway_durable_write_oldest_seconds > 120 and on(instance) gateway_durable_write_pending > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: PrismLLM has stalled durable writes
+          description: Inspect pending events, database errors and compensation disk availability.
 
       - alert: PrismLlmQuotaRejections
         expr: sum(rate(gateway_quota_rejections_total[10m])) > 0.1
