@@ -3,6 +3,7 @@ package dev.soven.prismllm.proxy
 import com.google.common.cache.Cache
 import com.google.common.cache.CacheBuilder
 import dev.soven.prismllm.api.ModelPriceReferenceResponse
+import dev.soven.prismllm.config.GatewayConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
@@ -92,7 +93,7 @@ data class CatalogSnapshot(
  */
 class ModelPriceReferenceService(
     private val httpClient: HttpClient,
-    private val catalogUrl: String = "https://models.dev/catalog.json",
+    private val catalogUrl: String = GatewayConfig.DEFAULT_MODEL_PRICE_CATALOG_URL,
     private val cacheDuration: Duration = Duration.ofDays(1),
     private val preRefreshLead: Duration = Duration.ofHours(1),
     /**

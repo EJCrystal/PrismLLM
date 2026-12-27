@@ -467,7 +467,7 @@ class GatewayApplication(
     )
     val metrics = GatewayMetrics()
     init {
-        databaseFactory.bindMetrics(metrics.registry)
+        databaseFactory.bindMetrics(metrics.poolRegistry)
         io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_oldest_seconds", durableWriteOutbox) {
             it.oldestPendingMillis() / 1_000.0
         }.register(metrics.registry)
@@ -632,7 +632,7 @@ class GatewayApplication(
         timeoutMs = config.iqJudgeTimeoutMs,
     )
 
-    val modelPriceReferenceService = ModelPriceReferenceService(httpClient)
+    val modelPriceReferenceService = ModelPriceReferenceService(httpClient, catalogUrl = config.modelPriceCatalogUrl)
     val upstreamHeaderCatalogService = UpstreamHeaderCatalogService(
         httpClient = httpClient,
         repository = upstreamHeaderCatalogRepository,

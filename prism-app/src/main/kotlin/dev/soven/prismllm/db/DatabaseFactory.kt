@@ -9,6 +9,7 @@ import org.flywaydb.core.api.callback.Callback
 import org.flywaydb.core.api.callback.Context
 import org.flywaydb.core.api.callback.Event
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 
 /**
  * 数据库连接与迁移入口。启动时执行 Flyway，运行期只暴露 DataSource 与 Exposed Database。
@@ -93,8 +94,13 @@ class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
 
     suspend fun ping(): Boolean = readinessProbe.ping()
 
+    /** 解除 Exposed 全局注册，避免重启后旧连接池和关联的监控注册表仍被引用。 */
     override fun close() {
         readinessProbe.close()
-        dataSource.close()
+        try {
+            TransactionManager.closeAndUnregister(database)
+        } finally {
+            dataSource.close()
+        }
     }
 }

@@ -6,6 +6,7 @@ import io.micrometer.core.instrument.Timer
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.Tags
 import io.micrometer.core.instrument.binder.MeterBinder
+import io.micrometer.core.instrument.composite.CompositeMeterRegistry
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import org.slf4j.LoggerFactory
@@ -20,6 +21,13 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class GatewayMetrics : AutoCloseable {
     val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
+
+    /**
+     * HikariCP 的线程本地缓存可能比连接池存活更久。关闭时解除转发，避免连接条目
+     * 通过 Ktor 注册的 MeterFilter 持有整个应用，同时保留统一的 Prometheus 出口。
+     */
+    internal val poolRegistry = CompositeMeterRegistry().add(registry)
+
     private val logger = LoggerFactory.getLogger(GatewayMetrics::class.java)
     private val closeableMeterBinders = mutableListOf<AutoCloseable>()
     /** 已识别为流式的在途请求，包含等待首数据、故障转移和发送响应阶段。 */
@@ -182,6 +190,8 @@ class GatewayMetrics : AutoCloseable {
     }
 
     override fun close() {
+        poolRegistry.remove(registry)
+        poolRegistry.close()
         val bindersToClose = closeableMeterBinders.toList()
         closeableMeterBinders.clear()
         bindersToClose.forEach { binder ->

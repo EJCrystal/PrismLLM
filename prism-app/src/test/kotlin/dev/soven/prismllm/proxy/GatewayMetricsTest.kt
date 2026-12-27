@@ -9,6 +9,19 @@ import kotlin.test.assertTrue
 
 @Tag("unit")
 class GatewayMetricsTest {
+    /** 连接池在运行时汇入同一个抓取端点，停止后不再持有应用的注册表。 */
+    @Test
+    fun poolMetricsDetachFromApplicationOnClose() {
+        val metrics = GatewayMetrics()
+        val pool = metrics.poolRegistry
+        metrics.use {
+            pool.counter("pool.test").increment()
+            assertTrue(it.scrape().contains("pool_test_total 1.0"))
+        }
+        assertTrue(pool.registries.isEmpty())
+        assertTrue(pool.isClosed)
+    }
+
     @Test
     fun streamGaugeAndFirstDataHistogramMatchAlertRules() {
         GatewayMetrics().use { metrics ->

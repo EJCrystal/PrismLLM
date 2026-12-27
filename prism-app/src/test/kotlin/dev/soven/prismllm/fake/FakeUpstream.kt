@@ -81,6 +81,12 @@ class FakeUpstream {
 
     private fun Application.fakeModule() {
         routing {
+            get("/catalog.json") {
+                call.respondText(
+                    """{"providers":{"fixture":{"models":{"fixture-chat":{"cost":{"input":1.25,"output":3.5}}}}}}""",
+                    ContentType.Application.Json,
+                )
+            }
             post("/manxue/api/v1/tests") {
                 manxueRequests.add(
                     FakeRequest(

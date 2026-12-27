@@ -67,8 +67,12 @@ data class GatewayConfig(
     val ssePrefixLimitBytes: Int = 2 * 1024 * 1024,
     val upstreamBodyLimitBytes: Int = 32 * 1024 * 1024,
     val durableWriteDirectory: Path = Path.of("data/compensation"),
+    /** 动态参考价目录。后台预热和按需查询使用同一个数据源。 */
+    val modelPriceCatalogUrl: String = DEFAULT_MODEL_PRICE_CATALOG_URL,
 ) {
     companion object {
+        internal const val DEFAULT_MODEL_PRICE_CATALOG_URL = "https://models.dev/catalog.json"
+
         /** 智商检测单次等待上游的硬上限；题目默认、环境变量与单次请求覆盖都不能超过它。 */
         const val IQ_TEST_TIMEOUT_MAX_MS = 600_000L
 

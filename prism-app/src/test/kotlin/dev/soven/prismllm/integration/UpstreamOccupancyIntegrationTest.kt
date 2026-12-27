@@ -18,15 +18,26 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 @Tag("integration")
 @Tag("shard-1")
 @Tag("channel")
 class UpstreamOccupancyIntegrationTest : GatewayIntegrationTestBase() {
+    /** 关闭网关后，Exposed 不能继续持有已绑定监控注册表的连接池。 */
+    @Test
+    fun closingGatewayUnregistersItsDatabase() {
+        val database = app.databaseFactory.database
+        TransactionManager.managerFor(database)
+        app.close()
+        assertFailsWith<IllegalStateException> { TransactionManager.managerFor(database) }
+    }
+
     /** 管理台仅返回当前实例的数值快照，连接池计数由 Hikari 暴露。 */
     @Test
     fun runtimeStatusRequiresAdminAndDoesNotExposeStoragePaths() = testApplication {

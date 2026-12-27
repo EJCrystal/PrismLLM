@@ -346,6 +346,7 @@ abstract class GatewayIntegrationTestBase {
         health = HealthPolicy(slowFirstTokenMs = 600_000, slowP50FirstTokenMs = 300_000),
         keyAutoRecoveryIntervalMs = keyAutoRecoveryIntervalMs,
         upstreamHeaderRefreshEnabled = false,
+        modelPriceCatalogUrl = fake.baseUrl + "/catalog.json",
         upstreamHeaderRefreshIntervalMs = 3_600_000,
     )
 
