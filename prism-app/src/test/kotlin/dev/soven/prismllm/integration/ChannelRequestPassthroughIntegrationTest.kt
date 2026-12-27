@@ -59,7 +59,7 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
         setBody(body)
     }
 
-    private suspend fun withRealGateway(block: (HttpClient, String) -> Unit) {
+    private suspend fun withRealGateway(block: suspend (HttpClient, String) -> Unit) {
         // testApplication 的客户端会先改写查询串。经真实 Netty 入口并在上游检查原始 URI。
         val server = embeddedServer(Netty, host = "127.0.0.1", port = 0) { app.install(this) }.start(false)
         try {
@@ -84,7 +84,7 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
             val key = createClientKey()
             withRealGateway { http, base ->
                 val type = """application/json;charset="utf-8"; profile=custom"""
-                fun send(path: String, body: String, expected: String) {
+                suspend fun send(path: String, body: String, expected: String) {
                     val request = HttpRequest.newBuilder(URI.create(base + path))
                         .header(HttpHeaders.Authorization, "Bearer $key")
                         .header(HttpHeaders.ContentType, type)
@@ -96,11 +96,12 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
                     assertEquals(listOf(type), sent.requestHeaders["content-type"])
                     assertEquals(body, sent.body)
                     assertNull(sent.requestHeaders["proxy-authorization"])
+                    awaitRequestLog()
                 }
                 val plain = "a=1&b=a%20b&a=3&A=4&bare&empty=&p=%2f+%2B%27"
                 val mixed = "$plain&f='a%27b'&&'name=%2527&flag'&a=b=c'&"
                 for (query in listOf(plain, mixed)) for (stream in listOf(false, true)) {
-                    send("/v1/responses?%6Bey=drop'&$query", """{"model":"m1","input":"test","stream":$stream}""",
+                    send("/v1/responses?%6Bey=drop'&x-api-key=drop&X-Goog%2DAPI-Key=drop&$query", """{"model":"m1","input":"test","stream":$stream}""",
                         "/ok/v1/responses?$query")
                 }
                 send("/v1beta/models/m1:streamGenerateContent?%61lt=drop'&$mixed", """{"contents":[]}""",
@@ -124,19 +125,22 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
             val last = "empty=&bare&&q=x+y%2bz%2F%26%3D&%66eature=three&equals=a=b&quote='%27&"
             val query = "$first&%6Bey=$key&AcCess%5ftoken=omit&API%2DKEY=omit&$last"
             val type = """Application/vnd.test+JSON; profile="abc, def";Charset="UTF-8""""
-            fun send(path: String, body: String, vararg types: String): HttpResponse<String> {
+            suspend fun send(path: String, body: String, vararg types: String): HttpResponse<String> {
                 val request = HttpRequest.newBuilder(URI.create(base + path))
                     .header(HttpHeaders.Authorization, "Bearer $key")
                     .header("X-Agent-Feature", "enabled")
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                 types.forEach { request.header(HttpHeaders.ContentType, it) }
-                return http.send(request.build(), HttpResponse.BodyHandlers.ofString())
+                val response = http.send(request.build(), HttpResponse.BodyHandlers.ofString())
+                // Netty 可先返回响应。等待本次密钥结果写入和请求终结后，再复用唯一候选。
+                if (response.statusCode() == 200) awaitRequestLog()
+                return response
             }
             for (protocol in protocols) for (stream in listOf(false, true)) {
                 val path = "/v1" + protocol.endpointPath
                 val content = if (protocol == GatewayProtocol.RESPONSES) """"input":"你好"""" else """"messages":[]"""
                 val body = """ { "model":"m1", $content, "stream":$stream } """
-                val response = send("$path?$query", body, type)
+                val response = send("$path?X-Api-Key=drop&x-goog-api-key=drop&$query", body, type)
                 assertEquals(200, response.statusCode(), response.body())
                 val sent = fake.requests.last()
                 assertEquals("/ok$path?$first&$last", sent.uri)
@@ -338,7 +342,7 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
         testApplication {
             application { app.install(this) }
             val messages = """{ "model": "m1", "messages": [], "max_tokens":32 }"""
-            val anthropic = client.post("/v1/messages") {
+            val anthropic = client.post("/v1/messages?x-api-key=drop&feature=one") {
                 header("x-api-key", key)
                 header("anthropic-version", "2023-06-01")
                 header("anthropic-beta", "local-feature")
@@ -347,6 +351,7 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(HttpStatusCode.OK, anthropic.status, anthropic.bodyAsText())
             val first = fake.requests.single()
+            assertEquals("/ok/v1/messages?feature=one", first.uri)
             assertEquals(messages, first.body)
             assertNull(first.authorization)
             assertEquals(listOf("upstream-secret"), first.requestHeaders["x-api-key"])
@@ -354,7 +359,7 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(listOf("local-feature"), first.requestHeaders["anthropic-beta"])
 
             val contents = """{ "contents": [{"parts":[{"text":"hi"}]}] }"""
-            val google = client.post("/v1beta/models/m1:streamGenerateContent?key=$key&alt=sse") {
+            val google = client.post("/v1beta/models/m1:streamGenerateContent?key=$key&x-goog-api-key=drop&alt=sse") {
                 contentType(ContentType.Application.Json)
                 setBody(contents)
             }

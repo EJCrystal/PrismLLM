@@ -160,7 +160,7 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         val key = createClientKey()
         val warmup = """ { "type":"response.create", "model":"m1", "generate":false, "input":[] } """
         val next = """{"type":"response.create","model":"m1","previous_response_id":"resp_1","input":"你好"}"""
-        connect(key, "?a=%20&%6bey=local&b='%27'&a=+&bare").use { client ->
+        connect(key, "?a=%20&%6bey=local&x%2Dapi-key=drop&b='%27'&X-Goog-Api-Key=drop&a=+&bare").use { client ->
             for (text in listOf(warmup, next)) {
                 client.send(text)
                 assertEquals(created, client.receive())

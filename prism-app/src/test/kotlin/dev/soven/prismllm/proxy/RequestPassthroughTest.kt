@@ -122,10 +122,16 @@ class RequestPassthroughTest {
             preparePassthroughFields(Headers.Empty, raw, "", GatewayProtocol.CHAT_COMPLETIONS).applyTo(request)
             return request.url.build().encodedQuery
         }
-        val privateNames = listOf("k%65Y", "%61pi_key", "APIKEY", "api-key", "Token", "ACCESS_TOKEN", "auth", "Authorization", "signature")
+        val privateNames = listOf(
+            "k%65Y", "%61pi_key", "APIKEY", "api-key", "Token", "ACCESS_TOKEN", "auth", "Authorization", "signature",
+            "x-api-key", "X-Api-Key", "x%2Dapi-k%65y", "x-goog-api-key", "X-Goog-API-KEY", "%78-goog-api%2dkey",
+        )
         val removed = privateNames.joinToString("&") { "$it=local" }
         assertEquals("", query(removed))
         assertEquals("", query("==%6bey=local"))
+        assertEquals("", query("x-api-key&x-goog-api-key=&==X%2DAPI-KEY=local"))
+        val lookalikes = "x-api-key-id=one&x-goog-api-key-label=two&hint=x-api-key%3Dtest"
+        assertEquals(lookalikes, query("$lookalikes&$removed"))
         val public = "a&b=&a=3&=v&k%2Bey=1&x=%26key%3Dvalue&foo=a?b&flag&&"
         assertEquals(public, query("$removed&$public"))
         for (invalid in listOf("a=%", "bad=%z2", "a=1#fragment", "x=\r\n", "a=1 b")) {

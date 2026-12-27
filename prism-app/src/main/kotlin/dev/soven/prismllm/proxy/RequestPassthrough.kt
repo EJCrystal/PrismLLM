@@ -64,7 +64,8 @@ internal fun normalizePassthroughHeaders(names: List<String>): List<String> {
 }
 
 private val privateParameters = setOf(
-    "key", "api_key", "apikey", "api-key", "token", "access_token", "auth", "authorization", "signature",
+    "key", "api_key", "apikey", "api-key", "x-api-key", "x-goog-api-key",
+    "token", "access_token", "auth", "authorization", "signature",
 )
 
 private fun Headers.connectionTokens(): Set<String> = getAll(HttpHeaders.Connection).orEmpty()
