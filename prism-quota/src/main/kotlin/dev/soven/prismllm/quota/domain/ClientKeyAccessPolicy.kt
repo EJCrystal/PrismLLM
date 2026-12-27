@@ -31,10 +31,11 @@ data class ClientKeyAccessPolicy(
     val deniedChannelIds: Set<String>? = null,
     val deniedChannelKeys: Set<ClientKeyAllowedChannelKey>? = null,
     val deniedModelIds: Set<String>? = null,
+    val strictPassthrough: Boolean = false,
 ) {
     /** 实际没有增加授权限制时为真；空黑名单与不限制拥有相同授权行为。 */
     val isUnrestricted: Boolean
-        get() = allowedChannelIds == null && allowedChannelKeys == null && allowedModelIds == null &&
+        get() = !strictPassthrough && allowedChannelIds == null && allowedChannelKeys == null && allowedModelIds == null &&
             deniedChannelIds.isNullOrEmpty() && deniedChannelKeys.isNullOrEmpty() && deniedModelIds.isNullOrEmpty()
 
     /**

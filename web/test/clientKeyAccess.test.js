@@ -4,6 +4,17 @@ import assert from 'node:assert/strict'
 describe('调用方访问范围 helper', () => {
   async function helpers() { return import('../src/utils/clientKeyAccess') }
 
+  it('严格透传可明确开启和关闭，旧配置不补写该字段', async () => {
+    const { createUnrestrictedAccessPolicy, normalizeClientKeyAccessPolicy, clientKeyAccessSummary } = await helpers()
+    const base = createUnrestrictedAccessPolicy()
+    assert.equal(normalizeClientKeyAccessPolicy(base).strictPassthrough, undefined)
+    for (const strictPassthrough of [true, false]) {
+      const policy = normalizeClientKeyAccessPolicy({ ...base, strictPassthrough })
+      assert.equal(policy.strictPassthrough, strictPassthrough)
+      assert.equal(clientKeyAccessSummary(policy).includes('严格透传'), strictPassthrough)
+    }
+  })
+
   it('新表单独立创建三个不限制维度', async () => {
     const { createUnrestrictedAccessPolicy } = await helpers()
     const first = createUnrestrictedAccessPolicy()

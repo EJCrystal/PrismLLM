@@ -1,6 +1,8 @@
 package dev.soven.prismllm.api
 
 import java.util.TreeMap
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 按落盘顺序保存补偿事件，同时维护准入检查所需的索引。重启时按文件名顺序重建。
@@ -12,6 +14,18 @@ internal class PendingWrites {
     private val ordered = TreeMap<String, DurableWritePayload>()
     private val byWindow = mutableMapOf<Window, MutableSet<String>>()
     private val outcomes = mutableMapOf<String, MutableSet<String>>()
+    private val drained = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+    /** 仅为正常成功结果留一个短暂的确认窗口。不可在密钥读锁内等待写入。 */
+    suspend fun awaitSuccess(key: String, remainingMs: Long) {
+        val done = synchronized(this) {
+            val pending = outcomes[key] ?: return
+            if (pending.any { ordered.getValue(it).signalType != "success" }) return
+            drained.getOrPut(key) { CompletableDeferred() }
+        }
+        withTimeoutOrNull(minOf(150L, remainingMs)) { done.await() }
+    }
+
     private val byId = mutableMapOf<String, MutableSet<String>>()
 
     /** 同一事件可能包含多次渠道扣费；同一窗口只索引一次。兼容旧单渠道事件。 */
@@ -43,16 +57,18 @@ internal class PendingWrites {
     }
 
     @Synchronized
-    fun remove(file: String) {
-        val event = ordered.remove(file) ?: return
+    fun remove(file: String): CompletableDeferred<Unit>? {
+        val event = ordered.remove(file) ?: return null
         fun <K> MutableMap<K, MutableSet<String>>.unlink(key: K) {
             val files = get(key) ?: return
             files.remove(file)
             if (files.isEmpty()) remove(key)
         }
         byId.unlink(event.id)
-        if (event.kind == "outcome") event.keyId?.let { outcomes.unlink(it) }
         for (window in windows(event)) byWindow.unlink(window)
+        val key = event.keyId?.takeIf { event.kind == "outcome" } ?: return null
+        outcomes.unlink(key)
+        return if (key !in outcomes) drained.remove(key) else null
     }
 
     @Synchronized fun getValue(file: String) = ordered.getValue(file)

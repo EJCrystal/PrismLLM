@@ -26,6 +26,7 @@ suspend fun validateClientKeyAccessPolicy(
     validateMode(request.models.mode, request.models.ids.isEmpty())
     val policy = try {
         ClientKeyAccessPolicy(
+            strictPassthrough = request.strictPassthrough ?: existing?.strictPassthrough ?: false,
             allowedChannelIds = if (request.channels.mode == "allowlist") request.channels.ids.toSet() else null,
             allowedChannelKeys = if (request.channelKeys.mode == "allowlist") request.channelKeys.keys
                 .map { it.toDomain() }.toSet() else null,

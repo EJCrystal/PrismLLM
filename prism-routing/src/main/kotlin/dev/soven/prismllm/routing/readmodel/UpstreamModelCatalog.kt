@@ -47,7 +47,7 @@ class UpstreamModelCatalog(
     /** 仅曝光已配置路由中仍可用、获准且支持该映射的凭据。 */
     suspend fun listDirectModels(scope: RoutingAccessScope = RoutingAccessScope()): List<DirectModel> {
         val snapshot = configuration.read(null)
-        val channels = snapshot.channels.filter { it.enabled && scope.allowsChannel(it.id) && it.protocols.isNotEmpty() }
+        val channels = snapshot.channels.filter { it.enabled && (!scope.strictPassthrough || it.requestPassthrough) && scope.allowsChannel(it.id) && it.protocols.isNotEmpty() }
         val routes = snapshot.routes.filter { it.configured }.associateBy { it.modelId }
         val credentials = credentialIndex(snapshot.channels)
         val now = System.currentTimeMillis()
@@ -121,13 +121,14 @@ class UpstreamModelCatalog(
         val modelsWithGrants = configuredModels.filter { (channel, mapping) ->
             (channel.enabled || scope.allowsChannel(channel.id)) && channel.keys.any { it.supports(mapping.upstreamModel) }
         }
-        val diagnosticModels = when {
+        val authorizedModels = when {
             modelsWithGrants.isNotEmpty() -> modelsWithGrants.filter { (channel, mapping) ->
                 channel.keys.any { it.supports(mapping.upstreamModel) && scope.allowsCredential(channel.id, it) }
             }
             scope.allowedChannelKeys == null -> configuredModels.filter { scope.allowsChannel(it.channel.id) }
             else -> emptyList()
         }
+        val diagnosticModels = authorizedModels.filter { !scope.strictPassthrough || it.channel.requestPassthrough }
         val modelAccessDenied = configuredModels.isNotEmpty() && !scope.allowsModel(model)
         val accessDenied = modelAccessDenied || (configuredModels.isNotEmpty() && diagnosticModels.isEmpty())
         val compatibleModels = diagnosticModels.filter { it.channel.canForwardModel(it.mapping) }
@@ -135,6 +136,7 @@ class UpstreamModelCatalog(
             it.channel.supportsProtocol(protocol, it.channel.protocolsFor(it.mapping))
         }
         val routeCredentials = route?.let { configuredRouteCredentials(model, it, snapshot) }.orEmpty()
+            .filter { !scope.strictPassthrough || it.channel.requestPassthrough }
         val candidates = if (route == null || accessDenied) emptyList() else routeCandidates(
             model = model,
             routeCredentials = routeCredentials,

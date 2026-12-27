@@ -235,6 +235,7 @@ class ClientKeyRepository(
         statement[ClientKeys.accessModelsRestricted] = policy.allowedModelIds != null
         statement[ClientKeys.accessChannelsDenied] = policy.deniedChannelIds != null
         statement[ClientKeys.accessChannelKeysDenied] = policy.deniedChannelKeys != null
+        statement[ClientKeys.strictPassthrough] = policy.strictPassthrough
         statement[ClientKeys.accessModelsDenied] = policy.deniedModelIds != null
     }
 
@@ -321,6 +322,7 @@ class ClientKeyRepository(
         return rows.map { row ->
             val id = row[ClientKeys.id]
             toRecord(row, ClientKeyAccessPolicy(
+                strictPassthrough = row[ClientKeys.strictPassthrough],
                 allowedChannelIds = if (row[ClientKeys.accessChannelsRestricted]) channels[id].orEmpty().toSet() else null,
                 allowedChannelKeys = if (row[ClientKeys.accessChannelKeysRestricted]) keys[id].orEmpty().toSet() else null,
                 allowedModelIds = if (row[ClientKeys.accessModelsRestricted]) models[id].orEmpty().toSet() else null,

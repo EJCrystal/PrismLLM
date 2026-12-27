@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { usageChartBucketRange } from '../src/utils/usageChart'
 import {
   usageCostAmount,
+  trendCost,
+  invoiceDifference,
   costPerMillion,
   compareChannelCosts,
   formatUsageCost,
@@ -381,4 +383,14 @@ describe('usageReport: 增强报表数据', () => {
   it('时区偏移按浏览器约定返回分钟数', () => {
     assert.equal(reportTimezoneOffset(new Date('2026-01-01T00:00:00Z')), -new Date('2026-01-01T00:00:00Z').getTimezoneOffset())
   })
+})
+
+it('leaves unknown and partially priced buckets disconnected and reconciles exact decimals', () => {
+  assert.equal(trendCost({ costUsd: '0' }), 0)
+  assert.equal(trendCost({ costUsd: null }), null)
+  assert.equal(trendCost({ costUsd: '0.4', missingCosts: 1 }), null)
+  assert.equal(invoiceDifference('1234567890.00000001', '1234567890'), '0.00000001')
+  assert.equal(invoiceDifference('0.1', '0.3'), '-0.20000000')
+  assert.equal(invoiceDifference('1', null), null)
+  assert.equal(invoiceDifference('1e5', '2'), null)
 })

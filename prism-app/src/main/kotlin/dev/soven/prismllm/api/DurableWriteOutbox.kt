@@ -193,13 +193,12 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         }
     }
 
-    @Synchronized
-    private fun acknowledge(filename: String) {
+    private fun acknowledge(filename: String) = synchronized(this) {
         val removed = Files.deleteIfExists(directory.resolve(filename))
         if (removed || filename !in awaitingSync) forceDirectory(directory)
         awaitingSync.remove(filename)
         events.remove(filename)
-    }
+    }?.complete(Unit)
 
     fun requestPayload(
         record: RequestLogRecord,
@@ -329,6 +328,7 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
     fun pendingChannelQuotaEvents(channelKeyId: String, resetRevision: Long, period: Long) =
         events.quota(channelKeyId, resetRevision, period, channel = true)
 
+    suspend fun awaitPendingSuccess(keyId: String, remainingMs: Long) = events.awaitSuccess(keyId, remainingMs)
     fun hasPendingOutcome(keyId: String) = events.hasOutcome(keyId)
     fun pendingCount() = events.count()
     fun oldestPendingMillis() = events.oldestMillis(System.currentTimeMillis())

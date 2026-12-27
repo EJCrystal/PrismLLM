@@ -609,6 +609,39 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun successAcknowledgementReleasesWaitingAdmission() = runBlocking {
+        val pending = dev.soven.prismllm.api.PendingWrites()
+        val key = createAutoDisablePool(false).keys.single()
+        val event = app.durableWriteOutbox.outcomePayload(key, KeyAttemptSignal.Success, "first", null)
+        pending.add("first", event)
+        val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pending.awaitSuccess(key.id, remainingMs = 500) }
+        assertFalse(waiting.isCompleted)
+        assertTrue(assertNotNull(pending.remove("first")).complete(Unit))
+        waiting.await()
+        assertFalse(pending.hasOutcome(key.id))
+    }
+
+    @Test
+    fun singleKeyPendingFailureCannotBypassDisable() = runBlocking {
+        val primary = createAutoDisablePool(withBackup = false).keys.single()
+        val key = createClientKey()
+        app.keyAutoDisableRepository.saveSettings(KeyDisablePolicy(rules = listOf(
+            KeyDisableRule(id = "pending", name = "pending", statusCodes = listOf(401), threshold = 1, action = KeyDisableAction.PERMANENT),
+        )))
+        testApplication {
+            application { app.install(this) }
+            app.keyAvailabilityGate.withReader(primary.id) {
+                app.durableWriteOutbox.appendOutcome(primary, KeyAttemptSignal.UpstreamResponse(401, "denied"), "pending", null)
+                val response = client.sendAutoDisableRequest(key)
+                assertEquals(HttpStatusCode.ServiceUnavailable, response.status, response.bodyAsText())
+                assertEquals("1", response.headers[HttpHeaders.RetryAfter])
+                assertTrue(response.bodyAsText().contains("key_outcome_pending"))
+                assertTrue(fake.requests.isEmpty())
+            }
+        }
+    }
+
+    @Test
     fun pendingKeyOutcomeSkipsCandidateAndRecordsRuntimeTrace() = runBlocking {
         app.keyAutoDisableRepository.saveSettings(
             KeyDisablePolicy(

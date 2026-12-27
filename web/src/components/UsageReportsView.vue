@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CostCoverage from './CostCoverage.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import type { Channel, ClientKey, UsageGroup, UsageReport, UsageTotal, UsageTrend } from '../types/api'
@@ -27,6 +28,7 @@ import {
   usageErrorRate,
   usageErrorDistribution,
   usageTrendMax,
+  trendCost,
   usageModelOptions,
   usagePercent,
   usageCacheHitRate,
@@ -125,7 +127,7 @@ const trendMetrics: TrendMetric[] = [
   {
     id: 'cost',
     label: '费用',
-    series: [{ id: 'cost', label: '费用', value: (row) => Number(row.costUsd ?? '') || 0 }],
+    series: [{ id: 'cost', label: '费用', value: trendCost }],
   },
 ]
 const protocolLabels: Record<string, string> = { chat_completions: 'Chat Completions', responses: 'Responses', messages: 'Messages' }
@@ -337,6 +339,7 @@ function deltaText(current: number, previous: number): string {
 const comparison = computed(() => {
   const previous = previousReport.value?.total
   if (!previous) return null
+  const complete = ![total.value, previous].some(item => item.unpricedRequests || item.unknownUsageRequests)
   const currentCost = Number(total.value.costUsd ?? '') || 0
   const previousCost = Number(previous.costUsd ?? '') || 0
   return {
@@ -349,8 +352,8 @@ const comparison = computed(() => {
     tokens: deltaText(total.value.totalTokens, previous.totalTokens),
     latency: total.value.avgFirstTokenMs != null && previous.avgFirstTokenMs != null ? deltaText(total.value.avgFirstTokenMs, previous.avgFirstTokenMs) : '—',
     latencyTone: total.value.avgFirstTokenMs != null && previous.avgFirstTokenMs != null ? usageDeltaTone(total.value.avgFirstTokenMs, previous.avgFirstTokenMs, true) : 'neutral',
-    cost: total.value.costUsd != null && previous.costUsd != null ? deltaText(currentCost, previousCost) : '—',
-    costTone: total.value.costUsd != null && previous.costUsd != null ? usageDeltaTone(currentCost, previousCost, true) : 'neutral',
+    cost: complete && total.value.costUsd != null && previous.costUsd != null ? deltaText(currentCost, previousCost) : '—',
+    costTone: complete && total.value.costUsd != null && previous.costUsd != null ? usageDeltaTone(currentCost, previousCost, true) : 'neutral',
   }
 })
 
@@ -629,7 +632,7 @@ onBeforeUnmount(() => {
           <strong v-if="total.costUsd != null" class="cost-amount report-cost usage-exact-cost" tabindex="0" :data-exact="total.costUsd + ' USD'" :aria-label="'费用 ' + total.costUsd + ' USD'">{{ formatUsageCost(total.costUsd) }}</strong>
           <strong v-else class="report-cost muted">—</strong>
           <span class="usage-kpi-delta" :title="comparisonTitle">较上期 <b :class="'text-' + (comparison?.costTone || 'neutral')">{{ comparison?.cost || '—' }}</b></span>
-          <small>USD 计费合计</small>
+          <small>已知费用合计（USD）</small>
         </div>
         <div class="stat-card">
           <span>平均首 token</span><strong>{{ latency(total.avgFirstTokenMs) }}</strong>
@@ -637,6 +640,7 @@ onBeforeUnmount(() => {
           <small>平均总耗时 {{ latency(total.avgTotalMs) }}</small>
         </div>
       </div>
+      <CostCoverage :total="total" />
       <div class="usage-support-metrics">
         <div class="usage-support-group"><span class="usage-support-label">缓存效率</span><strong title="缓存命中率 = 缓存读 token / 输入 token；输入 token 已包含缓存读写">命中率 {{ cacheHitText }}</strong><span>读 {{ formatTokensCompact(total.cachedTokens) }}</span><span>写 {{ formatTokensCompact(total.cachedWriteTokens) }}</span></div>
         <div class="usage-support-group"><span class="usage-support-label">推理用量</span><strong>{{ formatTokensCompact(total.reasoningTokens) }} token</strong><span>已含在输出用量中</span></div>

@@ -24,6 +24,8 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.net.http.WebSocket
 import java.net.http.WebSocketHandshakeException
 import java.util.concurrent.CompletionStage
@@ -178,6 +180,7 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         for (field in listOf("cookie", "x-secret", "content-type", "x-request-id")) assertNull(received[field], field)
         awaitRequestLogCount(2)
         val logs = app.requestLogRepository.list(10)
+        assertTrue(logs.all { it.attempts.single().forwardingMode == "websocket" && it.attempts.single().modelRewritten == false })
         assertEquals(2, logs.map { it.requestId }.distinct().size)
         assertTrue(logs.all { it.channelId == native.id && it.totalTokens == 6L && it.errorCode == null })
         assertTrue(app.upstreamOccupancy.snapshot().isEmpty())
@@ -221,6 +224,51 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertCanReconnect(key)
             assertTrue(headers.isEmpty())
+        }
+    }
+
+    @Test
+    fun nativeWebSocketProbeUsesSavedChannelAndDoesNotChargeClients() = withServers {
+        val native = channel()
+        val result = dev.soven.prismllm.api.testNativeChannel(app, native, native.keys.single(),
+            GatewayProtocol.RESPONSES, "m1", "test", "websocket")
+        assertTrue(result.success, result.errorMessage)
+        assertEquals(101, result.statusCode)
+        assertTrue(frames.single().contains("response.create"))
+        assertTrue(app.requestLogRepository.list(1).isEmpty())
+    }
+
+    @Test
+    fun adminCanInspectAndDisconnectOneSession() = withServers {
+        channel()
+        val sessions = app.responsesWebSocketLimits
+        val key = createClientKey()
+        connect(key).use { client ->
+            client.send(create)
+            assertEquals(created, client.receive())
+            assertEquals(completed, client.receive())
+            awaitCondition("turn recorded") { sessions.snapshot().sessions.singleOrNull()?.turns == 1L }
+            val session = sessions.snapshot().sessions.single()
+            assertEquals("native", session.channel)
+            assertTrue(!session.active)
+            assertTrue(app.metrics.scrape().contains("gateway_responses_ws_connections"))
+            val admin = app.sessions.create("admin")
+            val url = gateway.replace("ws://", "http://") + "/admin/api/responses-connections"
+            fun request(delete: Boolean = false, login: Boolean = true, csrf: Boolean = false): HttpResponse<String> {
+                val builder = HttpRequest.newBuilder(URI.create(if (delete) "$url/" + session.id else url))
+                if (login) builder.header("Cookie", "gw_session=" + admin.token)
+                if (csrf) builder.header("X-CSRF-Token", admin.session.csrf)
+                if (delete) builder.DELETE()
+                return http.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+            }
+            assertEquals(401, request(login = false).statusCode())
+            assertEquals(403, request(delete = true).statusCode())
+            val listed = request()
+            assertEquals(200, listed.statusCode())
+            assertTrue(listed.body().contains(session.id))
+            assertEquals(204, request(delete = true, csrf = true).statusCode())
+            awaitCondition("session disconnected") { sessions.snapshot().sessions.isEmpty() }
+            assertEquals(404, request(delete = true, csrf = true).statusCode())
         }
     }
 

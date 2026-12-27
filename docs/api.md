@@ -299,6 +299,8 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
     -d '{"model": "gpt-4o-mini", "protocol": "chat_completions", "prompt": "请只回复 OK"}'
   ```
 
+对于透传渠道，单模型测试默认使用 `transport: "http"`，Responses 发送 SSE 流式请求并检查结束事件。启用了原生 WebSocket 的透传渠道可以传 `{"model":"gpt-4o-mini","protocol":"responses","transport":"websocket"}`，检查握手和一轮生成。测试使用已保存的渠道凭据及出口配置，跳过请求覆盖，可能产生上游费用。测试不消耗调用方密钥配额。
+
 ### 4. 模型检测
 
 连通性、智商与指纹检测共用的可测试目标：`GET /admin/api/model-tests/targets`。返回值与
@@ -459,6 +461,14 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 ---
 
 ## 三、调用方密钥生命周期与审计
+
+### 严格透传与诊断
+
+- 在调用方密钥的完整 `accessPolicy` 对象中传 `strictPassthrough: true`，可限定该密钥只能使用已开启请求透传的渠道。新建默认关闭，更新省略时保留，显式传 `false` 关闭。响应省略该字段表示关闭。无匹配授权时可返回 `403 route_access_denied`。
+- `GET /admin/api/client-keys/{id}/route-preview?model=m1&protocol=responses` 返回模型、候选列表和无候选原因。按已保存的密钥、模型与协议配置计算，不调用上游，不预测实时限流、IP、冷却、额度或调度顺序。
+- 请求日志的每次上游尝试可包含 `forwardingMode`（`standard`、`conversion`、`search`、`passthrough` 或 `websocket`）和 `modelRewritten`。历史记录缺少字段表示未知。
+- `GET /admin/api/responses-connections` 返回当前实例的连接上限、每密钥配置上限和会话清单。实际每密钥上限还受该密钥并发数约束。使用会话 ID 调用 `DELETE /admin/api/responses-connections/{id}` 可中断当前生成并断开连接。需要管理员会话及 CSRF 令牌，已结束的连接返回 404。多实例环境应向列出该会话的实例发送断开请求。
+- Prometheus 指标 `gateway_responses_ws_connections`、`gateway_responses_ws_active`、`gateway_responses_ws_limit` 分别表示实例当前连接数、生成中的连接数和总上限。拒绝计数 `gateway_responses_ws_rejections_total` 按 `reason=key|instance` 区分限制来源。
 
 ### 1. 密钥创建与配额
 

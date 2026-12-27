@@ -23,6 +23,27 @@ import kotlin.test.assertNull
 @Tag("integration")
 @Tag("shard-4")
 class UsageReportLatencyIntegrationTest : GatewayIntegrationTestBase() {
+    @Test
+    fun missingCostIsDistinctFromKnownZeroAndLocalDenial() = testApplication {
+        application { app.install(this) }
+        val now = System.currentTimeMillis()
+        listOf(true, false, false, true).forEachIndexed { i, known ->
+            app.requestLogRepository.insert(requestLog("cost-$i", now).copy(
+                costAmount = if (i == 0) java.math.BigDecimal.ZERO else null,
+                usageKnown = known, upstreamAttempts = if (i == 2) 0 else 1,
+            ))
+        }
+        val (cookie, _) = client.loginAdmin()
+        val response = client.get("/admin/api/usage-report?from=$now&to=$now") { header(HttpHeaders.Cookie, cookie) }
+        val data = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        val total = data.getValue("total").jsonObject
+        for (field in listOf("pricedRequests", "unpricedRequests", "unknownUsageRequests")) {
+            assertEquals("1", total.getValue(field).jsonPrimitive.content, field)
+        }
+        assertEquals("0", total.getValue("costUsd").jsonPrimitive.content)
+        assertEquals("2", data.getValue("trend").jsonArray.single().jsonObject.getValue("missingCosts").jsonPrimitive.content)
+    }
+
     /** 环比只读取同筛选条件下的汇总，拒绝歧义参数和溢出时间跨度。 */
     @Test
     fun summaryEndpointRetainsFiltersAndRequiresAdmin() = testApplication {

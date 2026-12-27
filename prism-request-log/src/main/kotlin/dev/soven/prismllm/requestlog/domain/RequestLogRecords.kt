@@ -106,4 +106,6 @@ data class UpstreamAttemptRecord(
     val failoverFromIndex: Int? = null,
     /** 触发故障切换的网关错误码；只记录内部错误码，不保存上游响应正文。 */
     val failoverReason: String? = null,
+    val forwardingMode: String? = null,
+    val modelRewritten: Boolean? = null,
 )

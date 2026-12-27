@@ -10,6 +10,7 @@ import dev.soven.prismllm.routing.domain.candidate.RoutingAllowedChannelKey
  * 集合复制后供本次请求及所有重试共用，路由模块无需依赖配额类型。
  */
 fun ClientKeyAccessPolicy.toRoutingAccessScope(): RoutingAccessScope = RoutingAccessScope(
+    strictPassthrough = strictPassthrough,
     allowedChannelIds = allowedChannelIds?.toSet(),
     allowedChannelKeys = allowedChannelKeys?.map {
         RoutingAllowedChannelKey(it.channelId, it.keyId)

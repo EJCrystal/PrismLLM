@@ -59,6 +59,13 @@ describe('usage reports layout and contracts', () => {
     }
   })
 
+  it('缺失金额时显示覆盖率并隐藏不完整的费用环比', async () => {
+    const data = report({ pricedRequests: 75, unpricedRequests: 20, unknownUsageRequests: 5 })
+    const page = await render(data, state => { state.previousReport.value = report({ costUsd: '300' }) })
+    assert.match(page.querySelector('.usage-coverage').textContent, /75.0%.*有用量未计费 20.*用量未知且未计费 5/)
+    assert.equal(page.querySelector('.report-cost').parentElement.querySelector('.usage-kpi-delta b').textContent, '—')
+  })
+
   it('requests a non-overlapping summary for the previous period with identical filters', async () => {
     const { api } = await server.ssrLoadModule('/src/api.ts')
     const original = api.getUsageReport

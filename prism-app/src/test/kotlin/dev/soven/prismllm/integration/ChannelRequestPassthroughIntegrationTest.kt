@@ -71,6 +71,18 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun nativeProbeSkipsOverridesAndUsesSseForResponses() = runBlocking {
+        val channel = createChannelWithBaseUrl("test", fake.baseUrl + "/ok/v1", protocols, mappingsOf("m1"),
+            requestPassthrough = true, requestOverrides = UpstreamRequestOverrides(headers = mapOf("X-Test" to "override")))
+        for (protocol in protocols) {
+            val result = dev.soven.prismllm.api.testNativeChannel(app, channel, channel.keys.single(), protocol, "m1", "hi", "http")
+            assertTrue(result.success, result.errorMessage)
+            assertNull(fake.requests.last().requestHeaders["x-test"])
+        }
+        assertTrue(app.requestLogRepository.list(1).isEmpty())
+    }
+
+    @Test
     fun channelProxyAlsoPreservesOriginalQueryAndContentType() = runBlocking {
         RecordingSocks5Proxy(username = "测试", password = "local-test").use { proxy ->
             val port = URI(fake.baseUrl).port
@@ -96,7 +108,6 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
                     assertEquals(listOf(type), sent.requestHeaders["content-type"])
                     assertEquals(body, sent.body)
                     assertNull(sent.requestHeaders["proxy-authorization"])
-                    awaitRequestLog()
                 }
                 val plain = "a=1&b=a%20b&a=3&A=4&bare&empty=&p=%2f+%2B%27"
                 val mixed = "$plain&f='a%27b'&&'name=%2527&flag'&a=b=c'&"
@@ -131,10 +142,7 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
                     .header("X-Agent-Feature", "enabled")
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                 types.forEach { request.header(HttpHeaders.ContentType, it) }
-                val response = http.send(request.build(), HttpResponse.BodyHandlers.ofString())
-                // Netty 可先返回响应。等待本次密钥结果写入和请求终结后，再复用唯一候选。
-                if (response.statusCode() == 200) awaitRequestLog()
-                return response
+                return http.send(request.build(), HttpResponse.BodyHandlers.ofString())
             }
             for (protocol in protocols) for (stream in listOf(false, true)) {
                 val path = "/v1" + protocol.endpointPath

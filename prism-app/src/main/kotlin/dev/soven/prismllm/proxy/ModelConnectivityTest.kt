@@ -316,7 +316,7 @@ internal fun extractModelTestError(json: JsonObject?, body: String, statusCode: 
         ?: "上游返回 HTTP $statusCode"
 }
 
-private fun extractModelTestUsage(protocol: GatewayProtocol, json: JsonObject?): Usage? {
+internal fun extractModelTestUsage(protocol: GatewayProtocol, json: JsonObject?): Usage? {
     if (json == null) return null
     return when (protocol) {
         GatewayProtocol.CHAT_COMPLETIONS -> UsageParser.fromJson(json)

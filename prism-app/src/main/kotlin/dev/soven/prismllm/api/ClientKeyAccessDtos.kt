@@ -9,6 +9,7 @@ data class ClientKeyAccessPolicyDto(
     val channels: ClientKeyIdScopeDto,
     val channelKeys: ClientKeyChannelKeysScopeDto,
     val models: ClientKeyIdScopeDto,
+    val strictPassthrough: Boolean? = null,
 )
 
 /** 渠道或模型的三模式授权维度；不限制模式必须提供空 ID 数组。 */
@@ -29,6 +30,7 @@ data class ClientKeyAllowedChannelKeyDto(
 
 /** 将领域策略转换为完整、排序稳定的管理响应。 */
 fun ClientKeyAccessPolicy.toDto(): ClientKeyAccessPolicyDto = ClientKeyAccessPolicyDto(
+    strictPassthrough = strictPassthrough.takeIf { it },
     channels = ClientKeyIdScopeDto(accessMode(allowedChannelIds, deniedChannelIds), (allowedChannelIds ?: deniedChannelIds).orEmpty().sorted()),
     channelKeys = ClientKeyChannelKeysScopeDto(
         accessMode(allowedChannelKeys, deniedChannelKeys),

@@ -505,6 +505,14 @@ class RequestLogRepository(
         }
     }
 
+    // 从未发往上游的拒绝请求不算漏计费。按次计费的零金额仍是已知费用。
+    private fun missingCost(known: Boolean) = Case()
+        .When((RequestLogs.upstreamAttempts greater 0) and RequestLogs.costAmount.isNull() and
+            (RequestLogs.usageKnown eq known), org.jetbrains.exposed.v1.core.longLiteral(1L))
+        .Else(org.jetbrains.exposed.v1.core.longLiteral(0L)).sum()
+    private val unpricedCount = missingCost(true)
+    private val unknownUsageCount = missingCost(false)
+
     private fun totalQuery(where: Op<Boolean>): Query {
         val failure = (RequestLogs.statusCode greaterEq 400) or (RequestLogs.errorCode.isNotNull())
         val errorCount = Case()
@@ -522,6 +530,7 @@ class RequestLogRepository(
             RequestLogs.reasoningTokens.sum(),
             RequestLogs.totalTokens.sum(),
             RequestLogs.costAmount.sum(),
+            RequestLogs.costAmount.count(), unpricedCount, unknownUsageCount,
             RequestLogs.clientKeyId.countDistinct(),
             failovers,
             RequestLogs.firstTokenMs.avg(),
@@ -549,6 +558,9 @@ class RequestLogRepository(
             avgFirstTokenMs = this[RequestLogs.firstTokenMs.avg()]?.toLong(),
             avgTotalMs = this[RequestLogs.totalMs.avg()]?.toLong(),
             costUsd = this[RequestLogs.costAmount.sum()],
+            pricedRequests = this[RequestLogs.costAmount.count()],
+            unpricedRequests = this[unpricedCount] ?: 0L,
+            unknownUsageRequests = this[unknownUsageCount] ?: 0L,
         )
     }
 
@@ -653,6 +665,7 @@ class RequestLogRepository(
                    coalesce(sum(cached_write_tokens), 0) as cached_write_tokens,
                    coalesce(sum(reasoning_tokens), 0) as reasoning_tokens,
                    coalesce(sum(total_tokens), 0) as total_tokens,
+                   count(*) filter (where upstream_attempts > 0 and cost_amount is null) as missing_costs,
                    sum(cost_amount) as cost_amount
             from request_logs
             where ${filter.sql}
@@ -679,6 +692,7 @@ class RequestLogRepository(
                             reasoningTokens = result.getLong("reasoning_tokens"),
                             totalTokens = result.getLong("total_tokens"),
                             cost = result.getBigDecimal("cost_amount"),
+                            missingCosts = result.getLong("missing_costs"),
                         ),
                     )
                 }
@@ -696,6 +710,7 @@ class RequestLogRepository(
                 reasoningTokens = row.reasoningTokens,
                 totalTokens = row.totalTokens,
                 costUsd = row.cost,
+                missingCosts = row.missingCosts,
             )
         }.sortedBy { it.bucketStart }
     }
@@ -772,6 +787,7 @@ class RequestLogRepository(
         val reasoningTokens: Long,
         val totalTokens: Long,
         val cost: BigDecimal?,
+        val missingCosts: Long,
     )
 
     suspend fun deleteOlderThan(cutoff: Long, batchSize: Int): CleanupResult = suspendTransaction(database) {

@@ -31,6 +31,8 @@ object UpstreamAttemptCodec {
         val skipReason: String? = null,
         val failoverFromIndex: Int? = null,
         val failoverReason: String? = null,
+        val forwardingMode: String? = null,
+        val modelRewritten: Boolean? = null,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -61,6 +63,8 @@ object UpstreamAttemptCodec {
                 skipReason = attempt.skipReason,
                 failoverFromIndex = attempt.failoverFromIndex,
                 failoverReason = attempt.failoverReason,
+                forwardingMode = attempt.forwardingMode,
+                modelRewritten = attempt.modelRewritten,
             )
         },
     )
@@ -93,6 +97,8 @@ object UpstreamAttemptCodec {
                     skipReason = attempt.skipReason,
                     failoverFromIndex = attempt.failoverFromIndex,
                     failoverReason = attempt.failoverReason,
+                    forwardingMode = attempt.forwardingMode,
+                    modelRewritten = attempt.modelRewritten,
                 )
             }
     }

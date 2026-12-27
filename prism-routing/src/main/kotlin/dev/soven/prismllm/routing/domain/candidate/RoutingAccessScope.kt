@@ -15,10 +15,11 @@ data class RoutingAccessScope(
     val deniedChannelIds: Set<String>? = null,
     val deniedChannelKeys: Set<RoutingAllowedChannelKey>? = null,
     val deniedModelIds: Set<String>? = null,
+    val strictPassthrough: Boolean = false,
 ) {
     /** 实际不增加授权限制时为真，包括空黑名单。 */
     val isUnrestricted: Boolean
-        get() = allowedChannelIds == null && allowedChannelKeys == null && allowedModelIds == null &&
+        get() = !strictPassthrough && allowedChannelIds == null && allowedChannelKeys == null && allowedModelIds == null &&
             deniedChannelIds.isNullOrEmpty() && deniedChannelKeys.isNullOrEmpty() && deniedModelIds.isNullOrEmpty()
 
     /** 判断对外模型 ID 是否获准，不改写大小写或匹配通配符。 */

@@ -33,6 +33,7 @@ object ClientKeys : Table("client_keys") {
     val accessModelsRestricted = bool("access_models_restricted").default(false)
     val accessChannelsDenied = bool("access_channels_denied").default(false)
     val accessChannelKeysDenied = bool("access_channel_keys_denied").default(false)
+    val strictPassthrough = bool("strict_passthrough").default(false)
     val accessModelsDenied = bool("access_models_denied").default(false)
     val ipAllowlist = text("ip_allowlist").default("[]")
     val ipDenylist = text("ip_denylist").default("[]")

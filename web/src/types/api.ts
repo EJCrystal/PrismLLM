@@ -696,6 +696,7 @@ export interface ClientKeyChannelKeysScope {
 
 /** 同维度取并集，三个维度取交集；模型 ID 精确匹配。 */
 export interface ClientKeyAccessPolicy {
+  strictPassthrough?: boolean
   channels: ClientKeyIdScope
   channelKeys: ClientKeyChannelKeysScope
   models: ClientKeyIdScope
@@ -766,6 +767,9 @@ export interface UsageCosts {
 }
 
 export interface UsageTotal extends UsageDimensions, UsageCosts {
+  pricedRequests?: number
+  unpricedRequests?: number
+  unknownUsageRequests?: number
   activeClientKeys: number
   failovers: number
   avgFirstTokenMs: number | null
@@ -786,6 +790,7 @@ export interface UsageGroup extends UsageDimensions, UsageCosts {
 }
 
 export interface UsageTrend extends UsageDimensions, UsageCosts {
+  missingCosts?: number
   bucketStart: number
 }
 
@@ -962,6 +967,8 @@ export interface RequestLogAttempt {
   skipReason?: string | null
   failoverFromIndex?: number | null
   failoverReason?: string | null
+  forwardingMode?: string | null
+  modelRewritten?: boolean | null
 }
 
 export interface ChannelModel {
@@ -1174,6 +1181,7 @@ export interface WebSearchSettingsRequest {
 }
 
 export interface ChannelModelTestRequest {
+  transport?: 'http' | 'websocket'
   model: string
   protocol: string
   keyId?: string | null
