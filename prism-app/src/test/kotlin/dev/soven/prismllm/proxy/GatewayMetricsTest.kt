@@ -10,6 +10,21 @@ import kotlin.test.assertTrue
 @Tag("unit")
 class GatewayMetricsTest {
     @Test
+    fun streamGaugeAndFirstDataHistogramMatchAlertRules() {
+        GatewayMetrics().use { metrics ->
+            assertTrue(metrics.scrape().contains("gateway_active_streams 0.0"))
+            metrics.activeStreams.incrementAndGet()
+            metrics.firstToken("model", "channel", 31_000)
+            val output = metrics.scrape()
+            assertTrue(output.contains("gateway_active_streams 1.0"))
+            assertTrue(output.contains("gateway_ttft_seconds_count{"))
+            assertTrue(output.contains("gateway_ttft_seconds_bucket{"))
+            metrics.activeStreams.decrementAndGet()
+            assertTrue(metrics.scrape().contains("gateway_active_streams 0.0"))
+        }
+    }
+
+    @Test
     fun `exports request outcomes latency quota and upstream health`() {
         val metrics = GatewayMetrics()
         val initial = metrics.scrape()

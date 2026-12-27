@@ -369,6 +369,11 @@ class FakeUpstream {
             }
             call.respondBytesWriter(ContentType.Text.EventStream) {
                 when (scenario) {
+                    "oversized-prefix" -> {
+                        repeat(4) { writeFully(": ping\n\n".toByteArray()) }
+                        writeEvent(CHUNK_HEL)
+                        writeDone()
+                    }
                     "oversized-line-before-content", "oversized-line-after-content" -> {
                         if (scenario == "oversized-line-after-content") writeEvent(CHUNK_HEL)
                         writeEvent(oversizedPayload())

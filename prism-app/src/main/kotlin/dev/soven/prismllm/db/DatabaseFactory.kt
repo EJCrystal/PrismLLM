@@ -22,8 +22,8 @@ class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
             jdbcUrl = config.databaseUrl
             username = config.databaseUser
             password = config.databasePassword
-            maximumPoolSize = 10
-            minimumIdle = 2
+            maximumPoolSize = config.databasePoolSize
+            minimumIdle = minOf(2, config.databasePoolSize)
             connectionTimeout = 5_000
             validationTimeout = 3_000
             poolName = "PrismLLM"
@@ -80,6 +80,15 @@ class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
             .load()
             .migrate()
         return result.migrations.mapNotNull { it.version }.toSet()
+    }
+
+    /** 只读池统计，读取状态时不额外占用数据库连接。 */
+    internal val activeConnections: Int get() = dataSource.hikariPoolMXBean.activeConnections
+    internal val waitingConnections: Int get() = dataSource.hikariPoolMXBean.threadsAwaitingConnection
+
+    /** 用 Hikari 现有的计时器记录等待与实际使用时长。 */
+    internal fun bindMetrics(registry: io.micrometer.core.instrument.MeterRegistry) {
+        dataSource.metricsTrackerFactory = com.zaxxer.hikari.metrics.micrometer.MicrometerMetricsTrackerFactory(registry)
     }
 
     suspend fun ping(): Boolean = readinessProbe.ping()

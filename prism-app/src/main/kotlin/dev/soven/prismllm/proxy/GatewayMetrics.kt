@@ -22,6 +22,8 @@ class GatewayMetrics : AutoCloseable {
     val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
     private val logger = LoggerFactory.getLogger(GatewayMetrics::class.java)
     private val closeableMeterBinders = mutableListOf<AutoCloseable>()
+    /** 已识别为流式的在途请求，包含等待首数据、故障转移和发送响应阶段。 */
+    internal val activeStreams = java.util.concurrent.atomic.AtomicInteger()
     private val databaseReadyValue = AtomicReference(0.0)
     private val adminAuditWriteFailures =
         registry.counter("gateway_admin_audit_write_failures_total")
@@ -37,6 +39,7 @@ class GatewayMetrics : AutoCloseable {
         }
 
     init {
+        Gauge.builder("gateway_active_streams", activeStreams) { it.get().toDouble() }.register(registry)
         Gauge.builder("gateway_database_ready", databaseReadyValue) { it.get() }
             .description("Database readiness status")
             .register(registry)

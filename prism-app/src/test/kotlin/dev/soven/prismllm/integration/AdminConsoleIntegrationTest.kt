@@ -50,6 +50,38 @@ import kotlin.test.assertTrue
 @Tag("shard-3")
 class AdminConsoleIntegrationTest : GatewayIntegrationTestBase() {
 
+    /** 三类上限都应在提交响应前返回明确错误，并释放在途计数。 */
+    @Test
+    fun nativeUpstreamLimitsRejectBodyLineAndPrefixBeforeCommit() = runBlocking {
+        app.close()
+        app = GatewayApplication(config().copy(upstreamBodyLimitBytes = 8, sseLineLimitBytes = 32, ssePrefixLimitBytes = 16))
+        val key = createClientKey()
+        val cases = listOf(
+            Triple("body", false, "upstream_response_too_large"),
+            Triple("line", true, "upstream_event_too_large"),
+            Triple("prefix", true, "upstream_prefix_too_large"),
+        )
+        for ((id) in cases) {
+            val channel = createChannel(id, if (id == "prefix") "oversized-prefix" else "ok")
+            exposeAsModel(id, channel to "m1")
+        }
+        testApplication {
+            application { app.install(this) }
+            for ((id, stream, code) in cases) {
+                val response = client.post("/v1/chat/completions") {
+                    header(HttpHeaders.Authorization, "Bearer $key")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"$id","stream":$stream,"messages":[{"role":"user","content":"hello"}]}""")
+                }
+                val body = response.bodyAsText()
+                assertEquals(HttpStatusCode.BadGateway, response.status, body)
+                assertTrue(body.contains(code), body)
+                assertEquals(0, app.metrics.activeStreams.get())
+            }
+            assertEquals(cases.size, fake.requests.size)
+        }
+    }
+
     @Test
     fun `rejects invalid model and stream types`() = runBlocking {
         val channel = createChannel("openai", "ok")

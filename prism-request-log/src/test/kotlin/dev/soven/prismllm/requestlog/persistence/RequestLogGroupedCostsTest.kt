@@ -14,6 +14,9 @@ import org.junit.jupiter.api.TestInstance
 import java.math.BigDecimal
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * 分组费用聚合的回归测试：空串与 NULL 的分组 ID 是不同的 SQL 分组值，
@@ -74,6 +77,36 @@ class RequestLogGroupedCostsTest {
         upstreamAttempts = 1,
         attempts = emptyList(),
     )
+
+    /** 同一渠道变更名称后，费用完整性仍覆盖该渠道全部历史请求。 */
+    @Test
+    fun mixedCoverageAndZeroCostsSurviveNameChangesAndSummaryQueries() = runBlocking {
+        val timestamp = now + 1
+        val priced = log("a", "0.25").copy(channelId = "a", channelName = "before", createdAt = timestamp)
+        val free = log("b", "0").copy(channelId = "b", createdAt = timestamp)
+        val unpriced = log("a", "0").copy(channelId = "a", channelName = "after", costAmount = null, createdAt = timestamp)
+        val unmeasured = log("c", "0.75").copy(channelId = "c", totalTokens = null, createdAt = timestamp)
+        val missing = log("d", "0").copy(channelId = "d", costAmount = null, createdAt = timestamp)
+        listOf(priced, free, unpriced, unmeasured, missing).forEach { logs.insert(it) }
+
+        val query = UsageReportQuery(from = timestamp, to = timestamp, model = "test-model")
+        val report = logs.report(query)
+        val rows = report.byChannel.associateBy { it.id }
+        assertFalse(rows.getValue("a").costCoverageComplete)
+        assertEquals(2L, rows.getValue("a").requests)
+        assertEquals(0, rows.getValue("a").costUsd?.compareTo(BigDecimal("0.25")))
+        assertTrue(rows.getValue("b").costCoverageComplete)
+        assertEquals(0, rows.getValue("b").costUsd?.signum())
+        assertFalse(rows.getValue("c").costCoverageComplete)
+        assertFalse(rows.getValue("d").costCoverageComplete)
+        assertNull(rows.getValue("d").costUsd)
+        assertFalse(report.byModel.single().costCoverageComplete)
+        val summary = logs.report(query, summaryOnly = true)
+        assertEquals(5L, summary.total.requests)
+        assertEquals(0, summary.total.costUsd?.compareTo(BigDecimal.ONE))
+        assertTrue(summary.byChannel.isEmpty() && summary.trend.isEmpty())
+        assertNull(logs.report(query.copy(channelId = "d"), summaryOnly = true).total.costUsd)
+    }
 
     @Test
     fun `unassigned costs from null and blank group ids are summed not overwritten`() = runBlocking {

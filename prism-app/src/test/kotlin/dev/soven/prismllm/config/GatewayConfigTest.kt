@@ -27,6 +27,28 @@ class GatewayConfigTest {
     }
 
     @Test
+    fun databasePoolSizeValidatesBounds() {
+        assertEquals(10, GatewayConfig.fromEnv(requiredEnv).databasePoolSize)
+        for (size in listOf(1, 1024)) {
+            assertEquals(size, GatewayConfig.fromEnv(requiredEnv + ("DATABASE_POOL_SIZE" to size.toString())).databasePoolSize)
+        }
+        assertFailsWith<IllegalStateException> { GatewayConfig.fromEnv(requiredEnv + ("DATABASE_POOL_SIZE" to "abc")) }
+        for (value in listOf("0", "-1", "1025", "4294967297")) {
+            assertFailsWith<IllegalArgumentException> { GatewayConfig.fromEnv(requiredEnv + ("DATABASE_POOL_SIZE" to value)) }
+        }
+    }
+
+    @Test
+    fun responseLimitsRejectOverflowAndZero() {
+        for (key in listOf("SSE_LINE_LIMIT_BYTES", "SSE_PREFIX_LIMIT_BYTES", "UPSTREAM_BODY_LIMIT_BYTES")) {
+            for (invalid in listOf("0", "-1", "4294967297")) {
+                assertFailsWith<IllegalArgumentException> { GatewayConfig.fromEnv(requiredEnv + (key to invalid)) }
+            }
+        }
+        assertEquals(128, GatewayConfig.fromEnv(requiredEnv + ("SSE_PREFIX_LIMIT_BYTES" to "128")).ssePrefixLimitBytes)
+    }
+
+    @Test
     fun connectionTimeoutDefaultsToThirtySeconds() {
         assertEquals(30_000L, GatewayConfig.fromEnv(requiredEnv).connectTimeoutMs)
     }

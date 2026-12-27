@@ -467,6 +467,10 @@ class GatewayApplication(
     )
     val metrics = GatewayMetrics()
     init {
+        databaseFactory.bindMetrics(metrics.registry)
+        io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_oldest_seconds", durableWriteOutbox) {
+            it.oldestPendingMillis() / 1_000.0
+        }.register(metrics.registry)
         io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_pending", durableWriteOutbox) {
             it.pendingCount().toDouble()
         }.register(metrics.registry)
@@ -579,6 +583,7 @@ class GatewayApplication(
     private val logRetentionMutex = Mutex()
     private val keyAutoRecoveryJob = AtomicReference<Job?>(null)
 
+    internal val channelProxyClients = dev.soven.prismllm.proxy.ChannelProxyClients(config.connectTimeoutMs)
     val httpClient = httpClientOverride ?: HttpClient(Java) {
         install(HttpTimeout) {
             connectTimeoutMillis = config.connectTimeoutMs
@@ -1182,11 +1187,11 @@ class GatewayApplication(
         try {
             durableWriteOutbox.append(payload)
         } catch (cause: IOException) {
-            replayPendingWrites()
+            if (databaseFactory.ping()) durableWriteOutbox.replayImmediate(payload, ::replayDurableWrite)
             if (durableWriteOutbox.isUnpersisted(payload.id)) throw cause
             return
         }
-        if (replayImmediately) replayPendingWrites()
+        if (replayImmediately && databaseFactory.ping()) durableWriteOutbox.replayImmediate(payload, ::replayDurableWrite)
     }
 
     internal suspend fun persistAdminAudit(audit: DurableAdminAudit) {
@@ -1221,6 +1226,7 @@ class GatewayApplication(
         iqJudgeRegistry.close()
         accountEgressClients.values.forEach { runCatching { it.close() } }
         accountEgressClients.clear()
+        channelProxyClients.close()
         httpClient.close()
         searchHttpClient.close()
         channelQuotaService.close()
