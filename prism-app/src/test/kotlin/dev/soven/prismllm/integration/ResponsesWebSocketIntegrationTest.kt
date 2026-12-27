@@ -239,6 +239,17 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun nativeProbeReportsRejectedHandshakeStatus() = withServers {
+        val native = createChannelWithBaseUrl("missing", "$base/missing", listOf(GatewayProtocol.RESPONSES),
+            mappingsOf("m1"), requestPassthrough = true, responsesWebSocket = true)
+        val result = dev.soven.prismllm.api.testNativeChannel(app, native, native.keys.single(),
+            GatewayProtocol.RESPONSES, "m1", "test", "websocket")
+        assertTrue(!result.success)
+        assertEquals(404, result.statusCode)
+        assertEquals("WebSocket 握手失败", result.errorMessage)
+    }
+
+    @Test
     fun adminCanInspectAndDisconnectOneSession() = withServers {
         channel()
         val sessions = app.responsesWebSocketLimits
@@ -247,7 +258,9 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
             client.send(create)
             assertEquals(created, client.receive())
             assertEquals(completed, client.receive())
-            awaitCondition("turn recorded") { sessions.snapshot().sessions.singleOrNull()?.turns == 1L }
+            awaitCondition("turn recorded and idle") {
+                sessions.snapshot().sessions.singleOrNull()?.let { it.turns == 1L && !it.active } == true
+            }
             val session = sessions.snapshot().sessions.single()
             assertEquals("native", session.channel)
             assertTrue(!session.active)

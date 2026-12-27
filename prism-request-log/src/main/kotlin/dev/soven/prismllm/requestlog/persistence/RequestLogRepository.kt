@@ -506,8 +506,11 @@ class RequestLogRepository(
     }
 
     // 从未发往上游的拒绝请求不算漏计费。按次计费的零金额仍是已知费用。
+    // V16 之前没有尝试次数，V39 才有尝试明细。旧记录只采信用量或上游错误作为转发证据。
+    private val forwarded = (RequestLogs.upstreamAttempts greater 0) or
+        (RequestLogs.upstreamAttempts.isNull() and ((RequestLogs.usageKnown eq true) or RequestLogs.upstreamErrorCode.isNotNull()))
     private fun missingCost(known: Boolean) = Case()
-        .When((RequestLogs.upstreamAttempts greater 0) and RequestLogs.costAmount.isNull() and
+        .When(forwarded and RequestLogs.costAmount.isNull() and
             (RequestLogs.usageKnown eq known), org.jetbrains.exposed.v1.core.longLiteral(1L))
         .Else(org.jetbrains.exposed.v1.core.longLiteral(0L)).sum()
     private val unpricedCount = missingCost(true)
@@ -665,7 +668,8 @@ class RequestLogRepository(
                    coalesce(sum(cached_write_tokens), 0) as cached_write_tokens,
                    coalesce(sum(reasoning_tokens), 0) as reasoning_tokens,
                    coalesce(sum(total_tokens), 0) as total_tokens,
-                   count(*) filter (where upstream_attempts > 0 and cost_amount is null) as missing_costs,
+                   count(*) filter (where cost_amount is null and (upstream_attempts > 0 or
+                       (upstream_attempts is null and (usage_known or upstream_error_code is not null)))) as missing_costs,
                    sum(cost_amount) as cost_amount
             from request_logs
             where ${filter.sql}

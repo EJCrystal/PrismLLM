@@ -34,6 +34,7 @@ describe('usage reports layout and contracts', () => {
     const wrapper = { ...component, setup(props, context) {
       const state = component.setup(props, context)
       state.report.value = data
+      state.loadedScope.value = state.reportScope.value
       state.loading.value = false
       configure(state)
       return state
@@ -64,6 +65,43 @@ describe('usage reports layout and contracts', () => {
     const page = await render(data, state => { state.previousReport.value = report({ costUsd: '300' }) })
     assert.match(page.querySelector('.usage-coverage').textContent, /75.0%.*有用量未计费 20.*用量未知且未计费 5/)
     assert.equal(page.querySelector('.report-cost').parentElement.querySelector('.usage-kpi-delta b').textContent, '—')
+  })
+
+  it('加载中、失败及筛选范围变更时卸载核对表单', async () => {
+    const data = report({ pricedRequests: 10, unpricedRequests: 0, unknownUsageRequests: 0 })
+    for (const change of [
+      ...['loading', 'refreshing', 'error', 'rangeError'].map(flag => state => { state[flag].value = true }),
+      state => { state.filters.value.channelId = 'other' },
+      state => { state.exactRange.value.from += 60000 },
+    ]) {
+      const stale = await render(data, change)
+      assert.equal(stale.querySelector('.usage-coverage'), null)
+    }
+  })
+
+  it('费用曲线只在有效区间填充，缺失峰值和真实零值分别展示', async () => {
+    const data = report()
+    const cost = state => { state.trendMetric.value = 'cost' }
+    const day = 86_400_000
+    data.to = firstBucket + 6 * day - 1
+    data.trend = [null, '2', '1', null, '0', '3'].map((costUsd, index) => ({
+      ...baseTotal, bucketStart: firstBucket + index * day, costUsd,
+    }))
+    const page = await render(data, cost)
+    const polygons = [...page.querySelectorAll('.usage-chart-area')]
+    assert.equal(polygons.length, 2)
+    for (const polygon of polygons) {
+      const xs = polygon.getAttribute('points').split(' ').map(point => Number(point.split(',')[0]))
+      assert.equal(xs[0], xs[1])
+      assert.equal(xs[2], xs[3])
+      assert.ok(xs[0] > 8)
+    }
+    data.trend = [{ ...data.trend[1], missingCosts: 1 }]
+    const missing = await render(data, cost)
+    assert.match(missing.querySelector('.usage-chart-legend').textContent, /费用 最高 —/)
+    data.trend = [{ ...data.trend[0], missingCosts: 0, costUsd: '0' }]
+    const zero = await render(data, cost)
+    assert.ok(zero.querySelector('.usage-chart-legend').textContent.includes('费用 最高 $0.00'))
   })
 
   it('requests a non-overlapping summary for the previous period with identical filters', async () => {

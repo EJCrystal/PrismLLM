@@ -1381,6 +1381,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                 expiresAt = expiresAt,
                 quotas = quotas,
                 accessPolicy = accessPolicy,
+                strictPassthrough = request.accessPolicy?.strictPassthrough,
                 ipPolicy = request.ipPolicy?.toPolicy(),
                 expectedConfigVersion = request.configVersion,
             ) ?: run {

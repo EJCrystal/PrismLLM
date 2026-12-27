@@ -104,6 +104,7 @@ class ClientKeyRepository(
         accessPolicy: ClientKeyAccessPolicy? = null,
         ipPolicy: ClientKeyIpPolicy? = null,
         expectedConfigVersion: Long? = null,
+        strictPassthrough: Boolean? = accessPolicy?.strictPassthrough,
     ): ClientKeyRecord? =
         suspendTransaction(database) {
             exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -128,7 +129,10 @@ class ClientKeyRepository(
                 val nextPeriod = dailyQuotaPeriod(current, quotas.resetSchedule)
                 if (previousPeriod != nextPeriod) previousRevision + 1 else previousRevision
             } else previousRevision
-            val policy = accessPolicy?.normalized()
+            // 旧客户端省略该字段时以当前锁定行合并，避免覆盖验证期间并发启用的限制。
+            val policy = accessPolicy?.copy(
+                strictPassthrough = strictPassthrough ?: previous[ClientKeys.strictPassthrough],
+            )?.normalized()
             val normalizedIpPolicy = ipPolicy?.normalized()
             val updated = ClientKeys.update({
                 (ClientKeys.id eq id) and ClientKeys.revokedAt.isNull() and

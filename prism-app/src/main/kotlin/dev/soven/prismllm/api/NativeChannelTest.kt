@@ -6,6 +6,7 @@ import dev.soven.prismllm.proxy.*
 import dev.soven.prismllm.protocol.extractReportedModel
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamCredential
+import dev.soven.prismllm.shared.error.GatewayError
 import dev.soven.prismllm.shared.error.badRequest
 import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsChannel
@@ -82,6 +83,9 @@ internal suspend fun testNativeChannel(
         } ?: result(null, "渠道测试超时")
     } catch (e: CancellationException) {
         throw e
+    } catch (e: GatewayError) {
+        status = e.upstreamStatus ?: status
+        result(null, if (ws && status != 101) "WebSocket 握手失败" else "上游响应异常")
     } catch (_: Exception) {
         result(null, "连接失败或上游响应格式无效")
     }

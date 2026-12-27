@@ -47,6 +47,20 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
     private val unrestricted = """{"channels":{"mode":"unrestricted","ids":[]},"channelKeys":{"mode":"unrestricted","keys":[]},"models":{"mode":"unrestricted","ids":[]}}"""
 
     @Test
+    fun legacyUpdateMergesOmittedStrictFlagWithLockedRow() = runBlocking {
+        val keys = app.clientKeyRepository
+        val stale = keys.create("old", "hash", "prefix", true, null)
+        val enabled = stale.accessPolicy.copy(strictPassthrough = true)
+        assertNotNull(keys.update(stale.id, "strict", enabled = true, expiresAt = null, accessPolicy = enabled))
+        val saved = assertNotNull(keys.update(
+            stale.id, "legacy", enabled = true, expiresAt = null,
+            accessPolicy = stale.accessPolicy.copy(allowedModelIds = setOf("m1")), strictPassthrough = null,
+        ))
+        assertTrue(saved.accessPolicy.strictPassthrough)
+        assertEquals(setOf("m1"), saved.accessPolicy.allowedModelIds)
+    }
+
+    @Test
     fun strictPreviewUsesSavedPolicyAndLegacyUpdatesPreserveIt() = runBlocking {
         createChannel("standard", "ok")
         testApplication {
