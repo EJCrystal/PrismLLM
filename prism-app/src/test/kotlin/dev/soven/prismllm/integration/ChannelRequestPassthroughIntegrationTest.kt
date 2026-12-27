@@ -368,6 +368,46 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun staleChannelFormsCannotRestoreRevokedPassthroughSettings() = runBlocking {
+        val session = app.sessions.create("admin")
+        val url = fake.baseUrl + "/ok/v1"
+        val initial = createChannelWithBaseUrl("policy", url, listOf(GatewayProtocol.RESPONSES), mappingsOf("m1"),
+            requestPassthrough = true, requestPassthroughHeaders = listOf("x-team"), responsesWebSocket = true)
+        testApplication {
+            application { app.install(this) }
+            suspend fun save(revision: Long, fields: String) = client.put("/admin/api/channels/${initial.id}") {
+                header(HttpHeaders.Cookie, "gw_session=" + session.token)
+                header("X-CSRF-Token", session.session.csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"name":"policy","baseUrl":"$url","expectedModelMappingRevision":$revision,$fields}""")
+            }
+            val original = """"requestPassthrough":true,"requestPassthroughHeaders":["x-team"],"responsesWebSocket":true"""
+            val unchanged = save(initial.modelMappingRevision, original)
+            assertEquals(HttpStatusCode.OK, unchanged.status, unchanged.bodyAsText())
+            assertEquals(initial.modelMappingRevision, assertNotNull(app.channelRepository.find(initial.id)).modelMappingRevision)
+            for (change in listOf(
+                """"requestPassthroughHeaders":[]""",
+                """"responsesWebSocket":false,"protocols":["responses"]""",
+                """"requestPassthrough":false,"models":["m1"]""",
+            )) {
+                val before = assertNotNull(app.channelRepository.find(initial.id))
+                val saved = save(before.modelMappingRevision, change)
+                assertEquals(HttpStatusCode.OK, saved.status, saved.bodyAsText())
+                val current = assertNotNull(app.channelRepository.find(initial.id))
+                assertEquals(before.modelMappingRevision + 1, current.modelMappingRevision)
+                val stale = save(before.modelMappingRevision, """"enabled":false,$original""")
+                assertEquals(HttpStatusCode.Conflict, stale.status)
+                assertTrue(stale.bodyAsText().contains("channel_models_changed"))
+                assertEquals(current, app.channelRepository.find(initial.id))
+            }
+            val saved = assertNotNull(app.channelRepository.find(initial.id))
+            assertFalse(saved.requestPassthrough)
+            assertFalse(saved.responsesWebSocket)
+            assertTrue(saved.requestPassthroughHeaders.isEmpty())
+        }
+    }
+
+    @Test
     fun channelApiDefaultsOffPreservesOmittedFieldAndRestoresOverridesOnDisable() = runBlocking {
         val session = app.sessions.create("admin")
         val key = createClientKey()

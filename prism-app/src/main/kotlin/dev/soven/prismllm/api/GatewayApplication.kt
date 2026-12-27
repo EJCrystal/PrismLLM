@@ -347,6 +347,7 @@ class GatewayApplication(
     ): RequestBodyCompressionStatus = requestBodyCompressionService.resume(batchSize, pauseMs, scope)
 
     internal val requestDrain = RequestDrain()
+    internal val responsesWebSocketLimits = ResponsesWebSocketLimits(config.responsesWsMaxConnections, config.responsesWsMaxConnectionsPerKey)
     val shuttingDown: Boolean
         get() = requestDrain.shuttingDown
     /** 跨协议携带的 Responses 密封推理，按内容哈希暂存在进程内。 */

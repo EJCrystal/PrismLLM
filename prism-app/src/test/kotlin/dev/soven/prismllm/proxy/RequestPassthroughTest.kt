@@ -7,6 +7,7 @@ import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.junit.jupiter.api.Tag
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,6 +16,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@Tag("unit")
 class RequestPassthroughTest {
     @Test
     fun forwardsRepeatedBusinessFieldsAndFiltersConnectionTokensAndCredentials() {

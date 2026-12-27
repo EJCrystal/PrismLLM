@@ -17,8 +17,11 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
 import io.ktor.websocket.send
 import kotlinx.coroutines.runBlocking
+import okio.ByteString.Companion.encodeUtf8
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
@@ -97,6 +100,21 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
                 .header("X-Codex-Turn-State", "local-state")
                 .buildAsync(URI.create("$gateway/v1/responses$query"), client).get(5, TimeUnit.SECONDS)
         }
+        fun assertDenied(key: String, status: Int) {
+            val failure = assertFailsWith<ExecutionException> { connect(key).close() }
+            assertEquals(status, (failure.cause as WebSocketHandshakeException).response.statusCode())
+        }
+        suspend fun assertCanReconnect(key: String) {
+            awaitCondition("connection slot released") {
+                try {
+                    connect(key).close()
+                    true
+                } catch (failure: ExecutionException) {
+                    if ((failure.cause as? WebSocketHandshakeException)?.response?.statusCode() !in listOf(429, 503)) throw failure
+                    false
+                }
+            }
+        }
     }
 
     private fun withServers(block: suspend Fixture.() -> Unit) = runBlocking {
@@ -156,12 +174,54 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals("allowed", received["x-extra"])
         assertEquals("local-state", received["x-codex-turn-state"])
         assertEquals("responses_websockets=2026-02-06", received["openai-beta"])
+        assertNull(received["sec-websocket-extensions"])
         for (field in listOf("cookie", "x-secret", "content-type", "x-request-id")) assertNull(received[field], field)
         awaitRequestLogCount(2)
         val logs = app.requestLogRepository.list(10)
         assertEquals(2, logs.map { it.requestId }.distinct().size)
         assertTrue(logs.all { it.channelId == native.id && it.totalTokens == 6L && it.errorCode == null })
         assertTrue(app.upstreamOccupancy.snapshot().isEmpty())
+    }
+
+    @Test
+    fun holdsOneSlotBeforeFirstTurnAndBetweenTurnsUntilTheSocketCloses() = withServers {
+        channel()
+        val key = createClientKey(ClientKeyQuotaLimits(maxConcurrentRequests = 1))
+        val other = createClientKey()
+        connect(key).use { client ->
+            assertDenied(key, 429)
+            connect(other).close()
+            assertTrue(headers.isEmpty())
+            client.send(create)
+            assertEquals(created, client.receive())
+            assertEquals(completed, client.receive())
+            awaitRequestLogCount(1)
+            assertDenied(key, 429)
+            assertTrue(app.requestLimitService.clientKeyOccupancy().values.all { it == 0 })
+        }
+        assertCanReconnect(key)
+        assertEquals(listOf(create), frames.toList())
+    }
+
+    @Test
+    fun limitsUnrestrictedKeysAndGlobalConnectionsAndReleasesOnTimeout() {
+        app.close()
+        app = GatewayApplication(config().copy(responsesWsMaxConnections = 2, responsesWsMaxConnectionsPerKey = 1))
+        withServers {
+            channel()
+            val key = createClientKey()
+            val other = createClientKey()
+            val third = createClientKey()
+            connect(key).use { idle ->
+                assertDenied(key, 429)
+                connect(other).use {
+                    assertDenied(third, 503)
+                    assertTrue(idle.receive().startsWith("closed"))
+                }
+            }
+            assertCanReconnect(key)
+            assertTrue(headers.isEmpty())
+        }
     }
 
     @Test
@@ -303,6 +363,34 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(client.receive().contains("websocket_route_changed"))
         }
         assertEquals(listOf(create), frames.toList())
+    }
+
+    @Test
+    fun oversizedContinuationIsRejectedEvenWhenTheUpstreamWithholdsTheBody() = withServers {
+        // 只发续帧头，不发负载。若等到 OkHttp 完整组装后才检查，客户端只会收到超时错误。
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5_000
+            createChannelWithBaseUrl("fragment", "http://127.0.0.1:${server.localPort}/v1",
+                listOf(GatewayProtocol.RESPONSES), mappingsOf("m1"), requestPassthrough = true, responsesWebSocket = true)
+            connect(createClientKey()).use { client ->
+                client.send(create)
+                server.accept().use { peer ->
+                    peer.soTimeout = 5_000
+                    val input = peer.getInputStream()
+                    val lines = input.bufferedReader().lineSequence().takeWhile { it.isNotEmpty() }
+                    val key = lines.single { it.startsWith("Sec-WebSocket-Key:", ignoreCase = true) }.substringAfter(':').trim()
+                    val accept = (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encodeUtf8().sha1().base64()
+                    val output = java.io.DataOutputStream(peer.getOutputStream())
+                    output.writeBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                        "Sec-WebSocket-Accept: $accept\r\n\r\n")
+                    assertEquals(0x81, input.read())
+                    output.write(byteArrayOf(0x01, 1, '{'.code.toByte(), 0x80.toByte(), 127))
+                    output.writeLong(app.config.upstreamBodyLimitBytes.toLong())
+                    val error = client.receive()
+                    assertTrue(error.contains("upstream_event_too_large"), error)
+                }
+            }
+        }
     }
 
     @Test

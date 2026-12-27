@@ -22,9 +22,10 @@
 客户端向 `GET /v1/responses` 发起 WebSocket 升级，使用网关 Bearer 密钥。若前面还有反向代理，需要允许 WebSocket 升级和长连接。Codex 自定义提供商可设置 `wire_api = "responses"` 和 `supports_websockets = true`。上游使用渠道的 Responses 基础地址并追加 `/responses`，HTTP 对应 WS，HTTPS 对应 WSS。
 
 - 网关先鉴权。调用方没有可用 WebSocket 渠道时，握手返回 426。客户端发出首个 `response.create` 后，网关才能按模型选定渠道并连接上游。两端独立握手，使用渠道凭据和下表的业务请求头白名单。上游握手响应头无法追加到已经完成的下游握手。
+- 等待首条消息和轮次之间的空闲连接均计入[连接上限](configuration.md)。默认每个实例最多 128 条连接，单个密钥最多 8 条，如果密钥的并发请求上限更低则取较小值。密钥连接已满时握手返回 429，实例连接已满时返回 503。连接名额与每轮生成的请求配额分开计算。
 - 每条连接固定一个同名模型、一条渠道和一个上游凭据。每轮都要求提供 `model`，检查权限、限流和额度。每个 `response.create` 单独记请求次数和用量，包含 `generate:false` 预热，按次定价的渠道会对成功预热计费。仅转发通过校验的原始 JSON 文本，单条客户端消息受 `REQUEST_BODY_LIMIT_BYTES` 限制。
 - 同时只允许一轮生成。支持 `response.cancel` 取消当前响应。使用 `previous_response_id` 时只能引用本连接最近 64 个成功响应。断线后需要重新连接并提供完整上下文。上游中断时网关不会重放请求、切换凭据或转成 HTTP。
-- 上游文本事件按原文回传，单条事件按 UTF-8 字节数检查 `UPSTREAM_BODY_LIMIT_BYTES`。网关本地拒绝会发送 `type=error` 事件并关闭连接。空闲连接受 `IDLE_TIMEOUT_MS` 限制，每轮受现有连接、首事件、空闲和总超时限制。
+- 上游文本事件按原文回传。网关不协商上游消息压缩，读取帧头时按单条消息累计分片字节数，超过 `UPSTREAM_BODY_LIMIT_BYTES` 即断开上游。网关本地拒绝会发送 `type=error` 事件并关闭连接。空闲连接受 `IDLE_TIMEOUT_MS` 限制，每轮受现有连接、首事件、空闲和总超时限制。
 
 ### 透传请求头与响应头
 

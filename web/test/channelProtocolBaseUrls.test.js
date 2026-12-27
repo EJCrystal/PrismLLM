@@ -92,7 +92,7 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
 
   it('请求透传默认为关闭，回显后可以单独切换并保存，重新新建时复位', async () => {
     await setup()
-    const saved = savedChannel({ protocols: ['responses'], requestPassthrough: true, responsesWebSocket: true, requestPassthroughHeaders: ['x-feature', 'x-other'] })
+    const saved = savedChannel({ protocols: ['responses'], modelMappingRevision: 5, requestPassthrough: true, responsesWebSocket: true, requestPassthroughHeaders: ['x-feature', 'x-other'] })
     state.channels.value = [saved]
     state.openEdit(saved)
     await nextTick()
@@ -116,7 +116,15 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
     await state.save()
     assert.equal(requests[0].requestPassthrough, false)
     assert.equal(requests[0].responsesWebSocket, true)
-    assert.equal('requestPassthroughHeaders' in requests[0], false)
+    assert.deepEqual(requests[0].requestPassthroughHeaders, ['x-feature', 'x-other'])
+    assert.equal(requests[0].expectedModelMappingRevision, 5)
+    state.openEdit(saved)
+    await nextTick()
+    state.form.requestPassthroughHeadersText = ''
+    state.form.requestPassthrough = false
+    await state.save()
+    assert.equal(requests[1].requestPassthrough, false)
+    assert.deepEqual(requests[1].requestPassthroughHeaders, [])
     state.openEdit(saved)
     assert.equal(state.form.requestPassthrough, true)
     state.openCreate()

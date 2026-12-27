@@ -14,12 +14,15 @@ describe('渠道请求透传', () => {
     }
   })
   it('附加白名单支持逗号、换行和去重，清空时显式提交空数组', () => {
-    const payload = requestPassthroughHeadersText => buildChannelPayload(
-      { ...base, requestPassthrough: true, requestPassthroughHeadersText }, ['m1'], {}, {}, [],
+    const payload = (requestPassthroughHeadersText, requestPassthrough = true) => buildChannelPayload(
+      { ...base, requestPassthrough, requestPassthroughHeadersText }, ['m1'], {}, {}, [],
     )
     assert.deepEqual(payload(' X-Agent-Feature, X-App-Version\r\nx-agent-feature，X-Other ').requestPassthroughHeaders,
       ['x-agent-feature', 'x-app-version', 'x-other'])
     assert.deepEqual(payload(' , \n').requestPassthroughHeaders, [])
+    assert.deepEqual(payload('X-Added, x-added', false).requestPassthroughHeaders, ['x-added'])
+    assert.deepEqual(payload('', false).requestPassthroughHeaders, [])
+    assert.equal('requestPassthroughHeaders' in payload(undefined, false), false)
   })
   it('旧表单和单独启停渠道时省略透传字段', () => {
     assert.equal('requestPassthrough' in buildChannelPayload(base, ['m1'], {}, {}, []), false)

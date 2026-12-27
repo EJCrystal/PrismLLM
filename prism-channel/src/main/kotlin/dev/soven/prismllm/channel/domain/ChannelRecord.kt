@@ -170,7 +170,7 @@ data class ChannelRecord(
     val protocolBaseUrls: Map<String, String> = emptyMap(),
     /** 渠道级密钥自动禁用策略的形态：继承全局、自定义（未命中回落全局）或关闭。 */
     val keyDisableMode: ChannelKeyDisableMode = ChannelKeyDisableMode.INHERIT,
-    /** 共享模型映射的独立乐观锁版本，不受渠道基础配置更新影响。 */
+    /** 共享模型映射和透传策略的乐观锁版本，单独启停渠道不影响版本。 */
     val modelMappingRevision: Long = 0,
     /** 仅接受同协议、同名模型，转发调用方原始请求体。 */
     val requestPassthrough: Boolean = false,

@@ -51,6 +51,32 @@ import java.util.concurrent.TimeUnit
 
 private val responses = GatewayProtocol.RESPONSES
 
+/** 连接名额独立于每轮的请求配额，覆盖握手、等待首帧和轮次之间的空闲期。 */
+internal class ResponsesWebSocketLimits(private val totalLimit: Int, private val keyLimit: Int) {
+    private val byKey = mutableMapOf<String, Int>()
+    private var total = 0
+
+    @Synchronized
+    fun acquire(keyId: String, maxConcurrentRequests: Int?, callJob: Job) {
+        val count = byKey[keyId] ?: 0
+        if (count >= minOf(keyLimit, maxConcurrentRequests ?: keyLimit)) {
+            throw GatewayError(HttpStatusCode.TooManyRequests, "key_websocket_limit_exceeded", "调用方 WebSocket 连接已满", "rate_limit_error")
+        }
+        if (total >= totalLimit) throw serviceUnavailable("websocket_capacity_exceeded", "网关 WebSocket 连接已满")
+        byKey[keyId] = count + 1
+        total++
+        // Netty 的升级请求等待 WebSocket 会话结束。绑定请求 Job，握手失败和取消也会释放。
+        callJob.invokeOnCompletion { release(keyId) }
+    }
+
+    @Synchronized
+    private fun release(keyId: String) {
+        val count = byKey.getValue(keyId)
+        if (count == 1) byKey.remove(keyId) else byKey[keyId] = count - 1
+        total--
+    }
+}
+
 internal fun Route.responsesWebSocketRoute(app: GatewayApplication) {
     route("/v1/responses", HttpMethod.Get) {
         // 在写入 101 之前完成握手鉴权。长连接中每轮仍走 handleProxyRequest 复核权限。
@@ -67,6 +93,7 @@ internal fun Route.responsesWebSocketRoute(app: GatewayApplication) {
                 if (models.none { it.channel.responsesWebSocket && it.channel.requestPassthrough && responses in it.channel.protocols }) {
                     throw GatewayError(HttpStatusCode.UpgradeRequired, "websocket_not_supported", "没有可用的原生 Responses WebSocket 渠道")
                 }
+                app.responsesWebSocketLimits.acquire(key.id, key.quotas.maxConcurrentRequests, checkNotNull(call.coroutineContext[Job]))
             }
         })
         webSocket {
@@ -91,6 +118,7 @@ private fun parseEvent(text: String): JsonObject? = try {
 }
 
 private fun upstreamClosed() = GatewayError(HttpStatusCode.BadGateway, "upstream_websocket_closed", "上游 WebSocket 已断开")
+private fun upstreamEventTooLarge() = GatewayError(HttpStatusCode.BadGateway, "upstream_event_too_large", "上游 WebSocket 消息超过大小限制")
 
 private fun ChannelResult<String>.getOrThrowEvent(): String =
     getOrNull() ?: throw (exceptionOrNull() as? GatewayError ?: upstreamClosed())
@@ -261,7 +289,7 @@ internal class ResponsesUpstream(
     private val upstreamBodyLimitBytes: Int,
 ) : WebSocketListener(), AutoCloseable {
     val opened = CompletableDeferred<Unit>()
-    val events = Channel<String>(16)
+    val events = Channel<String>(1)
     private val client = OkHttpClient.Builder().apply {
         followRedirects(false)
         followSslRedirects(false)
@@ -270,6 +298,7 @@ internal class ResponsesUpstream(
         pingInterval(20, TimeUnit.SECONDS)
         if (proxy != null) configureChannelProxy(proxy, connectTimeoutMs) else proxy(java.net.Proxy.NO_PROXY)
         if (queryInterceptor != null) addInterceptor(queryInterceptor)
+        addInterceptor(limitUpstreamWebSocketFrames(upstreamBodyLimitBytes))
     }.build()
     private val socket = client.newWebSocket(Request.Builder().apply {
         url(builder.url.buildString())
@@ -283,7 +312,7 @@ internal class ResponsesUpstream(
     override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(Unit) }
     override fun onMessage(webSocket: WebSocket, text: String) {
         if (text.utf8Size() > upstreamBodyLimitBytes) {
-            events.close(GatewayError(HttpStatusCode.BadGateway, "upstream_event_too_large", "上游 WebSocket 消息超过大小限制"))
+            events.close(upstreamEventTooLarge())
             webSocket.cancel()
         } else if (events.trySendBlocking(text).isFailure) {
             webSocket.cancel()
@@ -294,7 +323,7 @@ internal class ResponsesUpstream(
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         opened.completeExceptionally(GatewayError(HttpStatusCode.BadGateway, "upstream_websocket_handshake_failed",
             "上游 WebSocket 握手失败", upstreamStatus = response?.code))
-        events.close()
+        events.close(if (t is UpstreamEventTooLarge) upstreamEventTooLarge() else null)
     }
     override fun close() {
         events.cancel()

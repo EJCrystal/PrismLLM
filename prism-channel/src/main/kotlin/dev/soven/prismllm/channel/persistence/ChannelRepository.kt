@@ -78,7 +78,7 @@ data class ChannelKeyUpdate(
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
 class ChannelKeyConfigChangedException : RuntimeException("密钥配置已变化，请重新打开渠道编辑页面后再保存")
-class ChannelModelsChangedException : RuntimeException("渠道模型已变化，请重新打开渠道编辑页面后再保存")
+class ChannelModelsChangedException : RuntimeException("渠道模型或透传策略已变化，请重新打开渠道编辑页面后再保存")
 class ChannelModelProtocolsInvalidException(message: String) : RuntimeException(message)
 
 /**
@@ -241,6 +241,11 @@ class ChannelRepository(
         if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
             throw ChannelModelsChangedException()
         }
+        // 完整表单会回传三项授权。与模型共用行锁和版本，避免旧表单撤销其他管理员的变更。
+        val policyChanged = (requestPassthrough != null && requestPassthrough != existingChannel[Channels.requestPassthrough]) ||
+            (responsesWebSocket != null && responsesWebSocket != existingChannel[Channels.responsesWebSocket]) ||
+            (requestPassthroughHeaders != null && requestPassthroughHeaders !=
+                Json.decodeFromString<List<String>>(existingChannel[Channels.requestPassthroughHeaders]))
         val storedProtocols = protocols?.distinct()
         if (storedProtocols != null) require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
         val effectiveProtocols = storedProtocols ?: GatewayProtocol.parse(existingChannel[Channels.protocols])
@@ -293,14 +298,16 @@ class ChannelRepository(
                 val dormant = modelsForInTransaction(id)
                     .filter { !it.catalogActive && it.upstreamModel !in submitted }
                     .map { pruneDormantProtocols(it, effectiveProtocols) }
-                saveModels(id, preparedMappings + dormant, now)
+                saveModels(id, preparedMappings + dormant, now, forceRevision = policyChanged)
             } else if (storedProtocols != null) {
                 val pruned = currentMappingsForProtocols.map { mapping ->
                     if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
                 }
-                if (pruned != currentMappingsForProtocols) {
-                    saveModels(id, pruned, now)
+                if (policyChanged || pruned != currentMappingsForProtocols) {
+                    saveModels(id, pruned, now, forceRevision = policyChanged)
                 }
+            } else if (policyChanged) {
+                advanceRevision(id, now)
             }
             if (keys != null) saveKeys(id, keys.map { key ->
                 imported[key.egressProxyId]?.let { key.copy(egressProxyId = it) } ?: key
@@ -468,12 +475,16 @@ class ChannelRepository(
                 }
             }
         }
+        advanceRevision(channelId, now)
+        if (mappingsChanged) pruneKeyModels(channelId, desired.values.filter { it.catalogActive }.map { it.upstreamModel }.toSet())
+    }
+
+    private fun advanceRevision(channelId: String, now: Long) {
         val revision = Channels.select(Channels.modelMappingRevision).where { Channels.id eq channelId }.single()[Channels.modelMappingRevision]
         Channels.update({ Channels.id eq channelId }) {
             it[modelMappingRevision] = revision + 1
             it[updatedAt] = now
         }
-        if (mappingsChanged) pruneKeyModels(channelId, desired.values.filter { it.catalogActive }.map { it.upstreamModel }.toSet())
     }
 
     /** 渠道目录收缩时同步清理密钥上已不存在的模型引用。 */

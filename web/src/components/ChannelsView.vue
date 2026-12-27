@@ -2279,7 +2279,7 @@ onMounted(() => {
               </button>
             </div>
 
-            <label v-if="form.requestPassthrough" class="field">
+            <label v-if="form.requestPassthrough || form.requestPassthroughHeadersText" class="field">
               <span>额外请求头白名单（可选）</span>
               <textarea
                 v-model="form.requestPassthroughHeadersText"
@@ -2288,7 +2288,7 @@ onMounted(() => {
                 spellcheck="false"
                 :disabled="saving"
               />
-              <small>仅填本渠道需要的业务头名称，用逗号或换行分隔，最多 64 个。留空仅使用内置白名单。禁止通配符、凭据、Cookie、代理来源及追踪头。</small>
+              <small>仅在开启透传时生效。仅填本渠道需要的业务头名称，用逗号或换行分隔，最多 64 个。留空仅使用内置白名单。禁止通配符、凭据、Cookie、代理来源及追踪头。</small>
             </label>
 
             <div class="protocol-table">
