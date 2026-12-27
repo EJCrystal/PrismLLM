@@ -2,7 +2,9 @@ package dev.soven.prismllm.db
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import com.zaxxer.hikari.metrics.micrometer.MicrometerMetricsTrackerFactory
 import dev.soven.prismllm.config.GatewayConfig
+import io.micrometer.core.instrument.MeterRegistry
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.MigrationVersion
 import org.flywaydb.core.api.callback.Callback
@@ -14,10 +16,14 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 /**
  * 数据库连接与迁移入口。启动时执行 Flyway，运行期只暴露 DataSource 与 Exposed Database。
  *
+ * @param poolRegistry 可选的连接池指标注册表，在 Hikari 启动前配置。
  * @author 文杰
  * @since 2026-10-21
  */
-class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
+class DatabaseFactory @JvmOverloads constructor(
+    config: GatewayConfig,
+    poolRegistry: MeterRegistry? = null,
+) : AutoCloseable {
     private val dataSource = HikariDataSource(
         HikariConfig().apply {
             jdbcUrl = config.databaseUrl
@@ -28,6 +34,7 @@ class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
             connectionTimeout = 5_000
             validationTimeout = 3_000
             poolName = "PrismLLM"
+            poolRegistry?.let { metricsTrackerFactory = MicrometerMetricsTrackerFactory(it) }
         },
     )
 
@@ -86,11 +93,6 @@ class DatabaseFactory(config: GatewayConfig) : AutoCloseable {
     /** 只读池统计，读取状态时不额外占用数据库连接。 */
     internal val activeConnections: Int get() = dataSource.hikariPoolMXBean.activeConnections
     internal val waitingConnections: Int get() = dataSource.hikariPoolMXBean.threadsAwaitingConnection
-
-    /** 用 Hikari 现有的计时器记录等待与实际使用时长。 */
-    internal fun bindMetrics(registry: io.micrometer.core.instrument.MeterRegistry) {
-        dataSource.metricsTrackerFactory = com.zaxxer.hikari.metrics.micrometer.MicrometerMetricsTrackerFactory(registry)
-    }
 
     suspend fun ping(): Boolean = readinessProbe.ping()
 

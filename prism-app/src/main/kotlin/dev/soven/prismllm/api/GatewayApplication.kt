@@ -349,7 +349,8 @@ class GatewayApplication(
         get() = requestDrain.shuttingDown
     /** 跨协议携带的 Responses 密封推理，按内容哈希暂存在进程内。 */
     val reasoningCarryCache = ReasoningCarryCache()
-    val databaseFactory = DatabaseFactory(config)
+    val metrics = GatewayMetrics()
+    val databaseFactory = DatabaseFactory(config, metrics.poolRegistry)
     val credentialCipher = CredentialCipher(config.masterKey)
     val notificationRepository = NotificationRepository(databaseFactory.database)
     val notificationCredentials = NotificationCredentials(notificationRepository, credentialCipher)
@@ -465,9 +466,7 @@ class GatewayApplication(
         policy = config.cooldown,
         onChange = cooldownStateWriter::submit,
     )
-    val metrics = GatewayMetrics()
     init {
-        databaseFactory.bindMetrics(metrics.poolRegistry)
         io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_oldest_seconds", durableWriteOutbox) {
             it.oldestPendingMillis() / 1_000.0
         }.register(metrics.registry)
