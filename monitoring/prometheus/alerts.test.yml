@@ -1,0 +1,72 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 15s
+tests:
+  - name: First data latency needs both sustained delay and enough samples
+    interval: 1m
+    input_series:
+      - series: 'gateway_ttft_seconds_bucket{instance="busy",le="30.0"}'
+        values: '0+1x18'
+      - series: 'gateway_ttft_seconds_bucket{instance="busy",le="60.0"}'
+        values: '0+10x18'
+      - series: 'gateway_ttft_seconds_bucket{instance="busy",le="+Inf"}'
+        values: '0+10x18'
+      - series: 'gateway_ttft_seconds_count{instance="busy"}'
+        values: '0+10x18'
+      - series: 'gateway_ttft_seconds_bucket{instance="quiet",le="30.0"}'
+        values: '0+0x18'
+      - series: 'gateway_ttft_seconds_bucket{instance="quiet",le="60.0"}'
+        values: '0+1x18'
+      - series: 'gateway_ttft_seconds_bucket{instance="quiet",le="+Inf"}'
+        values: '0+1x18'
+      - series: 'gateway_ttft_seconds_count{instance="quiet"}'
+        values: '0+1x18'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PrismLlmSlowFirstData
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: PrismLlmSlowFirstData
+        exp_alerts:
+          - exp_labels: { instance: busy, severity: warning }
+            exp_annotations:
+              summary: PrismLLM streaming p95 time to first data exceeds 30 seconds
+              description: Inspect upstream latency and retries before the first stream event.
+
+  - name: Storage failures and backlog clear on recovery
+    interval: 15s
+    input_series:
+      - series: 'gateway_durable_write_unpersisted{instance="a"}'
+        values: '1 1 0+0x11'
+      - series: 'gateway_durable_write_oldest_seconds{instance="a"}'
+        values: '120+15x13'
+      - series: 'gateway_durable_write_pending{instance="a"}'
+        values: '1+0x10 0+0x2'
+      - series: 'gateway_durable_write_oldest_seconds{instance="b"}'
+        values: '500+0x13'
+      - series: 'gateway_durable_write_pending{instance="b"}'
+        values: '0+0x13'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: PrismLlmUnpersistedWrites
+        exp_alerts:
+          - exp_labels: { instance: a, severity: critical }
+            exp_annotations:
+              summary: PrismLLM has unconfirmed writes in memory
+              description: Restore storage and database access before restarting the gateway.
+      - eval_time: 30s
+        alertname: PrismLlmUnpersistedWrites
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PrismLlmDurableBacklog
+        exp_alerts: []
+      - eval_time: 2m15s
+        alertname: PrismLlmDurableBacklog
+        exp_alerts:
+          - exp_labels: { instance: a, severity: warning }
+            exp_annotations:
+              summary: PrismLLM has stalled durable writes
+              description: Inspect pending events, database errors and compensation disk availability.
+      - eval_time: 3m
+        alertname: PrismLlmDurableBacklog
+        exp_alerts: []
