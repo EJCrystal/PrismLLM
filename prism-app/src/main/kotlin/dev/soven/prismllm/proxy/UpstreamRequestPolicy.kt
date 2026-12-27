@@ -12,6 +12,7 @@ import dev.soven.prismllm.protocol.ToolSchemaNormalizer
 import dev.soven.prismllm.protocol.replaceSystemPrompt
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.http.Headers
 import io.ktor.http.HttpStatusCode
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.Json
@@ -87,6 +88,7 @@ class UpstreamRequestPolicy(
     private val baseUrl: String = "",
     private val systemPrompt: String? = null,
     private val conversation: UpstreamConversation = UpstreamConversation.own(),
+    nativeResponsesHeaders: Headers? = null,
 ) {
     private val layers: List<UpstreamProtocolOverrides> = buildList {
         if (channel.inheritGlobal) {
@@ -97,6 +99,9 @@ class UpstreamRequestPolicy(
         channel.protocols[protocol?.value]?.let(::add)
     }
     private val profile = layers.asReversed().firstNotNullOfOrNull { it.headerProfile } ?: "auto"
+    private val clientHeaders = if (protocol == GatewayProtocol.RESPONSES && profile == "auto") {
+        nativeResponsesHeaders?.let(::nativeCodexHeaders)
+    } else null
 
     fun applyHeaders(builder: HttpRequestBuilder) {
         resolvedHeaders().forEach { (name, value) ->
@@ -107,18 +112,24 @@ class UpstreamRequestPolicy(
         }
     }
 
-    /** The resolved header set, including the codex version fabricated from the profile; consumers may read it without sending. */
+    /** Resolve configured templates separately so client data never undergoes placeholder expansion. */
     fun resolvedHeaders(): Map<String, String?> {
         val result = linkedMapOf<String, String?>()
         val selectedHeaders = UpstreamHeaderProfiles.headers(profile, protocol, authType, profiles)
         selectedHeaders.forEach { (name, value) ->
             result[name.lowercase()] = value
         }
+        if (clientHeaders != null) {
+            // Keep the client's identity together. An absent version must not be inferred from its UA.
+            result.keys.removeAll(clientHeaders.keys)
+            result.remove("version")
+        }
         layers.forEach { layer ->
             layer.userAgent?.let { result["user-agent"] = it.takeIf(String::isNotEmpty) }
             layer.headers.forEach { (name, value) -> result[name.lowercase()] = value }
         }
-        if (selectedHeaders.keys.any { it.equals("originator", ignoreCase = true) }) {
+        // A custom Codex catalog may contain only a UA. In native mode result only holds an explicitly set UA.
+        if (clientHeaders != null || selectedHeaders.keys.any { it.equals("originator", ignoreCase = true) }) {
             val identity = CODEX_USER_AGENT.find(result["user-agent"].orEmpty())
             if (identity != null) {
                 val explicit = layers.flatMap { it.headers.keys }.map(String::lowercase).toSet()
@@ -126,11 +137,12 @@ class UpstreamRequestPolicy(
                 if ("version" !in explicit) result["version"] = identity.groupValues[2]
             }
         }
-        return result.mapValues { (_, value) ->
+        val configured = result.mapValues { (_, value) ->
             value?.let { conversation.expand(it, header = true) }?.also {
                 if (!validHeaderValue(it)) throw badRequest("invalid_request_overrides", "展开后的请求头包含非法字符或超过 8192 字符")
             }
         }
+        return if (clientHeaders == null) configured else clientHeaders + configured
     }
 
     fun body(original: JsonObject, upstreamModel: String, limitBytes: Long = Long.MAX_VALUE): JsonObject {
@@ -165,7 +177,9 @@ class UpstreamRequestPolicy(
         val withSystemPrompt = if (systemPrompt != null && protocol != null) {
             replaceSystemPrompt(compatibleBody, protocol, systemPrompt)
         } else compatibleBody
-        val result = ToolSchemaNormalizer.normalize(withSystemPrompt, protocol)
+        // Native tool definitions can be matched exactly upstream, including an omitted required array.
+        val preserveClientTools = clientHeaders != null && layers.none { "tools" in it.body }
+        val result = if (preserveClientTools) withSystemPrompt else ToolSchemaNormalizer.normalize(withSystemPrompt, protocol)
         if (result.toString().toByteArray(Charsets.UTF_8).size.toLong() > limitBytes) {
             throw GatewayError(
                 HttpStatusCode.PayloadTooLarge, "request_too_large",
@@ -235,6 +249,32 @@ fun validateUpstreamRequestOverrides(overrides: UpstreamRequestOverrides) {
 
 internal fun validHeaderValue(value: String): Boolean = value.length <= 8192 &&
     value.all { it == '\t' || it in ' '..'~' }
+
+private val CODEX_ORIGINATORS = setOf(
+    "codex-tui", "codex_exec", "codex_cli_rs", "codex_vscode", "codex desktop", "codex_desktop", "codex-app-server",
+)
+private val CODEX_RESPONSE_HEADERS = listOf(
+    "version", "session-id", "session_id", "thread-id", "x-client-request-id",
+    "x-codex-window-id", "x-codex-turn-metadata", "x-codex-beta-features",
+    "x-codex-exclude", "x-codex-exclude-stream-fields", "x-openai-internal-codex-responses-lite",
+    "x-openai-subagent", "x-codex-parent-thread-id",
+)
+
+/** Protocol hints only. Never use these client-supplied fields for authentication or routing. */
+private fun nativeCodexHeaders(headers: Headers): Map<String, String>? {
+    val hopByHop = headers.getAll("connection").orEmpty().flatMap { it.split(',') }.map { it.trim().lowercase() }
+    fun read(name: String): String? = if (name in hopByHop) null else headers.getAll(name)?.singleOrNull()
+        ?.takeIf { it.isNotBlank() && validHeaderValue(it) }
+
+    val originator = read("originator") ?: return null
+    val agent = read("user-agent") ?: return null
+    if (originator.lowercase() !in CODEX_ORIGINATORS || !agent.startsWith("codex", ignoreCase = true)) return null
+    return buildMap {
+        put("user-agent", agent)
+        put("originator", originator)
+        for (name in CODEX_RESPONSE_HEADERS) read(name)?.let { put(name, it) }
+    }
+}
 
 private fun jsonDepth(value: JsonElement, depth: Int = 0): Int = when {
     depth > 32 -> depth

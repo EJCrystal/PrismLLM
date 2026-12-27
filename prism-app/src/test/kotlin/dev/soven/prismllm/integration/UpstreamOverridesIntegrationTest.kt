@@ -64,6 +64,87 @@ import kotlin.test.assertFailsWith
 class UpstreamOverridesIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
+    @Tag("upstream-request-overrides")
+    fun nativeCodexResponsesKeepClientHeadersAndUseChannelCredentials() = runBlocking {
+        createChannelWithBaseUrl(
+            "native-responses", fake.baseUrl + "/ok/v1", protocols = listOf(GatewayProtocol.RESPONSES),
+            modelMappings = mappingsOf("m1"),
+        )
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            suspend fun verify(origin: String, stream: Boolean, lite: Boolean) {
+                val supplied = mapOf(
+                    "user-agent" to "$origin/0.180.0 (test)", "originator" to origin,
+                    "session-id" to "session-$stream", "thread-id" to "thread-$stream",
+                    "x-client-request-id" to "request-$stream", "x-codex-window-id" to "thread-$stream:0",
+                    "x-codex-turn-metadata" to """{"thread_id":"thread-$stream"}""",
+                    "x-codex-beta-features" to "sample", "x-codex-exclude" to "tools",
+                    "x-codex-exclude-stream-fields" to "delta.sequence_number",
+                )
+                val response = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $key")
+                    supplied.forEach { (name, value) -> header(name, value) }
+                    header("Cookie", "private=test")
+                    header("ChatGPT-Account-Id", "private-account")
+                    header("X-Codex-Installation-Id", "private-installation")
+                    header("X-Codex-Private", "private-extension")
+                    if (lite) header("X-OpenAI-Internal-Codex-Responses-Lite", "true")
+                    val input = if (lite) """[{"type":"additional_tools","tools":[]}]""" else "[]"
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"m1","input":$input,"stream":$stream,"client_metadata":{"originator":"$origin"}}""")
+                }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                val sent = fake.requests.last()
+                assertEquals("Bearer upstream-secret", sent.authorization)
+                assertNotNull(sent.traceparent)
+                val headers = sent.requestHeaders
+                supplied.forEach { (name, value) -> assertEquals(listOf(value), headers[name], name) }
+                assertEquals(if (lite) listOf("true") else null, headers["x-openai-internal-codex-responses-lite"])
+                for (name in listOf("version", "cookie", "chatgpt-account-id", "x-codex-installation-id", "x-codex-private")) {
+                    assertNull(headers[name], name)
+                }
+                val metadata = Json.parseToJsonElement(sent.body).jsonObject.getValue("client_metadata").jsonObject
+                assertEquals(origin, metadata.getValue("originator").jsonPrimitive.content)
+            }
+            for (stream in listOf(false, true)) {
+                verify("Codex Desktop", stream, lite = false)
+                verify("codex_exec", stream, lite = true)
+                verify("codex_exec", stream, lite = false)
+                verify("Codex Desktop", stream, lite = true)
+            }
+        }
+    }
+
+    @Test
+    @Tag("upstream-request-overrides")
+    fun convertedChatRequestsDoNotForwardCodexResponsesHeaders() = runBlocking {
+        createChannelWithBaseUrl(
+            "responses-only", fake.baseUrl + "/ok/v1", protocols = listOf(GatewayProtocol.RESPONSES),
+            modelMappings = mappingsOf("m1"),
+        )
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header(HttpHeaders.UserAgent, "codex_exec/0.180.0")
+                header("originator", "codex_exec")
+                header("session-id", "private")
+                header("x-openai-internal-codex-responses-lite", "true")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"m1","messages":[{"role":"user","content":"hi"}]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val sent = fake.requests.single()
+            assertEquals("/ok/v1/responses", sent.path)
+            assertNull(sent.requestHeaders["session-id"])
+            assertNull(sent.requestHeaders["x-openai-internal-codex-responses-lite"])
+            assertEquals(listOf("codex-tui"), sent.requestHeaders["originator"])
+        }
+    }
+
+    @Test
     fun `protocol authentication overrides apply per outbound protocol and legacy auth remains fallback`() = runBlocking {
         val channel = app.channelRepository.create(
             name = "protocol-auth-overrides",
