@@ -1983,6 +1983,7 @@ private suspend fun prepareUpstreamRequest(
     val authType = candidate.channel.authTypeFor(upstreamProtocol)
     val policy = outboundRequestPolicy(
         call, candidate, upstreamProtocol, authType, globalOverrides, headerProfiles, state.systemPromptSettings,
+        inboundProtocol = protocol,
     )
     val convertedRequest = if (protocol == upstreamProtocol) {
         requestJson
@@ -2024,6 +2025,7 @@ private fun outboundRequestPolicy(
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
     systemPromptSettings: SystemPromptSettingsRecord,
+    inboundProtocol: GatewayProtocol? = null,
 ): UpstreamRequestPolicy = UpstreamRequestPolicy(
     global = globalOverrides,
     channel = candidate.channel.requestOverrides,
@@ -2033,6 +2035,9 @@ private fun outboundRequestPolicy(
     baseUrl = candidate.channel.baseUrlFor(upstreamProtocol),
     systemPrompt = systemPromptSettings.replacementFor(candidate.channel.id, upstreamProtocol),
     conversation = call.attributes[UPSTREAM_CONVERSATION],
+    nativeResponsesHeaders = if (inboundProtocol == GatewayProtocol.RESPONSES && inboundProtocol == upstreamProtocol) {
+        call.request.headers
+    } else null,
 )
 
 private suspend fun proxyStream(

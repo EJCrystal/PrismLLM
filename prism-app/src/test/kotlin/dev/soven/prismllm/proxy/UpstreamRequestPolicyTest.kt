@@ -6,6 +6,7 @@ import dev.soven.prismllm.shared.domain.UpstreamProtocolOverrides
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.http.Headers
 import io.ktor.http.HttpStatusCode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -23,6 +24,100 @@ import kotlin.test.assertTrue
 @Tag("unit")
 class UpstreamRequestPolicyTest {
     private fun json(value: String) = Json.parseToJsonElement(value).jsonObject
+
+    @Test
+    fun nativeResponsesPreserveOriginalToolsButNormalizeConfiguredReplacements() {
+        val incoming = Headers.build {
+            append("User-Agent", "codex_exec/0.180.0")
+            append("Originator", "codex_exec")
+        }
+        val original = json("""{"model":"m1","tools":[{"type":"function","name":"list_agent_models","parameters":{"type":"object"}}]}""")
+        fun rewrite(channel: UpstreamRequestOverrides) = UpstreamRequestPolicy(
+            UpstreamRequestOverrides(), channel, GatewayProtocol.RESPONSES, "bearer", nativeResponsesHeaders = incoming,
+        ).body(original, "m2")
+
+        val native = rewrite(UpstreamRequestOverrides(body = json("""{"store":false}""")))
+        assertEquals(original["tools"], native["tools"])
+        assertEquals("m2", native.getValue("model").jsonPrimitive.content)
+        assertEquals("false", native.getValue("store").jsonPrimitive.content)
+
+        val replacement = json("""{"tools":[{"type":"function","name":"configured","parameters":{"type":"object"}}]}""")
+        val configured = rewrite(UpstreamRequestOverrides(body = replacement))
+        val tool = configured.getValue("tools").jsonArray.single().jsonObject
+        assertEquals("configured", tool.getValue("name").jsonPrimitive.content)
+        assertEquals("[]", tool.getValue("parameters").jsonObject["required"].toString())
+    }
+
+    @Test
+    fun nativeCodexHeadersStayLiteralAndExplicitOverridesWin() {
+        val literal = "\${threadId}"
+        val incoming = Headers.build {
+            append("User-Agent", "codex-tui/0.179.0 (client)")
+            append("Originator", "codex-tui")
+            append("Session-Id", "original")
+            append("Thread-Id", "client-thread")
+            append("X-Codex-Turn-Metadata", """{"example":"$literal"}""")
+            append("X-Codex-Parent-Thread-Id", "parent")
+            append("X-OpenAI-Subagent", "worker")
+        }
+        val global = UpstreamRequestOverrides(headers = mapOf("session-id" to "global"))
+        val channel = UpstreamRequestOverrides(protocols = mapOf("responses" to UpstreamProtocolOverrides(
+            headers = mapOf("SESSION-ID" to "configured-$literal", "thread-id" to null),
+        )))
+        val sent = HttpRequestBuilder()
+        UpstreamRequestPolicy(
+            global, channel, GatewayProtocol.RESPONSES, "bearer",
+            conversation = UpstreamConversation("s", "t"), nativeResponsesHeaders = incoming,
+        ).applyHeaders(sent)
+        assertEquals(listOf("codex-tui/0.179.0 (client)"), sent.headers.getAll("User-Agent"))
+        assertNull(sent.headers["version"])
+        assertEquals(listOf("configured-t"), sent.headers.getAll("Session-Id"))
+        assertNull(sent.headers["thread-id"])
+        assertEquals(incoming["x-codex-turn-metadata"], sent.headers["x-codex-turn-metadata"])
+        assertEquals("worker", sent.headers["x-openai-subagent"])
+        assertEquals("parent", sent.headers["x-codex-parent-thread-id"])
+    }
+
+    @Test
+    fun codexForwardingExcludesAmbiguousInvalidAndConnectionSpecificFields() {
+        val incoming = Headers.build {
+            append("User-Agent", "codex_cli_rs/0.140.0")
+            append("Originator", "codex_cli_rs")
+            append("Version", "0.140.0")
+            append("Thread-Id", "first")
+            append("thread-id", "second")
+            append("Session-Id", "connection-only")
+            append("Connection", "keep-alive, SESSION-ID")
+            append("X-Codex-Turn-Metadata", "a".repeat(8193))
+            append("X-Codex-Window-Id", " ")
+            append("Accept-Encoding", "zstd,gzip")
+            append("X-Api-Key", "caller-key")
+        }
+        val resolved = UpstreamRequestPolicy(
+            UpstreamRequestOverrides(), UpstreamRequestOverrides(), GatewayProtocol.RESPONSES, "bearer",
+            nativeResponsesHeaders = incoming,
+        ).resolvedHeaders()
+        assertEquals(mapOf("user-agent" to "codex_cli_rs/0.140.0", "originator" to "codex_cli_rs", "version" to "0.140.0"), resolved)
+    }
+
+    @Test
+    fun onlyAutoNativeCodexResponsesForwardClientHeaders() {
+        fun resolve(origin: String?, profile: String = "auto", protocol: GatewayProtocol = GatewayProtocol.RESPONSES) =
+            UpstreamRequestPolicy(
+                UpstreamRequestOverrides(), UpstreamRequestOverrides(headerProfile = profile), protocol, "bearer",
+                nativeResponsesHeaders = Headers.build {
+                    append("User-Agent", "codex-tui/0.170.0")
+                    if (origin != null) append("Originator", origin)
+                    append("Session-Id", "client-session")
+                },
+            ).resolvedHeaders()
+        val preset = UpstreamHeaderProfiles.codexHeaders(UpstreamHeaderProfiles.DEFAULT_CODEX_VERSION).mapKeys { it.key.lowercase() }
+        assertEquals(preset, resolve(null))
+        assertEquals(preset, resolve("other-client"))
+        assertEquals(preset, resolve("codex-tui", profile = "codex"))
+        assertTrue(resolve("codex-tui", profile = "none").isEmpty())
+        assertEquals(preset, resolve("codex-tui", protocol = GatewayProtocol.CHAT_COMPLETIONS))
+    }
 
     @Test
     fun `selects presets from outbound protocol not auth scheme`() {

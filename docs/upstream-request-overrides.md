@@ -79,12 +79,27 @@
 | --- | --- | --- |
 | `messages` | `claude`（Claude Code） | `claude-cli/2.1.312 (external, cli)` |
 | `chat_completions` | `codex` | `codex-tui/0.180.0 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.180.0)` |
-| `responses` | `codex` | `codex-tui/0.180.0 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.180.0)` |
+| `responses` | `codex`，原生 Codex 请求优先保留客户端头 | `codex-tui/0.180.0 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.180.0)` |
 | `gemini` | `google`（Google Gen AI SDK） | `google-genai-sdk/2.32.0` |
 
 Claude 预设还提供 `x-app` 和 `x-stainless-*`；Codex 提供 `originator` / `version`；Google SDK 提供 `x-goog-api-client`。完整预设头可在管理面展开查看，也可从 `GET /admin/api/upstream-request-settings` 响应的 `profiles` 获取。
 
-网关每小时检查 Claude Code npm 包、Codex GitHub Release 和 Google Gen AI SDK npm 包的最新版本，并将版本写入完整请求头模板。刷新结果持久化到 PostgreSQL；远端失败时继续使用最近成功快照，进程重启后也不会丢失。当前请求只在开始时读取一次快照，因此同一请求的所有故障转移尝试使用同一组请求头。
+### 原生 Codex 的 Responses 请求
+
+入站和出站都是 Responses，且最终 `headerProfile` 为 `auto`（默认）时，网关会检查 `User-Agent` 和 `originator`。UA 以 Codex 开头且来源为已知的 Codex 客户端（如 `codex-tui`、`codex_exec`、`Codex Desktop`）时，流式和非流式请求都保留原始 UA 和来源。没有显式覆盖时，客户端未发送 `version`，网关也不会从预设或 UA 补入版本号。客户端声明仅用于判断协议兼容性，不能证明调用方身份。
+
+网关只从客户端读取下列附加请求头，并原样转发其中合法、非空、单值且未在 `Connection` 中声明的字段。不会展开客户端值里的模板变量。
+
+- 会话和请求关联使用 `session-id`、`session_id`、`thread-id`、`x-client-request-id`、`x-codex-window-id`、`x-codex-turn-metadata`、`x-openai-subagent` 和 `x-codex-parent-thread-id`。
+- 版本及功能协商使用 `version`、`x-codex-beta-features`、`x-codex-exclude`、`x-codex-exclude-stream-fields` 和 `x-openai-internal-codex-responses-lite`。
+
+全局和渠道的显式覆盖、删除仍然优先。要关闭自动透传，可在 Responses 层显式选择 `codex` 使用预设，或选择 `none` 关闭预设。跨协议转换、模型发现和连通性测试均不会自动透传这些客户端头。原生工具定义的处理见[工具 Schema 出站规范化](protocol-conversion.md#工具-schema-出站规范化)。
+
+网关继续使用渠道密钥和自身的传输配置，不透传调用方凭据、Cookie、账号头或独立的安装 ID 头。`x-codex-turn-metadata` 和请求体中的 `client_metadata` 可能包含会话、安装标识等信息。可通过 `headers` 将对应请求头设为 `null`，该操作不会删除请求体中的同名字段。
+
+### 动态预设目录
+
+网关每小时检查 Claude Code npm 包、Codex GitHub Release 和 Google Gen AI SDK npm 包的最新版本，并将版本写入完整请求头模板。刷新结果持久化到 PostgreSQL；远端失败时继续使用最近成功快照，进程重启后也不会丢失。当前请求只在开始时读取一次快照，因此同一请求的所有故障转移尝试共用该目录快照。
 
 内置 Codex 预设自动刷新时，只更新 UA 中的两处 Codex 版本号和 `version` 请求头。`originator` 固定为 `codex-tui`，系统、架构和终端信息保持不变。例如升级到 `0.181.1` 后，UA 为 `codex-tui/0.181.1 (Ubuntu 26.4.0; x86_64) VTE/8400 (codex-tui; 0.181.1)`。
 
@@ -346,4 +361,4 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/channels \
 - 请求头不能覆盖鉴权、Cookie、Host、连接/长度/类型/编码头及 `traceparent`。`Content-Encoding` 和 `Accept-Encoding` 均禁止设置或删除：网关发送明文 JSON，并按明文解析上游 JSON/SSE，不支持通过覆盖请求头要求压缩。凭据通过渠道密钥配置，模型名通过模型映射配置。
 - 生成请求、连通性测试和协议探测均先完成所有 `body` 补丁，再应用合并后的 `extraBody`；模型列表只使用请求头规则。改写后的生成请求仍受请求体大小上限约束。
 - 模型发现支持尚未保存的渠道请求头规则；连通性测试和协议探测使用已保存规则，编辑后先保存再测试。输出预算仍分别限制为 128 / 1 token，包括 Chat 的 `max_completion_tokens`。
-- 请求头预设只设置请求头；上游必须兼容当前请求协议与渠道配置的静态 API 密钥鉴权方式。
+- 上游必须兼容当前请求协议与渠道配置的静态 API 密钥鉴权方式。
