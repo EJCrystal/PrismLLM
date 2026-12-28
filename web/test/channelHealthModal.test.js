@@ -5,6 +5,7 @@ import vue from '@vitejs/plugin-vue'
 import { createSSRApp, nextTick } from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import { JSDOM } from 'jsdom'
+import { formatTime } from '../src/utils/format'
 
 describe('channel health detail dashboard', () => {
   let server
@@ -131,9 +132,34 @@ describe('channel health detail dashboard', () => {
     assert.match(overall.textContent, /24 小时整体/)
     assert.match(overall.textContent, /健康/)
     assert.match(overall.textContent, /成功率正常/)
+    assert.doesNotMatch(overall.textContent, /最近有效尝试/)
     assert.match(document.querySelector('.health-metric-grid').textContent, /98\.9%/)
     assert.equal(document.querySelector('.health-metric-grid .health-metric-warning'), null)
     assert.doesNotMatch(overall.textContent, /上游失败率达到 5%|90\.0%/)
+  })
+
+  it('keeps a healthy day visible next to an idle hour and dates the last valid attempt', async () => {
+    const data = fixture()
+    const summary = data.report.channels[0]
+    const lastObservedAt = timestamp - 7_200_000
+    summary.state = 'HEALTHY'
+    summary.reason = '成功率正常'
+    summary.metrics = { ...metrics, attempts: 2059, successes: 2056, failures: 3, successRate: 2056 / 2059,
+      firstTokenSamples: 2054, p50FirstTokenMs: 8300, p95FirstTokenMs: 17300,
+      lastObservedAt, lastSuccessAt: lastObservedAt, lastFailureAt: lastObservedAt - 1000 }
+    summary.recent = {
+      from: timestamp - 3_600_000, to: timestamp, state: 'UNKNOWN', reason: '暂无有效样本',
+      metrics: { attempts: 0, failures: 0, successRate: null, lastObservedAt: null },
+    }
+    const { document } = await render({ data })
+    const recent = document.querySelector('[aria-label="近 1 小时状态"]')
+    const overall = document.querySelector('[aria-label="24 小时整体状态"]')
+    assert.equal(recent.getAttribute('data-state'), 'UNKNOWN')
+    assert.match(recent.textContent, /未知.*0 次尝试 · 暂无有效样本/)
+    assert.equal(overall.getAttribute('data-state'), 'HEALTHY')
+    assert.match(overall.textContent, /健康.*99\.9% · 2059 次尝试 · 成功率正常/)
+    assert.ok(overall.textContent.includes('最近有效尝试 ' + formatTime(lastObservedAt)))
+    assert.match(document.querySelector('.health-overview-explanation').textContent, /近 1 小时和所选时段分别判定/)
   })
 
   it('shows small sample verdicts and reference hints without suppressing failure warnings', async () => {

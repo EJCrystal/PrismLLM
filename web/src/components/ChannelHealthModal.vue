@@ -255,6 +255,7 @@ function tryClose() {
               <div class="health-verdict-copy">
                 <div class="health-verdict-title"><span class="muted small">{{ windowLabel }}整体</span><strong>{{ sampleLabel(summary.state, metrics.attempts, detail.report.minimumSamples) }}</strong></div>
                 <p class="small">{{ healthPercent(metrics.successRate) }} · {{ metrics.attempts }} 次尝试 · {{ summary.reason }}</p>
+                <p v-if="recent && metrics.lastObservedAt != null && metrics.lastObservedAt < recent.from" class="small muted">最近有效尝试 {{ formatTime(metrics.lastObservedAt) }}</p>
               </div>
             </div>
           </div>
@@ -296,7 +297,8 @@ function tryClose() {
               <div class="health-explanation-body muted small">
                 <p>真实请求观测 · 不发起额外探测，也不修改模型路由顺序。所有时间按请求完成时间统计。</p>
                 <p>排除 {{ metrics.excluded }} 次尝试，包括取消、参数错误、网关拒绝和明确达到输出上限的生成。HTTP 200 后流式失败仍算失败。未知不代表可用或不可用。</p>
-                <p>健康展示按实际失败率判定，不设最少样本门槛；无有效样本或最近一小时无有效样本显示未知。错误率 ≥ {{ healthPercent(detail.report.warningErrorRate) }} 需关注、≥ {{ healthPercent(detail.report.criticalErrorRate) }} 异常；1 至 4 次尝试提示样本不足，5 至 {{ detail.report.minimumSamples - 1 }} 次提示小样本。</p>
+                <p>近 1 小时和所选时段分别判定。某个时段没有有效尝试时，该时段显示未知。历史表现不能保证当前可用。</p>
+                <p>失败率 ≥ {{ healthPercent(detail.report.warningErrorRate) }} 需关注，≥ {{ healthPercent(detail.report.criticalErrorRate) }} 异常。1 至 4 次尝试提示样本不足，5 至 {{ detail.report.minimumSamples - 1 }} 次提示小样本。</p>
                 <p>失败率告警和健康恢复通知仍需至少 {{ detail.report.minimumSamples }} 个有效样本；无可用凭据等确定性状态不受该门槛限制。首 token P95 超过 {{ formatDuration(detail.report.slowFirstTokenMs) }}、或 P50 超过 {{ formatDuration(detail.report.slowP50FirstTokenMs) }}，且首 token 样本至少 {{ detail.report.minimumSamples }} 个时提示关注。这两条只影响关注提示，不触发冷却。</p>
                 <p>趋势色块按各时段的实际失败率显示正常、需关注或异常，不设最少样本门槛；无有效请求的时段留空，不代表正常。</p>
                 <p>TTFT 仅统计有首 token 的成功流式尝试；总耗时按上游单次尝试计时。输出速度为输出 token ÷（上游耗时 − 首 token），包含传输及工具等待，只供同模型、同协议比较。</p>

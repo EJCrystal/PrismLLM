@@ -498,6 +498,8 @@ class ChannelHealthRepositoryTest {
         }
         val summary = health.report("24h", mapOf("a" to true), 30, now).channels.single()
         assertEquals(25, summary.metrics.attempts)
+        assertEquals("HEALTHY", summary.state)
+        assertEquals("成功率正常", summary.reason)
         assertEquals(0, summary.recent!!.metrics.attempts)
         assertEquals("UNKNOWN", summary.recent!!.state)
         assertEquals(25, summary.recentAttempts.size)
@@ -508,8 +510,24 @@ class ChannelHealthRepositoryTest {
     }
 
     @Test
+    fun detailJudgesEachWindowIndependentlyOfAnIdleHour() = runBlocking {
+        val lastAttempt = now - 6 * 3_600_000L
+        logs.insert(log(listOf(attempt("a", 503)), createdAt = lastAttempt, failed = true))
+        logs.insert(log(listOf(attempt("a").copy(errorCode = "client_cancelled"))))
+        for (window in listOf("15m", "1h", "6h", "24h", "7d", "15d", "30d")) {
+            val summary = health.detail(window, subject(a), 30, emptyList(), now).report.channels.single()
+            val hasSample = window !in setOf("15m", "1h")
+            assertEquals(if (hasSample) "CRITICAL" else "UNKNOWN", summary.state, window)
+            assertEquals(if (hasSample) lastAttempt else null, summary.metrics.lastObservedAt, window)
+            val recent = assertNotNull(summary.recent)
+            assertEquals(0L, recent.metrics.attempts, window)
+            assertEquals("UNKNOWN", recent.state, window)
+        }
+    }
+
+    @Test
     fun compactOverviewSharesStatisticsButHonorsRefreshExpiryAndConfiguration() = runBlocking {
-        logs.insert(log(listOf(attempt("a"))))
+        logs.insert(log(listOf(attempt("a")), createdAt = now - 7_200_000))
         suspend fun compact(at: Long = now, count: Int = 1, refresh: Boolean = false) =
             health.compactOverview(mapOf("a" to true), 30, mapOf("a" to count), refresh, at)
         val full = health.report("24h", mapOf("a" to true), 30, now).channels.single()
@@ -519,6 +537,8 @@ class ChannelHealthRepositoryTest {
         assertEquals(full.recentAttempts, summary.recentAttempts)
         assertEquals(full.metrics.p95FirstTokenMs, summary.metrics.p95FirstTokenMs)
         assertEquals(full.state, summary.state)
+        assertEquals("HEALTHY", summary.state)
+        assertEquals("UNKNOWN", summary.recent!!.state)
         assertEquals(0, summary.requests.requests)
         assertNull(summary.metrics.p95TotalMs)
         logs.insert(log(listOf(attempt("a", 503)), failed = true))

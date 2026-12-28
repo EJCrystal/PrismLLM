@@ -6,6 +6,7 @@ import dev.soven.prismllm.requestlog.domain.ChannelHealthDirectory
 import dev.soven.prismllm.requestlog.domain.ChannelHealthReport
 import dev.soven.prismllm.requestlog.domain.ChannelHealthSummary
 import dev.soven.prismllm.requestlog.domain.ChannelHealthSnapshot
+import dev.soven.prismllm.requestlog.domain.ChannelHealthThresholds
 import dev.soven.prismllm.requestlog.domain.HealthAvailability
 import dev.soven.prismllm.requestlog.domain.HealthBreakdown
 import dev.soven.prismllm.requestlog.domain.HealthBucket
@@ -93,7 +94,7 @@ class ChannelHealthRepository(
         val channels = directory.overviews(now)
         return suspendTransaction(database) {
             exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            val from = now - 3_600_000L
+            val from = now - ChannelHealthThresholds.STALE_AFTER_MS
             val observations = groups(from, now, null, "channel_id")
             val pending = exec(
                 "select channel_id, attempts_json from request_logs where not health_indexed and created_at >= ? and created_at < ?",
@@ -198,7 +199,7 @@ class ChannelHealthRepository(
     ): ChannelHealthReport {
         val from = now - healthWindows.getValue(window)
         val observations = groups(from, now, channelId, "channel_id", compact)
-        val recentFrom = now - 3_600_000L
+        val recentFrom = now - ChannelHealthThresholds.STALE_AFTER_MS
         val recentObservations = if (from == recentFrom) observations else groups(recentFrom, now, channelId, "channel_id", compact)
         val recentAttempts = recentAttempts(maxOf(from, now - 86_400_000L), now, channels.keys)
         val recentPendingChannels = mutableSetOf<String>()
@@ -236,7 +237,7 @@ class ChannelHealthRepository(
             slowP50FirstTokenMs = healthPolicy.slowP50FirstTokenMs,
             channels = channels.map { (id, enabled) ->
                 val metrics = observations[id] ?: HealthMetrics()
-                val (state, reason) = healthState(metrics, enabled, now, healthPolicy, routableCredentials[id])
+                val (state, reason) = healthState(metrics, enabled, now, healthPolicy, routableCredentials[id], windowStart = from)
                 val cooldown = cooldowns[id]
                 // 无可用凭据是比「历史数据补齐中」更确定的事实，不能被索引进度覆盖。
                 val pendingApplies = pendingChannels.contains(id) && enabled && state != "NO_CREDENTIALS"
