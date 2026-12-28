@@ -52,6 +52,26 @@ import kotlin.test.assertTrue
 @Tag("channel")
 class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
     @Test
+    fun singleModelSnapshotPreservesRouteAndDiagnosticsWithoutUnrelatedChannels() = runBlocking {
+        val model = "m1"
+        val direct = createChannel("direct", "ok")
+        val alias = routeChannel("alias", model, aliases = listOf("a", "b"), keyModels = listOf("b"))
+        val disabled = routeChannel("disabled", model, enabled = false)
+        val preferred = routeChannel("preferred", "other")
+        routeChannel("renamed", "different", aliases = listOf(model))
+        pinModelChannels(model, preferred, alias)
+        val all = app.routingConfiguration.read(null)
+        val scoped = app.routingConfiguration.read(model)
+        assertEquals(setOf(direct.id, alias.id, disabled.id, preferred.id), scoped.channels.map { it.id }.toSet())
+        assertEquals(all.routes.filter { it.modelId == model }, scoped.routes)
+        assertTrue(app.routingConfiguration.read("unknown").channels.isEmpty())
+        val exclusions = mutableListOf<String>()
+        val resolved = app.modelCatalog.resolve(model, GatewayProtocol.RESPONSES) { _, _, _, reason -> exclusions += reason }
+        assertEquals(listOf("b", "m1"), resolved.candidates.map { it.upstreamModel })
+        assertEquals(listOf("渠道停用"), exclusions)
+    }
+
+    @Test
     fun modelPoolUsesActiveMappingsAndKeyGrants() = runBlocking {
         testApplication {
             application { app.install(this) }

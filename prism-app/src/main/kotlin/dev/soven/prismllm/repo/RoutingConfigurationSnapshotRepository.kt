@@ -21,12 +21,15 @@ class RoutingConfigurationSnapshotRepository(
             transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ,
             readOnly = true,
         ) {
-            val channelRecords = channels.listInTransaction()
             val pinRecords = if (modelId == null) {
                 pins.listInTransaction()
             } else {
                 listOfNotNull(pins.findInTransaction(modelId))
             }.associateBy { it.modelId }
+            val pin = modelId?.let { pinRecords[it] }
+            val channelRecords = channels.listInTransaction(
+                modelId, pin?.preferredChannelIds.orEmpty().ifEmpty { listOfNotNull(pin?.pinnedChannelId) },
+            )
             val modelIds = if (modelId == null) {
                 (channelRecords.asSequence()
                     .flatMap { channel -> channel.modelMappings.asSequence().filter { it.catalogActive }.map { it.publicModelId } }

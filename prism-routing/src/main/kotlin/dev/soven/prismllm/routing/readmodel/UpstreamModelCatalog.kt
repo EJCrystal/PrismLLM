@@ -7,6 +7,7 @@ import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.routing.domain.candidate.CandidateSet
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
 import dev.soven.prismllm.routing.domain.candidate.RoutingAccessScope
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamCredential
@@ -148,6 +149,7 @@ class UpstreamModelCatalog(
 
         // 仅管理员请求排除详情，复用本次路由的目录快照，不对数据面增加查询。
         if (onExcluded != null) {
+            val selected = candidates.mapTo(HashSet()) { it.key }
             for ((channel, mapping) in configuredModels) {
                 for (key in channel.keys.filter { it.supports(mapping.upstreamModel) }) {
                     val reason = when {
@@ -157,7 +159,7 @@ class UpstreamModelCatalog(
                         !channel.canForwardModel(mapping) -> "透传要求模型同名"
                         !channel.supportsProtocol(protocol, channel.protocolsFor(mapping)) -> "协议不兼容"
                         !key.isRoutable(now) -> "上游密钥不可用"
-                        candidates.none { it.channel.id == channel.id && it.credential.id == key.id && it.upstreamModel == mapping.upstreamModel } -> "模型路由未启用"
+                        RouteCandidateKey(channel.id, key.id, mapping.upstreamModel) !in selected -> "模型路由未启用"
                         else -> continue
                     }
                     onExcluded(channel.name, key.name, mapping.upstreamModel, reason)

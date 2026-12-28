@@ -24,6 +24,8 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.jdbc.andWhere
@@ -116,9 +118,21 @@ class ChannelRepository(
     }
 
     /** 跨上下文配置快照读取；沿用调用方事务，不开启嵌套事务。 */
-    fun listInTransaction(): List<ChannelRecord> {
+    fun listInTransaction(modelId: String? = null, preferredChannelIds: List<String> = emptyList()): List<ChannelRecord> {
         requireTransaction()
-        val rows = channelRows().orderBy(Channels.name).toList()
+        val query = channelRows()
+        if (modelId != null) {
+            val ids = ChannelModels.select(ChannelModels.channelId).where {
+                (ChannelModels.catalogActive eq true) and (
+                    (ChannelModels.canonicalModelId eq modelId) or
+                        (ChannelModels.canonicalModelId.isNull() and (ChannelModels.upstreamModel eq modelId))
+                )
+            }.mapTo(preferredChannelIds.toMutableSet()) { it[ChannelModels.channelId] }
+            // 保留停用渠道供诊断。即使首选渠道暂时没有映射，它仍参与路由指纹计算。
+            if (ids.isEmpty()) return emptyList()
+            query.andWhere { Channels.id inList ids }
+        }
+        val rows = query.orderBy(Channels.name).toList()
         val ids = rows.map { it[Channels.id] }
         val modelsByChannel = loadChannelModelMappingsInTransaction(ids, includeProtocols = includeEgressConfiguration)
         val keysByChannel = loadChannelKeysInTransaction(ids, includeEgressConfiguration)

@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import kotlinx.coroutines.async
 import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,6 +10,16 @@ import kotlin.test.assertTrue
 /** 无需文件系统或数据库即可验证补偿索引、回放顺序与去重。 */
 @Tag("unit")
 class PendingWritesTest {
+    @Test
+    fun lateFailureWakesPendingSuccessWaiters() = kotlinx.coroutines.runBlocking {
+        val pending = PendingWrites()
+        pending.add("a", DurableWritePayload(kind = "outcome", keyId = "k", signalType = "success"))
+        val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pending.awaitSuccess("k", 300) }
+        pending.add("b", DurableWritePayload(kind = "outcome", keyId = "k", signalType = "failure"))
+        val result = waiting.await()
+        assertEquals(OutcomeWait.FAILURE_PENDING, result)
+    }
+
     @Test
     fun quotaWindowsAreIsolatedAndRemovedAfterAcknowledgement() {
         val pending = PendingWrites()
