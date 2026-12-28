@@ -130,6 +130,39 @@ describe('request log hierarchy', () => {
     })
   })
 
+  it('manually refreshes the current range while an older options request is pending', async context => {
+    const { window } = new JSDOM()
+    const previousWindow = globalThis.window
+    globalThis.window = window
+    context.after(() => {
+      if (previousWindow === undefined) delete globalThis.window
+      else globalThis.window = previousWindow
+      window.close()
+    })
+    let now = 1_800_000_000_000
+    context.mock.method(Date, 'now', () => now)
+    context.mock.method(api, 'listRequestLogs', async () => [])
+    const requests = []
+    context.mock.method(api, 'listRequestLogFilterOptions', filters => new Promise(resolve => {
+      requests.push({ filters, resolve })
+    }))
+    await render([], null, undefined, async state => {
+      const old = state.refreshOptions()
+      now += 1000
+      const refresh = state.refresh()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(requests.length, 2)
+      assert.equal(requests[0].filters.to, now - 1000)
+      assert.equal(requests[1].filters.to, now)
+      const options = { channels: [], models: [{ label: 'current', value: 'current' }], statuses: [] }
+      requests[1].resolve(options)
+      await refresh
+      requests[0].resolve({ channels: [], models: [], statuses: [] })
+      await old
+      assert.deepEqual(state.filterOptions.value, options)
+    })
+  })
+
   for (const refreshMethod of ['refresh', 'autoRefresh']) {
     it('keeps the previous range and pagination when ' + refreshMethod + ' fails', async (context) => {
       let now = 1_800_000_000_000

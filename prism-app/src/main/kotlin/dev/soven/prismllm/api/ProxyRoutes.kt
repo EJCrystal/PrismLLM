@@ -479,6 +479,7 @@ internal suspend fun handleProxyRequest(
             state.upstreamReportedModel = null
             state.upstreamCallStarted = false
             state.streamError = null
+            state.hasResponsesJsonOutcome = false
             upstreamProtocol = null
             channelId = candidate.channel.id
             channelName = candidate.channel.name
@@ -738,11 +739,12 @@ internal suspend fun handleProxyRequest(
                     state.statusCode < 400 && state.errorCode == null,
                 )
                 recordAttempt(state.statusCode, null, state.committed, state.errorCode)
-                if (state.errorCode == null) {
+                if (state.quotaDenied || state.errorCode == "responses_cancelled") {
+                    // 每日额度拒绝、用户主动取消都不计入密钥故障冷却。
+                } else if (state.errorCode == null || state.hasResponsesJsonOutcome) {
+                    // Responses JSON 终态用于计费和请求日志。完整的 HTTP 2xx 响应说明渠道与密钥可用。
                     resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     recordKeyOutcome(app, candidate, KeyAttemptSignal.Success, requestId, resources.probeLease)
-                } else if (state.quotaDenied || state.errorCode == "responses_cancelled") {
-                    // 每日额度拒绝、用户主动取消都不计入密钥故障冷却。
                 } else {
                     // 首 token 之后才出现的流异常不算凭据失效，只进入渠道冷却；
                     // 若未在提交前记账（如 200 流内错误不重试并原样透传给调用方），仍需按规则记一次密钥结果。
@@ -1131,7 +1133,7 @@ internal suspend fun handleProxyRequest(
         }
         errorMessage = e.message.asLogMessage()
         upstreamErrorCode = e.upstreamCode?.take(200)
-        upstreamErrorBody = sanitizeUpstreamErrorBody(e.upstreamErrorBody)
+        upstreamErrorBody = sanitizeUpstreamErrorBody(e.upstreamDiagnosticBody)
         throw e
     } catch (e: CancellationException) {
         statusCode = if (state.committed) HttpStatusCode.OK.value else 499
@@ -1315,6 +1317,7 @@ private fun GatewayError.withRetryable(retryable: Boolean): GatewayError {
         nativeResponseBody = nativeResponseBody,
         upstreamErrorBody = upstreamErrorBody,
         shapeRefused = shapeRefused,
+        upstreamDiagnosticBody = upstreamDiagnosticBody,
     )
 }
 
@@ -1410,6 +1413,7 @@ internal class ProxyState {
     var upstreamReportedModel: String? = null
     var upstreamCallStarted = false
     var streamError: GatewayError? = null
+    var hasResponsesJsonOutcome = false
     var errorCode: String? = null
     /** 搜索代理后续轮次被每日额度拒绝，用于避免将额度拒绝记入密钥故障冷却。 */
     var quotaDenied = false

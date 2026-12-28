@@ -903,6 +903,56 @@ class ProxyAttemptLoggingIntegrationTest {
     }
 
     @Test
+    fun rejectedFirstConvertedFrameDoesNotRecordFirstToken() = runBlocking {
+        testApplication {
+            application { app.install(this) }
+            val modelId = "oversized-first-converted-event"
+            createChannel(modelId, fake.baseUrl + "/oversized-event-without-space/v1")
+            val requestId = UUID.randomUUID().toString()
+            val response = client.sendProtocolStreamRequest(modelId, GatewayProtocol.RESPONSES, requestId)
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertTrue(response.bodyAsText().contains("response.failed"))
+            val log = awaitRequestLog(requestId)
+            assertEquals("protocol_conversion_failed", log.errorCode)
+            assertNull(log.firstTokenMs)
+            assertNull(log.attempts.single().firstTokenMs)
+        }
+    }
+
+    @Test
+    fun responsesStreamRuleCanMatchVendorFieldsWithoutLoggingThem() = runBlocking {
+        val rule = KeyDisableRule(
+            id = "vendor_failover", name = "扩展字段触发切换", statusCodes = listOf(200),
+            bodyPatterns = listOf("retry_via_backup"), matchLogic = KeyRuleMatchLogic.AND,
+            requestAction = KeyRuleRequestAction.FAILOVER, action = KeyDisableAction.NONE,
+        )
+        app.keyAutoDisableRepository.saveSettings(KeyDisablePolicy(rules = listOf(rule)))
+        testApplication {
+            application { app.install(this) }
+            val primary = fake.baseUrl + "/responses-extension-error/v1"
+            val singleModel = "responses-extension-rule-without-backup"
+            createChannel(singleModel, primary, protocol = GatewayProtocol.RESPONSES)
+            val requestId = UUID.randomUUID().toString()
+            client.sendProtocolStreamRequest(singleModel, GatewayProtocol.RESPONSES, requestId).bodyAsText()
+            val failed = awaitRequestLog(requestId)
+            assertTrue(failed.upstreamErrorBody?.contains("upstream failed") == true)
+            assertFalse(failed.upstreamErrorBody.orEmpty().contains("retry_via_backup"))
+            assertFalse(failed.upstreamErrorBody.orEmpty().contains("generated_content"))
+
+            val modelId = "responses-extension-rule-with-backup"
+            createChannel(modelId, primary, protocol = GatewayProtocol.RESPONSES)
+            createChannel(modelId, fake.baseUrl + "/ok/v1", protocol = GatewayProtocol.RESPONSES, namePrefix = "2")
+            val retryId = UUID.randomUUID().toString()
+            val response = client.sendProtocolStreamRequest(modelId, GatewayProtocol.RESPONSES, retryId)
+            assertTrue(response.bodyAsText().contains("response.completed"))
+            val attempts = awaitRequestLog(retryId).attempts.filterNot { it.skipped }
+            assertEquals(2, attempts.size)
+            assertFalse(attempts.first().committed)
+            assertTrue(attempts.first().retryable)
+        }
+    }
+
+    @Test
     fun convertedMessagesStreamErrorsRetainUpstreamDiagnostics() = runBlocking {
         testApplication {
             application { app.install(this) }

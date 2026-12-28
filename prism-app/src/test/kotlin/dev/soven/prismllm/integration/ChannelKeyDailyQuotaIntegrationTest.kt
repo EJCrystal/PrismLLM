@@ -1184,6 +1184,10 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
         assertResponsesBilling("turn-state-failed", false, "responses_failed", "0.00000000")
 
     @Test
+    fun incompleteResponsesBodyDoesNotChargeOrCoolDownChannel() =
+        assertResponsesBilling("turn-state-incomplete", false, "responses_incomplete", "0.00000000")
+
+    @Test
     fun completedDoneEventIsBilledPerRequest() = assertResponsesBilling("responses-done", true, null, "0.05000000")
 
     @Test
@@ -1219,12 +1223,21 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             }
             val body = response.bodyAsText()
             assertEquals(200, response.status.value, body)
-            assertTrue(body.contains(if (stream) "response.done" else "failed"))
+            val expectedBody = when (scenario) {
+                "turn-state-failed" -> "upstream echoed private input"
+                "turn-state-incomplete" -> "max_output_tokens"
+                else -> "response.done"
+            }
+            assertTrue(body.contains(expectedBody), body)
             awaitRequestLogCount(1)
             val log = app.requestLogRepository.list(1).single()
             assertEquals(error, log.errorCode)
             assertEquals(error, log.attempts.single().errorCode)
             assertEquals(BigDecimal(expected), log.costAmount)
+            if (!stream) {
+                assertNull(log.upstreamErrorBody)
+                assertFalse(app.candidateCooldown.isBlocked(channel.id, channel.keys.single().id, "m1"))
+            }
             val charged = app.channelKeyDailyQuotaService.currentUsage(channel.keys.single())
             assertEquals(0, BigDecimal(expected).compareTo(charged.usdCost))
             if (!perRequest) assertEquals(9L, charged.tokens)

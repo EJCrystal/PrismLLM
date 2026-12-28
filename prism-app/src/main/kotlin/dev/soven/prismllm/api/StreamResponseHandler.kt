@@ -237,7 +237,7 @@ internal suspend fun proxyStream(
                                         prefix.clear()
                                         suspend fun forward(frame: StreamLine): Boolean {
                                             converter?.feed(frame.line, frame.json)?.forEach { emitLine(it) } ?: emitLine(frame.line)
-                                            if (frame.firstToken) {
+                                            if (frame.firstToken && converter?.failed != true) {
                                                 recordFirstToken(state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
                                             }
                                             if (frame.done) {
@@ -497,6 +497,7 @@ private fun responsesStreamPreCommitException(frame: StreamLine, retryAfterMs: L
         .filterNotNull()
         .any { it.lowercase() in RESPONSES_RATE_LIMIT_CODES }
 
+    val ruleBody = responsesRulePayload(root, payload)
     val diagnosticBody = responsesDiagnosticPayload(root)
     if (isRateLimit) {
         val retryAfter = retryAfterMs ?: parseRateLimitResetMs(error.toString())
@@ -512,7 +513,8 @@ private fun responsesStreamPreCommitException(frame: StreamLine, retryAfterMs: L
             retryable = true,
             retryAfterMs = retryAfter,
             upstreamStatus = HttpStatusCode.TooManyRequests.value,
-            upstreamErrorBody = diagnosticBody,
+            upstreamErrorBody = ruleBody,
+            upstreamDiagnosticBody = diagnosticBody,
         )
     }
 
@@ -529,7 +531,8 @@ private fun responsesStreamPreCommitException(frame: StreamLine, retryAfterMs: L
         retryAfterMs = retryAfterMs,
         upstreamStatus = HttpStatusCode.OK.value,
         nativeResponseBody = payload,
-        upstreamErrorBody = diagnosticBody,
+        upstreamErrorBody = ruleBody,
+        upstreamDiagnosticBody = diagnosticBody,
     )
 }
 

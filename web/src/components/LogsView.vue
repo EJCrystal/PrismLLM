@@ -123,9 +123,9 @@ let optionsPending: Promise<void> | undefined
 function refreshOptions(force = false): Promise<void> {
   const { from, to } = appliedFilters.value
   const key = timePreset.value === 'custom' ? ['custom', from, to].join(':') : timePreset.value
-  if (key === optionsKey) {
+  if (!force && key === optionsKey) {
     if (optionsPending) return optionsPending
-    if (!force && Date.now() < optionsExpireAt) return Promise.resolve()
+    if (Date.now() < optionsExpireAt) return Promise.resolve()
   }
   optionsKey = key
   optionsExpireAt = 0

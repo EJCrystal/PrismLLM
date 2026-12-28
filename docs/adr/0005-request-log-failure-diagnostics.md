@@ -21,6 +21,7 @@
 上游可能返回 `11115` 这类非标准业务错误码，只有错误码无法判断具体原因。请求日志新增 `upstream_error_body`，但只保存失败请求的上游错误正文：
 
 - 上游返回非 2xx 响应时保存响应体；
+- Responses 非流式 HTTP 2xx 响应即使报告生成失败、未完成或取消，也只记录网关错误码与固定说明，响应正文不落请求日志；
 - 流式响应出现终止性错误事件时保存该事件 payload，包括 `response.failed`、`response.incomplete`、`error` 和 Gemini error。
 
 正文最多保存 8 KB（按 UTF-8 字节截断并保持完整字符边界），入库前对 `api_key` / `authorization` / `token` / `secret` / `password` 字段（含各类前缀变体及转义引号）、Bearer token 和 `sk-` 前缀密钥做脱敏。成功响应正文、客户端 prompt 和完整 SSE 流仍然不落库；若上游错误正文中包含上游回显的输入片段，仅作为失败诊断的正文副本保存，网关自身不记录客户端 prompt。日志保留期沿用请求日志保留策略，详情仅管理员可见。
