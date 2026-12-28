@@ -28,7 +28,19 @@ fun attemptOutcome(attempt: UpstreamAttemptRecord): AttemptOutcome {
     }
 }
 
-val healthWindows = linkedMapOf("24h" to 86_400_000L, "7d" to 7 * 86_400_000L, "15d" to 15 * 86_400_000L, "30d" to 30 * 86_400_000L)
+val healthWindows = linkedMapOf(
+    "15m" to 900_000L, "1h" to 3_600_000L, "6h" to 21_600_000L, "24h" to 86_400_000L,
+    "7d" to 7 * 86_400_000L, "15d" to 15 * 86_400_000L, "30d" to 30 * 86_400_000L,
+)
+
+fun healthBucketWidth(window: String): Long = when (window) {
+    "15m" -> 60_000L
+    "1h" -> 300_000L
+    "6h" -> 900_000L
+    "24h" -> 3_600_000L
+    "7d" -> 21_600_000L
+    else -> 86_400_000L
+}
 
 object ChannelHealthThresholds {
     const val MINIMUM_SAMPLES = 20
@@ -75,6 +87,8 @@ data class HealthMetrics(
     val lastSuccessAt: Long? = null,
     val lastFailureAt: Long? = null,
     val lastObservedAt: Long? = null,
+    val failureKinds: Map<String, Long> = emptyMap(),
+    val outputLimited: Long = 0,
 )
 
 @Serializable
@@ -111,7 +125,21 @@ data class ChannelHealthSummary(
 )
 
 @Serializable
-data class HealthBucket(val from: Long, val to: Long, val metrics: HealthMetrics)
+data class HealthBucket(
+    val from: Long, val to: Long, val metrics: HealthMetrics,
+    val requests: Long = 0, val failoverRate: Double? = null,
+)
+
+@Serializable
+data class HealthModelKey(
+    val id: String, val name: String, val model: String, val keyId: String?, val metrics: HealthMetrics,
+)
+
+@Serializable
+data class HealthCooldownEvent(
+    val at: Long, val scope: String, val cleared: Boolean,
+    val keyName: String? = null, val model: String? = null, val reason: String? = null,
+)
 
 @Serializable
 data class ChannelHealthSnapshot(
@@ -158,6 +186,8 @@ data class ChannelHealthDetail(
     val byModel: List<HealthBreakdown>, val byProtocol: List<HealthBreakdown>,
     val byKey: List<HealthBreakdown>, val errors: List<HealthError>,
     val availability: List<HealthAvailability>,
+    val byModelKey: List<HealthModelKey> = emptyList(),
+    val cooldownEvents: List<HealthCooldownEvent> = emptyList(),
 )
 
 /**

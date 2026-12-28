@@ -43,6 +43,28 @@ describe('channel health refresh isolation', () => {
     return bindings
   }
 
+  it('filters operational issues and sorts by recent rates and latency with missing samples last', async () => {
+    const state = await setup()
+    const ids = () => state.displayedProviders.value.map(item => item.key)
+    state.channels.value = ['a', 'b', 'c', 'd'].map(id => ({ id, name: id, enabled: true, models: [], keys: [], protocols: [] }))
+    const row = (channelId, status, successRate, p95FirstTokenMs, coolingCandidates = 0) => ({ channelId, state: status, coolingCandidates,
+      metrics: {}, recent: { state: status, metrics: { attempts: 50, successRate, p95FirstTokenMs } } })
+    state.healthReport.value = { ...report, channels: [row('a', 'HEALTHY', 1, 500), row('b', 'CRITICAL', 0.6, 200),
+      row('c', 'NO_CREDENTIALS', null, null), row('d', 'WARNING', 0.9, 600, 1)] }
+    state.healthFilter.value = 'abnormal'
+    state.healthSort.value = 'severity'
+    assert.deepEqual(ids(), ['c', 'd', 'b'])
+    state.healthFilter.value = 'cooling'
+    assert.deepEqual(ids(), ['d'])
+    state.healthFilter.value = 'credentials'
+    assert.deepEqual(ids(), ['c'])
+    state.healthFilter.value = ''
+    state.healthSort.value = 'rate'
+    assert.deepEqual(ids(), ['b', 'd', 'a', 'c'])
+    state.healthSort.value = 'latency'
+    assert.deepEqual(ids(), ['d', 'a', 'b', 'c'])
+  })
+
   it('retains display history but clears live cooldowns and stops the timer on a failed refresh', async () => {
     const state = await setup()
     try {

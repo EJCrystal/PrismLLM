@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
 import dev.soven.prismllm.domain.channelKey
@@ -66,34 +67,14 @@ internal fun Route.diagnosticRoutes(app: GatewayApplication) {
             else -> checkClientKeyQuota(limits, usage).message.takeIf { it.isNotEmpty() }
         }
         val keys = route.candidates.mapNotNull { it.channelKey }.distinctBy { it.id }
-        val pendingKeys = keys.filter { candidate ->
-            val policy = candidate.rateLimit
-            policy.configured && (policy.dailyTokenLimit != null || policy.dailyUsdLimit != null) &&
-                app.durableWriteOutbox.pendingChannelQuotaEvents(
-                    candidate.id, policy.resetRevision, dailyQuotaPeriod(now, policy.resetSchedule),
-                ).isNotEmpty()
-        }.mapTo(mutableSetOf()) { it.id }
-        val daily = app.channelKeyDailyQuotaService.currentUsages(keys)
+        val admissionBlocks = app.keyAdmissionBlocks(keys, now)
         val candidates = if (reason != null) emptyList() else route.candidates.mapNotNull { candidate ->
             val channel = candidate.channel
             val credential = candidate.credential
             val label = listOf(channel.name, credential.name, candidate.upstreamModel).joinToString(" · ")
-            val static = candidate.channelKey
-            val policy = static?.rateLimit?.takeIf { it.configured }
-            val used = daily[credential.id]
-            val blocked = when {
-                socket && !candidate.supportsResponsesSocket() -> "未启用原生 Responses WebSocket"
-                static != null && app.durableWriteOutbox.hasPendingOutcome(static.id) -> "密钥结果待确认"
-                credential.id in pendingKeys -> "渠道用量待结算，额度暂未确认"
-                used != null && policy?.dailyRequestLimit?.let { used.requests >= it } == true -> "今日请求数已满"
-                used != null && policy?.dailyTokenLimit?.let { used.tokens >= it } == true -> "今日 token 已用完"
-                used != null && policy?.dailyUsdLimit?.let { used.usdCost >= it } == true -> "今日 USD 已用完"
-                else -> when (static?.let { app.channelKeyRateLimiter.preview(it) }) {
-                    ChannelKeyRateLimitReason.CONCURRENCY -> "并发已满"
-                    ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> "每分钟请求数已满"
-                    else -> null
-                }
-            }
+            val blocked = if (socket && !candidate.supportsResponsesSocket()) {
+                "未启用原生 Responses WebSocket"
+            } else candidate.channelKey?.let { admissionBlocks[it.id] }
             if (blocked != null) {
                 excluded += "$label · $blocked"
                 return@mapNotNull null
@@ -107,5 +88,36 @@ internal fun Route.diagnosticRoutes(app: GatewayApplication) {
             "$label · $mode · " + transport.uppercase() + if (cooling) " · 冷却中，仅可能回退使用" else ""
         }
         call.respond(RoutePreview(model, candidates, reason ?: "当前没有可用候选".takeIf { candidates.isEmpty() }, excluded))
+    }
+}
+
+/** 先捕获待结算项，再批量查询用量。预览与健康详情共享只读准入检查。 */
+internal suspend fun GatewayApplication.keyAdmissionBlocks(keys: List<ChannelKeyRecord>, now: Long): Map<String, String> {
+    val pendingKeys = keys.filter { candidate ->
+        val policy = candidate.rateLimit
+        policy.configured && (policy.dailyTokenLimit != null || policy.dailyUsdLimit != null) &&
+            durableWriteOutbox.pendingChannelQuotaEvents(
+                candidate.id, policy.resetRevision, dailyQuotaPeriod(now, policy.resetSchedule),
+            ).isNotEmpty()
+    }.mapTo(mutableSetOf()) { it.id }
+    val daily = channelKeyDailyQuotaService.currentUsages(keys)
+    return buildMap {
+        for (key in keys) {
+            val policy = key.rateLimit.takeIf { it.configured }
+            val used = daily[key.id]
+            val blocked = when {
+                durableWriteOutbox.hasPendingOutcome(key.id) -> "密钥结果待确认"
+                key.id in pendingKeys -> "渠道用量待结算，额度暂未确认"
+                used != null && policy?.dailyRequestLimit?.let { used.requests >= it } == true -> "今日请求数已满"
+                used != null && policy?.dailyTokenLimit?.let { used.tokens >= it } == true -> "今日 token 已用完"
+                used != null && policy?.dailyUsdLimit?.let { used.usdCost >= it } == true -> "今日 USD 已用完"
+                else -> when (channelKeyRateLimiter.preview(key)) {
+                    ChannelKeyRateLimitReason.CONCURRENCY -> "并发已满"
+                    ChannelKeyRateLimitReason.REQUESTS_PER_MINUTE -> "每分钟请求数已满"
+                    else -> null
+                }
+            }
+            if (blocked != null) put(key.id, blocked)
+        }
     }
 }

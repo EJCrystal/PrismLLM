@@ -599,7 +599,8 @@ class ProxyAttemptLoggingIntegrationTest {
             assertEquals(HttpStatusCode.OK, detailResponse.status)
             assertEquals("no-store", detailResponse.headers["Cache-Control"])
             val detail = Json.decodeFromString<ChannelHealthDetail>(detailResponse.bodyAsText())
-            assertEquals(7, detail.trend.size)
+            assertEquals(28, detail.trend.size)
+            assertTrue(detail.trend.all { it.to - it.from == 6 * 3_600_000L })
             assertEquals(modelId, detail.byModel.single().id)
             assertEquals("ACTIVE", detail.availability.single().state)
             assertTrue(!detailResponse.bodyAsText().contains("upstream-secret"))
@@ -633,6 +634,7 @@ class ProxyAttemptLoggingIntegrationTest {
             val until = availability.until
             assertTrue(until != null && until > System.currentTimeMillis())
             assertTrue(availability.until != 1L)
+            assertTrue(detail.cooldownEvents.any { !it.cleared && it.keyName == key.name })
         }
     }
 

@@ -467,9 +467,13 @@ class GatewayApplication(
     internal val routingLiveScoringConfiguration = RoutingLiveScoringConfigurationCache()
     val cooldownStateRepository = CooldownStateRepository(databaseFactory.database)
     val cooldownStateWriter = CooldownStateWriter(cooldownStateRepository, scope)
+    internal val healthCooldownHistory = HealthCooldownHistory()
     val candidateCooldown = CandidateCooldown(
         policy = config.cooldown,
-        onChange = cooldownStateWriter::submit,
+        onChange = { change ->
+            cooldownStateWriter.submit(change)
+            healthCooldownHistory.record(change)
+        },
     )
     init {
         io.micrometer.core.instrument.Gauge.builder("gateway_durable_write_oldest_seconds", durableWriteOutbox) {

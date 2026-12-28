@@ -1603,7 +1603,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
             val window = call.request.queryParameters["window"] ?: "24h"
-            if (window !in healthWindows) throw badRequest("invalid_health_window", "时间范围仅支持 24h、7d、15d、30d")
+            if (window !in healthWindows) throw badRequest("invalid_health_window", "时间范围仅支持 15m、1h、6h、24h、7d、15d、30d")
             val channels = app.channelHealthRepository.listHealthChannelOverviews()
             val cooldowns = channels.associate { channel ->
                 channel.id to app.candidateCooldown.channelCooldownSummary(
@@ -1626,22 +1626,29 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
             val window = call.request.queryParameters["window"] ?: "24h"
-            if (window !in healthWindows) throw badRequest("invalid_health_window", "时间范围仅支持 24h、7d、15d、30d")
+            if (window !in healthWindows) throw badRequest("invalid_health_window", "时间范围仅支持 15m、1h、6h、24h、7d、15d、30d")
             val channel = (app.channelRepository.find(call.requiredParam("id", "缺少渠道 id"))
                 ?: throw notFound("channel_not_found", "渠道不存在"))
+            val now = System.currentTimeMillis()
+            val admissionBlocks = app.keyAdmissionBlocks(channel.keys, now)
+            val models = channel.models.toSet()
             val availability = channel.keys.flatMap { key ->
-                key.models.distinct().map { model ->
+                key.models.distinct().filter { it in models }.map { model ->
                     val cooldown = app.candidateCooldown.cooldownState(channel.id, key.id, model)
                     val state = when {
                         !channel.enabled -> "CHANNEL_DISABLED"
-                        !key.isRoutable() -> key.state.name
+                        !key.isRoutable(now) -> key.state.name
                         cooldown != null -> "COOLDOWN"
+                        app.candidateCooldown.isBlocked(channel.id, key.id, model) -> "PROBING"
+                        key.id in admissionBlocks -> "BLOCKED"
                         else -> "ACTIVE"
                     }
                     dev.soven.prismllm.requestlog.domain.HealthAvailability(
                         key.id, key.name, model, state,
                         when (state) {
                             "COOLDOWN" -> cooldown?.reason
+                            "BLOCKED" -> admissionBlocks[key.id]
+                            "PROBING" -> "等待探测请求完成"
                             else -> key.autoDisableReason
                         },
                         when (state) {
@@ -1659,13 +1666,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     dev.soven.prismllm.requestlog.domain.HealthChannelSubject(
                         channel.id, channel.enabled, channel.keys.associate { it.id to it.name },
                     ),
-                    app.config.retention.retentionDays, availability,
+                    app.config.retention.retentionDays, availability, now = now,
                     cooldown = app.candidateCooldown.channelCooldownSummary(
                         channel.id,
-                        channel.keys.map { it.id to it.models },
+                        channel.keys.map { it.id to it.models.filter(models::contains) },
                     ),
-                    routableCredentials = channel.routableCredentialCount(),
-                ),
+                    routableCredentials = channel.routableCredentialCount(now),
+                ).copy(cooldownEvents = app.healthCooldownHistory.forChannel(channel, now - healthWindows.getValue(window), now)),
             )
         }
 

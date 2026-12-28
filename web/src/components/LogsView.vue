@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { api } from '../api'
 import { notify } from '../toast'
-import type { RequestLog, RequestLogAttempt, RequestLogFilterOptions, RequestLogPageOptions } from '../types/api'
+import type { HealthLogFilter, RequestLog, RequestLogAttempt, RequestLogFilterOptions, RequestLogPageOptions } from '../types/api'
 import RequestLogListItem from './RequestLogListItem.vue'
 import CopyButton from './CopyButton.vue'
 import CursorLoadMore from './CursorLoadMore.vue'
@@ -54,6 +54,7 @@ import {
 } from '../utils/format'
 
 const props = withDefaults(defineProps<{
+  healthFilter?: HealthLogFilter | null
   initialQuery?: string
 }>(), {
   initialQuery: '',
@@ -62,7 +63,17 @@ const emit = defineEmits<{
   'initial-query-applied': []
 }>()
 
-const appliedFilters = ref<RequestLogPageOptions>({ ...requestLogPresetRange('last24h') })
+const healthScope = ref(props.healthFilter)
+function attemptFilters(): RequestLogPageOptions {
+  const scope = healthScope.value
+  if (!scope) return {}
+  return { failedAttemptChannel: scope.channelId, attemptError: scope.code, attemptKeyId: scope.keyId,
+    attemptModel: scope.model, logId: scope.logId }
+}
+const initialRange = props.healthFilter
+  ? { from: props.healthFilter.from, to: props.healthFilter.to }
+  : requestLogPresetRange('last24h')
+const appliedFilters = ref<RequestLogPageOptions>({ ...initialRange, ...attemptFilters() })
 const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadMore, setPageSize } = createCursorPager<RequestLog>({
   fetchPage: (options) => api.listRequestLogs({ ...appliedFilters.value, ...options }),
 })
@@ -77,8 +88,7 @@ const channelFilter = ref('')
 const modelFilter = ref('')
 const statusFilter = ref('')
 const outcomeFilter = ref<NonNullable<RequestLogPageOptions['outcome']>>('')
-const timePreset = ref('last24h')
-const initialRange = requestLogPresetRange('last24h')
+const timePreset = ref(props.healthFilter ? 'custom' : 'last24h')
 const rangeDraft = ref({ from: toDatetimeLocalValue(initialRange.from!), to: toDatetimeLocalValue(initialRange.to!) })
 const rangeError = ref('')
 const filterOptions = ref<RequestLogFilterOptions>({ channels: [], models: [], statuses: [] })
@@ -151,7 +161,7 @@ async function applyFilters() {
   clearTimeout(searchTimer)
   closeDetail()
   renewRange()
-  appliedFilters.value = { from: appliedFilters.value.from, to: appliedFilters.value.to, [searchField.value]: query.value.trim(), channelId: channelFilter.value,
+  appliedFilters.value = { ...attemptFilters(), from: appliedFilters.value.from, to: appliedFilters.value.to, [searchField.value]: query.value.trim(), channelId: channelFilter.value,
     model: modelFilter.value, httpStatus: statusFilter.value, outcome: outcomeFilter.value }
   logs.value = []
   hasMore.value = false
@@ -198,8 +208,9 @@ const { connected: realtimeConnected, active: realtimeActive } = useAdminEvents(
 const listRefreshMs = computed(() => realtimeEnabled.value ? (realtimeActive.value ? (realtimeConnected.value ? 30_000 : 5_000) : 0) : autoRefreshInterval.value)
 const autoRefreshing = ref(false)
 const { anchor: refreshMenuAnchor, panelStyle: refreshMenuStyle, place: placeRefreshMenu } = useAnchoredPanel(220, 300)
-const hasFilters = computed(() => Boolean(searchField.value !== 'q' || query.value || channelFilter.value || modelFilter.value || statusFilter.value || outcomeFilter.value || timePreset.value !== 'last24h'))
+const hasFilters = computed(() => Boolean(healthScope.value || searchField.value !== 'q' || query.value || channelFilter.value || modelFilter.value || statusFilter.value || outcomeFilter.value || timePreset.value !== 'last24h'))
 function clearFilters() {
+  healthScope.value = null
   searchField.value = 'q'
   query.value = ''
   channelFilter.value = ''
@@ -604,7 +615,10 @@ onMounted(() => {
   mediaQuery.addEventListener('change', updateLayout)
   applyInitialQuery(props.initialQuery)
   void refreshOptions()
-  void load()
+  const target = healthScope.value?.logId
+  void load().then(() => {
+    if (target && target === healthScope.value?.logId && logs.value[0]?.id === target) selected.value = logs.value[0]
+  })
 })
 onBeforeUnmount(() => {
   clearTimeout(searchTimer)
@@ -698,6 +712,10 @@ function forwardingLabel(mode: string) {
             />
           </label>
         </div>
+        <button v-if="healthScope" type="button" class="button ghost mini" @click="healthScope = null; applyFilters()">
+          失败尝试 · {{ [healthScope.channelName, healthScope.model, healthScope.code, healthScope.keyId, healthScope.logId].filter(Boolean).join(' / ') }}
+          <span aria-label="移除尝试筛选">×</span>
+        </button>
         <div class="logs-filter-controls" role="group" aria-label="请求日志筛选">
           <span class="logs-filter-label" aria-hidden="true">筛选</span>
           <FilterSelect v-model="timePreset" label="时间范围" default-value="__none__" :clearable="false" :options="requestLogTimePresets" />

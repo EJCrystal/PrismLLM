@@ -65,7 +65,7 @@ class ChannelHealthDirectoryRepository(private val database: Database) : Channel
                     val authorized = models.any { it in channelModels }
                     val routable = authorized && ChannelKeyState.fromValue(key[ChannelKeys.state])
                         ?.isRoutableAt(key[ChannelKeys.autoDisableUntil], key[ChannelKeys.probeUntil], now) == true
-                    HealthChannelKey(key[ChannelKeys.id], models, routable)
+                    HealthChannelKey(key[ChannelKeys.id], models.filter(channelModels::contains), routable)
                 }
             }
             rows.map { row ->

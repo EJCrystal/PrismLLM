@@ -26,7 +26,16 @@ internal fun ApplicationCall.requestLogQuery(): RequestLogQuery {
     fun identifier(name: String, limit: Int) = value(name)?.also {
         if (it.length > limit || '\u0000' in it) throw badRequest("invalid_log_query", "$name 参数无效")
     }
+    val logId = value("logId")?.let {
+        it.toLongOrNull()?.takeIf { id -> id > 0 } ?: throw badRequest("invalid_log_query", "日志 ID 无效")
+    }
+    val failedChannel = identifier("failedAttemptChannel", 36)
+    if (failedChannel == null && listOf("attemptError", "attemptModel", "attemptKeyId").any { value(it) != null }) {
+        throw badRequest("invalid_log_query", "筛选失败尝试需要指定渠道")
+    }
     return RequestLogQuery(
+        logId = logId, failedAttemptChannel = failedChannel, attemptError = identifier("attemptError", 200),
+        attemptModel = identifier("attemptModel", 200), attemptKeyId = identifier("attemptKeyId", 36),
         from = from, to = to, keyword = keyword, channelId = value("channelId"), model = value("model"),
         httpStatus = httpStatus, outcome = outcome, requestId = identifier("requestId", 64), traceId = identifier("traceId", 32),
     )

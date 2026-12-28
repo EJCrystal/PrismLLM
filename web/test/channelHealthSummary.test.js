@@ -17,18 +17,19 @@ describe('channel health list summary', () => {
   const snapshot = {
     metrics: { attempts: 100, failures: 4, successRate: 0.96, p95FirstTokenMs: 25000 },
     state: 'HEALTHY', reason: '成功率正常',
-    recent: { state: 'CRITICAL', reason: '上游失败率达到 20%', metrics: { attempts: 20, failures: 4 } },
+    recent: { state: 'CRITICAL', reason: '上游失败率达到 20%', metrics: { attempts: 20, failures: 4, successRate: 0.8, failureKinds: { timeout: 4 } } },
     recentAttempts: [{ logId: 1, attemptIndex: 1, createdAt: 1_800_000_000_000, outcome: 'FAILURE', statusCode: 200, errorCode: 'responses_failed', upstreamModel: 'deepseek-flash', elapsedMs: 12000, firstTokenMs: 10000 }],
   }
   const render = props => renderToString(createSSRApp(component, { channel, loading: false, error: '', ...props }))
 
-  it('uses the daily verdict and metrics even when recent health differs', async () => {
+  it('shows recent health first with a daily comparison', async () => {
     const html = await render({ summary: snapshot })
-    assert.match(html, /24h 状态/)
-    assert.match(html, /data-state="HEALTHY"/)
+    assert.match(html, /近 1 小时/)
+    assert.match(html, /80.0%/)
+    assert.match(html, /data-state="CRITICAL"/)
     assert.match(html, /96\.0%/)
     assert.match(html, /成功率正常/)
-    assert.doesNotMatch(html, /近 1 小时|data-state="CRITICAL"|上游失败率达到 20%/)
+    assert.match(html, /超时 4 次/)
     assert.match(html, /100 次尝试/)
     assert.match(html, /data-outcome="FAILURE"/)
     assert.match(html, /responses_failed/)
@@ -50,18 +51,17 @@ describe('channel health list summary', () => {
     assert.match(html, /暂无记录/)
   })
 
-  it('does not hide daily warnings behind a healthy recent snapshot', async () => {
+  it('retains daily warning text when the recent snapshot is healthy', async () => {
     const html = await render({ summary: { ...snapshot, state: 'WARNING', reason: '首 token 延迟偏高', recent: { ...snapshot.recent, state: 'HEALTHY', reason: '成功率正常' } } })
-    assert.match(html, /data-state="WARNING"/)
     assert.match(html, /首 token 延迟偏高/)
-    assert.doesNotMatch(html, /data-state="HEALTHY"/)
+    assert.match(html, /data-state="HEALTHY"/)
   })
 
   it('keeps last successful data and explains failed refreshes', async () => {
     const html = await render({ summary: snapshot, error: '网络异常', observedAt: 1_800_000_000_000 })
     assert.match(html, /96\.0%/)
     assert.match(html, /刷新失败 · 显示上次数据/)
-    assert.match(html, /data-state="HEALTHY"/)
+    assert.match(html, /data-state="CRITICAL"/)
   })
 
   it('hides empty trends for both enabled and disabled channels', async () => {

@@ -213,9 +213,12 @@ export interface RoutingLiveScore {
   phase?: 'regular' | 'cooldown_fallback'
 }
 
-export type HealthWindow = '24h' | '7d' | '15d' | '30d'
+export type HealthWindow = '15m' | '1h' | '6h' | '24h' | '7d' | '15d' | '30d'
 export type HealthState = 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'UNKNOWN' | 'DISABLED' | 'NO_CREDENTIALS'
+export type HealthFailureKind = 'limited' | 'auth' | 'timeout' | 'server' | 'incomplete' | 'other'
 export interface HealthMetrics {
+  failureKinds?: Partial<Record<HealthFailureKind, number>>
+  outputLimited?: number
   attempts: number; successes: number; failures: number; excluded: number; successRate: number | null
   firstTokenSamples: number; p50FirstTokenMs: number | null; p95FirstTokenMs: number | null
   p50TotalMs: number | null; p95TotalMs: number | null
@@ -242,9 +245,21 @@ export interface ChannelHealthReport {
   channels: ChannelHealthSummary[]
 }
 export interface HealthBreakdown { id: string; name: string; metrics: HealthMetrics }
+export interface HealthLogFilter {
+  channelId: string
+  channelName: string
+  from: number
+  to: number
+  code?: string
+  model?: string
+  keyId?: string
+  logId?: number
+}
 export interface ChannelHealthDetail {
+  byModelKey?: (HealthBreakdown & { model: string; keyId: string | null })[]
+  cooldownEvents?: { at: number; scope: string; keyName?: string; model?: string; reason?: string; cleared: boolean }[]
   report: ChannelHealthReport
-  trend: { from: number; to: number; metrics: HealthMetrics }[]
+  trend: { from: number; to: number; metrics: HealthMetrics; requests?: number; failoverRate?: number | null }[]
   byModel: HealthBreakdown[]; byProtocol: HealthBreakdown[]; byKey: HealthBreakdown[]
   errors: { code: string; count: number; lastAt: number }[]
   availability: { keyId: string; keyName: string; model: string; state: string; reason: string | null; until: number | null; cooldownScope?: string | null }[]
@@ -1497,6 +1512,11 @@ export interface AuditLogPageOptions extends PageOptions {
 }
 
 export interface RequestLogPageOptions extends PageOptions {
+  failedAttemptChannel?: string
+  attemptError?: string
+  attemptModel?: string
+  attemptKeyId?: string
+  logId?: number
   from?: number | null
   to?: number | null
   q?: string
