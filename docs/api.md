@@ -301,7 +301,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 对于透传渠道，单模型测试默认使用 `transport: "http"`，Responses 发送 SSE 流式请求并检查结束事件。启用了原生 WebSocket 的透传渠道可以传 `{"model":"gpt-4o-mini","protocol":"responses","transport":"websocket"}`，检查握手和一轮生成。测试使用已保存的渠道凭据及出口配置，跳过请求覆盖，可能产生上游费用。测试不消耗调用方密钥配额。
 
-显式指定 `transport: "websocket_session"` 可在同一条连接上执行四轮检测。首轮生成后空闲 2 秒，使用 `previous_response_id` 续接并请求固定工具，下一轮回送固定结果，最后一轮收到创建事件即取消并验证取消确认。工具仅用于协议检查，不执行上游返回的代码。全程限时 45 秒，累计接收上限 4 MiB。结果显示首轮用量，失败时注明所处阶段。该检测默认关闭，实际费用可能覆盖多轮。
+显式指定 `transport: "websocket_session"` 可在同一条连接上执行四轮检测。首轮确认返回非空文本后空闲 2 秒，使用 `previous_response_id` 续接并请求固定工具，下一轮回送固定结果，最后一轮收到创建事件即取消并验证取消确认。工具仅用于协议检查，不执行上游返回的代码。全程限时 45 秒，累计接收上限 4 MiB。结果显示首轮用量，失败时注明所处阶段。该检测默认关闭，实际费用可能覆盖多轮。
 
 ### 4. 模型检测
 
@@ -467,7 +467,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 ### 严格透传与诊断
 
 - 在调用方密钥的完整 `accessPolicy` 对象中传 `strictPassthrough: true`，可限定该密钥只能使用已开启请求透传的渠道。新建默认关闭，更新省略时保留，显式传 `false` 关闭。响应省略该字段表示关闭。无匹配授权时可返回 `403 route_access_denied`。
-- `GET /admin/api/client-keys/{id}/route-preview?model=m1&protocol=responses` 返回模型、候选列表和无候选原因。可传 `transport=http|sse|websocket`，默认 HTTP。后两项用于 Responses。`excluded` 列出不符合配置或当前限制的候选与原因。预览按保存的配置和当前实例的并发、RPM、每日额度及连接数计算，冷却候选单独标记。预览不消耗名额，也不请求上游。未模拟客户端 IP、请求体、并发竞争或最终调度顺序。
+- `GET /admin/api/client-keys/{id}/route-preview?model=m1&protocol=responses` 返回模型、候选列表和无候选原因。可传 `transport=http|sse|websocket`，默认 HTTP。后两项用于 Responses。`excluded` 列出不符合配置或当前限制的候选与原因。预览按保存的配置和当前实例的并发、RPM、每日额度及连接数计算，冷却候选单独标记。当前周期有待结算用量且设有相应额度时，预览会提示额度暂未确认。预览不消耗名额，不补写账本，也不请求上游。未模拟客户端 IP、请求体、并发竞争或最终调度顺序。
 - 请求日志的每次上游尝试可包含 `forwardingMode`（`standard`、`conversion`、`search`、`passthrough` 或 `websocket`）和 `modelRewritten`。`forwarding` 记录传输方式、查询处理方式和正文处理方式，透传时额外提供按名称统计的请求头数量，WebSocket 对应握手请求头。`billing` 保存本次尝试的用量、配置单价与 USD 金额快照。新增字段不保存头名称、头值、查询原文或请求正文。历史记录缺少字段表示未知。
 - `GET /admin/api/responses-connections` 返回当前实例的连接上限、每密钥配置上限和会话清单。实际每密钥上限还受该密钥并发数约束。使用会话 ID 调用 `DELETE /admin/api/responses-connections/{id}` 可中断当前生成并断开连接。需要管理员会话及 CSRF 令牌，已结束的连接返回 404。多实例环境应向列出该会话的实例发送断开请求。
 - Prometheus 指标 `gateway_responses_ws_connections`、`gateway_responses_ws_active`、`gateway_responses_ws_limit` 分别表示实例当前连接数、生成中的连接数和总上限。拒绝计数 `gateway_responses_ws_rejections_total` 按 `reason=key|instance` 区分限制来源。

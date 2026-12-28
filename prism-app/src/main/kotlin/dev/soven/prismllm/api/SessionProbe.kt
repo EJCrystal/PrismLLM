@@ -1,6 +1,7 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.proxy.extractModelTestResponseText
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
@@ -45,6 +46,7 @@ internal suspend fun probeSession(
     phase("单轮生成")
     val first = turn(create)
     if (!full) return first
+    if (extractModelTestResponseText(GatewayProtocol.RESPONSES, first).isNullOrBlank()) throw InvalidProbeResponse()
     phase("空闲后续接与工具调用")
     delay(2_000)
     val tool = turn(buildJsonObject {

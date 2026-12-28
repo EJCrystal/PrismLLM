@@ -16,6 +16,8 @@ import dev.soven.prismllm.requestlog.domain.AttemptBilling
 import dev.soven.prismllm.requestlog.domain.ForwardingDetails
 import dev.soven.prismllm.pricing.persistence.PricingTierCodec
 import dev.soven.prismllm.pricing.domain.BillingRequest
+import dev.soven.prismllm.pricing.domain.PricingMode
+import dev.soven.prismllm.pricing.domain.BILLING_CURRENCY
 import dev.soven.prismllm.pricing.domain.PricingCalculator
 import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
 import dev.soven.prismllm.protocol.ProtocolConversion
@@ -1559,10 +1561,12 @@ private fun attemptPrice(usage: Usage?, price: ResolvedModelPrice?, succeeded: B
 
 internal fun attemptBilling(usage: Usage?, price: ResolvedModelPrice?, succeeded: Boolean): AttemptBilling {
     val cost = attemptPrice(usage, price, succeeded)
+    val freeFailure = !succeeded && price?.pricingMode == PricingMode.PER_REQUEST &&
+        price.currency == BILLING_CURRENCY && price.perRequestPrice != null
     return AttemptBilling(
         inputTokens = usage?.input, outputTokens = usage?.output, cachedTokens = usage?.cached,
         cachedWriteTokens = usage?.cacheWrite, totalTokens = usage?.total,
-        costUsd = cost?.amount?.toPlainString(), pricingMode = price?.pricingMode?.value,
+        costUsd = if (freeFailure) "0.00000000" else cost?.amount?.toPlainString(), pricingMode = price?.pricingMode?.value,
         inputRate = price?.inputPricePerMillion?.toPlainString(), outputRate = price?.outputPricePerMillion?.toPlainString(),
         cachedRate = price?.cachedInputPricePerMillion?.toPlainString(),
         writeRate = price?.cachedInputWritePricePerMillion?.toPlainString(),

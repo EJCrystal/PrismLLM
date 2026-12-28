@@ -617,7 +617,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
         pending.add("first", event)
         val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pending.awaitSuccess(key.id, remainingMs = 500) }
         assertFalse(waiting.isCompleted)
-        assertTrue(assertNotNull(pending.remove("first")).complete(Unit))
+        assertTrue(assertNotNull(pending.remove("first")).complete(OutcomeWait.CONFIRMED))
         assertEquals(OutcomeWait.CONFIRMED, waiting.await())
         assertFalse(pending.hasOutcome(key.id))
     }
@@ -634,13 +634,18 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(OutcomeWait.TIMEOUT, pending.awaitSuccess(key.id, 1))
             assertTrue(waiters.none { it.isCompleted })
-            assertNotNull(pending.remove("queued")).complete(Unit)
+            assertNotNull(pending.remove("queued")).complete(OutcomeWait.CONFIRMED)
             waiters.forEach { assertEquals(OutcomeWait.CONFIRMED, it.await()) }
         }
         pending.add("queued", event)
+        pending.add("second", event)
+        val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pending.awaitSuccess(key.id, 500) }
         pending.databaseUnavailable(key.id)
         assertEquals(OutcomeWait.DATABASE_UNAVAILABLE, pending.awaitSuccess(key.id, 500))
         pending.remove("queued")
+        assertEquals(OutcomeWait.DATABASE_UNAVAILABLE, waiting.await())
+        assertTrue(pending.hasOutcome(key.id))
+        pending.remove("second")
         assertEquals(OutcomeWait.NONE, pending.awaitSuccess(key.id, 500))
     }
 

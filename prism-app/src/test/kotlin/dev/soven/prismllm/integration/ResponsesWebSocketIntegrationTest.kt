@@ -135,6 +135,7 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
                                 "response.cancel" in text -> send(cancelled)
                                 "Count from 1 to 100." in text -> send(created)
                                 "Call prism_probe once." in text -> send("""{"type":"response.completed","response":{"id":"resp_tool","output":[{"type":"function_call","name":"prism_probe","call_id":"call_7"}]}}""")
+                                "full-output-probe" in text -> send("""{"type":"response.completed","response":{"id":"resp_1","output_text":"OK"}}""")
                                 "empty-probe" in text -> send("""{"type":"response.completed","response":{}}""")
                                 "disconnect" in text -> return@webSocket
                                 "hold" in text -> send(created)
@@ -255,7 +256,7 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
     fun fullSessionChecksIdleContinuationToolRoundTripAndCancellation() = withServers {
         val native = channel()
         val probe = dev.soven.prismllm.api.testNativeChannel(app, native, native.keys.single(),
-            GatewayProtocol.RESPONSES, "m1", "hi", "websocket_session")
+            GatewayProtocol.RESPONSES, "m1", "full-output-probe", "websocket_session")
         assertTrue(probe.success, probe.errorMessage)
         val sent = frames.toList()
         assertEquals(1, headers.size)
@@ -266,6 +267,10 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         val empty = dev.soven.prismllm.api.testNativeChannel(app, native, native.keys.single(),
             GatewayProtocol.RESPONSES, "m1", "empty-probe", "websocket")
         assertTrue(!empty.success)
+        val noOutput = dev.soven.prismllm.api.testNativeChannel(app, native, native.keys.single(),
+            GatewayProtocol.RESPONSES, "m1", "usage-only", "websocket_session")
+        assertTrue(!noOutput.success)
+        assertEquals("WebSocket 检测失败（单轮生成）", noOutput.errorMessage)
     }
 
     @Test

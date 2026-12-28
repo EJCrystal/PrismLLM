@@ -291,6 +291,6 @@ mvn -pl prism-app -am test -Dtest=DurableWriteIntegrationTest#restoresDatabaseAn
 
 ### V114 多次尝试的费用与连续请求
 
-V114 为 `request_logs` 增加 `partial_cost`，标识部分尝试缺少价格或用量的请求。旧记录默认不标记。升级前请保留数据库、补偿卷及匹配的主密钥。回退时先核对尚未回放的事件，旧版不能完整展示新费用明细。
+V114 为 `request_logs` 增加 `partial_cost`，标识部分尝试缺少价格或用量的请求。旧记录默认不标记。升级前请保留数据库、补偿卷及匹配的主密钥。带有尝试明细的请求事件使用补偿格式 2，新版仍可读取格式 1。旧版遇到格式 2 会拒绝启动，以避免丢失计费快照和转发明细。回退前先停止新流量，在新版完成回放并核对日志和额度。无法回放时请隔离并保留原补偿卷和匹配的主密钥，旧实例只能使用配套的旧备份。不要手改事件版本或让旧版接管待回放卷。
 
 `KEY_OUTCOME_WAIT_MS` 默认 150，范围 0 到 5000。单候选只有成功结果待确认时，使用此值与请求剩余预算的较小值。0 表示不等待，所有情况仍须通过密钥准入检查。Prometheus 的 `gateway_key_outcome_wait_seconds_count` 与 `_sum` 可按 `result` 查看次数和耗时。`confirmed` 表示已确认，`timeout` 表示预算耗尽，`failure_pending` 表示有失败待处理，`database_unavailable` 表示该密钥回放时遇到数据库连接异常。

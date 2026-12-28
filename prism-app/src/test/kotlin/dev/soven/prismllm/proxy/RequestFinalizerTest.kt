@@ -1,5 +1,6 @@
 package dev.soven.prismllm.proxy
 
+import dev.soven.prismllm.api.describeForwarding
 import dev.soven.prismllm.pricing.domain.ModelPriceSource
 import dev.soven.prismllm.pricing.domain.ModelPriceTier
 import dev.soven.prismllm.pricing.domain.PricingMode
@@ -32,6 +33,21 @@ import kotlin.test.assertSame
 
 @Tag("unit")
 class RequestFinalizerTest {
+    @Test
+    fun streamedSearchUsesNonStreamingHttpUpstream() {
+        val details = null.describeForwarding(stream = true, socket = false)
+        assertEquals("http", details.transport)
+        assertEquals("search", details.bodyHandling)
+    }
+
+    @Test
+    fun failedPerRequestAttemptHasKnownZeroCost() {
+        val perRequest = price("1").copy(pricingMode = PricingMode.PER_REQUEST, perRequestPrice = BigDecimal.ONE)
+        assertEquals("0.00000000", dev.soven.prismllm.api.attemptBilling(null, perRequest, false).costUsd)
+        assertNull(dev.soven.prismllm.api.attemptBilling(null, perRequest.copy(currency = "EUR"), false).costUsd)
+        assertNull(dev.soven.prismllm.api.attemptBilling(null, price("1"), false).costUsd)
+    }
+
     @Test
     fun crossChannelCostsUseEachSnapshotAndIgnoreSkippedRoutes() = runBlocking {
         val usage = dev.soven.prismllm.shared.domain.Usage(10000, 0, null, null, null, 10000)

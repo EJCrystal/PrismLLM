@@ -1,6 +1,7 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
 import dev.soven.prismllm.domain.channelKey
 import dev.soven.prismllm.quota.domain.checkClientKeyQuota
 import dev.soven.prismllm.channel.domain.key.ChannelKeyRateLimitReason
@@ -44,6 +45,10 @@ internal fun Route.diagnosticRoutes(app: GatewayApplication) {
             excluded += "$channel · $name · $mapped · $why"
         }
         val limits = key.quotas
+        val now = System.currentTimeMillis()
+        // 在读取账本之前检查待结算窗口，预览不主动补写，避免双计已提交但尚未确认的事件。
+        val pendingClient = (limits.dailyTokens != null || limits.dailyUsdLimit != null) &&
+            app.durableWriteOutbox.hasPendingQuota(key.id, limits.resetRevision, dailyQuotaPeriod(now, limits.resetSchedule))
         val usage = app.requestLimitService.clientKeyUsage(key.id, limits.resetSchedule, limits.resetRevision)
         val sockets = if (socket) app.responsesWebSocketLimits.snapshot() else null
         val reason = when {
@@ -53,13 +58,22 @@ internal fun Route.diagnosticRoutes(app: GatewayApplication) {
             !route.configured -> "模型未配置"
             !route.protocolReachable -> "协议不兼容"
             route.candidates.isEmpty() -> "无可用的上游密钥"
+            pendingClient -> "调用方用量待结算，额度暂未确认"
             limits.requestsPerMinute?.let { usage.currentMinuteRequests >= it } == true -> "调用方每分钟请求数已满"
             sockets != null && sockets.sessions.size >= sockets.limit -> "实例 WebSocket 连接已满"
             sockets != null && sockets.sessions.count { it.clientKeyId == key.id } >=
                 minOf(sockets.perKeyLimit, limits.maxConcurrentRequests ?: sockets.perKeyLimit) -> "调用方 WebSocket 连接已满"
             else -> checkClientKeyQuota(limits, usage).message.takeIf { it.isNotEmpty() }
         }
-        val daily = app.channelKeyDailyQuotaService.currentUsages(route.candidates.mapNotNull { it.channelKey }.distinctBy { it.id })
+        val keys = route.candidates.mapNotNull { it.channelKey }.distinctBy { it.id }
+        val pendingKeys = keys.filter { candidate ->
+            val policy = candidate.rateLimit
+            policy.configured && (policy.dailyTokenLimit != null || policy.dailyUsdLimit != null) &&
+                app.durableWriteOutbox.pendingChannelQuotaEvents(
+                    candidate.id, policy.resetRevision, dailyQuotaPeriod(now, policy.resetSchedule),
+                ).isNotEmpty()
+        }.mapTo(mutableSetOf()) { it.id }
+        val daily = app.channelKeyDailyQuotaService.currentUsages(keys)
         val candidates = if (reason != null) emptyList() else route.candidates.mapNotNull { candidate ->
             val channel = candidate.channel
             val credential = candidate.credential
@@ -70,6 +84,7 @@ internal fun Route.diagnosticRoutes(app: GatewayApplication) {
             val blocked = when {
                 socket && !candidate.supportsResponsesSocket() -> "未启用原生 Responses WebSocket"
                 static != null && app.durableWriteOutbox.hasPendingOutcome(static.id) -> "密钥结果待确认"
+                credential.id in pendingKeys -> "渠道用量待结算，额度暂未确认"
                 used != null && policy?.dailyRequestLimit?.let { used.requests >= it } == true -> "今日请求数已满"
                 used != null && policy?.dailyTokenLimit?.let { used.tokens >= it } == true -> "今日 token 已用完"
                 used != null && policy?.dailyUsdLimit?.let { used.usdCost >= it } == true -> "今日 USD 已用完"

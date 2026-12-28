@@ -17,7 +17,7 @@ internal class PendingWrites {
     private val byWindow = mutableMapOf<Window, MutableSet<String>>()
     private val outcomes = mutableMapOf<String, MutableSet<String>>()
     private val databaseBlocked = mutableSetOf<String>()
-    private val drained = mutableMapOf<String, CompletableDeferred<Unit>>()
+    private val drained = mutableMapOf<String, CompletableDeferred<OutcomeWait>>()
 
     /** 仅为正常成功结果留一个短暂的确认窗口。不可在密钥读锁内等待写入。 */
     suspend fun awaitSuccess(key: String, remainingMs: Long): OutcomeWait {
@@ -27,12 +27,7 @@ internal class PendingWrites {
             if (pending.any { ordered.getValue(it).signalType != "success" }) return OutcomeWait.FAILURE_PENDING
             drained.getOrPut(key) { CompletableDeferred() }
         }
-        return withTimeoutOrNull(remainingMs) {
-            done.await()
-            synchronized(this@PendingWrites) {
-                if (key in databaseBlocked) OutcomeWait.DATABASE_UNAVAILABLE else OutcomeWait.CONFIRMED
-            }
-        } ?: OutcomeWait.TIMEOUT
+        return withTimeoutOrNull(remainingMs) { done.await() } ?: OutcomeWait.TIMEOUT
     }
 
     fun databaseUnavailable(key: String) {
@@ -40,7 +35,7 @@ internal class PendingWrites {
             if (key !in outcomes) return
             databaseBlocked.add(key)
             drained.remove(key)
-        }?.complete(Unit)
+        }?.complete(OutcomeWait.DATABASE_UNAVAILABLE)
     }
 
     private val byId = mutableMapOf<String, MutableSet<String>>()
@@ -74,7 +69,7 @@ internal class PendingWrites {
     }
 
     @Synchronized
-    fun remove(file: String): CompletableDeferred<Unit>? {
+    fun remove(file: String): CompletableDeferred<OutcomeWait>? {
         val event = ordered.remove(file) ?: return null
         fun <K> MutableMap<K, MutableSet<String>>.unlink(key: K) {
             val files = get(key) ?: return

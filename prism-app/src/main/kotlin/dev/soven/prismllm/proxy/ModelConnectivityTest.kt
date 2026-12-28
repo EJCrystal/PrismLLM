@@ -418,7 +418,7 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
         output?.let { put("output", it) }
         usage?.let { put("usage", it) }
         reportedModel?.let { put("model", it) }
-        failedError?.let { failed -> put("error", failed["error"] ?: failed) }
+        failedError?.let { failed -> put("error", (failed["error"] as? JsonObject) ?: failed) }
         // 上游或代理可能中途断流：没有终止事件时直接折叠成 error 形状，调用方按失败处理。
         if (!terminated) {
             put("stream_truncated", true)

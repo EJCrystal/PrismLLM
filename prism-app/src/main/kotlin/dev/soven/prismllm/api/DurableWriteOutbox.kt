@@ -82,7 +82,7 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
                 paths.filter { it.fileName.toString().endsWith(".event") }.sorted().forEach { file ->
                     require(!Files.isSymbolicLink(file)) { "Compensation event must not be a symbolic link" }
                     val envelope = json.decodeFromString<EncryptedOutboxEvent>(Files.readString(file))
-                    require(envelope.version == 1) { "Unsupported compensation format" }
+                    require(envelope.version in 1..2) { "Unsupported compensation format" }
                     val plaintext = cipher.decrypt(envelope.ciphertext, envelope.nonce, envelope.id.toByteArray(Charsets.UTF_8))
                     val payload = json.decodeFromString<DurableWritePayload>(plaintext)
                     require(payload.id == envelope.id && file.fileName.toString().endsWith("-" + payload.id + ".event"))
@@ -173,7 +173,9 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
 
     private fun persist(target: Path, payload: DurableWritePayload) {
         val encrypted = cipher.encrypt(json.encodeToString(payload), payload.id.toByteArray(Charsets.UTF_8))
-        val envelope = EncryptedOutboxEvent(payload.id, encrypted.nonce, encrypted.ciphertext)
+        // 旧版只接受格式 1。拒绝由旧版回放含逐次金额或转发明细的事件，避免永久丢失明细。
+        val version = if (payload.requestLog?.attemptsJson?.let { it != "[]" } == true) 2 else 1
+        val envelope = EncryptedOutboxEvent(payload.id, encrypted.nonce, encrypted.ciphertext, version)
         withSyncedFile(json.encodeToString(envelope).toByteArray()) { temp ->
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE)
         }
@@ -198,7 +200,7 @@ internal class DurableWriteOutbox(masterKey: ByteArray, private val directory: P
         if (removed || filename !in awaitingSync) forceDirectory(directory)
         awaitingSync.remove(filename)
         events.remove(filename)
-    }?.complete(Unit)
+    }?.complete(OutcomeWait.CONFIRMED)
 
     fun requestPayload(
         record: RequestLogRecord,

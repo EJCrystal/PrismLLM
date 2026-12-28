@@ -89,6 +89,11 @@ internal suspend fun testNativeChannel(
 
 internal fun validProbeResponse(protocol: GatewayProtocol, json: JsonObject?): Boolean {
     if (json == null || json["error"]?.let { it != JsonNull } == true) return false
+    if (protocol == GatewayProtocol.CHAT_COMPLETIONS) {
+        val choice = (json["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+        val refusal = (choice?.get("message") as? JsonObject)?.get("refusal") as? JsonPrimitive
+        if (refusal?.isString == true && refusal.content.isNotBlank()) return true
+    }
     if (protocol == GatewayProtocol.RESPONSES) {
         if (json["status"]?.jsonPrimitive?.contentOrNull?.let { it != "completed" } == true) return false
         return !extractModelTestResponseText(protocol, json).isNullOrBlank() ||

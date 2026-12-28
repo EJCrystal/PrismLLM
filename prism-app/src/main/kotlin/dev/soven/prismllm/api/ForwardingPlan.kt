@@ -31,7 +31,7 @@ internal fun forwardingPlan(
 internal fun PreparedUpstreamRequest?.describeForwarding(stream: Boolean, socket: Boolean): ForwardingDetails {
     val native = this?.passthrough
     return ForwardingDetails(
-        transport = when { socket -> "websocket"; stream -> "sse"; else -> "http" },
+        transport = when { socket -> "websocket"; this == null -> "http"; stream -> "sse"; else -> "http" },
         queryHandling = native?.queryHandling ?: "managed",
         bodyHandling = when { this == null -> "search"; native != null -> "original"; else -> "serialized" },
         forwardedHeaders = native?.forwardedCount,

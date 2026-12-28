@@ -280,7 +280,7 @@ describe('request log hierarchy', () => {
       { index: 1, elapsedMs: 20, statusCode: 429, billing: { costUsd: null } },
       { index: 2, elapsedMs: 30, statusCode: 200, committed: true, forwardingMode: 'passthrough',
         forwarding: { transport: 'sse', queryHandling: 'filtered', filteredHeaders: 3, forwardedHeaders: 2, bodyHandling: 'original' },
-        billing: { costUsd: '0.12000000', inputTokens: 4, outputTokens: 2 } },
+        billing: { costUsd: '0.12000000', inputTokens: 4, outputTokens: 2, pricingMode: 'token', inputRate: '10', outputRate: '2', perRequestPrice: '99' } },
     ] })
     const page = await render([selected], selected)
     const detail = page.querySelector('[role="dialog"]')
@@ -288,6 +288,8 @@ describe('request log hierarchy', () => {
     assert.match(detail.textContent, /已过滤查询参数/)
     assert.match(detail.textContent, /请求头转发 2 项，过滤 3 项/)
     assert.ok(detail.textContent.includes('0.12000000 USD'))
+    assert.ok(detail.textContent.includes('每百万输入 / 输出 10 / 2 USD'))
+    assert.ok(!detail.textContent.includes('每次 99 USD'))
     assert.equal(detail.querySelector('.detail-price-snapshot'), null)
   })
 

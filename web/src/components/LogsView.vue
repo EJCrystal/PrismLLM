@@ -1160,9 +1160,9 @@ function forwardingLabel(mode: string) {
                     <p v-if="attempt.billing" class="muted small">
                       本次尝试 · 输入 {{ attempt.billing.inputTokens ?? '—' }} / 输出 {{ attempt.billing.outputTokens ?? '—' }} token
                       · {{ attempt.billing.costUsd != null ? attempt.billing.costUsd + ' USD' : '费用未知' }}
-                      <span v-if="attempt.billing.perRequestPrice != null"> · 每次 {{ attempt.billing.perRequestPrice }} USD</span>
+                      <span v-if="attempt.billing.pricingMode === 'per_request' && attempt.billing.perRequestPrice != null"> · 每次 {{ attempt.billing.perRequestPrice }} USD</span>
                       <span v-else-if="attempt.billing.pricingMode === 'token'"> · 每百万输入 / 输出 {{ attempt.billing.inputRate }} / {{ attempt.billing.outputRate }} USD</span>
-                      <span v-else-if="attempt.billing.tiersJson"> · 阶梯计价</span>
+                      <span v-else-if="['tiered', 'volume'].includes(attempt.billing.pricingMode ?? '')"> · 阶梯计价</span>
                     </p>
                     <div class="attempt-head">
                       <span class="attempt-index">#{{ attempt.index }}</span>
