@@ -4,6 +4,8 @@ import java.util.TreeMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal enum class OutcomeWait { NONE, CONFIRMED, TIMEOUT, FAILURE_PENDING, DATABASE_UNAVAILABLE }
+
 /**
  * 按落盘顺序保存补偿事件，同时维护准入检查所需的索引。重启时按文件名顺序重建。
  * 仅在复制索引快照时持锁，磁盘和数据库操作都在锁外执行。
@@ -14,16 +16,26 @@ internal class PendingWrites {
     private val ordered = TreeMap<String, DurableWritePayload>()
     private val byWindow = mutableMapOf<Window, MutableSet<String>>()
     private val outcomes = mutableMapOf<String, MutableSet<String>>()
-    private val drained = mutableMapOf<String, CompletableDeferred<Unit>>()
+    private val databaseBlocked = mutableSetOf<String>()
+    private val drained = mutableMapOf<String, CompletableDeferred<OutcomeWait>>()
 
     /** 仅为正常成功结果留一个短暂的确认窗口。不可在密钥读锁内等待写入。 */
-    suspend fun awaitSuccess(key: String, remainingMs: Long) {
+    suspend fun awaitSuccess(key: String, remainingMs: Long): OutcomeWait {
         val done = synchronized(this) {
-            val pending = outcomes[key] ?: return
-            if (pending.any { ordered.getValue(it).signalType != "success" }) return
+            val pending = outcomes[key] ?: return OutcomeWait.NONE
+            if (key in databaseBlocked) return OutcomeWait.DATABASE_UNAVAILABLE
+            if (pending.any { ordered.getValue(it).signalType != "success" }) return OutcomeWait.FAILURE_PENDING
             drained.getOrPut(key) { CompletableDeferred() }
         }
-        withTimeoutOrNull(minOf(150L, remainingMs)) { done.await() }
+        return withTimeoutOrNull(remainingMs) { done.await() } ?: OutcomeWait.TIMEOUT
+    }
+
+    fun databaseUnavailable(key: String) {
+        synchronized(this) {
+            if (key !in outcomes) return
+            databaseBlocked.add(key)
+            drained.remove(key)
+        }?.complete(OutcomeWait.DATABASE_UNAVAILABLE)
     }
 
     private val byId = mutableMapOf<String, MutableSet<String>>()
@@ -57,7 +69,7 @@ internal class PendingWrites {
     }
 
     @Synchronized
-    fun remove(file: String): CompletableDeferred<Unit>? {
+    fun remove(file: String): CompletableDeferred<OutcomeWait>? {
         val event = ordered.remove(file) ?: return null
         fun <K> MutableMap<K, MutableSet<String>>.unlink(key: K) {
             val files = get(key) ?: return
@@ -67,6 +79,7 @@ internal class PendingWrites {
         byId.unlink(event.id)
         for (window in windows(event)) byWindow.unlink(window)
         val key = event.keyId?.takeIf { event.kind == "outcome" } ?: return null
+        databaseBlocked.remove(key)
         outcomes.unlink(key)
         return if (key !in outcomes) drained.remove(key) else null
     }

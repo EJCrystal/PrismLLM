@@ -1,5 +1,6 @@
 package dev.soven.prismllm.integration
 
+import dev.soven.prismllm.api.OutcomeWait
 import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.api.toResponse
 import dev.soven.prismllm.channel.domain.ChannelRecord
@@ -616,9 +617,36 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
         pending.add("first", event)
         val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pending.awaitSuccess(key.id, remainingMs = 500) }
         assertFalse(waiting.isCompleted)
-        assertTrue(assertNotNull(pending.remove("first")).complete(Unit))
-        waiting.await()
+        assertTrue(assertNotNull(pending.remove("first")).complete(OutcomeWait.CONFIRMED))
+        assertEquals(OutcomeWait.CONFIRMED, waiting.await())
         assertFalse(pending.hasOutcome(key.id))
+    }
+
+    @Test
+    fun pendingSuccessWakesConcurrentWaitersAndHonorsWaitBudget() = runBlocking {
+        val pending = dev.soven.prismllm.api.PendingWrites()
+        val key = createAutoDisablePool(false).keys.single()
+        val event = app.durableWriteOutbox.outcomePayload(key, KeyAttemptSignal.Success, "queued", null)
+        repeat(10) {
+            pending.add("queued", event)
+            val waiters = List(64) {
+                async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pending.awaitSuccess(key.id, 2_000) }
+            }
+            assertEquals(OutcomeWait.TIMEOUT, pending.awaitSuccess(key.id, 1))
+            assertTrue(waiters.none { it.isCompleted })
+            assertNotNull(pending.remove("queued")).complete(OutcomeWait.CONFIRMED)
+            waiters.forEach { assertEquals(OutcomeWait.CONFIRMED, it.await()) }
+        }
+        pending.add("queued", event)
+        pending.add("second", event)
+        val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pending.awaitSuccess(key.id, 500) }
+        pending.databaseUnavailable(key.id)
+        assertEquals(OutcomeWait.DATABASE_UNAVAILABLE, pending.awaitSuccess(key.id, 500))
+        pending.remove("queued")
+        assertEquals(OutcomeWait.DATABASE_UNAVAILABLE, waiting.await())
+        assertTrue(pending.hasOutcome(key.id))
+        pending.remove("second")
+        assertEquals(OutcomeWait.NONE, pending.awaitSuccess(key.id, 500))
     }
 
     @Test
@@ -636,6 +664,7 @@ class KeyAutoDisableIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals(HttpStatusCode.ServiceUnavailable, response.status, response.bodyAsText())
                 assertEquals("1", response.headers[HttpHeaders.RetryAfter])
                 assertTrue(response.bodyAsText().contains("key_outcome_pending"))
+                assertTrue(app.metrics.scrape().lineSequence().any { "gateway_key_outcome_wait_seconds_count" in it && "failure_pending" in it })
                 assertTrue(fake.requests.isEmpty())
             }
         }

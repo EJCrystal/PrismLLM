@@ -47,7 +47,13 @@ class ChannelKeyRateLimiter(
     private val mutex = Mutex()
     private val states = mutableMapOf<StateKey, KeyState>()
 
-    suspend fun acquire(key: ChannelKeyRecord): ChannelKeyRateLimitDecision = mutex.withLock {
+    suspend fun acquire(key: ChannelKeyRecord): ChannelKeyRateLimitDecision = evaluate(key, consume = true)
+
+    /** 管理台预览只在副本上计算令牌恢复，不消耗 RPM 或占用并发名额。 */
+    suspend fun preview(key: ChannelKeyRecord): ChannelKeyRateLimitReason? =
+        (evaluate(key, consume = false) as? ChannelKeyRateLimitDecision.Denied)?.reason
+
+    private suspend fun evaluate(key: ChannelKeyRecord, consume: Boolean): ChannelKeyRateLimitDecision = mutex.withLock {
         val now = nowNanos()
         val stateKey = StateKey(key.channelId, key.id)
         // 管理端 updatePolicy 是已加载状态的权威来源。这样在途请求携带的旧快照
@@ -57,7 +63,8 @@ class ChannelKeyRateLimiter(
             return@withLock ChannelKeyRateLimitDecision.Allowed(null)
         }
 
-        val state = states.getOrPut(stateKey) { KeyState(policy) }
+        val state = if (consume) states.getOrPut(stateKey) { KeyState(policy) }
+            else states[stateKey]?.snapshot() ?: KeyState(policy)
         state.refill(now, policy.requestsPerMinute)
 
         val rpmRetryAfterMs = policy.requestsPerMinute
@@ -77,6 +84,7 @@ class ChannelKeyRateLimiter(
             )
         }
 
+        if (!consume) return@withLock ChannelKeyRateLimitDecision.Allowed(null)
         if (policy.requestsPerMinute != null) state.requestTokens -= 1.0
         val holdsConcurrency = policy.maxConcurrentRequests != null
         if (holdsConcurrency) state.activeRequests += 1
@@ -138,6 +146,13 @@ class ChannelKeyRateLimiter(
         var lastRefillNanos: Long? = null
         var activeRequests: Int = 0
         var retired: Boolean = false
+
+        fun snapshot() = KeyState(policy).also {
+            it.requestTokens = requestTokens
+            it.lastRefillNanos = lastRefillNanos
+            it.activeRequests = activeRequests
+            it.retired = retired
+        }
 
         fun applyPolicy(policy: ChannelKeyRateLimitPolicy, now: Long) {
             if (this.policy == policy) return

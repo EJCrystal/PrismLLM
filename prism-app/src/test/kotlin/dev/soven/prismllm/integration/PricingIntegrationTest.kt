@@ -555,7 +555,7 @@ class PricingIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `records request cost with per_request pricing and skips failed request`() = runBlocking {
+    fun `records per_request success cost and known zero for a failed request`() = runBlocking {
         val okChannel = createChannel("ok-channel", "ok")
         val failChannel = createChannel("fail-channel", "500")
         exposeAsModel("req-chat-ok", okChannel to "gpt-4o-mini")
@@ -602,7 +602,10 @@ class PricingIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.BadGateway, failResponse.status)
             awaitRequestLogCount(2)
             val failLog = app.requestLogRepository.list(10).first { it.alias == "req-chat-fail" }
-            assertNull(failLog.costAmount)
+            assertEquals(BigDecimal("0.00000000"), failLog.costAmount)
+            assertEquals("USD", failLog.costCurrency)
+            assertEquals("per_request", failLog.pricingMode.value)
+            assertEquals(failLog.attempts.single().billing?.costUsd, failLog.costAmount?.toPlainString())
         }
     }
 
@@ -632,7 +635,7 @@ class PricingIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, response.status)
             val log = awaitRequestLog()
             assertEquals("stream_interrupted", log.errorCode)
-            assertNull(log.costAmount, "中断的流式请求不应收取按次费用")
+            assertEquals(BigDecimal("0.00000000"), log.costAmount, "中断的流式请求不应收取按次费用")
         }
     }
 

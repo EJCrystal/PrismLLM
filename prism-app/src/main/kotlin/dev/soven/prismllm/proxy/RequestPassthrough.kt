@@ -112,6 +112,9 @@ internal class PassthroughFields(
     private val headers: Headers,
     private val query: String,
     val proxyQueryInterceptor: Interceptor?,
+    val forwardedCount: Int,
+    val filteredCount: Int,
+    val queryHandling: String,
 ) {
     fun applyTo(request: HttpRequestBuilder) {
         request.headers.appendAll(headers)
@@ -150,7 +153,15 @@ internal fun preparePassthroughFields(
             }
         }
     }
-    return PassthroughFields(headers, query, proxyQuery)
+    val names = incoming.names()
+    val forwarded = names.count { name ->
+        headers.contains(name) && !(name.equals(HttpHeaders.ContentType, true) && "content-type" in connectionTokens)
+    }
+    return PassthroughFields(headers, query, proxyQuery, forwarded, names.size - forwarded, when {
+        rawQuery.isEmpty() -> "none"
+        rawQuery == query -> "preserved"
+        else -> "filtered"
+    })
 }
 
 /** 状态仅属于本次上游响应。忽略空值、重复的状态头及 Connection 声明的逐跳字段。 */

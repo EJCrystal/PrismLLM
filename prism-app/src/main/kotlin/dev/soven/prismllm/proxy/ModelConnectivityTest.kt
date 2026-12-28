@@ -367,7 +367,7 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
             terminated = true
         }
         if (type.startsWith("response.failed")) {
-            failedError = event["response"] as? JsonObject
+            failedError = event["response"] as? JsonObject ?: event
             terminated = true
         }
         if (type.startsWith("response.incomplete")) {
@@ -379,9 +379,11 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
                 put("error", buildJsonObject { put("message", "响应因达到输出上限被截断（$reason）") })
             }
         }
-        if (type.startsWith("response.completed")) {
+        if (type == "response.completed" || type == "response.done") {
             terminated = true
             (event["response"] as? JsonObject)?.let { response ->
+                if ((response["status"] as? JsonPrimitive)?.contentOrNull?.let { it != "completed" } == true ||
+                    response["error"] is JsonObject) failedError = response
                 usage = response["usage"] as? JsonObject ?: usage
                 reportedModel = (response["model"] as? JsonPrimitive)?.contentOrNull ?: reportedModel
                 output = response["output"] ?: output
@@ -416,7 +418,7 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
         output?.let { put("output", it) }
         usage?.let { put("usage", it) }
         reportedModel?.let { put("model", it) }
-        failedError?.let { failed -> put("error", failed["error"] ?: failed) }
+        failedError?.let { failed -> put("error", (failed["error"] as? JsonObject) ?: failed) }
         // 上游或代理可能中途断流：没有终止事件时直接折叠成 error 形状，调用方按失败处理。
         if (!terminated) {
             put("stream_truncated", true)

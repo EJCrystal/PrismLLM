@@ -469,6 +469,8 @@ function costTitle(log: RequestLog): string {
     if (!log.usageKnown) return '用量未知，费用无法计算'
     return log.channelId && log.upstreamModel ? '该渠道和上游模型尚未配置计费单价' : '没有可计费的路由信息'
   }
+  const billed = log.attempts?.filter(item => !item.skipped && item.billing) ?? []
+  if (billed.length > 1) return billed.some(item => item.billing?.costUsd == null) ? '仅合计已知费用，部分尝试未计价' : '按各次上游尝试分别计价'
   return formatPriceSummary(log)
 }
 
@@ -588,6 +590,7 @@ onBeforeUnmount(() => {
   requestBodyGeneration++
   mediaQuery?.removeEventListener('change', updateLayout)
 })
+const queryLabels: Record<string, string> = { none: '无入站查询参数', preserved: '保留原查询参数', filtered: '已过滤查询参数', managed: '网关构造查询参数' }
 function forwardingLabel(mode: string) {
   const labels: Record<string, string> = {
     passthrough: 'HTTP 透传', websocket: 'WebSocket 透传', search: '内置搜索', conversion: '协议转换', standard: '标准请求',
@@ -1075,7 +1078,10 @@ function forwardingLabel(mode: string) {
                 <span>输出速率</span>
                 <strong>{{ formatThroughput(selected) }} tok/s</strong>
               </div>
-              <div v-if="selected.costAmount != null" class="detail-block detail-price-snapshot">
+              <p v-if="selectedAttempts.filter(item => !item.skipped && item.billing).length > 1" class="muted small">
+                {{ selected.costAmount != null ? costTitle(selected) : '各次尝试均无已知费用' }}，详见下方转发记录。
+              </p>
+              <div v-else-if="selected.costAmount != null" class="detail-block detail-price-snapshot">
                 <div class="detail-block-head">
                   <span>计费单价快照</span>
                   <span class="muted small">{{ selected.pricingMode === 'per_request' ? '按次计费' : selected.pricingMode === 'tiered' ? '阶梯计费' : selected.pricingMode === 'volume' ? '阶梯总量计费' : '按 Token 计费' }}</span>
@@ -1145,6 +1151,18 @@ function forwardingLabel(mode: string) {
                       转发详情 · {{ forwardingLabel(attempt.forwardingMode) }} · {{ attempt.modelRewritten ? '已映射模型名' : '模型名未变' }}
                       <span v-if="['passthrough', 'websocket'].includes(attempt.forwardingMode)"> · 原始请求体 · 跳过请求覆盖与系统提示词替换 · 按白名单转发请求头</span>
                       · 使用渠道鉴权
+                      <template v-if="attempt.forwarding">
+                        · {{ attempt.forwarding.transport.toUpperCase() }} · {{ queryLabels[attempt.forwarding.queryHandling] }}
+                        <span v-if="attempt.forwarding.filteredHeaders != null"> · 请求头转发 {{ attempt.forwarding.forwardedHeaders }} 项，过滤 {{ attempt.forwarding.filteredHeaders }} 项</span>
+                        <span v-if="attempt.forwarding.bodyHandling === 'serialized'"> · 重新序列化请求体 · {{ attempt.forwarding.overridesConfigured ? '已配置请求覆盖' : '未配置请求覆盖' }} · {{ attempt.forwarding.systemPromptApplied ? '已应用系统提示词策略' : '未替换系统提示词' }}</span>
+                      </template>
+                    </p>
+                    <p v-if="attempt.billing" class="muted small">
+                      本次尝试 · 输入 {{ attempt.billing.inputTokens ?? '—' }} / 输出 {{ attempt.billing.outputTokens ?? '—' }} token
+                      · {{ attempt.billing.costUsd != null ? attempt.billing.costUsd + ' USD' : '费用未知' }}
+                      <span v-if="attempt.billing.pricingMode === 'per_request' && attempt.billing.perRequestPrice != null"> · 每次 {{ attempt.billing.perRequestPrice }} USD</span>
+                      <span v-else-if="attempt.billing.pricingMode === 'token'"> · 每百万输入 / 输出 {{ attempt.billing.inputRate }} / {{ attempt.billing.outputRate }} USD</span>
+                      <span v-else-if="['tiered', 'volume'].includes(attempt.billing.pricingMode ?? '')"> · 阶梯计价</span>
                     </p>
                     <div class="attempt-head">
                       <span class="attempt-index">#{{ attempt.index }}</span>

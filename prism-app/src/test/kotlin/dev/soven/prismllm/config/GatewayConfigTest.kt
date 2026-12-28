@@ -18,6 +18,13 @@ class GatewayConfigTest {
 
 
     @Test
+    fun keyOutcomeWaitIsBounded() {
+        assertEquals(150L, GatewayConfig.fromEnv(requiredEnv).keyOutcomeWaitMs)
+        assertEquals(0L, GatewayConfig.fromEnv(requiredEnv + ("KEY_OUTCOME_WAIT_MS" to "0")).keyOutcomeWaitMs)
+        assertFailsWith<IllegalArgumentException> { GatewayConfig.fromEnv(requiredEnv + ("KEY_OUTCOME_WAIT_MS" to "5001")) }
+    }
+
+    @Test
     fun webSocketConnectionLimitsArePositiveAndBounded() {
         val global = "RESPONSES_WS_MAX_CONNECTIONS"
         val perKey = "RESPONSES_WS_MAX_CONNECTIONS_PER_KEY"

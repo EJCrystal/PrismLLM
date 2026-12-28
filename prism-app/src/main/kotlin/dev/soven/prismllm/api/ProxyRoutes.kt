@@ -12,7 +12,12 @@ import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
 import dev.soven.prismllm.channel.persistence.KeyProbeLease
 import dev.soven.prismllm.domain.channelKey
 import dev.soven.prismllm.domain.effective
+import dev.soven.prismllm.requestlog.domain.AttemptBilling
+import dev.soven.prismllm.requestlog.domain.ForwardingDetails
+import dev.soven.prismllm.pricing.persistence.PricingTierCodec
 import dev.soven.prismllm.pricing.domain.BillingRequest
+import dev.soven.prismllm.pricing.domain.PricingMode
+import dev.soven.prismllm.pricing.domain.BILLING_CURRENCY
 import dev.soven.prismllm.pricing.domain.PricingCalculator
 import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
 import dev.soven.prismllm.protocol.ProtocolConversion
@@ -410,7 +415,12 @@ internal suspend fun handleProxyRequest(
         }
 
         // 有备用渠道时沿用原有快速回退。只有单一候选时短暂等候，并在准入锁内再次检查。
-        candidates.singleOrNull()?.channelKey?.let { app.durableWriteOutbox.awaitPendingSuccess(it.id, remainingMs(deadlineNanos)) }
+        candidates.singleOrNull()?.channelKey?.let { key ->
+            val start = System.nanoTime()
+            val budget = minOf(app.config.keyOutcomeWaitMs, remainingMs(deadlineNanos))
+            val result = app.durableWriteOutbox.awaitPendingSuccess(key.id, budget)
+            if (result != OutcomeWait.NONE) app.metrics.keyOutcomeWait(result.name.lowercase(), System.nanoTime() - start)
+        }
         val activeByCredential = app.upstreamOccupancy.snapshot().entries
             .groupBy { it.key.channelId to it.key.keyId }
             .mapValues { (_, entries) -> entries.sumOf { it.value } }
@@ -502,7 +512,6 @@ internal suspend fun handleProxyRequest(
             }
             if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
             pricingModelId = candidate.pricingModelId
-            pricingSnapshot = resolvedPricing
             var dailyLease: ChannelKeyDailyLease? = null
             var searchQuotaHooks: SearchQuotaHooks? = null
             var attemptSucceeded = false
@@ -512,6 +521,7 @@ internal suspend fun handleProxyRequest(
             val pendingRetryFrom = retryFrom
             val pendingRetryFromAttemptIndex = retryFromAttemptIndex
             val pendingRetryReason = retryReason
+            var forwarding: ForwardingDetails? = null
             var attemptRecorded = false
             fun recordAttempt(status: Int?, error: GatewayError?, committed: Boolean, errorCode: String? = null) {
                 if (attemptRecorded) return
@@ -534,6 +544,7 @@ internal suspend fun handleProxyRequest(
                 skippedEvents.remove(candidate)?.let { attemptEvents.remove(it) }
                 upstreamProtocol = attemptProtocol
                 val upstreamError = state.streamError ?: error
+                pricingSnapshot = resolvedPricing
                 recordedAttempts += 1
                 val attempt = UpstreamAttemptRecord(
                     index = recordedAttempts,
@@ -557,6 +568,8 @@ internal suspend fun handleProxyRequest(
                     failoverReason = failoverReason,
                     forwardingMode = plan.mode,
                     modelRewritten = plan.modelRewritten,
+                    forwarding = forwarding,
+                    billing = attemptBilling(state.attemptUsage, resolvedPricing, attemptSucceeded),
                 )
                 attemptEvents += attempt
                 state.liveTrace?.attemptFinished(attempt, addUsage(state.usage, state.attemptUsage))
@@ -592,6 +605,7 @@ internal suspend fun handleProxyRequest(
                         )
                         null
                     }
+                    forwarding = preparedRequest.describeForwarding(stream, wsTurn != null)
                     if (channelKey != null && channelKey.state == ChannelKeyState.AUTO_TEMPORARY) {
                         val leaseMs = maxOf(
                             KeyAutoDisableRepository.PROBE_LEASE_MS,
@@ -1529,9 +1543,10 @@ internal fun calculateAttemptCost(
     usage: Usage?,
     price: ResolvedModelPrice?,
     succeeded: Boolean,
-): BigDecimal {
-    if (price == null) return BigDecimal.ZERO
-    return PricingCalculator.calculate(
+): BigDecimal = attemptPrice(usage, price, succeeded)?.amount ?: BigDecimal.ZERO
+
+private fun attemptPrice(usage: Usage?, price: ResolvedModelPrice?, succeeded: Boolean) = price?.let {
+    PricingCalculator.calculate(
         BillingRequest(
             usageKnown = usage?.known ?: false,
             inputTokens = usage?.input,
@@ -1541,5 +1556,21 @@ internal fun calculateAttemptCost(
             succeeded = succeeded,
         ),
         price,
-    )?.amount ?: BigDecimal.ZERO
+    )
+}
+
+internal fun attemptBilling(usage: Usage?, price: ResolvedModelPrice?, succeeded: Boolean): AttemptBilling {
+    val cost = attemptPrice(usage, price, succeeded)
+    val freeFailure = !succeeded && price?.pricingMode == PricingMode.PER_REQUEST &&
+        price.currency == BILLING_CURRENCY && price.perRequestPrice != null
+    return AttemptBilling(
+        inputTokens = usage?.input, outputTokens = usage?.output, cachedTokens = usage?.cached,
+        cachedWriteTokens = usage?.cacheWrite, totalTokens = usage?.total,
+        costUsd = if (freeFailure) "0.00000000" else cost?.amount?.toPlainString(), pricingMode = price?.pricingMode?.value,
+        inputRate = price?.inputPricePerMillion?.toPlainString(), outputRate = price?.outputPricePerMillion?.toPlainString(),
+        cachedRate = price?.cachedInputPricePerMillion?.toPlainString(),
+        writeRate = price?.cachedInputWritePricePerMillion?.toPlainString(),
+        perRequestPrice = price?.perRequestPrice?.toPlainString(), source = price?.source?.name,
+        tiersJson = price?.priceTiers?.takeIf { it.isNotEmpty() }?.let(PricingTierCodec::encode),
+    )
 }

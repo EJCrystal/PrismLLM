@@ -1,7 +1,10 @@
 package dev.soven.prismllm.proxy
 
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
+import dev.soven.prismllm.pricing.domain.BILLING_CURRENCY
+import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
+import dev.soven.prismllm.pricing.persistence.PricingTierCodec
 import dev.soven.prismllm.quota.domain.quotaTokensFromUsage
 import dev.soven.prismllm.quota.infra.RequestLimitLease
 import dev.soven.prismllm.requestlog.domain.BillingCalculator
@@ -120,6 +123,28 @@ internal class RequestFinalizer(
         snapshot: ResolvedModelPrice? = null,
         snapshotCaptured: Boolean = false,
     ): RequestLogRecord {
+        // 不同尝试可能使用不同渠道价格、阶梯和缓存折扣，不能按末次价格重算总用量。
+        val bills = record.attempts.filterNot { it.skipped }.mapNotNull { it.billing }
+        if (bills.isNotEmpty()) {
+            val amount = bills.mapNotNull { it.costUsd?.toBigDecimal() }.reduceOrNull(BigDecimal::add)
+            val total = record.copy(costAmount = amount, costCurrency = amount?.let { BILLING_CURRENCY })
+            // 单次也以尝试快照为准，保留已知零费用及其单价。多次尝试没有统一单价。
+            val bill = bills.singleOrNull() ?: return total
+            if (amount == null) return total
+            val mode = PricingMode.fromValue(bill.pricingMode)
+            if (mode == PricingMode.PER_REQUEST) {
+                return total.copy(pricingMode = mode, perRequestPrice = bill.perRequestPrice?.toBigDecimal())
+            }
+            val input = bill.inputRate?.toBigDecimal()
+            return total.copy(
+                pricingMode = mode,
+                inputPricePerMillion = input,
+                outputPricePerMillion = bill.outputRate?.toBigDecimal(),
+                cachedInputPricePerMillion = if (mode == PricingMode.TOKEN) bill.cachedRate?.toBigDecimal() ?: input else null,
+                cachedInputWritePricePerMillion = if (mode == PricingMode.TOKEN) bill.writeRate?.toBigDecimal() ?: input else null,
+                priceTiers = bill.tiersJson?.let(PricingTierCodec::decode).orEmpty(),
+            )
+        }
         val price = if (snapshotCaptured) snapshot else resolvePrice(record)
         price ?: return record
         // BillingCalculator 的统一计价入口拒绝非 USD 价格；新请求保持费用未知，不把原币金额当美元结算。

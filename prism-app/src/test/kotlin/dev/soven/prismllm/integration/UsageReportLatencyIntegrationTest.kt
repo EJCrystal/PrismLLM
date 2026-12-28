@@ -33,6 +33,12 @@ class UsageReportLatencyIntegrationTest : GatewayIntegrationTestBase() {
                 usageKnown = known, upstreamAttempts = if (i == 2) 0 else 1,
             ))
         }
+        val known = dev.soven.prismllm.api.attemptBilling(null, null, false).copy(costUsd = "0.25000000")
+        val attempt = dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord(index = 1, elapsedMs = 1, billing = known)
+        app.requestLogRepository.insert(requestLog("partial", now).copy(
+            upstreamAttempts = 2, costAmount = java.math.BigDecimal("0.25"),
+            attempts = listOf(attempt, attempt.copy(index = 2, billing = known.copy(costUsd = null))),
+        ))
         val legacy = requestLog("legacy-known", now).copy(upstreamAttempts = null, usageKnown = true)
         app.requestLogRepository.insert(legacy)
         app.requestLogRepository.insert(legacy.copy(requestId = "legacy-local", statusCode = 403, usageKnown = false))
@@ -44,10 +50,11 @@ class UsageReportLatencyIntegrationTest : GatewayIntegrationTestBase() {
         val data = Json.parseToJsonElement(response.bodyAsText()).jsonObject
         val total = data.getValue("total").jsonObject
         for (field in listOf("pricedRequests", "unpricedRequests", "unknownUsageRequests")) {
-            assertEquals(if (field == "pricedRequests") "1" else "2", total.getValue(field).jsonPrimitive.content, field)
+            val expected = mapOf("pricedRequests" to "1", "unpricedRequests" to "3", "unknownUsageRequests" to "2")
+            assertEquals(expected[field], total.getValue(field).jsonPrimitive.content, field)
         }
-        assertEquals("0", total.getValue("costUsd").jsonPrimitive.content)
-        assertEquals("4", data.getValue("trend").jsonArray.single().jsonObject.getValue("missingCosts").jsonPrimitive.content)
+        assertEquals("0.25", total.getValue("costUsd").jsonPrimitive.content)
+        assertEquals("5", data.getValue("trend").jsonArray.single().jsonObject.getValue("missingCosts").jsonPrimitive.content)
     }
 
     /** 环比只读取同筛选条件下的汇总，拒绝歧义参数和溢出时间跨度。 */

@@ -5,6 +5,7 @@ import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import java.math.BigDecimal
+import kotlinx.serialization.Serializable
 
 /**
  * 请求日志记录。请求正文仅在显式启用时单独保存，响应正文不保存。
@@ -108,4 +109,40 @@ data class UpstreamAttemptRecord(
     val failoverReason: String? = null,
     val forwardingMode: String? = null,
     val modelRewritten: Boolean? = null,
+    val billing: AttemptBilling? = null,
+    val forwarding: ForwardingDetails? = null,
+)
+
+/** 只保存计价所需的数量与十进制快照，缺少报价、缺少用量和已知零价可区分。 */
+@Serializable
+data class AttemptBilling(
+    val inputTokens: Long?,
+    val outputTokens: Long?,
+    val cachedTokens: Long?,
+    val cachedWriteTokens: Long?,
+    val totalTokens: Long?,
+    val costUsd: String?,
+    val pricingMode: String?,
+    val inputRate: String?,
+    val outputRate: String?,
+    val cachedRate: String?,
+    val writeRate: String?,
+    val perRequestPrice: String?,
+    val tiersJson: String? = null,
+    val source: String? = null,
+)
+
+val RequestLogRecord.partialCost: Boolean
+    get() = costAmount != null && attempts.any { !it.skipped && it.billing != null && it.billing.costUsd == null }
+
+/** 脱敏的出站处理结果。字段数按不区分大小写的名称计，不保留名称或值。 */
+@Serializable
+data class ForwardingDetails(
+    val transport: String,
+    val queryHandling: String,
+    val bodyHandling: String,
+    val forwardedHeaders: Int? = null,
+    val filteredHeaders: Int? = null,
+    val systemPromptApplied: Boolean? = null,
+    val overridesConfigured: Boolean? = null,
 )

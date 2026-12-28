@@ -51,6 +51,9 @@ import java.util.concurrent.TimeUnit
 
 private val responses = GatewayProtocol.RESPONSES
 
+internal fun RouteCandidate.supportsResponsesSocket() = channel.responsesWebSocket && channel.requestPassthrough &&
+    responses in channel.protocolsFor(upstreamModel)
+
 private val socketSlot = io.ktor.util.AttributeKey<SocketSlot>("responses-ws-slot")
 
 internal fun Route.responsesWebSocketRoute(app: GatewayApplication) {
@@ -126,8 +129,7 @@ internal class ResponsesWebSocketConnection(
     fun eligible(candidates: List<RouteCandidate>): List<RouteCandidate> {
         val previous = bound
         val allowed = candidates.filter { candidate ->
-            val channel = candidate.channel
-            channel.responsesWebSocket && channel.requestPassthrough && responses in channel.protocolsFor(candidate.upstreamModel) &&
+            candidate.supportsResponsesSocket() &&
                 (previous == null || candidate.sameConnection(previous))
         }
         if (allowed.isEmpty() && previous != null) throw badRequest("websocket_route_changed", "当前连接的模型、渠道或凭据已不可用，请重新连接")

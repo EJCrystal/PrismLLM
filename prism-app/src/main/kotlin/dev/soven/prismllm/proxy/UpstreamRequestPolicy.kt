@@ -98,6 +98,10 @@ class UpstreamRequestPolicy(
         add(channel.common())
         channel.protocols[protocol?.value]?.let(::add)
     }
+    internal val replacesPrompt: Boolean get() = systemPrompt != null && protocol != null
+    internal val configuredOverrides: Boolean get() = layers.any {
+        it.body.isNotEmpty() || it.extraBody.isNotEmpty() || it.headers.isNotEmpty() || it.headerProfile != null || it.userAgent != null
+    }
     private val profile = layers.asReversed().firstNotNullOfOrNull { it.headerProfile } ?: "auto"
     private val clientHeaders = if (protocol == GatewayProtocol.RESPONSES && profile == "auto") {
         nativeResponsesHeaders?.let(::nativeCodexHeaders)

@@ -114,6 +114,7 @@ class UpstreamModelCatalog(
         protocol: GatewayProtocol,
         now: Long = System.currentTimeMillis(),
         scope: RoutingAccessScope = RoutingAccessScope(),
+        onExcluded: ((String, String, String, String) -> Unit)? = null,
     ): CandidateSet {
         val snapshot = configuration.read(model)
         val route = snapshot.routes.firstOrNull { it.modelId == model && it.configured }
@@ -144,6 +145,25 @@ class UpstreamModelCatalog(
             now = now,
             scope = scope,
         )
+
+        // 仅管理员请求排除详情，复用本次路由的目录快照，不对数据面增加查询。
+        if (onExcluded != null) {
+            for ((channel, mapping) in configuredModels) {
+                for (key in channel.keys.filter { it.supports(mapping.upstreamModel) }) {
+                    val reason = when {
+                        !scope.allowsModel(model) || !scope.allowsCredential(channel.id, key) -> "不在授权范围"
+                        !channel.enabled -> "渠道停用"
+                        scope.strictPassthrough && !channel.requestPassthrough -> "严格透传要求开启渠道透传"
+                        !channel.canForwardModel(mapping) -> "透传要求模型同名"
+                        !channel.supportsProtocol(protocol, channel.protocolsFor(mapping)) -> "协议不兼容"
+                        !key.isRoutable(now) -> "上游密钥不可用"
+                        candidates.none { it.channel.id == channel.id && it.credential.id == key.id && it.upstreamModel == mapping.upstreamModel } -> "模型路由未启用"
+                        else -> continue
+                    }
+                    onExcluded(channel.name, key.name, mapping.upstreamModel, reason)
+                }
+            }
+        }
 
         // 只用本模型列表中的静态密钥计算自动恢复提示。
         val retryAt = routeCredentials.asSequence()

@@ -47,6 +47,53 @@ class ClientKeyAccessPolicyIntegrationTest : GatewayIntegrationTestBase() {
     private val unrestricted = """{"channels":{"mode":"unrestricted","ids":[]},"channelKeys":{"mode":"unrestricted","keys":[]},"models":{"mode":"unrestricted","ids":[]}}"""
 
     @Test
+    fun routePreviewDoesNotPromiseUnsettledQuota() = runBlocking {
+        createChannel("normal", "ok")
+        createClientKey(ClientKeyQuotaLimits(dailyTokens = 10))
+        val key = app.clientKeyRepository.list().single()
+        testApplication {
+            application { app.install(this) }
+            val auth = client.loginAdmin()
+            val now = System.currentTimeMillis()
+            val period = dev.soven.prismllm.shared.domain.dailyQuotaPeriod(now, key.quotas.resetSchedule)
+            val event = app.durableWriteOutbox.requestPayload(requestLog("pending-check", now), key.id,
+                period, 10, java.math.BigDecimal.ZERO, clientKeyRevision = key.quotas.resetRevision)
+            app.durableWriteOutbox.append(event)
+            val response = client.get("/admin/api/client-keys/" + key.id + "/route-preview?model=m1&protocol=chat_completions") {
+                authenticate(auth)
+            }.objectBody(HttpStatusCode.OK)
+            assertTrue(response.getValue("candidates").jsonArray.isEmpty())
+            assertTrue(response.getValue("reason").jsonPrimitive.content.contains("待结算") ||
+                response.getValue("reason").jsonPrimitive.content.contains("已用完"))
+            assertTrue(fake.requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun previewDistinguishesHttpStreamAndSocketWithoutConsumingQuota() = runBlocking {
+        val protocols = listOf(GatewayProtocol.RESPONSES)
+        createChannelWithBaseUrl("http-only", fake.baseUrl + "/ok/v1", protocols, requestPassthrough = true)
+        createChannelWithBaseUrl("both", fake.baseUrl + "/ok/v1", protocols, requestPassthrough = true, responsesWebSocket = true)
+        testApplication {
+            application { app.install(this) }
+            val auth = client.loginAdmin()
+            val id = client.create(auth).id()
+            suspend fun preview(transport: String) = client.get(
+                "/admin/api/client-keys/$id/route-preview?model=m1&protocol=responses&transport=$transport",
+            ) { authenticate(auth) }
+            for (mode in listOf("http", "sse")) {
+                assertEquals(2, preview(mode).objectBody(HttpStatusCode.OK).getValue("candidates").jsonArray.size)
+            }
+            val result = preview("websocket").objectBody(HttpStatusCode.OK)
+            assertTrue(result.getValue("candidates").jsonArray.single().jsonPrimitive.content.startsWith("both · "))
+            assertTrue(result.getValue("excluded").jsonArray.single().jsonPrimitive.content.startsWith("http-only · "))
+            assertEquals(HttpStatusCode.BadRequest, preview("invalid").status)
+            assertEquals(0, app.requestLimitService.clientKeyUsage(id).currentMinuteRequests)
+            assertTrue(fake.requests.isEmpty())
+        }
+    }
+
+    @Test
     fun legacyUpdateMergesOmittedStrictFlagWithLockedRow() = runBlocking {
         val keys = app.clientKeyRepository
         val stale = keys.create("old", "hash", "prefix", true, null)

@@ -21,9 +21,10 @@ internal suspend fun testNativeChannel(
     app: GatewayApplication, channel: ChannelRecord, key: UpstreamCredential,
     protocol: GatewayProtocol, model: String, prompt: String, transport: String,
 ): ModelConnectivityTestResult {
-    val ws = transport == "websocket"
+    val full = transport == "websocket_session"
+    val ws = full || transport == "websocket"
     val responses = protocol == GatewayProtocol.RESPONSES
-    if (!channel.requestPassthrough || transport !in setOf("http", "websocket") ||
+    if (!channel.requestPassthrough || (!ws && transport != "http") ||
         (ws && (!responses || !channel.responsesWebSocket))) {
         throw badRequest("invalid_test_transport", "请先启用渠道的原生 Responses WebSocket 透传")
     }
@@ -43,6 +44,7 @@ internal suspend fun testNativeChannel(
         fields.applyTo(this)
     }
     var status: Int? = null
+    var phase = if (ws) "握手" else "请求"
     fun result(json: JsonObject?, error: String?) = ModelConnectivityTestResult(
         success = error == null, statusCode = status, latencyMs = (System.nanoTime() - started) / 1_000_000,
         responseText = json?.let { extractModelTestResponseText(protocol, it)?.take(4096) },
@@ -54,19 +56,11 @@ internal suspend fun testNativeChannel(
             if (ws) {
                 val event = JsonObject((Json.parseToJsonElement(raw).jsonObject - "stream") + ("type" to JsonPrimitive("response.create")))
                 ResponsesUpstream(HttpRequestBuilder().apply { configure() }, proxy, app.config.connectTimeoutMs,
-                    fields.proxyQueryInterceptor, app.config.upstreamBodyLimitBytes).use { upstream ->
+                    fields.proxyQueryInterceptor, minOf(1024 * 1024, app.config.upstreamBodyLimitBytes)).use { upstream ->
                     upstream.opened.await()
                     status = 101
-                    upstream.send(event.toString().toByteArray())
-                    for (text in upstream.events) {
-                        val frame = Json.parseToJsonElement(text).jsonObject
-                        when (frame["type"]?.jsonPrimitive?.content) {
-                            "response.completed", "response.done" -> return@withTimeoutOrNull result(frame.getValue("response").jsonObject, null)
-                            "error", "response.failed", "response.incomplete", "response.cancelled", "response.canceled" ->
-                                return@withTimeoutOrNull result(null, "WebSocket 返回失败事件")
-                        }
-                    }
-                    result(null, "WebSocket 未收到完成事件")
+                    val response = probeSession(upstream, event, full) { phase = it }
+                    result(response, null)
                 }
             } else withUpstreamClient(app, proxy, fields) { client ->
                 client.preparePost {
@@ -77,16 +71,34 @@ internal suspend fun testNativeChannel(
                     if (!response.status.isSuccess()) return@execute result(null, "上游 HTTP $status")
                     val body = readBoundedBody(response.bodyAsChannel(), minOf(1024 * 1024, app.config.upstreamBodyLimitBytes))
                     val json = if (responses) parseResponsesStreamText(body) else Json.parseToJsonElement(body).jsonObject
-                    if (json == null || json["error"] is JsonObject) result(null, "上游响应未正常完成") else result(json, null)
+                    if (!validProbeResponse(protocol, json)) result(null, "上游响应未正常完成") else result(json, null)
                 }
             }
-        } ?: result(null, "渠道测试超时")
+        } ?: result(null, "渠道测试超时（$phase）")
+    } catch (_: InvalidProbeResponse) {
+        result(null, "WebSocket 检测失败（$phase）")
     } catch (e: CancellationException) {
         throw e
     } catch (e: GatewayError) {
         status = e.upstreamStatus ?: status
         result(null, if (ws && status != 101) "WebSocket 握手失败" else "上游响应异常")
     } catch (_: Exception) {
-        result(null, "连接失败或上游响应格式无效")
+        result(null, "连接失败或上游响应格式无效（$phase）")
     }
+}
+
+internal fun validProbeResponse(protocol: GatewayProtocol, json: JsonObject?): Boolean {
+    if (json == null || json["error"]?.let { it != JsonNull } == true) return false
+    if (protocol == GatewayProtocol.CHAT_COMPLETIONS) {
+        val choice = (json["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+        val refusal = (choice?.get("message") as? JsonObject)?.get("refusal") as? JsonPrimitive
+        if (refusal?.isString == true && refusal.content.isNotBlank()) return true
+    }
+    if (protocol == GatewayProtocol.RESPONSES) {
+        if (json["status"]?.jsonPrimitive?.contentOrNull?.let { it != "completed" } == true) return false
+        return !extractModelTestResponseText(protocol, json).isNullOrBlank() ||
+            ((json["output"] as? JsonArray)?.any { it is JsonObject && it["type"] != null } == true) ||
+            extractModelTestUsage(protocol, json)?.known == true
+    }
+    return !extractModelTestResponseText(protocol, json).isNullOrBlank()
 }

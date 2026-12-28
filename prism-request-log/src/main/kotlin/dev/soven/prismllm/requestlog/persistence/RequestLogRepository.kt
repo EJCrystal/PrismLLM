@@ -1,5 +1,6 @@
 package dev.soven.prismllm.requestlog.persistence
 
+import dev.soven.prismllm.requestlog.domain.partialCost
 import dev.soven.prismllm.requestlog.domain.attemptOutcome
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
@@ -135,6 +136,7 @@ class RequestLogRepository(
             it[totalTokens] = record.totalTokens
             it[usageKnown] = record.usageKnown
             it[costAmount] = record.costAmount
+            it[partialCost] = record.partialCost
             it[costCurrency] = record.costCurrency
             it[inputPricePerMillion] = record.inputPricePerMillion
             it[outputPricePerMillion] = record.outputPricePerMillion
@@ -510,8 +512,11 @@ class RequestLogRepository(
     private val forwarded = (RequestLogs.upstreamAttempts greater 0) or
         (RequestLogs.upstreamAttempts.isNull() and ((RequestLogs.usageKnown eq true) or RequestLogs.upstreamErrorCode.isNotNull()))
     private fun missingCost(known: Boolean) = Case()
-        .When(forwarded and RequestLogs.costAmount.isNull() and
+        .When(forwarded and (RequestLogs.costAmount.isNull() or (RequestLogs.partialCost eq true)) and
             (RequestLogs.usageKnown eq known), org.jetbrains.exposed.v1.core.longLiteral(1L))
+        .Else(org.jetbrains.exposed.v1.core.longLiteral(0L)).sum()
+    private val completePrices = Case()
+        .When(RequestLogs.costAmount.isNotNull() and (RequestLogs.partialCost eq false), org.jetbrains.exposed.v1.core.longLiteral(1L))
         .Else(org.jetbrains.exposed.v1.core.longLiteral(0L)).sum()
     private val unpricedCount = missingCost(true)
     private val unknownUsageCount = missingCost(false)
@@ -533,7 +538,7 @@ class RequestLogRepository(
             RequestLogs.reasoningTokens.sum(),
             RequestLogs.totalTokens.sum(),
             RequestLogs.costAmount.sum(),
-            RequestLogs.costAmount.count(), unpricedCount, unknownUsageCount,
+            completePrices, unpricedCount, unknownUsageCount,
             RequestLogs.clientKeyId.countDistinct(),
             failovers,
             RequestLogs.firstTokenMs.avg(),
@@ -561,7 +566,7 @@ class RequestLogRepository(
             avgFirstTokenMs = this[RequestLogs.firstTokenMs.avg()]?.toLong(),
             avgTotalMs = this[RequestLogs.totalMs.avg()]?.toLong(),
             costUsd = this[RequestLogs.costAmount.sum()],
-            pricedRequests = this[RequestLogs.costAmount.count()],
+            pricedRequests = this[completePrices] ?: 0L,
             unpricedRequests = this[unpricedCount] ?: 0L,
             unknownUsageRequests = this[unknownUsageCount] ?: 0L,
         )
@@ -592,7 +597,7 @@ class RequestLogRepository(
         val totalSum = RequestLogs.totalMs.sum()
         val totalCount = RequestLogs.totalMs.count()
         val cost = RequestLogs.costAmount.sum()
-        val priced = RequestLogs.costAmount.count()
+        val priced = completePrices
         val measured = RequestLogs.totalTokens.count()
         val rows = RequestLogs.select(
             idColumn,
@@ -668,7 +673,7 @@ class RequestLogRepository(
                    coalesce(sum(cached_write_tokens), 0) as cached_write_tokens,
                    coalesce(sum(reasoning_tokens), 0) as reasoning_tokens,
                    coalesce(sum(total_tokens), 0) as total_tokens,
-                   count(*) filter (where cost_amount is null and (upstream_attempts > 0 or
+                   count(*) filter (where (cost_amount is null or partial_cost) and (upstream_attempts > 0 or
                        (upstream_attempts is null and (usage_known or upstream_error_code is not null)))) as missing_costs,
                    sum(cost_amount) as cost_amount
             from request_logs

@@ -71,6 +71,25 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun malformedSuccessCannotPassAConnectivityCheck() {
+        for (protocol in GatewayProtocol.entries) {
+            assertFalse(dev.soven.prismllm.api.validProbeResponse(protocol, kotlinx.serialization.json.JsonObject(emptyMap())))
+        }
+        val refusal = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"choices":[{"message":{"content":null,"refusal":"declined"},"finish_reason":"stop"}]}""",
+        ) as kotlinx.serialization.json.JsonObject
+        assertTrue(dev.soven.prismllm.api.validProbeResponse(GatewayProtocol.CHAT_COMPLETIONS, refusal))
+        for (body in listOf(
+            """data: {"type":"response.done","response":{"status":"incomplete","error":null,"usage":{"input_tokens":2}}}""",
+            """data: {"type":"response.output_text.delta","delta":"hi"}""",
+            """data: {"type":"response.done","response":{"status":"failed","usage":{"input_tokens":2}}}""",
+        )) {
+            assertFalse(dev.soven.prismllm.api.validProbeResponse(GatewayProtocol.RESPONSES,
+                dev.soven.prismllm.proxy.parseResponsesStreamText(body)))
+        }
+    }
+
+    @Test
     fun nativeProbeSkipsOverridesAndUsesSseForResponses() = runBlocking {
         val channel = createChannelWithBaseUrl("test", fake.baseUrl + "/ok/v1", protocols, mappingsOf("m1"),
             requestPassthrough = true, requestOverrides = UpstreamRequestOverrides(headers = mapOf("X-Test" to "override")))

@@ -1,5 +1,6 @@
 package dev.soven.prismllm.proxy
 
+import dev.soven.prismllm.api.describeForwarding
 import dev.soven.prismllm.pricing.domain.ModelPriceSource
 import dev.soven.prismllm.pricing.domain.ModelPriceTier
 import dev.soven.prismllm.pricing.domain.PricingMode
@@ -32,6 +33,70 @@ import kotlin.test.assertSame
 
 @Tag("unit")
 class RequestFinalizerTest {
+    @Test
+    fun streamedSearchUsesNonStreamingHttpUpstream() {
+        val details = null.describeForwarding(stream = true, socket = false)
+        assertEquals("http", details.transport)
+        assertEquals("search", details.bodyHandling)
+    }
+
+    @Test
+    fun failedPerRequestAttemptHasKnownZeroCost() {
+        val perRequest = price("1").copy(pricingMode = PricingMode.PER_REQUEST, perRequestPrice = BigDecimal.ONE)
+        assertEquals("0.00000000", dev.soven.prismllm.api.attemptBilling(null, perRequest, false).costUsd)
+        assertNull(dev.soven.prismllm.api.attemptBilling(null, perRequest.copy(currency = "EUR"), false).costUsd)
+        assertNull(dev.soven.prismllm.api.attemptBilling(null, price("1"), false).costUsd)
+    }
+
+    @Test
+    fun singleAttemptPreservesKnownZeroAndUnknownThroughFinalization() = runBlocking {
+        val logs = mutableListOf<RequestLogRecord>()
+        val charges = mutableListOf<BigDecimal>()
+        val finalizer = RequestFinalizer(
+            resolvePrice = { error("must not reprice a captured attempt") },
+            settleUsage = { _, _, cost -> charges.add(cost) }, recordMetrics = {}, submitRecord = logs::add,
+            onFailure = { _, _, cause -> throw cause },
+        )
+        val perRequest = price("1").copy(pricingMode = PricingMode.PER_REQUEST, perRequestPrice = BigDecimal.ONE)
+        for (configured in listOf(perRequest, null)) {
+            val attempt = dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord(
+                index = 1, elapsedMs = 2, statusCode = 500,
+                billing = dev.soven.prismllm.api.attemptBilling(null, configured, false),
+            )
+            finalizer.finish(record().copy(statusCode = 502, attempts = listOf(attempt)), lease())
+        }
+        assertEquals(BigDecimal("0.00000000"), logs.first().costAmount)
+        assertEquals("USD", logs.first().costCurrency)
+        assertEquals(PricingMode.PER_REQUEST, logs.first().pricingMode)
+        assertEquals(BigDecimal.ONE, logs.first().perRequestPrice)
+        assertNull(logs.last().costAmount)
+        assertNull(logs.last().costCurrency)
+        assertEquals(listOf(0, 0), charges.map { it.signum() })
+    }
+
+    @Test
+    fun crossChannelCostsUseEachSnapshotAndIgnoreSkippedRoutes() = runBlocking {
+        val usage = dev.soven.prismllm.shared.domain.Usage(10000, 0, null, null, null, 10000)
+        fun attempt(index: Int, rate: String?) = dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord(
+            index = index, elapsedMs = 1, skipped = index == 0,
+            billing = if (index == 0) null else dev.soven.prismllm.api.attemptBilling(usage, rate?.let(::price), index == 2),
+        )
+        val logs = mutableListOf<RequestLogRecord>()
+        val charges = mutableListOf<BigDecimal>()
+        val finalizer = RequestFinalizer(
+            resolvePrice = { error("do not reprice retries") },
+            settleUsage = { _, _, cost -> charges.add(cost) }, recordMetrics = {}, submitRecord = logs::add,
+            onFailure = { _, _, cause -> throw cause },
+        )
+        for (first in listOf("10", null)) {
+            val attempts = listOf(attempt(1, first), attempt(0, null), attempt(2, "2"))
+            finalizer.finish(record().copy(attempts = attempts), lease())
+        }
+        assertEquals(listOf(BigDecimal("0.12000000"), BigDecimal("0.02000000")), charges)
+        assertEquals(charges, logs.map { it.costAmount })
+        assertNull(logs.first().inputPricePerMillion)
+    }
+
     @Test
     fun `resolves price once and shares its snapshot with quota and logs`() = runBlocking {
         var currentPrice = price("1")

@@ -33,8 +33,11 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         createClientKey()
         val id = app.clientKeyRepository.list().single().id
         val period = dailyQuotaPeriod(System.currentTimeMillis())
+        val attempt = dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord(
+            index = 1, elapsedMs = 4, billing = dev.soven.prismllm.api.attemptBilling(null, null, false),
+        )
         val event = app.durableWriteOutbox.requestPayload(
-            requestLog("restore-drill", System.currentTimeMillis()).copy(clientKeyId = id, totalTokens = 17),
+            requestLog("restore-drill", System.currentTimeMillis()).copy(clientKeyId = id, totalTokens = 17, attempts = listOf(attempt)),
             id, period, 17, BigDecimal.ZERO,
         )
         app.close()
@@ -53,7 +56,11 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         pg("pg_restore", "-U", postgres.username, "--exit-on-error", "-d", target, dump)
         val journal = Files.createTempDirectory(source.durableWriteDirectory.parent, "restore-drill")
         Files.newDirectoryStream(source.durableWriteDirectory, "*.event").use { files ->
-            files.forEach { Files.copy(it, journal.resolve(it.fileName)) }
+            files.forEach {
+                val envelope = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(it)) as kotlinx.serialization.json.JsonObject
+                assertEquals("2", envelope["version"].toString())
+                Files.copy(it, journal.resolve(it.fileName))
+            }
         }
         app = GatewayApplication(source.copy(databaseUrl = databaseUrl.replace("/$database", "/$target"), durableWriteDirectory = journal))
         app.databaseFactory.migrate()
@@ -62,6 +69,7 @@ class DurableWriteIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(0, app.durableWriteOutbox.pendingCount())
         assertEquals(17L, app.clientKeyQuotaRepository.usage(id, period).dailyTokens)
         assertEquals("restore-drill", app.requestLogRepository.list(10).single().requestId)
+        assertEquals(attempt, app.requestLogRepository.list(10).single().attempts.single())
         app.durableWriteOutbox.append(event)
         app.replayPendingWrites()
         assertEquals(0, app.durableWriteOutbox.pendingCount())
