@@ -55,6 +55,24 @@ class ChannelHealthTest {
     }
 
     @Test
+    fun `a quiet hour does not mask historical success failure or latency`() {
+        val samples = HealthMetrics(
+            attempts = 2_059, successes = 2_056, failures = 3, lastObservedAt = now - 7_200_000,
+            firstTokenSamples = 2_054, p50FirstTokenMs = 8_300.0, p95FirstTokenMs = 17_300.0,
+        )
+        val from = now - healthWindows.getValue("24h")
+        fun day(metrics: HealthMetrics) = healthState(metrics, true, now, HealthPolicy(), windowStart = from).first
+
+        assertEquals("UNKNOWN", healthState(samples, true, now, HealthPolicy()).first)
+        assertEquals("HEALTHY", day(samples))
+        assertEquals("WARNING", day(samples.copy(p95FirstTokenMs = 31_000.0)))
+        assertEquals("CRITICAL", day(samples.copy(attempts = 100, successes = 80, failures = 20, firstTokenSamples = 80)))
+        assertEquals("HEALTHY", day(samples.copy(lastObservedAt = from)))
+        assertEquals("UNKNOWN", day(samples.copy(lastObservedAt = from - 1)))
+        assertEquals("UNKNOWN", day(samples.copy(lastObservedAt = null)))
+    }
+
+    @Test
     fun `small samples are classified by observed failure rate`() {
         assertEquals("HEALTHY", state(HealthMetrics(attempts = 1, successes = 1, lastObservedAt = now)))
         assertEquals("HEALTHY", state(HealthMetrics(attempts = 7, successes = 7, lastObservedAt = now)))

@@ -172,6 +172,7 @@ data class ChannelHealthReport(
     val window: String, val from: Long, val to: Long,
     val retentionDays: Int, val indexing: Boolean,
     val minimumSamples: Int = ChannelHealthThresholds.MINIMUM_SAMPLES,
+    /** 近 1 小时快照的时效，整体状态使用报告的 [from] 和 [to]。 */
     val staleAfterMs: Long = ChannelHealthThresholds.STALE_AFTER_MS,
     val warningErrorRate: Double = ChannelHealthThresholds.WARNING_ERROR_RATE,
     val criticalErrorRate: Double = ChannelHealthThresholds.CRITICAL_ERROR_RATE,
@@ -191,7 +192,8 @@ data class ChannelHealthDetail(
 )
 
 /**
- * 渠道健康状态的判定顺序：停用 → 无可用凭据 → 无样本或观测过期 → 成功率与延迟。
+ * 渠道健康状态的判定顺序：停用 → 无可用凭据 → 窗口内无有效样本 → 成功率与延迟。
+ * [windowStart] 与查询的起点一致，默认按近 1 小时判定近期状态和告警。
  *
  * `DISABLED` 是运营者主动停用；`NO_CREDENTIALS` 是渠道仍启用、但支持它的凭据全部不可路由
  * （人工停用、永久停用或尚未到期的临时停用），此时渠道接不到任何请求。
@@ -203,11 +205,12 @@ fun healthState(
     now: Long,
     health: HealthPolicy,
     routableCredentials: Int? = null,
+    windowStart: Long = now - ChannelHealthThresholds.STALE_AFTER_MS,
 ): Pair<String, String> = when {
     !enabled -> "DISABLED" to "渠道已停用"
     routableCredentials == 0 -> "NO_CREDENTIALS" to "没有可用的上游凭据"
-    metrics.attempts == 0L -> "UNKNOWN" to "暂无有效样本"
-    metrics.lastObservedAt == null || now - metrics.lastObservedAt > ChannelHealthThresholds.STALE_AFTER_MS -> "UNKNOWN" to "最近一小时无有效样本"
+    metrics.attempts == 0L || metrics.lastObservedAt == null || metrics.lastObservedAt < windowStart ->
+        "UNKNOWN" to "暂无有效样本"
     metrics.failures.toDouble() / metrics.attempts >= ChannelHealthThresholds.CRITICAL_ERROR_RATE ->
         "CRITICAL" to "上游失败率达到 ${ChannelHealthThresholds.CRITICAL_ERROR_RATE.asPercent()}%"
     metrics.failures.toDouble() / metrics.attempts >= ChannelHealthThresholds.WARNING_ERROR_RATE ->
