@@ -479,7 +479,11 @@ internal suspend fun handleProxyRequest(
             state.upstreamReportedModel = null
             state.upstreamCallStarted = false
             state.streamError = null
+            state.upstreamErrorBody = null
+            state.responsesStreamRuleBody = null
             state.hasResponsesJsonOutcome = false
+            state.hasIncompleteResponsesCompletion = false
+            state.errorCode = null
             upstreamProtocol = null
             channelId = candidate.channel.id
             channelName = candidate.channel.name
@@ -746,12 +750,16 @@ internal suspend fun handleProxyRequest(
                     resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     recordKeyOutcome(app, candidate, KeyAttemptSignal.Success, requestId, resources.probeLease)
                 } else {
-                    // 首 token 之后才出现的流异常不算凭据失效，只进入渠道冷却；
-                    // 若未在提交前记账（如 200 流内错误不重试并原样透传给调用方），仍需按规则记一次密钥结果。
-                    resources.recordCooldown { app.candidateCooldown.recordFailure(it, FailureKind.TRANSPORT) }
-                        ?.let { app.metrics.upstreamCooldownStarted(candidate.channel.name, it.reason) }
+                    if (state.hasIncompleteResponsesCompletion) {
+                        // 上游正常结束了流，内层 incomplete 表示生成未完成，不能据此冷却渠道。
+                        resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
+                    } else {
+                        resources.recordCooldown { app.candidateCooldown.recordFailure(it, FailureKind.TRANSPORT) }
+                            ?.let { app.metrics.upstreamCooldownStarted(candidate.channel.name, it.reason) }
+                    }
+                    // 流已交付的上游错误仍独立交给密钥规则处理。
                     val terminalSignal = state.streamError?.toKeyAttemptSignal(state.upstreamStatus)
-                        ?: state.upstreamErrorBody?.let {
+                        ?: (state.responsesStreamRuleBody ?: state.upstreamErrorBody)?.let {
                             KeyAttemptSignal.UpstreamResponse(
                                 statusCode = state.upstreamStatus ?: HttpStatusCode.OK.value,
                                 errorBody = it,
@@ -1414,6 +1422,9 @@ internal class ProxyState {
     var upstreamCallStarted = false
     var streamError: GatewayError? = null
     var hasResponsesJsonOutcome = false
+    var hasIncompleteResponsesCompletion = false
+    /** 仅供密钥规则使用，禁止写入请求日志。 */
+    var responsesStreamRuleBody: String? = null
     var errorCode: String? = null
     /** 搜索代理后续轮次被每日额度拒绝，用于避免将额度拒绝记入密钥故障冷却。 */
     var quotaDenied = false

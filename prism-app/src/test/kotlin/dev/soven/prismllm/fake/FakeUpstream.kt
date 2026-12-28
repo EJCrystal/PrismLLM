@@ -557,6 +557,8 @@ class FakeUpstream {
             val result = when (scenario) {
                 "turn-state-failed" -> """{"status":"failed","error":{"message":"upstream echoed private input"}}"""
                 "turn-state-incomplete" -> """{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}"""
+                "responses-unsupported-output" ->
+                    """{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"image_generation_call"}]}"""
                 else -> RESPONSES_NON_STREAM_BODY
             }
             call.respondText(result, ContentType.Application.Json)
@@ -665,6 +667,14 @@ class FakeUpstream {
                     }
                     "oversized-line-after-content" -> writeSseEvent("response.completed", oversizedPayload())
                     "responses-done" -> writeSseEvent("response.done", RESPONSES_FINAL_EVENT.replace("response.completed", "response.done"))
+                    "responses-completed-incomplete" -> writeSseEvent(
+                        "response.completed",
+                        """{"type":"response.completed","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}""",
+                    )
+                    "responses-extension-error-after-output" -> writeSseEvent(
+                        "response.failed",
+                        """{"type":"response.failed","vendor_marker":"disable_this_key","response":{"status":"failed","error":{"message":"upstream failed"},"output":["generated_content"]}}""",
+                    )
                     "responses-done-incomplete" -> writeSseEvent(
                         "response.done", """{"type":"response.done","response":{"status":"incomplete","error":null}}""",
                     )

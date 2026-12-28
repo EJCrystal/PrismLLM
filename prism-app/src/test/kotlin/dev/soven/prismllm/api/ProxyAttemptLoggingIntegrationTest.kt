@@ -953,6 +953,40 @@ class ProxyAttemptLoggingIntegrationTest {
     }
 
     @Test
+    fun responsesStreamFailureAfterOutputAppliesKeyRulesWithoutLoggingVendorFields() = runBlocking {
+        app.keyAutoDisableRepository.saveSettings(
+            KeyDisablePolicy(rules = listOf(
+                KeyDisableRule(
+                    id = "vendor_disable", name = "扩展字段停用密钥", statusCodes = listOf(200),
+                    bodyPatterns = listOf("disable_this_key"), matchLogic = KeyRuleMatchLogic.AND,
+                    threshold = 1, action = KeyDisableAction.TEMPORARY, disableMinutes = 10,
+                ),
+            )),
+        )
+        testApplication {
+            application { app.install(this) }
+            val modelId = "responses-vendor-disable-after-output"
+            createChannel(
+                modelId, "${fake.baseUrl}/responses-extension-error-after-output/v1",
+                protocol = GatewayProtocol.RESPONSES,
+            )
+            val channel = app.channelRepository.list().single { it.name == "1-$modelId" }
+            val requestId = UUID.randomUUID().toString()
+            val response = client.sendProtocolStreamRequest(modelId, GatewayProtocol.RESPONSES, requestId)
+            assertEquals(HttpStatusCode.OK, response.status)
+            val body = response.bodyAsText()
+            assertTrue(body.contains("response.output_text.delta"), body)
+            assertTrue(body.contains("response.failed"), body)
+            val log = awaitRequestLog(requestId)
+            assertEquals("responses_failed", log.errorCode)
+            assertTrue(log.upstreamErrorBody?.contains("upstream failed") == true)
+            assertFalse(log.upstreamErrorBody.orEmpty().contains("disable_this_key"))
+            assertFalse(log.upstreamErrorBody.orEmpty().contains("generated_content"))
+            assertEquals(ChannelKeyState.AUTO_TEMPORARY, app.channelRepository.find(channel.id)!!.keys.single().state)
+        }
+    }
+
+    @Test
     fun convertedMessagesStreamErrorsRetainUpstreamDiagnostics() = runBlocking {
         testApplication {
             application { app.install(this) }

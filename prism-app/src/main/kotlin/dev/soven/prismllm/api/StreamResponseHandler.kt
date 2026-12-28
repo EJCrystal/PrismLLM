@@ -371,7 +371,7 @@ internal suspend fun proxyWebSocketTurn(
                     recordFirstToken(state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
                 }
                 state.recordStreamMetadata(event, GatewayProtocol.RESPONSES)
-                if (outcome != null) state.recordResponsesOutcome(outcome, event)
+                if (outcome != null) state.recordResponsesStreamOutcome(outcome, event, event.toString())
             }
         }
     } catch (_: TimeoutCancellationException) {
@@ -454,7 +454,9 @@ private class StreamLine(val line: String, private val protocol: GatewayProtocol
     fun markTerminalFailure(state: ProxyState) {
         when (protocol) {
             GatewayProtocol.CHAT_COMPLETIONS -> Unit
-            GatewayProtocol.RESPONSES -> if (outcome != null && json != null) state.recordResponsesOutcome(outcome, json)
+            GatewayProtocol.RESPONSES -> if (outcome != null && json != null && payload != null) {
+                state.recordResponsesStreamOutcome(outcome, json, payload)
+            }
             GatewayProtocol.MESSAGES -> if (type == "error") {
                 state.errorCode = "messages_failed"
                 state.upstreamErrorBody = payload
