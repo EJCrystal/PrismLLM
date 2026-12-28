@@ -1605,21 +1605,32 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val window = call.request.queryParameters["window"] ?: "24h"
             if (window !in healthWindows) throw badRequest("invalid_health_window", "时间范围仅支持 15m、1h、6h、24h、7d、15d、30d")
             val channels = app.channelHealthRepository.listHealthChannelOverviews()
-            val cooldowns = channels.associate { channel ->
+            val enabled = channels.associate { it.id to it.enabled }
+            val credentials = channels.associate { it.id to it.routableCredentials }
+            val retention = app.config.retention.retentionDays
+            fun cooldowns() = channels.associate { channel ->
                 channel.id to app.candidateCooldown.channelCooldownSummary(
-                    channel.id,
-                    channel.keys.map { it.id to it.models },
+                    channel.id, channel.keys.map { it.id to it.models },
                 )
             }
-            call.respond(
-                app.channelHealthRepository.report(
-                    window,
-                    channels.associate { it.id to it.enabled },
-                    app.config.retention.retentionDays,
-                    cooldowns = cooldowns,
-                    routableCredentials = channels.associate { it.id to it.routableCredentials },
-                ),
-            )
+            if (window == "24h" && call.request.queryParameters["compact"] == "true") {
+                val report = app.channelHealthRepository.compactOverview(
+                    enabled, retention, credentials, refresh = call.request.queryParameters["refresh"] == "true",
+                )
+                // 历史统计允许短暂复用，冷却状态始终在返回前现场读取。
+                val current = cooldowns()
+                call.respond(report.copy(channels = report.channels.map { row ->
+                    val cooldown = current.getValue(row.channelId)
+                    row.copy(
+                        cooldownUntil = cooldown.until, cooldownReason = cooldown.reason,
+                        coolingCandidates = cooldown.coolingCandidates, totalCandidates = cooldown.totalCandidates,
+                    )
+                }))
+            } else {
+                call.respond(app.channelHealthRepository.report(
+                    window, enabled, retention, cooldowns = cooldowns(), routableCredentials = credentials,
+                ))
+            }
         }
 
         get("/channels/{id}/health") {

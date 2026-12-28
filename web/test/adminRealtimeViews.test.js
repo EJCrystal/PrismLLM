@@ -58,6 +58,26 @@ describe('提供商和日志实时刷新', () => {
     }
   })
 
+  it('合并连续日志事件并在五秒后保留尾部刷新，手动刷新跳过缓存', async t => {
+    const state = await setup(channels)
+    state.loading.value = false
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+    const modes = []
+    api.getChannelHealth = async (_window, _options, mode) => {
+      modes.push(mode)
+      return { window: '24h', channels: [] }
+    }
+    await state.loadHealth()
+    for (let i = 0; i < 50; i++) state.receiveAdminEvent({ type: 'request-logs' })
+    t.mock.timers.tick(4999)
+    assert.deepEqual(modes, ['compact'])
+    t.mock.timers.tick(1)
+    await Promise.resolve()
+    assert.deepEqual(modes, ['compact', 'compact'])
+    await state.loadHealth(true)
+    assert.equal(modes.at(-1), 'refresh')
+  })
+
   it('日志信号只拉当前筛选首页，不为每条通知重查筛选选项', async () => {
     const state = await setup(logs)
     const calls = []

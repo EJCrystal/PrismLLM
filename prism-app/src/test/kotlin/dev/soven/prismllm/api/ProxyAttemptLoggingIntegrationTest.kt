@@ -595,6 +595,13 @@ class ProxyAttemptLoggingIntegrationTest {
             assertEquals(report.to - 3_600_000, summary.recent!!.from)
             assertEquals("SUCCESS", summary.recentAttempts.single().outcome)
             assertEquals(modelId, summary.recentAttempts.single().upstreamModel)
+            val compactResponse = healthGet("/admin/api/channel-health?window=24h&compact=true")
+            val compact = Json.decodeFromString<ChannelHealthReport>(compactResponse.bodyAsText())
+            val listRow = compact.channels.single { it.channelId == channel.id }
+            assertEquals(summary.metrics.successRate, listRow.metrics.successRate)
+            assertEquals(summary.recentAttempts, listRow.recentAttempts)
+            assertEquals(summary.totalCandidates, listRow.totalCandidates)
+            assertEquals(0, listRow.requests.requests)
             val detailResponse = healthGet("/admin/api/channels/${channel.id}/health?window=7d")
             assertEquals(HttpStatusCode.OK, detailResponse.status)
             assertEquals("no-store", detailResponse.headers["Cache-Control"])

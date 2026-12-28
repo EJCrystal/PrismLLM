@@ -191,6 +191,8 @@ const healthTarget = ref<Channel | null>(null)
 const healthLoading = ref(false)
 const healthError = ref('')
 let healthRevision = 0
+let nextEventRefreshAt = 0
+let eventRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let healthController: AbortController | null = null
 const healthByChannel = computed(() => new Map(healthReport.value?.window === healthWindow ? healthReport.value.channels.map(row => [row.channelId, row]) : []))
 const healthDisplayByChannel = computed(() => new Map(healthDisplayReport.value?.window === healthWindow ? healthDisplayReport.value.channels.map(row => [row.channelId, row]) : []))
@@ -270,9 +272,9 @@ function openHealthAction(action: 'test' | 'policy' | 'edit', keyId?: string) {
 }
 function onCloseHealthModal(changed = false) {
   healthTarget.value = null
-  if (changed) void loadHealth()
+  if (changed) void loadHealth(true)
 }
-async function loadHealth() {
+async function loadHealth(force = false) {
   healthController?.abort()
   const controller = new AbortController()
   healthController = controller
@@ -280,7 +282,7 @@ async function loadHealth() {
   const request = ++healthRevision
   healthLoading.value = true
   try {
-    const result = await api.getChannelHealth(healthWindow, { signal: controller.signal })
+    const result = await api.getChannelHealth(healthWindow, { signal: controller.signal }, force ? 'refresh' : 'compact')
     if (request === healthRevision) {
       healthReport.value = result
       healthDisplayReport.value = result
@@ -298,11 +300,15 @@ async function loadHealth() {
   } finally {
     clearTimeout(timer)
     if (healthController === controller) healthController = null
-    if (request === healthRevision) healthLoading.value = false
+    if (request === healthRevision) {
+      nextEventRefreshAt = Date.now() + 5_000
+      healthLoading.value = false
+    }
   }
 }
 onBeforeUnmount(() => {
   listDisposed = true
+  clearTimeout(eventRefreshTimer)
   healthRevision++
   healthController?.abort()
   healthController = null
@@ -1030,7 +1036,7 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
     const index = channels.value.findIndex((item) => item.id === channel.id)
     if (index >= 0) channels.value[index] = updated
     clearUpstreamModelCache(channel.id)
-    if (!listDisposed) void loadHealth()
+    if (!listDisposed) void loadHealth(true)
     notify(`提供商「${channel.name}」已${enabled ? '启用' : '停用'}`, 'success')
   } catch (cause) {
     notify(errorMessage(cause), 'error')
@@ -1043,7 +1049,7 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
 
 type VersionObserver = (version: string | null) => void
 
-async function loadChannels(request: number, onProviderVersion?: VersionObserver): Promise<void> {
+async function loadChannels(request: number, onProviderVersion?: VersionObserver, forceHealth = false): Promise<void> {
   loading.value = true
   error.value = ''
   try {
@@ -1063,7 +1069,7 @@ async function loadChannels(request: number, onProviderVersion?: VersionObserver
     }
     // 关闭自动刷新时相对时间不会自动推进；数据加载后校准，避免“x 分钟前”停留在旧时钟。
     relativeNow.value = Date.now()
-    void loadHealth()
+    void loadHealth(forceHealth)
   } catch (cause) {
     if (request === listRevision) error.value = errorMessage(cause)
   } finally {
@@ -1123,7 +1129,7 @@ let initialLoad: Promise<boolean> | undefined
 async function load(mode: 'initial' | 'poll' | 'reload' = 'reload'): Promise<boolean> {
   const request = ++listRevision
   const observe = mode === 'initial' ? (version: string | null) => initialVersions.push(version) : undefined
-  const list = loadChannels(request, observe)
+  const list = loadChannels(request, observe, mode === 'reload')
   // 只有定时轮询复用在途请求。写入、手动刷新和实时变更必须读取新价格。
   if (mode !== 'poll' || !priceRead) void loadPrices('all', observe)
   await list
@@ -1699,12 +1705,21 @@ const autoRefreshPaused = computed(() => Boolean(
 let pendingProviderRefresh = false
 let pendingHealthRefresh = false
 async function flushRealtimeRefresh(): Promise<void> {
-  if (!realtimeEnabled.value || document.hidden || loading.value || autoRefreshPaused.value) return
+  if (listDisposed || !realtimeEnabled.value || document.hidden || loading.value || autoRefreshPaused.value) return
   if (pendingProviderRefresh) {
     pendingProviderRefresh = false
     pendingHealthRefresh = false
     await refresh()
   } else if (pendingHealthRefresh && !healthLoading.value) {
+    // 合并高频日志通知，最后一条仍会在短缓存过期后刷新。
+    const remaining = nextEventRefreshAt - Date.now()
+    if (remaining > 0) {
+      eventRefreshTimer ??= setTimeout(() => {
+        eventRefreshTimer = undefined
+        void flushRealtimeRefresh()
+      }, remaining)
+      return
+    }
     pendingHealthRefresh = false
     await loadHealth()
   }
@@ -1823,7 +1838,7 @@ onMounted(() => {
           <button v-if="hasChannelFilters" type="button" class="filter-reset" @click="channelStatusFilter = 'all'; channelModelFilter = ''; channelNameFilter = ''; healthFilter = ''; healthSort = ''">清除筛选</button>
         </div>
       </div>
-      <ErrorState v-if="healthError" title="健康度读取失败" :message="healthError" :busy="healthLoading" @retry="loadHealth" />
+      <ErrorState v-if="healthError" title="健康度读取失败" :message="healthError" :busy="healthLoading" @retry="loadHealth(true)" />
       <p v-if="healthReport?.indexing" class="muted small health-indexing-note" role="status">正在分批补齐历史健康度；完成后会自动更新。</p>
       <TablePlaceholder
         v-if="(loading && !refreshing) || providerItems.length === 0"

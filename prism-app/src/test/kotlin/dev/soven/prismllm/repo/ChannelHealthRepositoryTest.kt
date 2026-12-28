@@ -18,6 +18,8 @@ import dev.soven.prismllm.requestlog.infra.ChannelHealthRepository
 import dev.soven.prismllm.requestlog.persistence.RequestLogRepository
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.shared.crypto.CredentialCipher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.AfterAll
@@ -503,6 +505,30 @@ class ChannelHealthRepositoryTest {
         assertEquals("NO_CREDENTIALS", health.report(
             "24h", mapOf("a" to true), 30, now, routableCredentials = mapOf("a" to 0),
         ).channels.single().recent!!.state)
+    }
+
+    @Test
+    fun compactOverviewSharesStatisticsButHonorsRefreshExpiryAndConfiguration() = runBlocking {
+        logs.insert(log(listOf(attempt("a"))))
+        suspend fun compact(at: Long = now, count: Int = 1, refresh: Boolean = false) =
+            health.compactOverview(mapOf("a" to true), 30, mapOf("a" to count), refresh, at)
+        val full = health.report("24h", mapOf("a" to true), 30, now).channels.single()
+        val concurrent = List(6) { async { compact() } }.awaitAll()
+        assertTrue(concurrent.all { it === concurrent.first() })
+        val summary = concurrent.first().channels.single()
+        assertEquals(full.recentAttempts, summary.recentAttempts)
+        assertEquals(full.metrics.p95FirstTokenMs, summary.metrics.p95FirstTokenMs)
+        assertEquals(full.state, summary.state)
+        assertEquals(0, summary.requests.requests)
+        assertNull(summary.metrics.p95TotalMs)
+        logs.insert(log(listOf(attempt("a", 503)), failed = true))
+        assertEquals(1, compact(now + 4999).channels.single().metrics.attempts)
+        assertEquals(2, compact(now + 5000).channels.single().metrics.attempts)
+        assertEquals("NO_CREDENTIALS", compact(now + 5001, count = 0).channels.single().state)
+        assertEquals("CRITICAL", compact(now + 5002).channels.single().state)
+        logs.insert(log(listOf(attempt("a"))))
+        assertEquals(3, compact(now + 5003, refresh = true).channels.single().metrics.attempts)
+        assertTrue(health.compactOverview(emptyMap(), 30, emptyMap(), now = now + 5004).channels.isEmpty())
     }
 
     @Test

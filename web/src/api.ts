@@ -225,7 +225,12 @@ export const api = {
   listChannels: (options: RequestOptions = {}) => requestList<Channel>('/channels', options),
   getRuntimeStatus: (options: RequestOptions = {}) => request<RuntimeStatus>('/runtime-status', options),
   getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),
-  getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthReport>('/channel-health?' + new URLSearchParams({ window }), options, 2),
+  getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}, mode?: 'compact' | 'refresh') => {
+    const query = new URLSearchParams({ window })
+    if (mode) query.set('compact', 'true')
+    if (mode === 'refresh') query.set('refresh', 'true')
+    return request<ChannelHealthReport>('/channel-health?' + query, options, 2)
+  },
   getChannelHealthDetail: (id: string, window: HealthWindow = '24h', options: RequestOptions = {}) => request<ChannelHealthDetail>(`/channels/${encodeURIComponent(id)}/health?` + new URLSearchParams({ window }), options, 2),
   clearChannelCooldown: (id: string, payload: { scope: 'channel' | 'key' | 'candidate'; keyId?: string; upstreamModel?: string }, options: RequestOptions = {}) =>
     request<null>(`/channels/${encodeURIComponent(id)}/cooldown/clear`, { ...options, method: 'POST', body: JSON.stringify(payload) }),
