@@ -4,8 +4,8 @@
   "project": "https://github.com/Ikaleio/lm-detector",
   "license": "MIT",
   "detector_file": "shared_detector.bin",
-  "detector_sha256": "3910a6041914fdcee18b55bbd7e210a1d59164087365d81e934023549a8b0a82",
-  "bank_built_at": "2026-12-22T07:32:45.044Z",
+  "detector_sha256": "687a5804fc184ea7f714825363e85f2e4a94cd57f0d0d59c41dcc11ecf275512",
+  "bank_built_at": "2026-12-27T08:59:18.383Z",
   "reference_schema": "robust-number-fingerprint-bank"
  },
  "models": [
@@ -630,6 +630,13 @@
    "display_name": "kimi-k3.2-flash",
    "family": "kimi",
    "family_name": "Kimi",
+   "response_count": 72
+  },
+  {
+   "id": "hy4.1-flash",
+   "display_name": "hy4.1-flash",
+   "family": "hunyuan",
+   "family_name": "Hunyuan",
    "response_count": 72
   }
  ]
