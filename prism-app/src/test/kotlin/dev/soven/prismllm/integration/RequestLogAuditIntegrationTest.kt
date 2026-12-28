@@ -567,7 +567,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("115", result.getString(1))
+                        assertEquals("116", result.getString(1))
                     }
                     statement.executeQuery(
                         "select count(*) from information_schema.tables where table_name in ('redaction_hits', 'redaction_request_logs', 'redaction_settings')",
@@ -1285,7 +1285,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("115", result.getString(1))
+                        assertEquals("116", result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at, request_passthrough, request_passthrough_headers, responses_websocket from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1850,7 +1850,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         "select version from flyway_schema_history where success order by installed_rank desc limit 1",
                     ).use { result ->
                         assertTrue(result.next())
-                        assertEquals("115", result.getString(1))
+                        assertEquals("116", result.getString(1))
                     }
                 }
             }
@@ -1864,7 +1864,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
     fun `database factory applies pending migrations out of order`() {
         val databaseName = createMigrationDatabase("migration_out_of_order")
         val url = migrationDatabaseUrl(databaseName)
-        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115")
+        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116")
         val migrations = copyMigrationsExcluding(*versionsPending.toTypedArray())
         try {
             Flyway.configure()
@@ -1947,6 +1947,42 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("SELECT model_id FROM client_key_allowed_models WHERE client_key_id='legacy'").use { result ->
                         assertTrue(result.next()); assertEquals("Model-A", result.getString(1))
+                    }
+                }
+            }
+        } finally {
+            dropDatabaseQuietly(databaseName)
+        }
+    }
+
+    @Test
+    fun v116RepairsOnlyVerifiableAttemptOutcomes() {
+        val databaseName = createMigrationDatabase("migration_v116")
+        val url = migrationDatabaseUrl(databaseName)
+        try {
+            migrateTo(url, "115")
+            DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeUpdate("""
+                        insert into request_logs (request_id, alias, status_code, total_ms, created_at, attempts_json) values
+                        ('socket', 'test', 101, 1, 1, '[{"index":1,"channelId":"a","statusCode":101,"forwardingMode":"websocket","committed":true}]'),
+                        ('cancelled', 'test', 200, 1, 2, '[{"index":1,"channelId":"a","errorCode":"responses_cancelled"}]'),
+                        ('broken', 'test', 101, 1, 3, 'not json'),
+                        ('unfinished', 'test', 101, 1, 4, '[{"index":1,"channelId":"a","statusCode":101,"forwardingMode":"websocket","committed":false}]')
+                    """.trimIndent())
+                    statement.executeUpdate("""
+                        insert into request_attempts (log_id, attempt_index, channel_id, outcome, error_code, status_code, elapsed_ms, created_at)
+                        select id, 1, 'a', 'FAILURE', case when request_id = 'cancelled' then 'responses_cancelled' end,
+                               status_code, total_ms, created_at from request_logs
+                    """.trimIndent())
+                }
+            }
+            migrateTo(url)
+            DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("select outcome from request_attempts order by created_at").use { result ->
+                        val outcomes = buildList { while (result.next()) add(result.getString(1)) }
+                        assertEquals(listOf("SUCCESS", "EXCLUDED", "FAILURE", "FAILURE"), outcomes)
                     }
                 }
             }
