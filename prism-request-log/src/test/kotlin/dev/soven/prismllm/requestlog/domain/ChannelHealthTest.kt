@@ -13,6 +13,26 @@ class ChannelHealthTest {
         assertEquals(attempt, Json.decodeFromString(HealthRecentAttempt.serializer(), compact))
     }
 
+    @Test
+    fun websocketTurnsAndOutputLimitsUseGenerationOutcome() {
+        val socket = UpstreamAttemptRecord(index = 1, elapsedMs = 8, statusCode = 101,
+            forwardingMode = "websocket", committed = true)
+        assertEquals(AttemptOutcome.SUCCESS, attemptOutcome(socket))
+        assertEquals(AttemptOutcome.FAILURE, attemptOutcome(socket.copy(committed = false)))
+        assertEquals(AttemptOutcome.FAILURE, attemptOutcome(socket.copy(forwardingMode = null)))
+        assertEquals(AttemptOutcome.FAILURE, attemptOutcome(socket.copy(errorCode = "responses_failed")))
+        assertEquals(AttemptOutcome.FAILURE, attemptOutcome(socket.copy(upstreamErrorStatusCode = 429)))
+        for (attempt in listOf(socket, socket.copy(statusCode = 200, forwardingMode = null))) {
+            val incomplete = attempt.copy(errorCode = "responses_incomplete")
+            assertEquals(AttemptOutcome.FAILURE, attemptOutcome(incomplete))
+            val limited = incomplete.copy(outputLimitReached = true)
+            assertEquals(AttemptOutcome.EXCLUDED, attemptOutcome(limited))
+            assertEquals(AttemptOutcome.FAILURE, attemptOutcome(limited.copy(upstreamErrorCode = "overloaded")))
+            assertEquals(AttemptOutcome.EXCLUDED, attemptOutcome(attempt.copy(errorCode = "responses_cancelled")))
+            assertEquals(AttemptOutcome.EXCLUDED, attemptOutcome(attempt.copy(errorCode = "daily_cost_quota_exceeded")))
+        }
+    }
+
     private val now = 1_800_000_000_000L
 
     private val policy = HealthPolicy(slowFirstTokenMs = 2_000, slowP50FirstTokenMs = 500)

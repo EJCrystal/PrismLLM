@@ -1,6 +1,7 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.protocol.ResponsesOutcome
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -9,7 +10,13 @@ private val diagnosticFields = setOf(
     "type", "id", "status", "error", "incomplete_details", "code", "message", "param", "sequence_number",
 )
 
-internal fun ProxyState.recordResponsesOutcome(outcome: ResponsesOutcome) {
+internal fun ProxyState.recordResponsesOutcome(outcome: ResponsesOutcome, event: JsonObject) {
+    if (outcome == ResponsesOutcome.INCOMPLETE) {
+        val response = event["response"] as? JsonObject ?: event
+        val details = response["incomplete_details"] as? JsonObject
+        outputLimitReached = (event["error"] ?: JsonNull) == JsonNull && (response["error"] ?: JsonNull) == JsonNull &&
+            (details?.get("reason") as? JsonPrimitive)?.contentOrNull == "max_output_tokens"
+    }
     errorCode = when (outcome) {
         ResponsesOutcome.COMPLETED -> return
         ResponsesOutcome.CANCELLED -> "responses_cancelled"
@@ -19,7 +26,7 @@ internal fun ProxyState.recordResponsesOutcome(outcome: ResponsesOutcome) {
 }
 
 internal fun ProxyState.recordResponsesStreamOutcome(outcome: ResponsesOutcome, event: JsonObject, payload: String) {
-    recordResponsesOutcome(outcome)
+    recordResponsesOutcome(outcome, event)
     if (outcome == ResponsesOutcome.COMPLETED || outcome == ResponsesOutcome.CANCELLED) return
     val type = (event["type"] as? JsonPrimitive)?.contentOrNull
     hasIncompleteResponsesCompletion = outcome == ResponsesOutcome.INCOMPLETE &&

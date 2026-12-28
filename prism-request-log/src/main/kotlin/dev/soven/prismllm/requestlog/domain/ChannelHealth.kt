@@ -5,17 +5,27 @@ import kotlinx.serialization.Serializable
 
 enum class AttemptOutcome { SUCCESS, FAILURE, EXCLUDED }
 
-/** Cancelled clients and invalid request parameters are not provider outages. */
+private val excludedErrors = setOf(
+    "client_cancelled", "client_disconnect", "responses_cancelled",
+    "protocol_conversion_failed", "protocol_conversion_unsupported",
+    "quota_settlement_pending", "key_rate_limit_exceeded", "upstream_key_rate_limit_exceeded",
+    "daily_request_quota_exceeded", "daily_token_quota_exceeded", "daily_cost_quota_exceeded",
+)
+
+/** 健康度、候选评分与告警共享此口径。按次计费另由实际生成结果决定。 */
 fun attemptOutcome(attempt: UpstreamAttemptRecord): AttemptOutcome {
-    if (attempt.skipped) return AttemptOutcome.EXCLUDED
-    if (attempt.errorCode in setOf("client_cancelled", "client_disconnect", "protocol_conversion_failed", "protocol_conversion_unsupported")) {
-        return AttemptOutcome.EXCLUDED
-    }
+    if (attempt.skipped || attempt.errorCode in excludedErrors) return AttemptOutcome.EXCLUDED
     val status = attempt.upstreamErrorStatusCode ?: attempt.statusCode
     if ((status == 400 || status == 422) && !attempt.retryable) return AttemptOutcome.EXCLUDED
-    return if (status in 200..299 && attempt.errorCode == null && attempt.upstreamErrorCode == null) {
-        AttemptOutcome.SUCCESS
-    } else AttemptOutcome.FAILURE
+    if (attempt.upstreamErrorCode != null) return AttemptOutcome.FAILURE
+    val completedSocket = status == 101 && attempt.forwardingMode == "websocket" &&
+        attempt.committed && attempt.upstreamErrorStatusCode == null
+    if (status !in 200..299 && !completedSocket) return AttemptOutcome.FAILURE
+    return when (attempt.errorCode) {
+        null -> AttemptOutcome.SUCCESS
+        "responses_incomplete" -> if (attempt.outputLimitReached) AttemptOutcome.EXCLUDED else AttemptOutcome.FAILURE
+        else -> AttemptOutcome.FAILURE
+    }
 }
 
 val healthWindows = linkedMapOf("24h" to 86_400_000L, "7d" to 7 * 86_400_000L, "15d" to 15 * 86_400_000L, "30d" to 30 * 86_400_000L)

@@ -111,6 +111,8 @@ data class UpstreamAttemptRecord(
     val modelRewritten: Boolean? = null,
     val billing: AttemptBilling? = null,
     val forwarding: ForwardingDetails? = null,
+    /** 仅保留已确认的输出上限标记，供历史回放分类。 */
+    val outputLimitReached: Boolean = false,
 )
 
 /** 只保存计价所需的数量与十进制快照，缺少报价、缺少用量和已知零价可区分。 */

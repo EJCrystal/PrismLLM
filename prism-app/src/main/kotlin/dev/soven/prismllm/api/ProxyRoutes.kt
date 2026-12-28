@@ -483,6 +483,7 @@ internal suspend fun handleProxyRequest(
             state.responsesStreamRuleBody = null
             state.hasResponsesJsonOutcome = false
             state.hasIncompleteResponsesCompletion = false
+            state.outputLimitReached = false
             state.errorCode = null
             upstreamProtocol = null
             channelId = candidate.channel.id
@@ -577,6 +578,7 @@ internal suspend fun handleProxyRequest(
                     forwardingMode = plan.mode,
                     modelRewritten = plan.modelRewritten,
                     forwarding = forwarding,
+                    outputLimitReached = state.outputLimitReached,
                     billing = attemptBilling(state.attemptUsage, resolvedPricing, attemptSucceeded, amount),
                 )
                 attemptEvents += attempt
@@ -1423,6 +1425,7 @@ internal class ProxyState {
     var streamError: GatewayError? = null
     var hasResponsesJsonOutcome = false
     var hasIncompleteResponsesCompletion = false
+    var outputLimitReached = false
     /** 仅供密钥规则使用，禁止写入请求日志。 */
     var responsesStreamRuleBody: String? = null
     var errorCode: String? = null

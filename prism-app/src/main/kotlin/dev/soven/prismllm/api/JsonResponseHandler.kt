@@ -77,7 +77,7 @@ internal suspend fun proxyJson(
                     val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                     if (upstreamProtocol == GatewayProtocol.RESPONSES && json != null) {
                         state.hasResponsesJsonOutcome = true
-                        state.recordResponsesOutcome(ResponsesOutcome.fromEvent(json) ?: ResponsesOutcome.fromBody(json))
+                        state.recordResponsesOutcome(ResponsesOutcome.fromEvent(json) ?: ResponsesOutcome.fromBody(json), json)
                     }
                     state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
                     val parsedUsage = runCatching {

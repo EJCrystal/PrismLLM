@@ -215,6 +215,10 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
             val encoded = dev.soven.prismllm.requestlog.infra.UpstreamAttemptCodec.encode(log.attempts)
             assertTrue(listOf("local-state", "private=true", "x-secret", "upstream-secret").none { it in encoded })
         }
+        val metrics = app.channelHealthRepository.report("24h", mapOf(native.id to true), 30,
+            now = System.currentTimeMillis() + 1).channels.single().metrics
+        assertEquals(2L, metrics.successes)
+        assertEquals(0L, metrics.failures)
         assertEquals(2, logs.map { it.requestId }.distinct().size)
         assertTrue(logs.all { it.channelId == native.id && it.totalTokens == 6L && it.errorCode == null })
         assertTrue(app.upstreamOccupancy.snapshot().isEmpty())
@@ -342,7 +346,7 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
     fun cancellationAndDisconnectReleaseTurnResources() = withServers {
-        channel()
+        val native = channel()
         val key = createClientKey(ClientKeyQuotaLimits(maxConcurrentRequests = 1))
         val cancel = """{ "type": "response.cancel", "response_id": "resp_1" }"""
         val hold = create.replace("你好", "hold")
@@ -362,6 +366,10 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         assertTrue(app.requestLimitService.clientKeyOccupancy().values.all { it == 0 })
         assertEquals(listOf(hold, cancel, create, hold), frames.toList())
         assertTrue(app.upstreamOccupancy.snapshot().isEmpty())
+        val metrics = app.channelHealthRepository.report("24h", mapOf(native.id to true), 30,
+            now = System.currentTimeMillis() + 1).channels.single().metrics
+        assertEquals(1L, metrics.successes)
+        assertEquals(2L, metrics.excluded)
         assertEquals(setOf("responses_cancelled", null, "client_disconnect"), app.requestLogRepository.list(10).map { it.errorCode }.toSet())
     }
 
