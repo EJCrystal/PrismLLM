@@ -137,6 +137,7 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
                                 "Call prism_probe once." in text -> send("""{"type":"response.completed","response":{"id":"resp_tool","output":[{"type":"function_call","name":"prism_probe","call_id":"call_7"}]}}""")
                                 "full-output-probe" in text -> send("""{"type":"response.completed","response":{"id":"resp_1","output_text":"OK"}}""")
                                 "empty-probe" in text -> send("""{"type":"response.completed","response":{}}""")
+                                "nested-ws-failure" in text -> send("""{"type":"response.done","response":{"id":"resp_failed","status":"failed","error":{"message":"upstream failed"}}}""")
                                 "disconnect" in text -> return@webSocket
                                 "hold" in text -> send(created)
                                 "reject" in text -> send("""{"type":"error","error":{"message":"limit"}}""")
@@ -155,6 +156,25 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         } finally {
             gateway.stop(0, 1_000)
             upstream.stop(0, 1_000)
+        }
+    }
+
+    @Test
+    fun failedDoneEventIsFreeAndCannotBeContinued() = withServers {
+        val native = channel()
+        app.modelPriceRepository.create(channelId = native.id, upstreamModel = "m1", currency = "USD",
+            inputPricePerMillion = java.math.BigDecimal.ZERO, outputPricePerMillion = java.math.BigDecimal.ZERO, cachedInputPricePerMillion = null,
+            pricingMode = dev.soven.prismllm.pricing.domain.PricingMode.PER_REQUEST, perRequestPrice = java.math.BigDecimal("0.05"))
+        connect(createClientKey()).use { client ->
+            client.send(create.replace("你好", "nested-ws-failure"))
+            assertTrue(client.receive().contains("failed"))
+            awaitRequestLogCount(1)
+            val log = app.requestLogRepository.list(1).single()
+            client.send("""{"type":"response.create","model":"m1","previous_response_id":"resp_failed","input":"next"}""")
+            val next = client.receive()
+            assertEquals("responses_failed", log.errorCode)
+            assertEquals(java.math.BigDecimal("0.00000000"), log.costAmount)
+            assertTrue(next.contains("previous_response_not_found"))
         }
     }
 

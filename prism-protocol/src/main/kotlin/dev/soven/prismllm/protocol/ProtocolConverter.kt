@@ -15,6 +15,8 @@ interface ProtocolConverter {
 interface ProtocolStreamConverter {
     val failed: Boolean
     fun feed(line: String): List<String>
+    /** 复用网关对单行 data 的解析。多行事件仍由转换器在空行处拼接。 */
+    fun feed(line: String, parsed: JsonObject?): List<String> = feed(line)
     fun finish(): List<String>
     fun fail(message: String): List<String>
 }

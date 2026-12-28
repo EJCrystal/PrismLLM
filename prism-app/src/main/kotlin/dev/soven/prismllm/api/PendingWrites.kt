@@ -58,14 +58,16 @@ internal class PendingWrites {
         }
     }
 
-    @Synchronized
     fun add(file: String, event: DurableWritePayload) {
-        ordered[file] = event
-        byId.getOrPut(event.id) { linkedSetOf() }.add(file)
-        if (event.kind == "outcome" && event.keyId != null) {
+        val waiter = synchronized(this) {
+            ordered[file] = event
+            byId.getOrPut(event.id) { linkedSetOf() }.add(file)
+            for (window in windows(event)) byWindow.getOrPut(window) { linkedSetOf() }.add(file)
+            if (event.kind != "outcome" || event.keyId == null) return
             outcomes.getOrPut(event.keyId) { linkedSetOf() }.add(file)
+            if (event.signalType != "success") drained.remove(event.keyId) else null
         }
-        for (window in windows(event)) byWindow.getOrPut(window) { linkedSetOf() }.add(file)
+        waiter?.complete(OutcomeWait.FAILURE_PENDING)
     }
 
     @Synchronized

@@ -89,6 +89,7 @@ object RequestAttempts : Table("request_attempts") {
     val statusCode = integer("status_code").nullable()
     val firstTokenMs = long("first_token_ms").nullable()
     val elapsedMs = long("elapsed_ms")
+    val outputTokensPerAttempt = bool("output_tokens_per_attempt").default(false)
     val outputTokens = long("output_tokens").nullable()
     val createdAt = long("created_at")
     override val primaryKey = PrimaryKey(logId, attemptIndex)

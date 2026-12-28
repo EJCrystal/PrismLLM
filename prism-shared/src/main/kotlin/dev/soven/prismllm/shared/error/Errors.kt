@@ -19,10 +19,12 @@ class GatewayError(
     val retryAfterMs: Long? = null,
     val upstreamStatus: Int? = null,
     val nativeResponseBody: String? = null,
-    /** 仅用于密钥规则匹配与审计的内部错误体，已截断，不返回调用方、不落请求日志。 */
+    /** 传给密钥规则匹配的上游错误体，不直接返回给调用方。 */
     val upstreamErrorBody: String? = null,
     /** 上游只是读不懂请求形状（如 422、未知角色/字段）；可故障转移，但不冷却当前渠道。 */
     val shapeRefused: Boolean = false,
+    /** 请求日志使用的诊断正文，写入前由调用方脱敏和截断。 */
+    val upstreamDiagnosticBody: String? = upstreamErrorBody,
 ) : RuntimeException(message)
 
 /**

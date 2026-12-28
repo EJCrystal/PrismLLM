@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.channel.domain.key.KeyRuleRequestAction
 import dev.soven.prismllm.protocol.MAX_PROTOCOL_EVENT_BYTES
@@ -52,9 +53,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
 /** 转发流式响应，提交前保留候选切换能力，提交后只完成当前流。 */
 internal suspend fun proxyStream(
@@ -116,13 +114,14 @@ internal suspend fun proxyStream(
                     val prefix = SsePrefix(app.config.ssePrefixLimitBytes)
                     val firstDataLine = try {
                         withTimeout(app.config.firstTokenTimeoutMs) {
-                            var found: String? = null
+                            var found: StreamLine? = null
                             while (found == null) {
                                 val next = readProtocolLine(upstream, maxLineBytes) ?: break
-                                recordReportedModel(next, state, upstreamProtocol)
+                                val frame = StreamLine(next, upstreamProtocol)
+                                frame.recordMetadata(state)
                                 if (upstreamProtocol == GatewayProtocol.RESPONSES) {
                                     responsesStreamPreCommitException(
-                                        next,
+                                        frame,
                                         retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
                                     )?.let { error ->
                                         val (resolvedError, matchedAction) = resolveRequestRuleAction(app, candidate, error, state)
@@ -137,18 +136,17 @@ internal suspend fun proxyStream(
                                             }
                                         }
                                         if (shouldAbortAndThrow) {
-                                            recordUsage(next, state, upstreamProtocol)
                                             upstream.cancel(resolvedError)
                                             throw resolvedError
                                         }
                                     }
                                 }
                                 if (
-                                    ((upstreamProtocol == GatewayProtocol.MESSAGES && isAnthropicStreamError(next)) ||
-                                        (upstreamProtocol == GatewayProtocol.GEMINI && isGeminiStreamError(next)))
+                                    ((upstreamProtocol == GatewayProtocol.MESSAGES && frame.type == "error") ||
+                                        (upstreamProtocol == GatewayProtocol.GEMINI && frame.geminiError))
                                 ) {
-                                    val rawError = if (upstreamProtocol == GatewayProtocol.GEMINI) geminiStreamException(next)
-                                        else anthropicStreamException(next)
+                                    val rawError = if (upstreamProtocol == GatewayProtocol.GEMINI) geminiStreamException(frame)
+                                        else anthropicStreamException(frame)
                                     val (error, matchedAction) = resolveRequestRuleAction(app, candidate, rawError, state)
                                     state.streamError = error
                                     val shouldAbort = when (matchedAction) {
@@ -161,8 +159,8 @@ internal suspend fun proxyStream(
                                         throw error
                                     }
                                 }
-                                if (next.trim().startsWith("data:") && isFirstStreamData(next, upstreamProtocol)) {
-                                    found = next
+                                if (frame.startsStream) {
+                                    found = frame
                                 } else {
                                     prefix.add(next)
                                 }
@@ -191,7 +189,7 @@ internal suspend fun proxyStream(
 
                     val completion = CompletableDeferred<Unit>()
                     try {
-                        if (state.streamError == null) {
+                        if (state.streamError == null && !firstDataLine.responsesFailed) {
                             call.forwardPassthroughResponseHeaders(candidate, protocol, response)
                         }
                         call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
@@ -231,26 +229,25 @@ internal suspend fun proxyStream(
                                     try {
                                         var sawDone = false
                                         var streamFailure: GatewayError? = null
-                                        var lastDataLine: String? = null
-                                        for (line in prefix.lines + firstDataLine) {
-                                            if (converter != null && line.trim().startsWith("data:")) lastDataLine = line
+                                        // 前缀只保存原文，元数据已在提交前提取，避免重复解析或保留大量 JSON 对象。
+                                        for (line in prefix.lines) {
                                             converter?.feed(line)?.forEach { emitLine(it) } ?: emitLine(line)
-                                            if (converter?.failed == true) {
-                                                lastDataLine?.let { markTerminalStreamFailure(it, upstreamProtocol, state) }
-                                                if (state.errorCode == null) state.errorCode = "protocol_conversion_failed"
-                                                break
-                                            }
-                                            markFirstToken(line, upstreamProtocol, state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
-                                            recordUsage(line, state, upstreamProtocol)
-                                            if (isStreamDone(line, upstreamProtocol)) {
-                                                markTerminalStreamFailure(line, upstreamProtocol, state)
-                                                emitLine("")
-                                                sawDone = true
-                                                if (upstreamProtocol != GatewayProtocol.GEMINI) break
-                                            }
+                                            if (converter?.failed == true) break
                                         }
                                         prefix.clear()
-                                        if (converter?.failed != true && (!sawDone || upstreamProtocol == GatewayProtocol.GEMINI)) {
+                                        suspend fun forward(frame: StreamLine): Boolean {
+                                            converter?.feed(frame.line, frame.json)?.forEach { emitLine(it) } ?: emitLine(frame.line)
+                                            if (frame.firstToken && converter?.failed != true) {
+                                                recordFirstToken(state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
+                                            }
+                                            if (frame.done) {
+                                                frame.markTerminalFailure(state)
+                                                emitLine("")
+                                                sawDone = true
+                                            }
+                                            return converter?.failed != true && (!frame.done || upstreamProtocol == GatewayProtocol.GEMINI)
+                                        }
+                                        if (converter?.failed != true && forward(firstDataLine)) {
                                             while (true) {
                                                 val line = try {
                                                     withTimeout(app.config.idleTimeoutMs) {
@@ -269,28 +266,14 @@ internal suspend fun proxyStream(
                                                     converter?.fail(e.message)?.forEach { emitLine(it) }
                                                     break
                                                 } ?: break
-                                                recordReportedModel(line, state, upstreamProtocol)
-                                                if (converter != null && line.trim().startsWith("data:")) lastDataLine = line
-                                                converter?.feed(line)?.forEach { emitLine(it) } ?: emitLine(line)
-                                                if (converter?.failed == true) {
-                                                    lastDataLine?.let { markTerminalStreamFailure(it, upstreamProtocol, state) }
-                                                    if (state.errorCode == null) state.errorCode = "protocol_conversion_failed"
-                                                    break
-                                                }
-                                                markFirstToken(line, upstreamProtocol, state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
-                                                recordUsage(line, state, upstreamProtocol)
-                                                if (isStreamDone(line, upstreamProtocol)) {
-                                                    markTerminalStreamFailure(line, upstreamProtocol, state)
-                                                    emitLine("")
-                                                    sawDone = true
-                                                    if (upstreamProtocol != GatewayProtocol.GEMINI) break
-                                                }
+                                                val frame = StreamLine(line, upstreamProtocol)
+                                                frame.recordMetadata(state)
+                                                if (!forward(frame)) break
                                             }
                                         }
                                         converter?.finish()?.forEach { emitLine(it) }
                                         if (converter?.failed == true && state.errorCode == null) {
-                                            lastDataLine?.let { markTerminalStreamFailure(it, upstreamProtocol, state) }
-                                            if (state.errorCode == null) state.errorCode = "protocol_conversion_failed"
+                                            state.errorCode = "protocol_conversion_failed"
                                         }
                                         if (streamFailure != null) {
                                             completion.completeExceptionally(streamFailure)
@@ -380,25 +363,15 @@ internal suspend fun proxyWebSocketTurn(
                     request, prepared.egressProxy as ChannelProxy?, app.config.connectTimeoutMs,
                     fields.proxyQueryInterceptor, app.config.upstreamBodyLimitBytes,
                 )
-            }) { event ->
+            }) { event, outcome ->
                 state.committed = true
                 state.upstreamStatus = HttpStatusCode.SwitchingProtocols.value
                 val type = (event["type"] as? JsonPrimitive)?.content
-                if (type in RESPONSES_END_EVENTS || type == "response.done" || type?.endsWith(".delta") == true) {
+                if (outcome != null || type?.endsWith(".delta") == true) {
                     recordFirstToken(state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
                 }
-                extractReportedModel(GatewayProtocol.RESPONSES, event)?.let { state.upstreamReportedModel = it }
-                UsageParser.fromResponsesJson(event)?.let { usage ->
-                    state.attemptUsage = state.attemptUsage?.mergeWith(usage, GatewayProtocol.RESPONSES) ?: usage
-                    state.liveTrace?.updateUsage(addUsage(state.usage, state.attemptUsage))
-                }
-                when (type) {
-                    "response.cancelled", "response.canceled" -> state.errorCode = "responses_cancelled"
-                    "error", "response.failed", "response.incomplete" -> {
-                        state.errorCode = if (type == "response.incomplete") "responses_incomplete" else "responses_failed"
-                        state.upstreamErrorBody = extractResponsesDiagnosticPayload(event.toString())
-                    }
-                }
+                state.recordStreamMetadata(event, GatewayProtocol.RESPONSES)
+                if (outcome != null) state.recordResponsesStreamOutcome(outcome, event, event.toString())
             }
         }
     } catch (_: TimeoutCancellationException) {
@@ -407,29 +380,6 @@ internal suspend fun proxyWebSocketTurn(
     } finally {
         app.upstreamOccupancy.end(slot)
     }
-}
-
-private fun markFirstToken(
-    line: String,
-    protocol: GatewayProtocol,
-    state: ProxyState,
-    startedAt: Long,
-    attemptStartedNanos: Long,
-    app: GatewayApplication,
-    alias: String,
-    candidate: RouteCandidate,
-    permit: CooldownPermit,
-) {
-    if (state.firstTokenMs != null) return
-    val payload = ssePayload(line) ?: return
-    if (payload == "[DONE]") return
-    val isFirst = when (protocol) {
-        GatewayProtocol.CHAT_COMPLETIONS -> true
-        GatewayProtocol.RESPONSES -> isFirstResponsesToken(line)
-        GatewayProtocol.MESSAGES -> isFirstAnthropicToken(line)
-        GatewayProtocol.GEMINI -> isFirstGeminiToken(line)
-    }
-    if (isFirst) recordFirstToken(state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
 }
 
 private fun recordFirstToken(
@@ -453,63 +403,77 @@ private fun recordFirstToken(
     }
 }
 
-private fun recordUsage(line: String, state: ProxyState, protocol: GatewayProtocol) {
-    val payload = ssePayload(line) ?: return
-    if (payload == "[DONE]") return
-    val json = runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return
-    val usage = when (protocol) {
+private fun ProxyState.recordStreamMetadata(json: JsonObject, protocol: GatewayProtocol) {
+    extractReportedModel(protocol, json)?.let { upstreamReportedModel = it }
+    val reported = when (protocol) {
         GatewayProtocol.CHAT_COMPLETIONS -> UsageParser.fromJson(json)
         GatewayProtocol.RESPONSES -> UsageParser.fromResponsesJson(json)
         GatewayProtocol.MESSAGES -> UsageParser.fromAnthropicJson(json)
         GatewayProtocol.GEMINI -> UsageParser.fromGeminiJson(json)
     }
-    if (usage != null) {
-        state.attemptUsage = state.attemptUsage?.mergeWith(usage, protocol) ?: usage
-        state.liveTrace?.updateUsage(addUsage(state.usage, state.attemptUsage))
+    if (reported != null) {
+        attemptUsage = attemptUsage?.mergeWith(reported, protocol) ?: reported
+        liveTrace?.updateUsage(addUsage(usage, attemptUsage))
     }
 }
 
-private fun recordReportedModel(line: String, state: ProxyState, protocol: GatewayProtocol) {
-    val payload = ssePayload(line) ?: return
-    if (payload == "[DONE]") return
-    // Metadata is best effort; do not catch cancellation or transport failures.
-    val json = try {
-        Json.parseToJsonElement(payload) as? JsonObject ?: return
+/** 每次只保留当前行的解析结果。原生转发始终写出原文。 */
+private class StreamLine(val line: String, private val protocol: GatewayProtocol) {
+    val payload = ssePayload(line)
+    val json = if (payload == null || payload == "[DONE]") null else try {
+        Json.parseToJsonElement(payload) as? JsonObject
     } catch (_: kotlinx.serialization.SerializationException) {
-        return
+        null
     }
-    extractReportedModel(protocol, json)?.let { state.upstreamReportedModel = it }
+    val type = (json?.get("type") as? JsonPrimitive)?.contentOrNull
+    val outcome = if (protocol == GatewayProtocol.RESPONSES) json?.let(ResponsesOutcome::fromEvent) else null
+    val responsesFailed get() = outcome != null && outcome != ResponsesOutcome.COMPLETED
+    val geminiError get() = json?.get("error") is JsonObject
+    val done = payload == "[DONE]" || when (protocol) {
+        GatewayProtocol.CHAT_COMPLETIONS -> false
+        GatewayProtocol.RESPONSES -> outcome != null
+        GatewayProtocol.MESSAGES -> type == "message_stop" || type == "error"
+        GatewayProtocol.GEMINI -> json != null && isGeminiStreamTerminal(json)
+    }
+    val firstToken = payload != null && payload != "[DONE]" && when (protocol) {
+        GatewayProtocol.CHAT_COMPLETIONS -> true
+        GatewayProtocol.RESPONSES -> outcome != null || type?.endsWith(".delta") == true
+        GatewayProtocol.MESSAGES -> type == "content_block_start" || type == "content_block_delta"
+        GatewayProtocol.GEMINI -> isFirstGeminiToken(json)
+    }
+    val startsStream = when (protocol) {
+        GatewayProtocol.CHAT_COMPLETIONS -> line.trimStart().startsWith("data:")
+        GatewayProtocol.RESPONSES -> firstToken
+        else -> firstToken || done
+    }
+
+    fun recordMetadata(state: ProxyState) {
+        if (json != null) state.recordStreamMetadata(json, protocol)
+    }
+
+    fun markTerminalFailure(state: ProxyState) {
+        when (protocol) {
+            GatewayProtocol.CHAT_COMPLETIONS -> Unit
+            GatewayProtocol.RESPONSES -> if (outcome != null && json != null && payload != null) {
+                state.recordResponsesStreamOutcome(outcome, json, payload)
+            }
+            GatewayProtocol.MESSAGES -> if (type == "error") {
+                state.errorCode = "messages_failed"
+                state.upstreamErrorBody = payload
+                state.streamError = anthropicStreamException(this)
+            }
+            GatewayProtocol.GEMINI -> if (geminiError) {
+                state.errorCode = "gemini_failed"
+                state.upstreamErrorBody = payload
+                state.streamError = geminiStreamException(this)
+            }
+        }
+    }
 }
 
-private fun isFirstStreamData(line: String, protocol: GatewayProtocol): Boolean = when (protocol) {
-    GatewayProtocol.CHAT_COMPLETIONS -> true
-    GatewayProtocol.RESPONSES -> isFirstResponsesToken(line)
-    GatewayProtocol.MESSAGES -> isFirstAnthropicToken(line) || isStreamDone(line, protocol)
-    GatewayProtocol.GEMINI -> isFirstGeminiToken(line) || isStreamDone(line, protocol)
-}
-
-private fun isFirstAnthropicToken(line: String): Boolean {
-    val payload = ssePayload(line) ?: return false
-    val type = runCatching {
-        Json.parseToJsonElement(payload).jsonObject["type"]?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
-    return type == "content_block_start" || type == "content_block_delta"
-}
-
-private fun isAnthropicStreamError(line: String): Boolean {
-    val payload = ssePayload(line) ?: return false
-    val type = runCatching {
-        Json.parseToJsonElement(payload).jsonObject["type"]?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
-    return type == "error"
-}
-
-private fun anthropicStreamException(line: String): GatewayError {
-    val payload = ssePayload(line).orEmpty()
-    val type = runCatching {
-        Json.parseToJsonElement(payload).jsonObject["error"]
-            ?.jsonObject?.get("type")?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
+private fun anthropicStreamException(frame: StreamLine): GatewayError {
+    val payload = frame.payload.orEmpty()
+    val type = ((frame.json?.get("error") as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
     val status = when (type) {
         "invalid_request_error" -> HttpStatusCode.BadRequest
         "authentication_error" -> HttpStatusCode.Unauthorized
@@ -522,15 +486,12 @@ private fun anthropicStreamException(line: String): GatewayError {
     return upstreamException(status, payload, retryAfterMs = null, protocol = GatewayProtocol.MESSAGES)
 }
 
-private fun responsesStreamPreCommitException(line: String, retryAfterMs: Long?): GatewayError? {
-    val payload = ssePayload(line) ?: return null
-    val root = runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return null
-    val eventType = (root["type"] as? JsonPrimitive)?.contentOrNull
-    val error = when (eventType) {
-        "response.failed" -> ((root["response"] as? JsonObject)?.get("error") as? JsonObject)
-        "error" -> (root["error"] as? JsonObject) ?: root
-        else -> null
-    } ?: return null
+private fun responsesStreamPreCommitException(frame: StreamLine, retryAfterMs: Long?): GatewayError? {
+    if (frame.outcome != ResponsesOutcome.FAILED) return null
+    val payload = frame.payload ?: return null
+    val root = frame.json ?: return null
+    val error = ((root["response"] as? JsonObject)?.get("error") as? JsonObject)
+        ?: (root["error"] as? JsonObject) ?: root.takeIf { frame.type == "error" } ?: return null
     val code = (error["code"] as? JsonPrimitive)?.contentOrNull
     val type = (error["type"] as? JsonPrimitive)?.contentOrNull
     val upstreamCode = code?.takeIf { it.isNotBlank() } ?: type?.takeIf { it.isNotBlank() }
@@ -538,7 +499,8 @@ private fun responsesStreamPreCommitException(line: String, retryAfterMs: Long?)
         .filterNotNull()
         .any { it.lowercase() in RESPONSES_RATE_LIMIT_CODES }
 
-    val diagnosticBody = extractResponsesDiagnosticPayload(payload)
+    val ruleBody = responsesRulePayload(root, payload)
+    val diagnosticBody = responsesDiagnosticPayload(root)
     if (isRateLimit) {
         val retryAfter = retryAfterMs ?: parseRateLimitResetMs(error.toString())
         val message = sanitizeUpstreamErrorBody(
@@ -553,7 +515,8 @@ private fun responsesStreamPreCommitException(line: String, retryAfterMs: Long?)
             retryable = true,
             retryAfterMs = retryAfter,
             upstreamStatus = HttpStatusCode.TooManyRequests.value,
-            upstreamErrorBody = diagnosticBody,
+            upstreamErrorBody = ruleBody,
+            upstreamDiagnosticBody = diagnosticBody,
         )
     }
 
@@ -570,82 +533,12 @@ private fun responsesStreamPreCommitException(line: String, retryAfterMs: Long?)
         retryAfterMs = retryAfterMs,
         upstreamStatus = HttpStatusCode.OK.value,
         nativeResponseBody = payload,
-        upstreamErrorBody = diagnosticBody,
+        upstreamErrorBody = ruleBody,
+        upstreamDiagnosticBody = diagnosticBody,
     )
 }
 
 private val RESPONSES_RATE_LIMIT_CODES = setOf("rate_limit_exceeded", "rate_limit_error")
-
-private fun isFirstResponsesToken(line: String): Boolean {
-    val payload = ssePayload(line) ?: return false
-    if (payload == "[DONE]") return false
-    val type = runCatching {
-        Json.parseToJsonElement(payload).jsonObject["type"]?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
-    return type in RESPONSES_END_EVENTS || type == "error" || type?.endsWith(".delta") == true
-}
-
-private fun markTerminalStreamFailure(
-    line: String,
-    protocol: GatewayProtocol,
-    state: ProxyState,
-) {
-    val payload = ssePayload(line) ?: return
-    val type = runCatching {
-        Json.parseToJsonElement(payload).jsonObject["type"]?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
-    when (protocol) {
-        GatewayProtocol.CHAT_COMPLETIONS -> Unit
-        GatewayProtocol.RESPONSES -> when (type) {
-            "response.failed", "error" -> {
-                state.errorCode = "responses_failed"
-                state.upstreamErrorBody = extractResponsesDiagnosticPayload(payload)
-            }
-            "response.incomplete" -> {
-                state.errorCode = "responses_incomplete"
-                state.upstreamErrorBody = extractResponsesDiagnosticPayload(payload)
-            }
-        }
-        GatewayProtocol.MESSAGES -> if (type == "error") {
-            state.errorCode = "messages_failed"
-            state.upstreamErrorBody = payload
-            state.streamError = anthropicStreamException(line)
-        }
-        GatewayProtocol.GEMINI -> if (isGeminiStreamError(line)) {
-            state.errorCode = "gemini_failed"
-            state.upstreamErrorBody = payload
-            state.streamError = geminiStreamException(line)
-        }
-    }
-}
-
-private fun extractResponsesDiagnosticPayload(payload: String): String {
-    return runCatching {
-        val root = Json.parseToJsonElement(payload).jsonObject
-        val response = root["response"] as? JsonObject
-        if (response != null && "output" in response) {
-            val sanitizedResponse = JsonObject(response.filterKeys { it != "output" })
-            val sanitizedRoot = JsonObject(root.toMutableMap().apply { put("response", sanitizedResponse) })
-            Json.encodeToString(JsonObject.serializer(), sanitizedRoot)
-        } else {
-            payload
-        }
-    }.getOrDefault(payload)
-}
-
-private fun isStreamDone(line: String, protocol: GatewayProtocol): Boolean {
-    val payload = ssePayload(line) ?: return false
-    if (payload == "[DONE]") return true
-    val type = runCatching {
-        Json.parseToJsonElement(payload).jsonObject["type"]?.jsonPrimitive?.contentOrNull
-    }.getOrNull()
-    return when (protocol) {
-        GatewayProtocol.CHAT_COMPLETIONS -> false
-        GatewayProtocol.RESPONSES -> type in RESPONSES_END_EVENTS || type == "error"
-        GatewayProtocol.MESSAGES -> type == "message_stop" || type == "error"
-        GatewayProtocol.GEMINI -> isGeminiStreamTerminal(line)
-    }
-}
 
 private fun Usage.mergeWith(next: Usage, protocol: GatewayProtocol): Usage {
     val mergedInput = next.input ?: input
@@ -672,22 +565,13 @@ private fun ssePayload(line: String): String? {
     return trimmed.removePrefix("data:").trim().takeIf { it.isNotEmpty() }
 }
 
-private val RESPONSES_END_EVENTS = setOf("response.completed", "response.failed", "response.incomplete")
-
-private fun geminiSseJson(line: String): JsonObject? = ssePayload(line)?.let {
-    runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull()
-}
-
-private fun isFirstGeminiToken(line: String): Boolean =
-    (geminiSseJson(line)?.get("candidates") as? JsonArray)?.any { candidate ->
+private fun isFirstGeminiToken(json: JsonObject?): Boolean =
+    (json?.get("candidates") as? JsonArray)?.any { candidate ->
         val content = (candidate as? JsonObject)?.get("content") as? JsonObject
         (content?.get("parts") as? JsonArray)?.isNotEmpty() == true
     } == true
 
-private fun isGeminiStreamError(line: String): Boolean = geminiSseJson(line)?.get("error") is JsonObject
-
-private fun isGeminiStreamTerminal(line: String): Boolean {
-    val json = geminiSseJson(line) ?: return false
+private fun isGeminiStreamTerminal(json: JsonObject): Boolean {
     if (json["error"] is JsonObject) return true
     if ((json["promptFeedback"] as? JsonObject)?.get("blockReason") is JsonPrimitive) return true
     val candidates = json["candidates"] as? JsonArray ?: return false
@@ -696,8 +580,8 @@ private fun isGeminiStreamTerminal(line: String): Boolean {
     }
 }
 
-private fun geminiStreamException(line: String): GatewayError {
-    val status = ((geminiSseJson(line)?.get("error") as? JsonObject)?.get("code") as? JsonPrimitive)
+private fun geminiStreamException(frame: StreamLine): GatewayError {
+    val status = ((frame.json?.get("error") as? JsonObject)?.get("code") as? JsonPrimitive)
         ?.intOrNull?.takeIf { it in 400..599 } ?: 500
-    return upstreamException(HttpStatusCode.fromValue(status), ssePayload(line).orEmpty(), null, GatewayProtocol.GEMINI)
+    return upstreamException(HttpStatusCode.fromValue(status), frame.payload.orEmpty(), null, GatewayProtocol.GEMINI)
 }

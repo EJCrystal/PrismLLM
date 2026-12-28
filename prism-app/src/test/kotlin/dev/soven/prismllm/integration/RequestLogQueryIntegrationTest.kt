@@ -116,6 +116,30 @@ class RequestLogQueryIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun exactIdentifiersAreCaseSensitiveAndComposeWithOtherFilters() = runBlocking {
+        val trace = "a".repeat(32)
+        val base = requestLog("req-A", 1000).copy(traceId = trace)
+        app.requestLogRepository.insert(base)
+        app.requestLogRepository.insert(base.copy(requestId = "req-A-more", createdAt = 2000))
+        app.requestLogRepository.insert(base.copy(requestId = "req-a", traceId = "b".repeat(32), alias = trace))
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (cookie, _) = client.loginAdmin()
+            suspend fun ids(query: String): List<String> {
+                val result = client.get("/admin/api/request-logs?$query") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, result.status)
+                return Json.parseToJsonElement(result.bodyAsText()).jsonArray.map { it.jsonObject["requestId"]!!.jsonPrimitive.content }
+            }
+            assertEquals(listOf("req-A"), ids("requestId=req-A"))
+            assertEquals(listOf("req-A-more", "req-A"), ids("traceId=$trace"))
+            assertEquals(listOf("req-A"), ids("traceId=$trace&to=2000"))
+            assertTrue(ids("traceId=$trace&requestId=req-a").isEmpty())
+            assertEquals(3, ids("q=req-a").size)
+        }
+    }
+
+    @Test
     fun `admin endpoints validate filters expose outcomes and protect options`() = runBlocking {
         app.requestLogRepository.insert(requestLog("stream", System.currentTimeMillis()).copy(errorCode = "stream_interrupted"))
         testApplication {
@@ -123,7 +147,7 @@ class RequestLogQueryIntegrationTest : GatewayIntegrationTestBase() {
             val client = jsonClient()
             assertEquals(HttpStatusCode.Unauthorized, client.get("/admin/api/request-logs/filter-options").status)
             val (cookie, _) = client.loginAdmin()
-            for (query in listOf("from=no", "from=-1", "from=5&to=5", "httpStatus=wat", "outcome=wat")) {
+            for (query in listOf("from=no", "from=-1", "from=5&to=5", "httpStatus=wat", "outcome=wat", "requestId=" + "x".repeat(65), "traceId=" + "x".repeat(33))) {
                 assertEquals(HttpStatusCode.BadRequest, client.get("/admin/api/request-logs?$query") { header(HttpHeaders.Cookie, cookie) }.status, query)
             }
             val result = client.get("/admin/api/request-logs?httpStatus=2xx&outcome=failed") { header(HttpHeaders.Cookie, cookie) }

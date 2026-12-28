@@ -67,6 +67,12 @@ const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadM
   fetchPage: (options) => api.listRequestLogs({ ...appliedFilters.value, ...options }),
 })
 const query = ref('')
+const searchField = ref<'q' | 'requestId' | 'traceId'>('q')
+const searchPlaceholders = {
+  q: '搜索请求 ID、错误信息、IP、UA 等',
+  requestId: '输入完整请求 ID',
+  traceId: '输入完整 Trace ID',
+}
 const channelFilter = ref('')
 const modelFilter = ref('')
 const statusFilter = ref('')
@@ -87,6 +93,7 @@ const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
 function applyInitialQuery(raw?: string) {
   const trimmed = (raw || '').trim()
   if (!trimmed) return
+  searchField.value = 'q'
   query.value = trimmed
   channelFilter.value = ''
   modelFilter.value = ''
@@ -108,15 +115,32 @@ function keepSelectedOption(options: Array<{ value: string; label: string }>, va
 const channelOptions = computed(() => keepSelectedOption(filterOptions.value.channels, channelFilter.value))
 const modelOptions = computed(() => keepSelectedOption(filterOptions.value.models, modelFilter.value))
 const statusOptions = computed(() => keepSelectedOption(filterOptions.value.statuses, statusFilter.value))
-async function refreshOptions() {
-  const generation = ++optionsGeneration
-  optionsError.value = ''
-  try {
-    const options = await api.listRequestLogFilterOptions(appliedFilters.value)
-    if (generation === optionsGeneration) filterOptions.value = options
-  } catch (cause) {
-    if (generation === optionsGeneration) optionsError.value = cause instanceof Error ? cause.message : String(cause)
+// 预设时间随每次查询滚动，只复用筛选选项。自定义时间按真实边界区分。
+const optionsTtlMs = 30_000
+let optionsKey = ''
+let optionsExpireAt = 0
+let optionsPending: Promise<void> | undefined
+function refreshOptions(force = false): Promise<void> {
+  const { from, to } = appliedFilters.value
+  const key = timePreset.value === 'custom' ? ['custom', from, to].join(':') : timePreset.value
+  if (!force && key === optionsKey) {
+    if (optionsPending) return optionsPending
+    if (Date.now() < optionsExpireAt) return Promise.resolve()
   }
+  optionsKey = key
+  optionsExpireAt = 0
+  optionsError.value = ''
+  const generation = ++optionsGeneration
+  optionsPending = api.listRequestLogFilterOptions({ from, to }).then(options => {
+    if (generation !== optionsGeneration) return
+    filterOptions.value = options
+    optionsExpireAt = Date.now() + optionsTtlMs
+  }).catch(cause => {
+    if (generation === optionsGeneration) optionsError.value = cause instanceof Error ? cause.message : String(cause)
+  }).finally(() => {
+    if (generation === optionsGeneration) optionsPending = undefined
+  })
+  return optionsPending
 }
 function renewRange() {
   if (timePreset.value !== 'custom') {
@@ -126,13 +150,12 @@ function renewRange() {
 async function applyFilters() {
   clearTimeout(searchTimer)
   closeDetail()
-  const previousRange = [appliedFilters.value.from, appliedFilters.value.to].join(':')
   renewRange()
-  appliedFilters.value = { from: appliedFilters.value.from, to: appliedFilters.value.to, q: query.value.trim(), channelId: channelFilter.value,
+  appliedFilters.value = { from: appliedFilters.value.from, to: appliedFilters.value.to, [searchField.value]: query.value.trim(), channelId: channelFilter.value,
     model: modelFilter.value, httpStatus: statusFilter.value, outcome: outcomeFilter.value }
   logs.value = []
   hasMore.value = false
-  if (previousRange !== [appliedFilters.value.from, appliedFilters.value.to].join(':') || filterOptions.value.models.length === 0) void refreshOptions()
+  void refreshOptions()
   await load()
   await nextTick()
   tableScroll.value?.scrollTo({ top: 0 })
@@ -142,7 +165,6 @@ function applyCustomRange() {
     const range = requestLogCustomRange(rangeDraft.value.from, rangeDraft.value.to)
     rangeError.value = ''
     appliedFilters.value = { ...appliedFilters.value, ...range }
-    void refreshOptions()
     void applyFilters()
   } catch (cause) {
     rangeError.value = cause instanceof Error ? cause.message : String(cause)
@@ -176,8 +198,9 @@ const { connected: realtimeConnected, active: realtimeActive } = useAdminEvents(
 const listRefreshMs = computed(() => realtimeEnabled.value ? (realtimeActive.value ? (realtimeConnected.value ? 30_000 : 5_000) : 0) : autoRefreshInterval.value)
 const autoRefreshing = ref(false)
 const { anchor: refreshMenuAnchor, panelStyle: refreshMenuStyle, place: placeRefreshMenu } = useAnchoredPanel(220, 300)
-const hasFilters = computed(() => Boolean(query.value || channelFilter.value || modelFilter.value || statusFilter.value || outcomeFilter.value || timePreset.value !== 'last24h'))
+const hasFilters = computed(() => Boolean(searchField.value !== 'q' || query.value || channelFilter.value || modelFilter.value || statusFilter.value || outcomeFilter.value || timePreset.value !== 'last24h'))
 function clearFilters() {
+  searchField.value = 'q'
   query.value = ''
   channelFilter.value = ''
   modelFilter.value = ''
@@ -360,21 +383,21 @@ const averageLatency = computed(() => {
   return formatDuration(total / logs.value.length)
 })
 
-async function reloadCurrentRange(refreshOptionsAfterLoad = true): Promise<boolean> {
+async function reloadCurrentRange(refreshOptionsAfterLoad = true, forceOptions = false): Promise<boolean> {
   const previousFilters = appliedFilters.value
   renewRange()
   const requestedFilters = appliedFilters.value
   const loaded = await load()
   if (appliedFilters.value !== requestedFilters) return false
   if (!loaded) appliedFilters.value = previousFilters
-  else if (refreshOptionsAfterLoad) await refreshOptions()
+  else if (refreshOptionsAfterLoad) await refreshOptions(forceOptions)
   return loaded
 }
 
 async function refresh() {
   if (loading.value || loadingMore.value) return
   pendingLogs.value = false
-  const loaded = await reloadCurrentRange()
+  const loaded = await reloadCurrentRange(true, true)
   await nextTick()
   if (selected.value) selected.value = logs.value.find(log => log.id === selected.value!.id) || selected.value
   else tableScroll.value?.scrollTo({ top: 0 })
@@ -435,7 +458,7 @@ watch(pageSize, async () => {
   tableScroll.value?.scrollTo({ top: 0 })
 })
 
-watch(query, () => {
+watch([query, searchField], () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => { void applyFilters() }, 300)
 })
@@ -651,12 +674,17 @@ function forwardingLabel(mode: string) {
     </div>
 
     <ErrorState v-if="error" :message="error" :busy="loading" @retry="refresh" />
-    <ErrorState v-if="optionsError" :message="'筛选选项加载失败：' + optionsError" @retry="refreshOptions" />
+    <ErrorState v-if="optionsError" :message="'筛选选项加载失败：' + optionsError" @retry="refreshOptions(true)" />
 
     <div class="logs-workspace" :class="{ 'has-detail': selected }">
     <div class="panel table-panel">
       <div class="table-toolbar logs-toolbar">
         <div class="logs-search-group">
+          <select v-model="searchField" class="logs-search-field" aria-label="日志搜索方式">
+            <option value="q">关键词</option>
+            <option value="requestId">请求 ID 精确匹配</option>
+            <option value="traceId">Trace ID 精确匹配</option>
+          </select>
           <label class="search-box logs-search">
             <Icon name="search" :size="17" />
             <input
@@ -664,8 +692,8 @@ function forwardingLabel(mode: string) {
               type="search"
               aria-label="搜索保留期内的请求日志"
               aria-describedby="logs-filter-scope"
-              placeholder="搜索请求 ID、错误信息、IP、UA 等"
-              maxlength="2000"
+              :placeholder="searchPlaceholders[searchField]"
+              :maxlength="searchField === 'q' ? 2000 : searchField === 'requestId' ? 64 : 32"
               @keydown.enter.prevent="applyFilters"
             />
           </label>

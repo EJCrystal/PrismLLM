@@ -11,6 +11,41 @@ import kotlin.test.assertTrue
 
 class ProtocolStreamCompatibilityTest {
     @Test
+    fun responsesDoneConversionUsesNestedOutcomeAndKeepsUsage() {
+        fun convert(body: String): Pair<Boolean, List<String>> {
+            val converter = ChatCompletionToResponses.streamConverter("public")
+            val data = """{"type":"response.done","response":$body}"""
+            val lines = converter.feed("data: $data", json(data)) + converter.finish()
+            return converter.failed to lines
+        }
+        val (failed, errorLines) = convert("""{"status":"failed","error":{"message":"denied"}}""")
+        assertTrue(failed)
+        assertTrue(errorLines.any { "denied" in it })
+        val (incompleteFailed, partial) = convert("""{"status":"incomplete"}""")
+        assertFalse(incompleteFailed)
+        assertTrue(partial.any { "length" in it })
+        val (completedFailed, lines) = convert("""{"status":"completed","usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}""")
+        assertFalse(completedFailed)
+        assertEquals(6L, events(lines).last()["usage"]!!.jsonObject.long("total_tokens"))
+        assertEquals(1, lines.count { it == "data: [DONE]" })
+    }
+
+    @Test
+    fun parsedDataIsOnlyReusedForSingleLineEvents() {
+        val converter = ChatCompletionToResponses.streamConverter("public")
+        val first = """{"type":"response.output_text.delta","delta":"first"}"""
+        converter.feed("data: $first", json(first))
+        val firstLines = converter.feed("")
+        assertTrue(firstLines.any { "first" in it })
+        converter.feed("""data: {"type":"response.output_text.delta",""")
+        converter.feed("""data: "delta":"second"}""")
+        val secondLines = converter.feed("")
+        assertFalse(converter.failed)
+        assertTrue(secondLines.any { "second" in it })
+        assertFalse(secondLines.any { "first" in it })
+    }
+
+    @Test
     fun `chat tool indexes are dense and stable across sparse upstream blocks`() {
         listOf(GatewayProtocol.MESSAGES, GatewayProtocol.RESPONSES).forEach { source ->
             val converter = ProtocolConverterRegistry.get(GatewayProtocol.CHAT_COMPLETIONS, source).streamConverter("public")

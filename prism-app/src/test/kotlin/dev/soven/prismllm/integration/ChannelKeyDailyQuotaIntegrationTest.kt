@@ -11,6 +11,7 @@ import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyWindow
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
+import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.proxy.ChannelQuotaCharge
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
@@ -1101,7 +1102,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             inputPricePerMillion = BigDecimal.ZERO,
             outputPricePerMillion = BigDecimal.ZERO,
             cachedInputPricePerMillion = null,
-            pricingMode = dev.soven.prismllm.pricing.domain.PricingMode.PER_REQUEST,
+            pricingMode = PricingMode.PER_REQUEST,
             perRequestPrice = BigDecimal("0.05"),
         )
         exposeAsModel("per-request-usage-less-model", channel to "m1")
@@ -1133,6 +1134,177 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             exchange.responseBody.use { it.write(bytes) }
         }
         start()
+    }
+
+    @Test
+    fun responsesConversionFailureDoesNotTaintSuccessfulFallbackBilling() = runBlocking {
+        val policy = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000)
+        val primary = createDailyChannel("primary", rateLimit = policy, scenario = "responses-unsupported-output",
+            protocols = listOf(GatewayProtocol.RESPONSES))
+        val backup = createDailyChannel("backup", rateLimit = policy, protocols = listOf(GatewayProtocol.RESPONSES))
+        val price = BigDecimal("0.05000000")
+        for (channel in listOf(primary, backup)) {
+            app.modelPriceRepository.create(
+                channelId = channel.id, upstreamModel = "m1", currency = "USD",
+                inputPricePerMillion = BigDecimal.ZERO, outputPricePerMillion = BigDecimal.ZERO,
+                cachedInputPricePerMillion = null, pricingMode = PricingMode.PER_REQUEST, perRequestPrice = price,
+            )
+        }
+        val model = "responses-conversion-failure-fallback"
+        exposeAsModel(model, primary to "m1", backup to "m1")
+        pinModelChannels(model, primary, backup)
+        val clientKey = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $clientKey")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"$model","messages":[{"role":"user","content":"hi"}],"stream":false}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            awaitRequestLogCount(1)
+            val log = app.requestLogRepository.list(1).single()
+            val attempts = log.attempts.filterNot { it.skipped }
+            assertEquals(listOf(primary.id, backup.id), attempts.map { it.channelId })
+            assertEquals(listOf("protocol_conversion_unsupported", null), attempts.map { it.errorCode })
+            assertEquals(listOf("0.00000000", price.toPlainString()), attempts.map { it.billing?.costUsd })
+            assertNull(log.errorCode)
+            assertEquals(price, log.costAmount)
+            val caller = app.clientKeyRepository.list().single()
+            val period = dailyQuotaPeriod(System.currentTimeMillis(), caller.quotas.resetSchedule)
+            awaitCondition("调用方和备用渠道的按次费用已结算", timeoutMs = 5_000) {
+                val callerCost = app.clientKeyQuotaRepository.usage(caller.id, period).dailyUsdCost
+                val backupCost = app.channelKeyDailyQuotaService.currentUsage(backup.keys.single()).usdCost
+                callerCost.compareTo(price) == 0 && backupCost.compareTo(price) == 0
+            }
+            assertEquals(0, app.channelKeyDailyQuotaService.currentUsage(primary.keys.single()).usdCost.signum())
+        }
+    }
+
+    @Test
+    fun retryAccountsForMissingTotalAndIndexesOnlyEachAttemptsOutput() = runBlocking {
+        val a = createDailyChannel("a-first", rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000),
+            scenario = "responses-failed-without-total", protocols = listOf(GatewayProtocol.RESPONSES))
+        val b = createDailyChannel("b-backup", rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000),
+            scenario = "ok", protocols = listOf(GatewayProtocol.RESPONSES))
+        exposeAsModel("mixed-usage", a to "m1", b to "m1")
+        pinModelChannels("mixed-usage", a, b)
+        val clientKey = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $clientKey")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"mixed-usage","input":"hi","stream":true}""")
+            }
+            assertEquals(200, response.status.value, response.bodyAsText())
+            awaitRequestLogCount(1)
+            val log = app.requestLogRepository.list(1).single()
+            val attempts = log.attempts.filterNot { it.skipped }
+            assertEquals(2, attempts.size)
+            val period = dailyQuotaPeriod(System.currentTimeMillis(), a.keys.single().rateLimit.resetSchedule)
+            val caller = app.clientKeyRepository.list().single()
+            awaitCondition("调用方与各次尝试的渠道用量均已结算", timeoutMs = 5_000) {
+                val charged = app.clientKeyQuotaRepository.usage(caller.id, period).dailyTokens
+                val channels = listOf(a, b).map { app.channelKeyDailyQuotaService.currentUsage(it.keys.single()).tokens }
+                charged == 22L && channels == listOf(9L, 13L)
+            }
+            val indexedOutputs = DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { cn ->
+                cn.createStatement().use { statement ->
+                    statement.executeQuery("select output_tokens from request_attempts order by attempt_index").use { rs ->
+                        buildList { while (rs.next()) add(rs.getLong(1)) }
+                    }
+                }
+            }
+            val outputs = attempts.map { it.billing?.outputTokens }
+            assertEquals(5L, log.outputTokens)
+            assertEquals(listOf(2L, 3L), outputs)
+            assertEquals(outputs, indexedOutputs)
+            assertEquals(22L, log.totalTokens)
+            assertNull(attempts.first().billing?.totalTokens)
+        }
+    }
+
+    @Test
+    fun failedResponsesBodyIsNotBilledPerRequest() =
+        assertResponsesBilling("turn-state-failed", false, "responses_failed", "0.00000000")
+
+    @Test
+    fun incompleteResponsesBodyDoesNotChargeOrCoolDownChannel() =
+        assertResponsesBilling("turn-state-incomplete", false, "responses_incomplete", "0.00000000")
+
+    @Test
+    fun completedDoneEventIsBilledPerRequest() = assertResponsesBilling("responses-done", true, null, "0.05000000")
+
+    @Test
+    fun incompleteDoneEventIsNotBilledPerRequest() =
+        assertResponsesBilling("responses-done-incomplete", true, "responses_incomplete", "0.00000000")
+
+    @Test
+    fun incompleteCompletedEventDoesNotChargeOrCoolDownChannel() =
+        assertResponsesBilling("responses-completed-incomplete", true, "responses_incomplete", "0.00000000")
+
+    @Test
+    fun failedDoneEventStillBillsReportedTokens() =
+        assertResponsesBilling("responses-done-failed", true, "responses_failed", "0.00009000", perRequest = false)
+
+    private fun assertResponsesBilling(
+        scenario: String, stream: Boolean, error: String?, expected: String, perRequest: Boolean = true,
+    ) = runBlocking {
+        val channel = createDailyChannel(
+            name = "responses-billing",
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000),
+            scenario = scenario, protocols = listOf(GatewayProtocol.RESPONSES),
+        )
+        app.modelPriceRepository.create(
+            channelId = channel.id, upstreamModel = "m1", currency = "USD",
+            inputPricePerMillion = BigDecimal.TEN, outputPricePerMillion = BigDecimal.TEN,
+            cachedInputPricePerMillion = null,
+            pricingMode = if (perRequest) PricingMode.PER_REQUEST else PricingMode.TOKEN,
+            perRequestPrice = if (perRequest) BigDecimal("0.05") else null,
+        )
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"m1","input":"hi","stream":$stream}""")
+            }
+            val body = response.bodyAsText()
+            assertEquals(200, response.status.value, body)
+            val expectedBody = when (scenario) {
+                "turn-state-failed" -> "upstream echoed private input"
+                "turn-state-incomplete", "responses-completed-incomplete" -> "max_output_tokens"
+                else -> "response.done"
+            }
+            assertTrue(body.contains(expectedBody), body)
+            awaitRequestLogCount(1)
+            val log = app.requestLogRepository.list(1).single()
+            assertEquals(error, log.errorCode)
+            assertEquals(error, log.attempts.single().errorCode)
+            assertEquals(BigDecimal(expected), log.costAmount)
+            if (!stream) assertNull(log.upstreamErrorBody)
+            if (!stream || error == "responses_incomplete") {
+                assertFalse(app.candidateCooldown.isBlocked(channel.id, channel.keys.single().id, "m1"))
+            }
+            val caller = app.clientKeyRepository.list().single()
+            val period = dailyQuotaPeriod(System.currentTimeMillis(), caller.quotas.resetSchedule)
+            val expectedCost = BigDecimal(expected)
+            val expectedTokens = when (scenario) {
+                "responses-done" -> 13L
+                "responses-done-failed" -> 9L
+                else -> 0L
+            }
+            // 零费用场景也要等回放完成，避免在结算写入之前读到默认零值。
+            awaitCondition("请求的调用方和渠道配额已结算", timeoutMs = 5_000) {
+                if (app.durableWriteOutbox.pendingCount() != 0) return@awaitCondition false
+                val callerUsage = app.clientKeyQuotaRepository.usage(caller.id, period)
+                val channelUsage = app.channelKeyDailyQuotaService.currentUsage(channel.keys.single())
+                callerUsage.dailyUsdCost.compareTo(expectedCost) == 0 && callerUsage.dailyTokens == expectedTokens &&
+                    channelUsage.usdCost.compareTo(expectedCost) == 0 && channelUsage.tokens == expectedTokens
+            }
+        }
     }
 
     private suspend fun createDailyChannel(

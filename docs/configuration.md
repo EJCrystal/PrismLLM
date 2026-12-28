@@ -189,6 +189,14 @@ JAVA_TOOL_OPTIONS=-Dhttp.proxyHost=proxy.example -Dhttp.proxyPort=8080 -Dhttps.p
 
 ---
 
+## 请求日志查询
+
+在管理台的请求日志页选择「请求 ID 精确匹配」或「Trace ID 精确匹配」，粘贴完整 ID 即可查询。找不到旧请求时可将时间范围切换为「全部保留日志」。
+
+管理员接口 `GET /admin/api/request-logs` 的 `requestId` 和 `traceId` 参数区分大小写，长度上限分别为 64 和 32 个字符。两个条件可与时间、模型、渠道和结果筛选组合。默认关键词参数 `q` 仍跨字段进行不区分大小写的子串匹配。
+
+同一时间预设下，管理台最多复用 30 秒的筛选选项。每次查询列表时仍按当前时间更新相对范围。应用新的自定义时间段或点击手动刷新会重新读取选项。
+
 ## 请求日志保留与自动清理
 
 请求日志清理遵循批处理设计，避免大事务锁表影响数据面转发：
@@ -294,3 +302,7 @@ mvn -pl prism-app -am test -Dtest=DurableWriteIntegrationTest#restoresDatabaseAn
 V114 为 `request_logs` 增加 `partial_cost`，标识部分尝试缺少价格或用量的请求。旧记录默认不标记。升级前请保留数据库、补偿卷及匹配的主密钥。带有尝试明细的请求事件使用补偿格式 2，新版仍可读取格式 1。旧版遇到格式 2 会拒绝启动，以避免丢失计费快照和转发明细。回退前先停止新流量，在新版完成回放并核对日志和额度。无法回放时请隔离并保留原补偿卷和匹配的主密钥，旧实例只能使用配套的旧备份。不要手改事件版本或让旧版接管待回放卷。
 
 `KEY_OUTCOME_WAIT_MS` 默认 150，范围 0 到 5000。单候选只有成功结果待确认时，使用此值与请求剩余预算的较小值。0 表示不等待，所有情况仍须通过密钥准入检查。Prometheus 的 `gateway_key_outcome_wait_seconds_count` 与 `_sum` 可按 `result` 查看次数和耗时。`confirmed` 表示已确认，`timeout` 表示预算耗尽，`failure_pending` 表示有失败待处理，`database_unavailable` 表示该密钥回放时遇到数据库连接异常。
+
+### V115 渠道吞吐量的用量归属
+
+V115 在 `request_attempts` 增加 `output_tokens_per_attempt` 标记，默认值为假。新版写入的索引按次记录输出量。旧索引只记录最后一次尝试的请求总量，健康度统计仅沿用其中单次请求的输出量。迁移不回填历史用量，不重新结算费用或配额。

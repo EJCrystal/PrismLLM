@@ -10,6 +10,6 @@ data class RoutingConfigurationSnapshot(
 
 /** 数据面只通过此端口读取渠道配置与自动候选池，避免拼接不同时点的数据。 */
 fun interface RoutingConfigurationReader {
-    /** modelId 为 null 时读取全部自动候选池；否则只解析该模型，渠道配置仍完整返回。 */
+    /** modelId 为 null 时读取全部自动候选池；否则返回匹配该模型和首选项的完整渠道配置。 */
     suspend fun read(modelId: String?): RoutingConfigurationSnapshot
 }

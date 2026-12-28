@@ -375,6 +375,12 @@ class FakeUpstream {
             }
             call.respondBytesWriter(ContentType.Text.EventStream) {
                 when (scenario) {
+                    "oversized-event-without-space" -> {
+                        val empty = """{"choices":[{"delta":{"content":""}}]}"""
+                        val payload = empty.replace("\"\"", "\"" + "x".repeat(1024 * 1024 + 1 - empty.length) + "\"")
+                        writeFully("data:$payload\n\n".toByteArray(Charsets.UTF_8))
+                        flush()
+                    }
                     "oversized-prefix" -> {
                         repeat(4) { writeFully(": ping\n\n".toByteArray()) }
                         writeEvent(CHUNK_HEL)
@@ -548,9 +554,13 @@ class FakeUpstream {
             }
         }
         if (!stream) {
-            val result = if (scenario == "turn-state-failed") {
-                """{"status":"failed","error":{"message":"upstream failed"}}"""
-            } else RESPONSES_NON_STREAM_BODY
+            val result = when (scenario) {
+                "turn-state-failed" -> """{"status":"failed","error":{"message":"upstream echoed private input"}}"""
+                "turn-state-incomplete" -> """{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}"""
+                "responses-unsupported-output" ->
+                    """{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"image_generation_call"}]}"""
+                else -> RESPONSES_NON_STREAM_BODY
+            }
             call.respondText(result, ContentType.Application.Json)
             return
         }
@@ -584,11 +594,23 @@ class FakeUpstream {
                     completed = true
                     return@respondBytesWriter
                 }
+                if (scenario == "responses-extension-error") {
+                    writeSseEvent("response.failed",
+                        """{"type":"response.failed","vendor_marker":"retry_via_backup","response":{"status":"failed","error":{"code":"upstream_failed","message":"upstream failed"},"output":["generated_content"]}}""")
+                    completed = true
+                    return@respondBytesWriter
+                }
                 if (scenario == "responses-custom-failed" || scenario == "turn-state-failed") {
                     writeSseEvent(
                         "response.failed",
                         """{"type":"response.failed","response":{"id":"resp_fake","status":"failed","error":{"code":"channel_overloaded","message":"channel_overloaded_custom"}}}""",
                     )
+                    completed = true
+                    return@respondBytesWriter
+                }
+                if (scenario == "responses-failed-without-total") {
+                    writeSseEvent("response.failed",
+                        """{"type":"response.failed","response":{"id":"resp_fake","status":"failed","error":{"code":"rate_limit_exceeded","message":"Upstream rate limit exceeded","type":"tokens"},"usage":{"input_tokens":7,"output_tokens":2}}}""")
                     completed = true
                     return@respondBytesWriter
                 }
@@ -644,6 +666,22 @@ class FakeUpstream {
                         writeSseEvent("response.completed", RESPONSES_FINAL_EVENT)
                     }
                     "oversized-line-after-content" -> writeSseEvent("response.completed", oversizedPayload())
+                    "responses-done" -> writeSseEvent("response.done", RESPONSES_FINAL_EVENT.replace("response.completed", "response.done"))
+                    "responses-completed-incomplete" -> writeSseEvent(
+                        "response.completed",
+                        """{"type":"response.completed","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}""",
+                    )
+                    "responses-extension-error-after-output" -> writeSseEvent(
+                        "response.failed",
+                        """{"type":"response.failed","vendor_marker":"disable_this_key","response":{"status":"failed","error":{"message":"upstream failed"},"output":["generated_content"]}}""",
+                    )
+                    "responses-done-incomplete" -> writeSseEvent(
+                        "response.done", """{"type":"response.done","response":{"status":"incomplete","error":null}}""",
+                    )
+                    "responses-done-failed" -> writeSseEvent(
+                        "response.done",
+                        """{"type":"response.done","response":{"status":"failed","error":{"message":"failed"},"usage":{"input_tokens":7,"output_tokens":2}}}""",
+                    )
                     "responses-rate-limit-after-output" -> writeSseEvent(
                         "response.failed",
                         """{"type":"response.failed","response":{"id":"resp_fake","status":"failed","error":{"code":"rate_limit_exceeded","message":"Upstream rate limit exceeded Bearer abc.def.ghi sk-1234567890abcdef","type":"tokens","resets_in_seconds":50}}}""",

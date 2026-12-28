@@ -1,5 +1,6 @@
 package dev.soven.prismllm.proxy
 
+import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.protocol.extractReportedModel
 
@@ -132,18 +133,18 @@ private suspend fun runModelConnectivityTest(
             val json = parsed
             // Responses 流可能在 HTTP 2xx 后以 response.failed 终止：只要流内带错误，
             // 即使已收到部分文本也不能报成功。
-            val streamError = if (protocol == GatewayProtocol.RESPONSES && status in 200..299) {
-                json?.get("error") as? JsonObject
+            val responsesError = if (protocol == GatewayProtocol.RESPONSES && status in 200..299) {
+                json?.takeIf { (ResponsesOutcome.fromEvent(it) ?: ResponsesOutcome.fromBody(it)) != ResponsesOutcome.COMPLETED }
             } else {
                 null
             }
             if (status in 200..299) {
                 ModelConnectivityTestResult(
-                    success = streamError == null,
+                    success = responsesError == null,
                     statusCode = status,
                     latencyMs = latencyMs,
                     responseText = extractModelTestResponseText(protocol, json)?.take(maxResponseChars),
-                    errorMessage = streamError?.let { extractModelTestError(json, bodyText, status) },
+                    errorMessage = responsesError?.let { extractModelTestError(json, bodyText, status) },
                     usage = extractModelTestUsage(protocol, json),
                     upstreamReportedModel = extractReportedModel(protocol, json),
                 )
@@ -361,31 +362,20 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
         if (delta != null) {
             text = (text.orEmpty() + delta).takeIf { it.isNotEmpty() }
         }
-        if (type == "error") {
-            // 独立 error 事件的 code/message 在事件顶层；归一化成 error 嵌套形状。
-            failedError = buildJsonObject { put("error", event) }
-            terminated = true
-        }
-        if (type.startsWith("response.failed")) {
-            failedError = event["response"] as? JsonObject ?: event
-            terminated = true
-        }
-        if (type.startsWith("response.incomplete")) {
-            // 触及输出上限的正常终止：不是断流，折叠成 error 让调用方给出可读结果。
-            terminated = true
-            val details = (event["response"] as? JsonObject)?.get("incomplete_details") as? JsonObject
-            val reason = details?.get("reason")?.let { (it as? JsonPrimitive)?.contentOrNull } ?: "output_token_limit"
-            failedError = buildJsonObject {
-                put("error", buildJsonObject { put("message", "响应因达到输出上限被截断（$reason）") })
+        val outcome = ResponsesOutcome.fromEvent(event) ?: continue
+        terminated = true
+        val response = event["response"] as? JsonObject ?: event
+        usage = response["usage"] as? JsonObject
+        reportedModel = (response["model"] as? JsonPrimitive)?.contentOrNull
+        when (outcome) {
+            ResponsesOutcome.FAILED -> failedError = response
+            ResponsesOutcome.CANCELLED -> failedError = buildJsonObject { put("message", "上游响应已取消") }
+            ResponsesOutcome.INCOMPLETE -> {
+                val details = response["incomplete_details"] as? JsonObject
+                val reason = (details?.get("reason") as? JsonPrimitive)?.contentOrNull ?: "output_token_limit"
+                failedError = buildJsonObject { put("message", "响应因达到输出上限被截断（$reason）") }
             }
-        }
-        if (type == "response.completed" || type == "response.done") {
-            terminated = true
-            (event["response"] as? JsonObject)?.let { response ->
-                if ((response["status"] as? JsonPrimitive)?.contentOrNull?.let { it != "completed" } == true ||
-                    response["error"] is JsonObject) failedError = response
-                usage = response["usage"] as? JsonObject ?: usage
-                reportedModel = (response["model"] as? JsonPrimitive)?.contentOrNull ?: reportedModel
+            ResponsesOutcome.COMPLETED -> {
                 output = response["output"] ?: output
                 val completedText = (response["output"] as? JsonArray)
                     ?.asSequence()
@@ -403,6 +393,7 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
                 }
             }
         }
+        break
     }
     // 空流（例如只收到 response.created 就断开）：没有任何聚合字段也没有终止事件，
     // 同样按截断失败处理，不能返回 null 让调用方误判成功。

@@ -479,6 +479,11 @@ internal suspend fun handleProxyRequest(
             state.upstreamReportedModel = null
             state.upstreamCallStarted = false
             state.streamError = null
+            state.upstreamErrorBody = null
+            state.responsesStreamRuleBody = null
+            state.hasResponsesJsonOutcome = false
+            state.hasIncompleteResponsesCompletion = false
+            state.errorCode = null
             upstreamProtocol = null
             channelId = candidate.channel.id
             channelName = candidate.channel.name
@@ -515,6 +520,7 @@ internal suspend fun handleProxyRequest(
             var dailyLease: ChannelKeyDailyLease? = null
             var searchQuotaHooks: SearchQuotaHooks? = null
             var attemptSucceeded = false
+            var attemptCost = BigDecimal.ZERO
             var quotaError: GatewayError? = null
             upstreamAttempts += 1
             phase = FailureStage.UPSTREAM
@@ -546,6 +552,8 @@ internal suspend fun handleProxyRequest(
                 val upstreamError = state.streamError ?: error
                 pricingSnapshot = resolvedPricing
                 recordedAttempts += 1
+                val amount = attemptPrice(state.attemptUsage, resolvedPricing, attemptSucceeded)?.amount
+                attemptCost = amount ?: BigDecimal.ZERO
                 val attempt = UpstreamAttemptRecord(
                     index = recordedAttempts,
                     channelId = candidate.channel.id,
@@ -569,7 +577,7 @@ internal suspend fun handleProxyRequest(
                     forwardingMode = plan.mode,
                     modelRewritten = plan.modelRewritten,
                     forwarding = forwarding,
-                    billing = attemptBilling(state.attemptUsage, resolvedPricing, attemptSucceeded),
+                    billing = attemptBilling(state.attemptUsage, resolvedPricing, attemptSucceeded, amount),
                 )
                 attemptEvents += attempt
                 state.liveTrace?.attemptFinished(attempt, addUsage(state.usage, state.attemptUsage))
@@ -735,18 +743,23 @@ internal suspend fun handleProxyRequest(
                     state.statusCode < 400 && state.errorCode == null,
                 )
                 recordAttempt(state.statusCode, null, state.committed, state.errorCode)
-                if (state.errorCode == null) {
+                if (state.quotaDenied || state.errorCode == "responses_cancelled") {
+                    // 每日额度拒绝、用户主动取消都不计入密钥故障冷却。
+                } else if (state.errorCode == null || state.hasResponsesJsonOutcome) {
+                    // Responses JSON 终态用于计费和请求日志。完整的 HTTP 2xx 响应说明渠道与密钥可用。
                     resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     recordKeyOutcome(app, candidate, KeyAttemptSignal.Success, requestId, resources.probeLease)
-                } else if (state.quotaDenied || state.errorCode == "responses_cancelled") {
-                    // 每日额度拒绝、用户主动取消都不计入密钥故障冷却。
                 } else {
-                    // 首 token 之后才出现的流异常不算凭据失效，只进入渠道冷却；
-                    // 若未在提交前记账（如 200 流内错误不重试并原样透传给调用方），仍需按规则记一次密钥结果。
-                    resources.recordCooldown { app.candidateCooldown.recordFailure(it, FailureKind.TRANSPORT) }
-                        ?.let { app.metrics.upstreamCooldownStarted(candidate.channel.name, it.reason) }
+                    if (state.hasIncompleteResponsesCompletion) {
+                        // 上游正常结束了流，内层 incomplete 表示生成未完成，不能据此冷却渠道。
+                        resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
+                    } else {
+                        resources.recordCooldown { app.candidateCooldown.recordFailure(it, FailureKind.TRANSPORT) }
+                            ?.let { app.metrics.upstreamCooldownStarted(candidate.channel.name, it.reason) }
+                    }
+                    // 流已交付的上游错误仍独立交给密钥规则处理。
                     val terminalSignal = state.streamError?.toKeyAttemptSignal(state.upstreamStatus)
-                        ?: state.upstreamErrorBody?.let {
+                        ?: (state.responsesStreamRuleBody ?: state.upstreamErrorBody)?.let {
                             KeyAttemptSignal.UpstreamResponse(
                                 statusCode = state.upstreamStatus ?: HttpStatusCode.OK.value,
                                 errorBody = it,
@@ -919,7 +932,7 @@ internal suspend fun handleProxyRequest(
                     val tokens = attemptUsage?.let {
                         quotaTokensFromUsage(it.total, it.input, it.output)
                     } ?: 0L
-                    val cost = calculateAttemptCost(attemptUsage, resolvedPricing, attemptSucceeded)
+                    val cost = attemptCost
                     // 按次价格只在成功尝试产生；失败尝试无 usage 时费用为 0，成功请求即使无 usage 也计入按次价格。
                     if (tokens > 0 || cost.signum() > 0) {
                         channelQuotaCharges += ChannelQuotaCharge(lease, tokens, cost)
@@ -1128,7 +1141,7 @@ internal suspend fun handleProxyRequest(
         }
         errorMessage = e.message.asLogMessage()
         upstreamErrorCode = e.upstreamCode?.take(200)
-        upstreamErrorBody = sanitizeUpstreamErrorBody(e.upstreamErrorBody)
+        upstreamErrorBody = sanitizeUpstreamErrorBody(e.upstreamDiagnosticBody)
         throw e
     } catch (e: CancellationException) {
         statusCode = if (state.committed) HttpStatusCode.OK.value else 499
@@ -1161,7 +1174,7 @@ internal suspend fun handleProxyRequest(
     } finally {
         if (streamMode == true) app.metrics.activeStreams.decrementAndGet()
         if (errorCode == null && state.errorCode != null) {
-            failureStage = FailureStage.STREAMING
+            failureStage = if (streamMode == true) FailureStage.STREAMING else FailureStage.UPSTREAM
             errorMessage = when (state.errorCode) {
                 "responses_failed" -> "上游响应失败"
                 "responses_incomplete" -> "上游响应未完成"
@@ -1312,6 +1325,7 @@ private fun GatewayError.withRetryable(retryable: Boolean): GatewayError {
         nativeResponseBody = nativeResponseBody,
         upstreamErrorBody = upstreamErrorBody,
         shapeRefused = shapeRefused,
+        upstreamDiagnosticBody = upstreamDiagnosticBody,
     )
 }
 
@@ -1407,6 +1421,10 @@ internal class ProxyState {
     var upstreamReportedModel: String? = null
     var upstreamCallStarted = false
     var streamError: GatewayError? = null
+    var hasResponsesJsonOutcome = false
+    var hasIncompleteResponsesCompletion = false
+    /** 仅供密钥规则使用，禁止写入请求日志。 */
+    var responsesStreamRuleBody: String? = null
     var errorCode: String? = null
     /** 搜索代理后续轮次被每日额度拒绝，用于避免将额度拒绝记入密钥故障冷却。 */
     var quotaDenied = false
@@ -1559,14 +1577,18 @@ private fun attemptPrice(usage: Usage?, price: ResolvedModelPrice?, succeeded: B
     )
 }
 
-internal fun attemptBilling(usage: Usage?, price: ResolvedModelPrice?, succeeded: Boolean): AttemptBilling {
-    val cost = attemptPrice(usage, price, succeeded)
+internal fun attemptBilling(
+    usage: Usage?,
+    price: ResolvedModelPrice?,
+    succeeded: Boolean,
+    amount: BigDecimal? = attemptPrice(usage, price, succeeded)?.amount,
+): AttemptBilling {
     val freeFailure = !succeeded && price?.pricingMode == PricingMode.PER_REQUEST &&
         price.currency == BILLING_CURRENCY && price.perRequestPrice != null
     return AttemptBilling(
         inputTokens = usage?.input, outputTokens = usage?.output, cachedTokens = usage?.cached,
         cachedWriteTokens = usage?.cacheWrite, totalTokens = usage?.total,
-        costUsd = if (freeFailure) "0.00000000" else cost?.amount?.toPlainString(), pricingMode = price?.pricingMode?.value,
+        costUsd = if (freeFailure) "0.00000000" else amount?.toPlainString(), pricingMode = price?.pricingMode?.value,
         inputRate = price?.inputPricePerMillion?.toPlainString(), outputRate = price?.outputPricePerMillion?.toPlainString(),
         cachedRate = price?.cachedInputPricePerMillion?.toPlainString(),
         writeRate = price?.cachedInputWritePricePerMillion?.toPlainString(),

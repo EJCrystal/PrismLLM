@@ -217,6 +217,12 @@ class ChannelHealthRepository(
         } }
     }.orEmpty()
 
+    // 旧索引只在末次尝试写入整笔输出量，只有序号为 1 的非空值能够确定归属。
+    private val throughputSample = """
+        outcome = 'SUCCESS' and stream and output_tokens > 0 and (attempt_index = 1 or output_tokens_per_attempt)
+        and first_token_ms is not null and elapsed_ms > first_token_ms
+    """.trimIndent()
+
     /** Expressions are internal constants, all external filters are bound parameters. */
     private fun JdbcTransaction.groups(from: Long, to: Long, channelId: String?, dimension: String): Map<String, HealthMetrics> = exec("""
         select $dimension as dimension,
@@ -229,9 +235,9 @@ class ChannelHealthRepository(
           percentile_cont(0.95) within group(order by first_token_ms) filter(where outcome = 'SUCCESS' and stream) as ttft_p95,
           percentile_cont(0.5) within group(order by elapsed_ms) filter(where outcome = 'SUCCESS') as total_p50,
           percentile_cont(0.95) within group(order by elapsed_ms) filter(where outcome = 'SUCCESS') as total_p95,
-          count(*) filter(where outcome = 'SUCCESS' and stream and output_tokens > 0 and first_token_ms is not null and elapsed_ms > first_token_ms) as tps_samples,
+          count(*) filter(where $throughputSample) as tps_samples,
           percentile_cont(0.5) within group(order by output_tokens * 1000.0 / nullif(elapsed_ms - first_token_ms, 0))
-            filter(where outcome = 'SUCCESS' and stream and output_tokens > 0 and first_token_ms is not null and elapsed_ms > first_token_ms) as tps,
+            filter(where $throughputSample) as tps,
           max(created_at) filter(where outcome = 'SUCCESS') as last_success,
           max(created_at) filter(where outcome = 'FAILURE') as last_failure,
           max(created_at) filter(where outcome <> 'EXCLUDED') as last_observed

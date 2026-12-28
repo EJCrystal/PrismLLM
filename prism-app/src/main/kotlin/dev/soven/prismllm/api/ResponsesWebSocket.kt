@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.channel.domain.authTypeFor
 import dev.soven.prismllm.domain.channelKey
 import dev.soven.prismllm.proxy.ChannelProxy
@@ -218,7 +219,7 @@ internal class ResponsesWebSocketConnection(
         turn: ResponsesWebSocketTurn,
         candidate: RouteCandidate,
         open: () -> ResponsesUpstream,
-        onEvent: (JsonObject) -> Unit,
+        onEvent: (JsonObject, ResponsesOutcome?) -> Unit,
     ) {
         val upstream = remote ?: open().also {
             remote = it
@@ -250,24 +251,20 @@ internal class ResponsesWebSocketConnection(
             } ?: continue
             first = false
             val event = parseEvent(text) ?: throw GatewayError(HttpStatusCode.BadGateway, "upstream_invalid_response", "上游 WebSocket 事件无效")
-            val type = event.stringValue("type") ?: throw GatewayError(HttpStatusCode.BadGateway, "upstream_invalid_response", "上游 WebSocket 事件缺少类型")
+            if (event.stringValue("type") == null) throw GatewayError(HttpStatusCode.BadGateway, "upstream_invalid_response", "上游 WebSocket 事件缺少类型")
             val id = (event["response"] as? JsonObject)?.stringValue("id")
             if (id != null && id.length in 1..512) currentId = id
-            onEvent(event)
+            val outcome = ResponsesOutcome.fromEvent(event)
+            onEvent(event, outcome)
             downstream.send(text)
-            if (type in terminalEvents) {
-                if (type == "response.completed" || type == "response.done") {
+            if (outcome != null) {
+                if (outcome == ResponsesOutcome.COMPLETED) {
                     currentId?.let { responseIds.add(it) }
                     if (responseIds.size > 64) responseIds.remove(responseIds.first())
                 }
                 return
             }
         }
-    }
-
-    private companion object {
-        val terminalEvents = setOf("response.completed", "response.done", "response.failed", "response.incomplete",
-            "response.cancelled", "response.canceled", "error")
     }
 }
 

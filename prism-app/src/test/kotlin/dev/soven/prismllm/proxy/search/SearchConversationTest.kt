@@ -1,6 +1,7 @@
 package dev.soven.prismllm.proxy.search
 
 import dev.soven.prismllm.protocol.responsesToChatRequest
+import dev.soven.prismllm.shared.domain.Usage
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -14,6 +15,19 @@ import kotlin.test.assertTrue
 
 @Tag("unit")
 class SearchConversationTest {
+    @Test
+    fun totalsUseEachAttemptsReportedTotalOrItsOwnInputAndOutput() {
+        val partial = Usage(input = 7, output = 2, cached = 3, reasoning = 1, total = null)
+        val reported = Usage(input = 10, output = 3, cached = null, reasoning = null, total = 14)
+        val unknown = Usage(null, null, null, reasoning = null, total = null)
+        assertEquals(23L, addUsage(partial, reported)?.total)
+        assertEquals(23L, addUsage(reported, partial)?.total)
+        assertEquals(18L, addUsage(partial, partial)?.total)
+        assertEquals(9L, addUsage(partial, unknown)?.total)
+        assertEquals(null, addUsage(unknown, unknown)?.total)
+        assertEquals(null, addUsage(null, null))
+    }
+
     private val hit = SearchHit("Go downloads", "https://go.dev/dl/", "Go 1.27.1 is the latest release.")
     private val searchService = WebSearchService(listOf(
         object : WebSearchBackend {

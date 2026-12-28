@@ -1500,6 +1500,8 @@ export interface RequestLogPageOptions extends PageOptions {
   from?: number | null
   to?: number | null
   q?: string
+  requestId?: string
+  traceId?: string
   channelId?: string
   model?: string
   httpStatus?: string
