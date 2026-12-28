@@ -355,6 +355,8 @@ class RequestLogRepository(
         val conditions = mutableListOf<Op<Boolean>>()
         filters.from?.let { conditions += RequestLogs.createdAt greaterEq it }
         filters.to?.let { conditions += RequestLogs.createdAt less it }
+        filters.requestId?.let { conditions += RequestLogs.requestId eq it }
+        filters.traceId?.let { conditions += RequestLogs.traceId eq it }
         filters.channelId?.let { conditions += if (it == UNASSIGNED_CHANNEL) RequestLogs.channelId.isNull() else RequestLogs.channelId eq it }
         filters.model?.let { conditions += RequestLogs.alias eq it }
         filters.httpStatus?.let {

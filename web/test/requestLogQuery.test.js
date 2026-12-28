@@ -40,7 +40,7 @@ describe('request log server queries', () => {
       urls.push(new URL(url, 'http://localhost'))
       return new Response(JSON.stringify(url.includes('filter-options') ? { channels: [], models: [], statuses: [] } : []))
     }
-    const query = { from: 0, to: 200, q: '%_ + 中文', channelId: '__unrouted__', model: 'model/name', httpStatus: '2xx', outcome: 'failed' }
+    const query = { from: 0, to: 200, q: '%_ + 中文', requestId: 'A+1', traceId: 'a'.repeat(32), channelId: '__unrouted__', model: 'model/name', httpStatus: '2xx', outcome: 'failed' }
     await api.listRequestLogs({ ...query, limit: 25, beforeId: 50 })
     await api.listRequestLogFilterOptions(query)
     for (const [key, value] of Object.entries({ ...query, limit: 25, beforeId: 50 })) assert.equal(urls[0].searchParams.get(key), String(value))

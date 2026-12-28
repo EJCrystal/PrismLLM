@@ -82,6 +82,54 @@ describe('request log hierarchy', () => {
     })
   })
 
+  it('switches exact fields without leaking old filters and reuses even empty options for 30 seconds', async context => {
+    let now = 1_800_000_000_000
+    context.mock.method(Date, 'now', () => now)
+    const requests = []
+    context.mock.method(api, 'listRequestLogs', async filters => { requests.push(filters); return [] })
+    const options = context.mock.method(api, 'listRequestLogFilterOptions', async () => ({ channels: [], models: [], statuses: [] }))
+    await render([], null, undefined, async state => {
+      state.searchField.value = 'requestId'
+      state.query.value = ' req-A '
+      await state.applyFilters()
+      assert.equal(requests.at(-1).requestId, 'req-A')
+      assert.equal(requests.at(-1).q, undefined)
+      now += 1000
+      state.searchField.value = 'traceId'
+      state.query.value = 'b'.repeat(32)
+      await state.applyFilters()
+      assert.equal(requests.at(-1).traceId, state.query.value)
+      assert.equal(requests.at(-1).requestId, undefined)
+      assert.equal(requests.at(-1).to, now)
+      assert.equal(options.mock.callCount(), 1)
+      now += 30_000
+      await state.applyFilters()
+      assert.equal(options.mock.callCount(), 2)
+      state.timePreset.value = 'custom'
+      state.appliedFilters.value = { from: 1, to: 20 }
+      await state.applyFilters()
+      state.appliedFilters.value = { from: 2, to: 20 }
+      await state.applyFilters()
+      assert.equal(options.mock.callCount(), 4)
+    })
+  })
+
+  it('coalesces simultaneous options requests and ignores stale results after changing range', async context => {
+    const resolve = []
+    context.mock.method(api, 'listRequestLogFilterOptions', () => new Promise(done => resolve.push(done)))
+    await render([], null, undefined, async state => {
+      const old = state.refreshOptions()
+      assert.equal(state.refreshOptions(), old)
+      state.timePreset.value = 'all'
+      const latest = state.refreshOptions()
+      resolve[1]({ channels: [], models: [{ label: 'current', value: 'current' }], statuses: [] })
+      await latest
+      resolve[0]({ channels: [], models: [], statuses: [] })
+      await old
+      assert.equal(state.filterOptions.value.models[0].value, 'current')
+    })
+  })
+
   for (const refreshMethod of ['refresh', 'autoRefresh']) {
     it('keeps the previous range and pagination when ' + refreshMethod + ' fails', async (context) => {
       let now = 1_800_000_000_000

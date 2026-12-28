@@ -23,5 +23,11 @@ internal fun ApplicationCall.requestLogQuery(): RequestLogQuery {
     }
     val keyword = value("q")
     if (keyword != null && keyword.length > 2000) throw badRequest("invalid_log_query", "搜索关键词不能超过 2000 个字符")
-    return RequestLogQuery(from, to, keyword, value("channelId"), value("model"), httpStatus, outcome)
+    fun identifier(name: String, limit: Int) = value(name)?.also {
+        if (it.length > limit || '\u0000' in it) throw badRequest("invalid_log_query", "$name 参数无效")
+    }
+    return RequestLogQuery(
+        from = from, to = to, keyword = keyword, channelId = value("channelId"), model = value("model"),
+        httpStatus = httpStatus, outcome = outcome, requestId = identifier("requestId", 64), traceId = identifier("traceId", 32),
+    )
 }

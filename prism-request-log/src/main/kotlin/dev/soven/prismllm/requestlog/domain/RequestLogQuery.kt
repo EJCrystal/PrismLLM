@@ -10,6 +10,8 @@ data class RequestLogQuery(
     val model: String? = null,
     val httpStatus: String? = null,
     val outcome: String? = null,
+    val requestId: String? = null,
+    val traceId: String? = null,
 )
 
 @Serializable

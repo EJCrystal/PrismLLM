@@ -7715,8 +7715,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .logs-refresh-menu-panel .logs-refresh-option { justify-content: space-between; }
 .logs-page-actions > .button, .logs-page-actions summary.button { min-height: 38px; }
 .logs-toolbar { flex-wrap: wrap; align-items: flex-start; }
-.logs-search-group { flex: 0 1 400px; min-width: 0; max-width: 420px; width: 100%; }
-.logs-search-group .logs-search { flex: none; width: 100%; }
+.logs-search-group { display: flex; align-items: center; gap: 8px; flex: 1 1 420px; min-width: 0; max-width: 520px; width: 100%; }
+.logs-search-group .logs-search { flex: 1; width: auto; }
+.logs-search-field { flex: none; width: auto; max-width: 45%; min-height: 38px; font-size: 12px; }
 .logs-filter-label { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
 .logs-filter-scope { flex: 0 0 auto; width: 100%; font-size: 11px; text-align: right; }
 .logs-filter-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; min-height: 38px; margin-left: auto; }
@@ -7729,6 +7730,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .logs-search-group { flex: none; max-width: none; }
   .logs-filter-controls { justify-content: flex-start; width: 100%; }
   .logs-filter-scope { text-align: left; }
+}
+
+@media (max-width: 480px) {
+  .logs-search-group { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .logs-search-field { width: 100%; max-width: none; }
 }
 
 /* Health observations use semantic colours in light, dark and sepia themes. */
