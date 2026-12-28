@@ -49,6 +49,32 @@ class RequestFinalizerTest {
     }
 
     @Test
+    fun singleAttemptPreservesKnownZeroAndUnknownThroughFinalization() = runBlocking {
+        val logs = mutableListOf<RequestLogRecord>()
+        val charges = mutableListOf<BigDecimal>()
+        val finalizer = RequestFinalizer(
+            resolvePrice = { error("must not reprice a captured attempt") },
+            settleUsage = { _, _, cost -> charges.add(cost) }, recordMetrics = {}, submitRecord = logs::add,
+            onFailure = { _, _, cause -> throw cause },
+        )
+        val perRequest = price("1").copy(pricingMode = PricingMode.PER_REQUEST, perRequestPrice = BigDecimal.ONE)
+        for (configured in listOf(perRequest, null)) {
+            val attempt = dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord(
+                index = 1, elapsedMs = 2, statusCode = 500,
+                billing = dev.soven.prismllm.api.attemptBilling(null, configured, false),
+            )
+            finalizer.finish(record().copy(statusCode = 502, attempts = listOf(attempt)), lease())
+        }
+        assertEquals(BigDecimal("0.00000000"), logs.first().costAmount)
+        assertEquals("USD", logs.first().costCurrency)
+        assertEquals(PricingMode.PER_REQUEST, logs.first().pricingMode)
+        assertEquals(BigDecimal.ONE, logs.first().perRequestPrice)
+        assertNull(logs.last().costAmount)
+        assertNull(logs.last().costCurrency)
+        assertEquals(listOf(0, 0), charges.map { it.signum() })
+    }
+
+    @Test
     fun crossChannelCostsUseEachSnapshotAndIgnoreSkippedRoutes() = runBlocking {
         val usage = dev.soven.prismllm.shared.domain.Usage(10000, 0, null, null, null, 10000)
         fun attempt(index: Int, rate: String?) = dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord(
