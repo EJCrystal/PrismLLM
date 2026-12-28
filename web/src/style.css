@@ -2933,6 +2933,11 @@ textarea:disabled {
   color: var(--muted);
 }
 
+.request-scope-chip.inherited {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--info) 32%, var(--glass-line));
+}
+
 .request-scope-chip.configured {
   border-color: color-mix(in srgb, var(--info) 30%, var(--glass-line));
 }
@@ -2940,6 +2945,64 @@ textarea:disabled {
 .request-scope-chip.active {
   border-color: var(--info);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 14%, transparent);
+}
+
+.request-inherited-panel {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px dashed color-mix(in srgb, var(--info) 38%, var(--glass-line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--info) 6%, var(--glass-field));
+}
+
+.request-inherited-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.request-inherited-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.request-merged-preview {
+  padding-top: 12px;
+}
+
+.request-inherited-item,
+.request-inherited-inline {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.request-inherited-inline {
+  padding: 10px 12px;
+  border: 1px dashed color-mix(in srgb, var(--info) 34%, var(--glass-line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--info) 5%, var(--glass-field));
+}
+
+.request-inherited-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.request-inherited-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.request-inherited-panel .request-overrides-preview,
+.request-inherited-inline .request-overrides-preview,
+.request-merged-preview .request-overrides-preview {
+  margin: 0;
 }
 
 @media (max-width: 900px) {
@@ -7901,6 +7964,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .user-chip,
   .switch-row,
   .request-overrides-details,
+  .request-inherited-panel,
+  .request-inherited-inline,
   .secret-value,
   .detail-summary,
   .detail-meta-bar,
@@ -7934,6 +7999,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .search-box,
   .switch-row,
   .request-overrides-details,
+  .request-inherited-panel,
+  .request-inherited-inline,
   .secret-value,
   .detail-summary,
   .detail-meta-bar,
