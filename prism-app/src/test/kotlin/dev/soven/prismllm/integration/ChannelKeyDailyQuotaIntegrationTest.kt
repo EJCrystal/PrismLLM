@@ -1284,6 +1284,12 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(error, log.errorCode)
             assertEquals(error, log.attempts.single().errorCode)
             assertEquals(BigDecimal(expected), log.costAmount)
+            val limited = scenario == "turn-state-incomplete" || scenario == "responses-completed-incomplete"
+            assertEquals(limited, log.attempts.single().outputLimitReached)
+            val metrics = app.channelHealthRepository.report("24h", mapOf(channel.id to true), 30,
+                now = System.currentTimeMillis() + 1).channels.single().metrics
+            assertEquals(if (limited) 1L else 0L, metrics.excluded)
+            assertEquals(if (!limited && error != null) 1L else 0L, metrics.failures)
             if (!stream) assertNull(log.upstreamErrorBody)
             if (!stream || error == "responses_incomplete") {
                 assertFalse(app.candidateCooldown.isBlocked(channel.id, channel.keys.single().id, "m1"))

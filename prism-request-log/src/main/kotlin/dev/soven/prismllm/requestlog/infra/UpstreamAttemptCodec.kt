@@ -37,6 +37,7 @@ object UpstreamAttemptCodec {
         val modelRewritten: Boolean? = null,
         val billing: AttemptBilling? = null,
         val forwarding: ForwardingDetails? = null,
+        val outputLimitReached: Boolean = false,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -71,6 +72,7 @@ object UpstreamAttemptCodec {
                 modelRewritten = attempt.modelRewritten,
                 billing = attempt.billing,
                 forwarding = attempt.forwarding,
+                outputLimitReached = attempt.outputLimitReached,
             )
         },
     )
@@ -107,6 +109,7 @@ object UpstreamAttemptCodec {
                     modelRewritten = attempt.modelRewritten,
                     billing = attempt.billing,
                     forwarding = attempt.forwarding,
+                    outputLimitReached = attempt.outputLimitReached,
                 )
             }
     }
