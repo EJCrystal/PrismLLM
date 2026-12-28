@@ -292,7 +292,9 @@ class RequestLogRepository(
                 it[statusCode] = attempt.upstreamErrorStatusCode ?: attempt.statusCode
                 it[firstTokenMs] = attempt.firstTokenMs
                 it[elapsedMs] = attempt.elapsedMs
-                it[this.outputTokens] = outputTokens?.takeIf { ordinal == indexed.lastIndex && usageKnown }
+                it[outputTokensPerAttempt] = true
+                it[this.outputTokens] = attempt.billing?.outputTokens
+                    ?: outputTokens?.takeIf { indexed.size == 1 && usageKnown && attempt.billing == null }
                 it[this.createdAt] = createdAt
             }
         }

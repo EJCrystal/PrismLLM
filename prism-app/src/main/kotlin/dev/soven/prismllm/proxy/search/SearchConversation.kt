@@ -1,5 +1,6 @@
 package dev.soven.prismllm.proxy.search
 
+import dev.soven.prismllm.quota.domain.quotaTokensFromUsage
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.protocol.LITE_FUNCTION_NAMESPACE
 import dev.soven.prismllm.protocol.UsageParser
@@ -245,6 +246,9 @@ private const val MAX_SEARCHES_PER_ROUND = 5
 internal fun addUsage(left: Usage?, right: Usage?): Usage? {
     if (left == null) return right
     if (right == null) return left
+    // 总量只能在一次尝试（或一轮搜索）内补齐，不能拿另一轮的总量覆盖本轮输入输出。
+    fun Usage.accountedTotal(): Long? =
+        if (total == null && input == null && output == null) null else quotaTokensFromUsage(total, input, output)
     fun sum(a: Long?, b: Long?): Long? = when {
         a == null -> b
         b == null -> a
@@ -256,7 +260,7 @@ internal fun addUsage(left: Usage?, right: Usage?): Usage? {
         cached = sum(left.cached, right.cached),
         cacheWrite = sum(left.cacheWrite, right.cacheWrite),
         reasoning = sum(left.reasoning, right.reasoning),
-        total = sum(left.total, right.total),
+        total = sum(left.accountedTotal(), right.accountedTotal()),
     )
 }
 

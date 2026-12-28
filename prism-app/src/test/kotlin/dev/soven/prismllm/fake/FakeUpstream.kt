@@ -592,6 +592,12 @@ class FakeUpstream {
                     completed = true
                     return@respondBytesWriter
                 }
+                if (scenario == "responses-failed-without-total") {
+                    writeSseEvent("response.failed",
+                        """{"type":"response.failed","response":{"id":"resp_fake","status":"failed","error":{"code":"rate_limit_exceeded","message":"Upstream rate limit exceeded","type":"tokens"},"usage":{"input_tokens":7,"output_tokens":2}}}""")
+                    completed = true
+                    return@respondBytesWriter
+                }
                 if (scenario == "responses-custom-failed-with-usage") {
                     writeSseEvent(
                         "response.failed",
@@ -644,6 +650,14 @@ class FakeUpstream {
                         writeSseEvent("response.completed", RESPONSES_FINAL_EVENT)
                     }
                     "oversized-line-after-content" -> writeSseEvent("response.completed", oversizedPayload())
+                    "responses-done" -> writeSseEvent("response.done", RESPONSES_FINAL_EVENT.replace("response.completed", "response.done"))
+                    "responses-done-incomplete" -> writeSseEvent(
+                        "response.done", """{"type":"response.done","response":{"status":"incomplete","error":null}}""",
+                    )
+                    "responses-done-failed" -> writeSseEvent(
+                        "response.done",
+                        """{"type":"response.done","response":{"status":"failed","error":{"message":"failed"},"usage":{"input_tokens":7,"output_tokens":2}}}""",
+                    )
                     "responses-rate-limit-after-output" -> writeSseEvent(
                         "response.failed",
                         """{"type":"response.failed","response":{"id":"resp_fake","status":"failed","error":{"code":"rate_limit_exceeded","message":"Upstream rate limit exceeded Bearer abc.def.ghi sk-1234567890abcdef","type":"tokens","resets_in_seconds":50}}}""",

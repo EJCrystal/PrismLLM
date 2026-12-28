@@ -224,6 +224,8 @@ class ChannelHealthRepositoryTest {
         assertEquals(1_000.0, observedA.metrics.p95FirstTokenMs)
         assertEquals(100.0, observedA.metrics.outputTokensPerSecond)
         assertEquals(1, report.channels[1].metrics.successes)
+        // 历史重试没有分次用量，不能将请求输出总量记入最后一次尝试。
+        assertEquals(0, report.channels[1].metrics.throughputSamples)
         assertEquals(HealthMetrics(), report.channels[2].metrics)
         assertEquals("CRITICAL", observedA.state)
         assertEquals("HEALTHY", report.channels[1].state)
@@ -237,6 +239,20 @@ class ChannelHealthRepositoryTest {
         assertEquals("key-a", detail.byKey.single().id)
         assertEquals("CRITICAL", detail.report.channels.single().state)
         assertEquals(setOf("rate_limit", "stream_error"), detail.errors.map { it.code }.toSet())
+    }
+
+    @Test
+    fun throughputExcludesLegacyRetryTotalsButIncludesKnownAttemptOutput() = runBlocking {
+        val billing = dev.soven.prismllm.api.attemptBilling(null, null, false)
+        logs.insert(log(listOf(
+            attempt("a", 429).copy(billing = billing.copy(outputTokens = 40)),
+            attempt("b").copy(index = 2, billing = billing.copy(outputTokens = 90)),
+        ), outputTokens = 130))
+        suspend fun metrics() = health.report("24h", mapOf("b" to true), 30, now).channels.single().metrics
+        assertEquals(100.0, metrics().outputTokensPerSecond)
+        sql("update request_attempts set output_tokens_per_attempt = false, output_tokens = 130 where attempt_index = 2")
+        assertEquals(0, metrics().throughputSamples)
+        assertNull(metrics().outputTokensPerSecond)
     }
 
     @Test

@@ -11,6 +11,7 @@ import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyWindow
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
+import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.proxy.ChannelQuotaCharge
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
@@ -1101,7 +1102,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             inputPricePerMillion = BigDecimal.ZERO,
             outputPricePerMillion = BigDecimal.ZERO,
             cachedInputPricePerMillion = null,
-            pricingMode = dev.soven.prismllm.pricing.domain.PricingMode.PER_REQUEST,
+            pricingMode = PricingMode.PER_REQUEST,
             perRequestPrice = BigDecimal("0.05"),
         )
         exposeAsModel("per-request-usage-less-model", channel to "m1")
@@ -1133,6 +1134,101 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             exchange.responseBody.use { it.write(bytes) }
         }
         start()
+    }
+
+    @Test
+    fun retryAccountsForMissingTotalAndIndexesOnlyEachAttemptsOutput() = runBlocking {
+        val a = createDailyChannel("a-first", rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000),
+            scenario = "responses-failed-without-total", protocols = listOf(GatewayProtocol.RESPONSES))
+        val b = createDailyChannel("b-backup", rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000),
+            scenario = "ok", protocols = listOf(GatewayProtocol.RESPONSES))
+        exposeAsModel("mixed-usage", a to "m1", b to "m1")
+        pinModelChannels("mixed-usage", a, b)
+        val clientKey = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $clientKey")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"mixed-usage","input":"hi","stream":true}""")
+            }
+            assertEquals(200, response.status.value, response.bodyAsText())
+            awaitRequestLogCount(1)
+            val log = app.requestLogRepository.list(1).single()
+            val attempts = log.attempts.filterNot { it.skipped }
+            assertEquals(2, attempts.size)
+            val period = dailyQuotaPeriod(System.currentTimeMillis(), a.keys.single().rateLimit.resetSchedule)
+            val caller = app.clientKeyRepository.list().single()
+            val charged = app.clientKeyQuotaRepository.usage(caller.id, period).dailyTokens
+            val channels = listOf(a, b).map { app.channelKeyDailyQuotaService.currentUsage(it.keys.single()).tokens }
+            val indexedOutputs = DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { cn ->
+                cn.createStatement().use { statement ->
+                    statement.executeQuery("select output_tokens from request_attempts order by attempt_index").use { rs ->
+                        buildList { while (rs.next()) add(rs.getLong(1)) }
+                    }
+                }
+            }
+            val outputs = attempts.map { it.billing?.outputTokens }
+            assertEquals(5L, log.outputTokens)
+            assertEquals(listOf(9L, 13L), channels)
+            assertEquals(listOf(2L, 3L), outputs)
+            assertEquals(outputs, indexedOutputs)
+            assertEquals(22L, charged)
+            assertEquals(22L, log.totalTokens)
+            assertNull(attempts.first().billing?.totalTokens)
+        }
+    }
+
+    @Test
+    fun failedResponsesBodyIsNotBilledPerRequest() =
+        assertResponsesBilling("turn-state-failed", false, "responses_failed", "0.00000000")
+
+    @Test
+    fun completedDoneEventIsBilledPerRequest() = assertResponsesBilling("responses-done", true, null, "0.05000000")
+
+    @Test
+    fun incompleteDoneEventIsNotBilledPerRequest() =
+        assertResponsesBilling("responses-done-incomplete", true, "responses_incomplete", "0.00000000")
+
+    @Test
+    fun failedDoneEventStillBillsReportedTokens() =
+        assertResponsesBilling("responses-done-failed", true, "responses_failed", "0.00009000", perRequest = false)
+
+    private fun assertResponsesBilling(
+        scenario: String, stream: Boolean, error: String?, expected: String, perRequest: Boolean = true,
+    ) = runBlocking {
+        val channel = createDailyChannel(
+            name = "responses-billing",
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000),
+            scenario = scenario, protocols = listOf(GatewayProtocol.RESPONSES),
+        )
+        app.modelPriceRepository.create(
+            channelId = channel.id, upstreamModel = "m1", currency = "USD",
+            inputPricePerMillion = BigDecimal.TEN, outputPricePerMillion = BigDecimal.TEN,
+            cachedInputPricePerMillion = null,
+            pricingMode = if (perRequest) PricingMode.PER_REQUEST else PricingMode.TOKEN,
+            perRequestPrice = if (perRequest) BigDecimal("0.05") else null,
+        )
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"m1","input":"hi","stream":$stream}""")
+            }
+            val body = response.bodyAsText()
+            assertEquals(200, response.status.value, body)
+            assertTrue(body.contains(if (stream) "response.done" else "failed"))
+            awaitRequestLogCount(1)
+            val log = app.requestLogRepository.list(1).single()
+            assertEquals(error, log.errorCode)
+            assertEquals(error, log.attempts.single().errorCode)
+            assertEquals(BigDecimal(expected), log.costAmount)
+            val charged = app.channelKeyDailyQuotaService.currentUsage(channel.keys.single())
+            assertEquals(0, BigDecimal(expected).compareTo(charged.usdCost))
+            if (!perRequest) assertEquals(9L, charged.tokens)
+        }
     }
 
     private suspend fun createDailyChannel(

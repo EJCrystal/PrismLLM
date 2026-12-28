@@ -105,7 +105,14 @@ internal class ResponsesStreamDecoder : StreamDecoder {
         val response = json["response"] as? JsonObject
         responseId = response?.string("id") ?: responseId
         val id = responseId ?: fallbackId
-        return when (type) {
+        val eventType = when (ResponsesOutcome.fromEvent(json)) {
+            ResponsesOutcome.COMPLETED -> "response.completed"
+            ResponsesOutcome.INCOMPLETE -> "response.incomplete"
+            ResponsesOutcome.FAILED -> if (type == "error") type else "response.failed"
+            ResponsesOutcome.CANCELLED -> return listOf(StreamEvent(id, error = "上游响应已取消"))
+            null -> type
+        }
+        return when (eventType) {
             "response.created" -> listOf(StreamEvent(id, role = "assistant"))
             "response.output_text.delta" -> listOf(StreamEvent(id, content = json.string("delta")))
             "response.refusal.delta" -> {

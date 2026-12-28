@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.protocol.ProtocolConversionException
@@ -73,8 +74,10 @@ internal suspend fun proxyJson(
                         )
                         throw applyRequestRuleAction(app, candidate, rawError, state)
                     }
-                    val rawJson = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
-                    val json = rawJson
+                    val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+                    if (upstreamProtocol == GatewayProtocol.RESPONSES && json != null) {
+                        state.recordResponsesOutcome(ResponsesOutcome.fromEvent(json) ?: ResponsesOutcome.fromBody(json), json)
+                    }
                     state.upstreamReportedModel = extractReportedModel(upstreamProtocol, json)
                     val parsedUsage = runCatching {
                         json ?: return@runCatching null
@@ -102,7 +105,7 @@ internal suspend fun proxyJson(
                     state.committed = true
                     state.statusCode = response.status.value
                     try {
-                        if (json != null && (json["error"] ?: JsonNull) == JsonNull &&
+                        if (state.errorCode == null && json != null && (json["error"] ?: JsonNull) == JsonNull &&
                             (json["status"] as? JsonPrimitive)?.contentOrNull != "failed"
                         ) {
                             call.forwardPassthroughResponseHeaders(candidate, protocol, response)

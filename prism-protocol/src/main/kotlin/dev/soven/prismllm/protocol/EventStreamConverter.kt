@@ -20,7 +20,11 @@ internal class EventStreamConverter(
     private var pendingFinish: StreamEvent? = null
     private var lastId = "response_"+System.currentTimeMillis()
 
-    override fun feed(line: String): List<String> {
+    private var singleLineJson: JsonObject? = null
+
+    override fun feed(line: String): List<String> = feed(line, null)
+
+    override fun feed(line: String, parsed: JsonObject?): List<String> {
         if (finished) return emptyList()
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return flushEvent()
@@ -35,6 +39,7 @@ internal class EventStreamConverter(
                 return fail("上游流单个事件超过大小上限")
             }
             pendingBytes += nextBytes
+            singleLineJson = if (dataLines.isEmpty()) parsed else null
             dataLines += data
             if (dataLines.size == 1 && dataLines.first() == "[DONE]") return flushEvent()
         }
@@ -53,11 +58,13 @@ internal class EventStreamConverter(
 
     private fun flushEvent(): List<String> {
         if (dataLines.isEmpty()) return emptyList()
-        val payload = dataLines.joinToString("\n")
+        val parsed = singleLineJson
+        singleLineJson = null
+        val payload = if (dataLines.size == 1) dataLines.first() else dataLines.joinToString("\n")
         dataLines.clear()
         pendingBytes = 0
         if (payload == "[DONE]") return complete(pendingFinish ?: StreamEvent(lastId, finishReason = FinishReason.STOP))
-        val json = runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull()
+        val json = parsed ?: runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull()
             ?: return fail("上游流返回了无法解析的 JSON 帧")
         return decoder.decode(json).flatMap { raw ->
             if (finished) return@flatMap emptyList()

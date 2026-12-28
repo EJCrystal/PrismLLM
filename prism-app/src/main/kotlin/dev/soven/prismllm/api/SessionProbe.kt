@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.proxy.extractModelTestResponseText
 import kotlinx.coroutines.delay
@@ -23,22 +24,23 @@ internal suspend fun probeSession(
             if (remaining < 0) throw InvalidProbeResponse()
             val frame = Json.parseToJsonElement(raw).jsonObject
             val response = frame["response"] as? JsonObject
-            when (frame.text("type")) {
-                "response.created" -> {
+            val type = frame.text("type") ?: throw InvalidProbeResponse()
+            when (ResponsesOutcome.fromEvent(frame)) {
+                null -> if (type == "response.created") {
                     if (id != null) throw InvalidProbeResponse()
                     id = response?.id("id") ?: throw InvalidProbeResponse()
                     if (cancel) send(buildJsonObject { put("type", "response.cancel"); put("response_id", id) })
                 }
-                "response.completed", "response.done" -> {
+                ResponsesOutcome.COMPLETED -> {
                     if (cancel || response == null || (id != null && id != response.id("id")) ||
                         !validProbeResponse(GatewayProtocol.RESPONSES, response)) throw InvalidProbeResponse()
                     return response
                 }
-                "response.canceled", "response.cancelled" -> {
+                ResponsesOutcome.CANCELLED -> {
                     if (!cancel || id == null || response == null || response.id("id") != id) throw InvalidProbeResponse()
                     return response
                 }
-                null, "response.failed", "response.incomplete", "error" -> throw InvalidProbeResponse()
+                ResponsesOutcome.FAILED, ResponsesOutcome.INCOMPLETE -> throw InvalidProbeResponse()
             }
         }
         throw InvalidProbeResponse()

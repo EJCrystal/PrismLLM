@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.authTypeFor
 import dev.soven.prismllm.proxy.*
@@ -95,7 +96,7 @@ internal fun validProbeResponse(protocol: GatewayProtocol, json: JsonObject?): B
         if (refusal?.isString == true && refusal.content.isNotBlank()) return true
     }
     if (protocol == GatewayProtocol.RESPONSES) {
-        if (json["status"]?.jsonPrimitive?.contentOrNull?.let { it != "completed" } == true) return false
+        if (ResponsesOutcome.fromBody(json) != ResponsesOutcome.COMPLETED) return false
         return !extractModelTestResponseText(protocol, json).isNullOrBlank() ||
             ((json["output"] as? JsonArray)?.any { it is JsonObject && it["type"] != null } == true) ||
             extractModelTestUsage(protocol, json)?.known == true

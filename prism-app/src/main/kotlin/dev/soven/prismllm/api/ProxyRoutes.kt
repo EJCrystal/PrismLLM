@@ -515,6 +515,7 @@ internal suspend fun handleProxyRequest(
             var dailyLease: ChannelKeyDailyLease? = null
             var searchQuotaHooks: SearchQuotaHooks? = null
             var attemptSucceeded = false
+            var attemptCost = BigDecimal.ZERO
             var quotaError: GatewayError? = null
             upstreamAttempts += 1
             phase = FailureStage.UPSTREAM
@@ -546,6 +547,8 @@ internal suspend fun handleProxyRequest(
                 val upstreamError = state.streamError ?: error
                 pricingSnapshot = resolvedPricing
                 recordedAttempts += 1
+                val amount = attemptPrice(state.attemptUsage, resolvedPricing, attemptSucceeded)?.amount
+                attemptCost = amount ?: BigDecimal.ZERO
                 val attempt = UpstreamAttemptRecord(
                     index = recordedAttempts,
                     channelId = candidate.channel.id,
@@ -569,7 +572,7 @@ internal suspend fun handleProxyRequest(
                     forwardingMode = plan.mode,
                     modelRewritten = plan.modelRewritten,
                     forwarding = forwarding,
-                    billing = attemptBilling(state.attemptUsage, resolvedPricing, attemptSucceeded),
+                    billing = attemptBilling(state.attemptUsage, resolvedPricing, attemptSucceeded, amount),
                 )
                 attemptEvents += attempt
                 state.liveTrace?.attemptFinished(attempt, addUsage(state.usage, state.attemptUsage))
@@ -919,7 +922,7 @@ internal suspend fun handleProxyRequest(
                     val tokens = attemptUsage?.let {
                         quotaTokensFromUsage(it.total, it.input, it.output)
                     } ?: 0L
-                    val cost = calculateAttemptCost(attemptUsage, resolvedPricing, attemptSucceeded)
+                    val cost = attemptCost
                     // 按次价格只在成功尝试产生；失败尝试无 usage 时费用为 0，成功请求即使无 usage 也计入按次价格。
                     if (tokens > 0 || cost.signum() > 0) {
                         channelQuotaCharges += ChannelQuotaCharge(lease, tokens, cost)
@@ -1161,7 +1164,7 @@ internal suspend fun handleProxyRequest(
     } finally {
         if (streamMode == true) app.metrics.activeStreams.decrementAndGet()
         if (errorCode == null && state.errorCode != null) {
-            failureStage = FailureStage.STREAMING
+            failureStage = if (streamMode == true) FailureStage.STREAMING else FailureStage.UPSTREAM
             errorMessage = when (state.errorCode) {
                 "responses_failed" -> "上游响应失败"
                 "responses_incomplete" -> "上游响应未完成"
@@ -1559,14 +1562,18 @@ private fun attemptPrice(usage: Usage?, price: ResolvedModelPrice?, succeeded: B
     )
 }
 
-internal fun attemptBilling(usage: Usage?, price: ResolvedModelPrice?, succeeded: Boolean): AttemptBilling {
-    val cost = attemptPrice(usage, price, succeeded)
+internal fun attemptBilling(
+    usage: Usage?,
+    price: ResolvedModelPrice?,
+    succeeded: Boolean,
+    amount: BigDecimal? = attemptPrice(usage, price, succeeded)?.amount,
+): AttemptBilling {
     val freeFailure = !succeeded && price?.pricingMode == PricingMode.PER_REQUEST &&
         price.currency == BILLING_CURRENCY && price.perRequestPrice != null
     return AttemptBilling(
         inputTokens = usage?.input, outputTokens = usage?.output, cachedTokens = usage?.cached,
         cachedWriteTokens = usage?.cacheWrite, totalTokens = usage?.total,
-        costUsd = if (freeFailure) "0.00000000" else cost?.amount?.toPlainString(), pricingMode = price?.pricingMode?.value,
+        costUsd = if (freeFailure) "0.00000000" else amount?.toPlainString(), pricingMode = price?.pricingMode?.value,
         inputRate = price?.inputPricePerMillion?.toPlainString(), outputRate = price?.outputPricePerMillion?.toPlainString(),
         cachedRate = price?.cachedInputPricePerMillion?.toPlainString(),
         writeRate = price?.cachedInputWritePricePerMillion?.toPlainString(),
