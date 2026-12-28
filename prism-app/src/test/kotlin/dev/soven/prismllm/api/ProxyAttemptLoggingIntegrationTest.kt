@@ -595,11 +595,19 @@ class ProxyAttemptLoggingIntegrationTest {
             assertEquals(report.to - 3_600_000, summary.recent!!.from)
             assertEquals("SUCCESS", summary.recentAttempts.single().outcome)
             assertEquals(modelId, summary.recentAttempts.single().upstreamModel)
+            val compactResponse = healthGet("/admin/api/channel-health?window=24h&compact=true")
+            val compact = Json.decodeFromString<ChannelHealthReport>(compactResponse.bodyAsText())
+            val listRow = compact.channels.single { it.channelId == channel.id }
+            assertEquals(summary.metrics.successRate, listRow.metrics.successRate)
+            assertEquals(summary.recentAttempts, listRow.recentAttempts)
+            assertEquals(summary.totalCandidates, listRow.totalCandidates)
+            assertEquals(0, listRow.requests.requests)
             val detailResponse = healthGet("/admin/api/channels/${channel.id}/health?window=7d")
             assertEquals(HttpStatusCode.OK, detailResponse.status)
             assertEquals("no-store", detailResponse.headers["Cache-Control"])
             val detail = Json.decodeFromString<ChannelHealthDetail>(detailResponse.bodyAsText())
-            assertEquals(7, detail.trend.size)
+            assertEquals(28, detail.trend.size)
+            assertTrue(detail.trend.all { it.to - it.from == 6 * 3_600_000L })
             assertEquals(modelId, detail.byModel.single().id)
             assertEquals("ACTIVE", detail.availability.single().state)
             assertTrue(!detailResponse.bodyAsText().contains("upstream-secret"))
@@ -633,6 +641,7 @@ class ProxyAttemptLoggingIntegrationTest {
             val until = availability.until
             assertTrue(until != null && until > System.currentTimeMillis())
             assertTrue(availability.until != 1L)
+            assertTrue(detail.cooldownEvents.any { !it.cleared && it.keyName == key.name })
         }
     }
 

@@ -355,6 +355,19 @@ class RequestLogRepository(
         val conditions = mutableListOf<Op<Boolean>>()
         filters.from?.let { conditions += RequestLogs.createdAt greaterEq it }
         filters.to?.let { conditions += RequestLogs.createdAt less it }
+        filters.logId?.let { conditions += RequestLogs.id eq it }
+        filters.failedAttemptChannel?.let { channel ->
+            // 以尝试为准，保留切换渠道后最终成功的请求，各维度必须命中同一次尝试。
+            val predicates = mutableListOf("a.log_id = request_logs.id", "a.channel_id = ?", "a.outcome = 'FAILURE'")
+            val values = mutableListOf(channel)
+            filters.attemptModel?.let { predicates += "a.upstream_model = ?"; values += it }
+            filters.attemptKeyId?.let { predicates += "a.channel_key_id = ?"; values += it }
+            filters.attemptError?.let {
+                predicates += "coalesce(a.error_code, 'HTTP ' || a.status_code::text, 'unknown') = ?"
+                values += it
+            }
+            conditions += sqlCondition("exists (select 1 from request_attempts a where " + predicates.joinToString(" and ") + ")", values)
+        }
         filters.requestId?.let { conditions += RequestLogs.requestId eq it }
         filters.traceId?.let { conditions += RequestLogs.traceId eq it }
         filters.channelId?.let { conditions += if (it == UNASSIGNED_CHANNEL) RequestLogs.channelId.isNull() else RequestLogs.channelId eq it }

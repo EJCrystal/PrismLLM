@@ -12,6 +12,11 @@ data class RequestLogQuery(
     val outcome: String? = null,
     val requestId: String? = null,
     val traceId: String? = null,
+    val logId: Long? = null,
+    val failedAttemptChannel: String? = null,
+    val attemptError: String? = null,
+    val attemptModel: String? = null,
+    val attemptKeyId: String? = null,
 )
 
 @Serializable

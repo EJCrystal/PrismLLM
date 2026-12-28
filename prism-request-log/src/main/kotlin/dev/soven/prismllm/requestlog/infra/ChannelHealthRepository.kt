@@ -12,7 +12,15 @@ import dev.soven.prismllm.requestlog.domain.HealthBucket
 import dev.soven.prismllm.requestlog.domain.HealthChannelOverview
 import dev.soven.prismllm.requestlog.domain.HealthChannelSubject
 import dev.soven.prismllm.requestlog.domain.HealthError
+import dev.soven.prismllm.requestlog.domain.HealthModelKey
+import dev.soven.prismllm.requestlog.domain.healthBucketWidth
 import dev.soven.prismllm.requestlog.domain.HealthPolicy
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import dev.soven.prismllm.requestlog.domain.HealthMetrics
 import dev.soven.prismllm.requestlog.domain.HealthRequests
 import dev.soven.prismllm.requestlog.domain.HealthRecentAttempt
@@ -49,6 +57,36 @@ class ChannelHealthRepository(
         suspendTransaction(database) {
             buildReport(window, channels, retentionDays, now, cooldowns = cooldowns, routableCredentials = routableCredentials)
         }
+
+    private data class CachedOverview(
+        val enabled: Map<String, Boolean>,
+        val credentials: Map<String, Int>,
+        val report: ChannelHealthReport,
+    )
+
+    private val overviewLock = Mutex()
+    private var overview: CachedOverview? = null
+
+    /** 仅列表使用。只缓存一份 24h 统计，凭据变化、索引未完成和手动刷新均重新查询。 */
+    suspend fun compactOverview(
+        channels: Map<String, Boolean>,
+        retentionDays: Int,
+        routableCredentials: Map<String, Int>,
+        refresh: Boolean = false,
+        now: Long = System.currentTimeMillis(),
+    ): ChannelHealthReport = overviewLock.withLock {
+        val cached = overview
+        if (!refresh && cached != null && now - cached.report.to in 0L until 5_000L &&
+            cached.enabled == channels && cached.credentials == routableCredentials && cached.report.retentionDays == retentionDays
+        ) return@withLock cached.report
+
+        val report = suspendTransaction(database) {
+            exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            buildReport("24h", channels, retentionDays, now, routableCredentials = routableCredentials, compact = true)
+        }
+        overview = if (report.indexing) null else CachedOverview(channels.toMap(), routableCredentials.toMap(), report)
+        report
+    }
 
     /** 告警只读取最近一小时的聚合，不加载图表、明细及长窗口统计。 */
     suspend fun recentHealth(now: Long = System.currentTimeMillis()): List<ChannelHealthSummary> {
@@ -93,16 +131,39 @@ class ChannelHealthRepository(
         routableCredentials: Int? = null,
     ): ChannelHealthDetail {
         return suspendTransaction(database) {
+            exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             val report = buildReport(
                 window, mapOf(channel.id to channel.enabled), retentionDays, now, channel.id,
                 cooldowns = cooldown?.let { mapOf(channel.id to it) } ?: emptyMap(),
                 routableCredentials = routableCredentials?.let { mapOf(channel.id to it) } ?: emptyMap(),
             )
-            val width = if (window == "24h") 3_600_000L else 86_400_000L
-            val metrics = groups(report.from, now, channel.id, "((created_at - ${report.from}) / $width)::text")
+            val width = healthBucketWidth(window)
+            val bucket = "((created_at - ${report.from}) / $width)::text"
+            val metrics = groups(report.from, now, channel.id, bucket)
+            val traffic = exec("""
+                select b, count(*) as requests, count(*) filter(where l.upstream_attempts > 1) as retries
+                from (
+                    select distinct $bucket as b, log_id from request_attempts
+                    where created_at >= ? and created_at < ? and channel_id = ? and outcome <> 'EXCLUDED'
+                ) a join request_logs l on l.id = a.log_id group by b
+            """.trimIndent(), args(report.from, now, channel.id)) { rs ->
+                buildMap {
+                    while (rs.next()) put(rs.getString("b"), rs.getLong("requests") to rs.getLong("retries"))
+                }
+            }.orEmpty()
             val trend = generateSequence(report.from) { it + width }.takeWhile { it < now }.map { from ->
-                HealthBucket(from, minOf(from + width, now), metrics[((from - report.from) / width).toString()] ?: HealthMetrics())
+                val index = ((from - report.from) / width).toString()
+                val (count, retries) = traffic[index] ?: (0L to 0L)
+                HealthBucket(from, minOf(from + width, now), metrics[index] ?: HealthMetrics(), count, ratio(retries, count))
             }.toList()
+            val pairs = groups(report.from, now, channel.id, "json_build_array(upstream_model, channel_key_id)::text")
+                .map { (id, stats) ->
+                    val pair = Json.parseToJsonElement(id).jsonArray
+                    val model = pair[0].jsonPrimitive.contentOrNull ?: "未知模型"
+                    val key = pair[1].jsonPrimitive.contentOrNull
+                    val name = key?.let { channel.keyNames[it] ?: it } ?: "未知密钥"
+                    HealthModelKey(id, name, model, key, stats)
+                }.sortedWith(compareByDescending<HealthModelKey> { it.metrics.failures }.thenByDescending { it.metrics.attempts })
             fun breakdown(column: String, names: Map<String, String> = emptyMap()): List<HealthBreakdown> =
                 groups(report.from, now, channel.id, column).map { (id, metrics) ->
                     HealthBreakdown(id, names[id] ?: id, metrics)
@@ -120,7 +181,7 @@ class ChannelHealthRepository(
                 breakdown(
                     "coalesce(channel_key_id, '未知密钥')",
                     channel.keyNames,
-                ), errors, availability,
+                ), errors, availability, byModelKey = pairs,
             )
         }
     }
@@ -133,16 +194,17 @@ class ChannelHealthRepository(
         channelId: String? = null,
         cooldowns: Map<String, ChannelCooldownSummary> = emptyMap(),
         routableCredentials: Map<String, Int> = emptyMap(),
+        compact: Boolean = false,
     ): ChannelHealthReport {
         val from = now - healthWindows.getValue(window)
-        val observations = groups(from, now, channelId, "channel_id")
+        val observations = groups(from, now, channelId, "channel_id", compact)
         val recentFrom = now - 3_600_000L
-        val recentObservations = groups(recentFrom, now, channelId, "channel_id")
-        val recentAttempts = recentAttempts(maxOf(from, now - 86_400_000L), now, channelId)
+        val recentObservations = if (from == recentFrom) observations else groups(recentFrom, now, channelId, "channel_id", compact)
+        val recentAttempts = recentAttempts(maxOf(from, now - 86_400_000L), now, channels.keys)
         val recentPendingChannels = mutableSetOf<String>()
         val pendingChannels = exec(
             "select channel_id, attempts_json, created_at from request_logs where not health_indexed and created_at >= ? and created_at < ?",
-            args(from, now),
+            args(minOf(from, recentFrom), now),
         ) { rs ->
             buildSet {
                 while (rs.next()) {
@@ -151,14 +213,14 @@ class ChannelHealthRepository(
                         UpstreamAttemptCodec.decode(rs.getString("attempts_json"))
                             .filterNot { it.skipped }.mapNotNull { it.channelId }.forEach(::add)
                     }.filter { channelId == null || it == channelId }
-                    addAll(affected)
+                    if (rs.getLong("created_at") >= from) addAll(affected)
                     if (rs.getLong("created_at") >= recentFrom) recentPendingChannels.addAll(affected)
                 }
             }
         }.orEmpty()
         val pending = pendingChannels.isNotEmpty()
-        val requests = requests(from, now, channelId)
-        val legacy = exec("""
+        val requests = if (compact) emptyMap() else requests(from, now, channelId)
+        val legacy = if (compact) emptyMap() else exec("""
             select channel_id, count(*) as n from request_logs
             where created_at >= ? and created_at < ? and health_indexed and channel_id is not null
               and (upstream_attempts is null or upstream_attempts > 0)
@@ -223,25 +285,47 @@ class ChannelHealthRepository(
         and first_token_ms is not null and elapsed_ms > first_token_ms
     """.trimIndent()
 
-    /** Expressions are internal constants, all external filters are bound parameters. */
-    private fun JdbcTransaction.groups(from: Long, to: Long, channelId: String?, dimension: String): Map<String, HealthMetrics> = exec("""
-        select $dimension as dimension,
-          count(*) filter(where outcome <> 'EXCLUDED') as attempts,
-          count(*) filter(where outcome = 'SUCCESS') as successes,
-          count(*) filter(where outcome = 'FAILURE') as failures,
-          count(*) filter(where outcome = 'EXCLUDED') as excluded,
-          count(*) filter(where outcome = 'SUCCESS' and stream and first_token_ms is not null) as ttft_samples,
-          percentile_cont(0.5) within group(order by first_token_ms) filter(where outcome = 'SUCCESS' and stream) as ttft_p50,
-          percentile_cont(0.95) within group(order by first_token_ms) filter(where outcome = 'SUCCESS' and stream) as ttft_p95,
+    private val detailedPercentiles = """
           percentile_cont(0.5) within group(order by elapsed_ms) filter(where outcome = 'SUCCESS') as total_p50,
           percentile_cont(0.95) within group(order by elapsed_ms) filter(where outcome = 'SUCCESS') as total_p95,
           count(*) filter(where $throughputSample) as tps_samples,
           percentile_cont(0.5) within group(order by output_tokens * 1000.0 / nullif(elapsed_ms - first_token_ms, 0))
             filter(where $throughputSample) as tps,
+    """.trimIndent()
+
+    /** Expressions are internal constants, all external filters are bound parameters. */
+    private fun JdbcTransaction.groups(
+        from: Long, to: Long, channelId: String?, dimension: String, compact: Boolean = false,
+    ): Map<String, HealthMetrics> = exec("""
+        select $dimension as dimension,
+          count(*) filter(where outcome <> 'EXCLUDED') as attempts,
+          count(*) filter(where outcome = 'SUCCESS') as successes,
+          count(*) filter(where outcome = 'FAILURE') as failures,
+          count(*) filter(where outcome = 'EXCLUDED') as excluded,
+          count(*) filter(where outcome = 'EXCLUDED' and error_code = 'responses_incomplete') as limited_output,
+          count(*) filter(where failure_kind = 'limited') as limited,
+          count(*) filter(where failure_kind = 'auth') as auth,
+          count(*) filter(where failure_kind = 'timeout') as timeout,
+          count(*) filter(where failure_kind = 'server') as server,
+          count(*) filter(where failure_kind = 'incomplete') as incomplete,
+          count(*) filter(where outcome = 'SUCCESS' and stream and first_token_ms is not null) as ttft_samples,
+          percentile_cont(0.5) within group(order by first_token_ms) filter(where outcome = 'SUCCESS' and stream) as ttft_p50,
+          percentile_cont(0.95) within group(order by first_token_ms) filter(where outcome = 'SUCCESS' and stream) as ttft_p95,
+          ${if (compact) "" else detailedPercentiles}
           max(created_at) filter(where outcome = 'SUCCESS') as last_success,
           max(created_at) filter(where outcome = 'FAILURE') as last_failure,
           max(created_at) filter(where outcome <> 'EXCLUDED') as last_observed
-        from request_attempts where created_at >= ? and created_at < ? ${if (channelId != null) "and channel_id = ?" else ""}
+        from (
+            select *, case
+              when outcome <> 'FAILURE' then null
+              when status_code = 429 or error_code in ('rate_limit_exceeded','rate_limit','rate_limit_error') then 'limited'
+              when status_code in (401,403) then 'auth'
+              when status_code in (408,504) or error_code = 'upstream_timeout' then 'timeout'
+              when error_code = 'responses_incomplete' then 'incomplete'
+              when status_code >= 500 or error_code in ('upstream_unreachable','stream_interrupted','upstream_empty_stream') then 'server'
+              else 'other' end as failure_kind
+            from request_attempts where created_at >= ? and created_at < ? ${if (channelId != null) "and channel_id = ?" else ""}
+        ) attempts_by_cause
         group by dimension
     """.trimIndent(), args(from, to, channelId)) { rs ->
         buildMap { while (rs.next()) {
@@ -249,36 +333,58 @@ class ChannelHealthRepository(
             val successes = rs.getLong("successes")
             put(rs.getString("dimension"), HealthMetrics(
                 attempts = count, successes = successes, failures = rs.getLong("failures"), excluded = rs.getLong("excluded"),
+                outputLimited = rs.getLong("limited_output"),
+                failureKinds = buildMap {
+                    var other = rs.getLong("failures")
+                    for (kind in listOf("limited", "auth", "timeout", "server", "incomplete")) {
+                        val total = rs.getLong(kind)
+                        if (total > 0) put(kind, total)
+                        other -= total
+                    }
+                    if (other > 0) put("other", other)
+                },
                 successRate = ratio(successes, count), firstTokenSamples = rs.getLong("ttft_samples"),
                 p50FirstTokenMs = rs.nullDouble("ttft_p50"), p95FirstTokenMs = rs.nullDouble("ttft_p95"),
-                p50TotalMs = rs.nullDouble("total_p50"), p95TotalMs = rs.nullDouble("total_p95"),
-                outputTokensPerSecond = rs.nullDouble("tps"), throughputSamples = rs.getLong("tps_samples"),
+                p50TotalMs = if (compact) null else rs.nullDouble("total_p50"),
+                p95TotalMs = if (compact) null else rs.nullDouble("total_p95"),
+                outputTokensPerSecond = if (compact) null else rs.nullDouble("tps"),
+                throughputSamples = if (compact) 0L else rs.getLong("tps_samples"),
                 lastSuccessAt = rs.nullLong("last_success"), lastFailureAt = rs.nullLong("last_failure"), lastObservedAt = rs.nullLong("last_observed"),
             ))
         } }
     }.orEmpty()
 
-    private fun JdbcTransaction.recentAttempts(from: Long, to: Long, channelId: String?): Map<String, List<HealthRecentAttempt>> = exec("""
-        select * from (
-            select channel_id, log_id, attempt_index, created_at, outcome, status_code, error_code,
-              upstream_model, elapsed_ms, first_token_ms,
-              row_number() over(partition by channel_id order by created_at desc, log_id desc, attempt_index desc) as rank
-            from request_attempts
-            where created_at >= ? and created_at < ? and outcome <> 'EXCLUDED' ${if (channelId != null) "and channel_id = ?" else ""}
-        ) recent where rank <= 30 order by channel_id, created_at, log_id, attempt_index
-    """.trimIndent(), args(from, to, channelId)) { rs ->
+    /** 从各渠道的时间索引取最近 30 条，避免为全部历史尝试排序。 */
+    private fun JdbcTransaction.recentAttempts(
+        from: Long, to: Long, channelIds: Set<String>,
+    ): Map<String, List<HealthRecentAttempt>> {
         val result = mutableMapOf<String, MutableList<HealthRecentAttempt>>()
-        while (rs.next()) {
-            result.getOrPut(rs.getString("channel_id")) { mutableListOf() }.add(HealthRecentAttempt(
-                logId = rs.getLong("log_id"), attemptIndex = rs.getInt("attempt_index"),
-                createdAt = rs.getLong("created_at"), outcome = rs.getString("outcome"),
-                statusCode = rs.nullLong("status_code")?.toInt(), errorCode = rs.getString("error_code"),
-                upstreamModel = rs.getString("upstream_model"), elapsedMs = rs.getLong("elapsed_ms"),
-                firstTokenMs = rs.nullLong("first_token_ms"),
-            ))
+        for (ids in channelIds.chunked(500)) {
+            val values = ids.joinToString(",") { "(?::text)" }
+            val params = ids.map { TextColumnType() to it } + args(from, to)
+            exec("""
+                select a.* from (values $values) channels(id)
+                cross join lateral (
+                    select channel_id, log_id, attempt_index, created_at, outcome, status_code, error_code,
+                           upstream_model, elapsed_ms, first_token_ms
+                    from request_attempts
+                    where channel_id = channels.id and created_at >= ? and created_at < ? and outcome <> 'EXCLUDED'
+                    order by created_at desc, log_id desc, attempt_index desc limit 30
+                ) a order by channel_id, created_at, log_id, attempt_index
+            """.trimIndent(), params) { rs ->
+                while (rs.next()) {
+                    result.getOrPut(rs.getString("channel_id")) { mutableListOf() }.add(HealthRecentAttempt(
+                        logId = rs.getLong("log_id"), attemptIndex = rs.getInt("attempt_index"),
+                        createdAt = rs.getLong("created_at"), outcome = rs.getString("outcome"),
+                        statusCode = rs.nullLong("status_code")?.toInt(), errorCode = rs.getString("error_code"),
+                        upstreamModel = rs.getString("upstream_model"), elapsedMs = rs.getLong("elapsed_ms"),
+                        firstTokenMs = rs.nullLong("first_token_ms"),
+                    ))
+                }
+            }
         }
-        result
-    }.orEmpty()
+        return result
+    }
 
     private fun args(from: Long, to: Long, channelId: String? = null) =
         listOf(LongColumnType() to from, LongColumnType() to to) +

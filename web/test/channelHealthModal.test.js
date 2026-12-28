@@ -87,22 +87,25 @@ describe('channel health detail dashboard', () => {
     return { state, events, document: new JSDOM(html).window.document, html }
   }
 
-  it('groups metrics and history before a single detail section and collapses explanations', async () => {
+  it('separates trends from the overview and keeps explanations collapsed', async () => {
     const { document } = await render()
     const overview = document.querySelector('.health-overview')
     assert.ok(overview.querySelector('.health-metric-grid'))
     assert.ok(overview.querySelector('.health-overview-footer'))
-    assert.ok(overview.querySelector('.health-trend'))
+    assert.equal(overview.querySelector('.health-trend'), null)
+    assert.ok(document.querySelector('.health-trend'))
+    assert.equal(document.querySelectorAll('.health-pages button').length, 4)
+    assert.equal(usageCalls.length, 0)
     assert.equal(document.querySelectorAll('.health-responsive-table').length, 1)
     assert.equal(document.querySelectorAll('details[open]').length, 0)
     assert.equal(document.querySelector('.health-throughput').textContent, '22.9ktok/s')
     assert.ok(overview.querySelector('.health-explanation').textContent.includes('22944.4 tok/s'))
     assert.ok(document.querySelector('.health-metric-warning'))
     assert.doesNotMatch(document.body.textContent, /绿色实色表示/)
-    assert.equal(document.querySelectorAll('.health-responsive-table td[data-label]').length, 5)
+    assert.equal(document.querySelectorAll('.health-responsive-table td[data-label]').length, 6)
   })
 
-  it('matches the list daily verdict by default even when recent health differs', async () => {
+  it('matches the list recent verdict and shows the daily comparison', async () => {
     const data = fixture()
     const summary = data.report.channels[0]
     summary.state = 'HEALTHY'
@@ -117,11 +120,13 @@ describe('channel health detail dashboard', () => {
     const list = new JSDOM(listHtml).window.document
     const overall = document.querySelector('[aria-label="24 小时整体状态"]')
     assert.equal(healthCalls.at(-1)[1], '24h')
-    assert.equal(document.querySelectorAll('.health-verdict').length, 1)
-    assert.equal(document.querySelector('[aria-label="近 1 小时状态"]'), null)
+    const recent = document.querySelector('[aria-label="近 1 小时状态"]')
+    assert.equal(document.querySelectorAll('.health-verdict').length, 2)
+    assert.equal(recent.getAttribute('data-state'), 'WARNING')
+    assert.match(recent.textContent, /90.0%/)
     assert.equal(overall?.getAttribute('data-state'), 'HEALTHY')
-    assert.equal(list.querySelector('.health-overview-state')?.getAttribute('data-state'), overall.getAttribute('data-state'))
-    assert.equal(list.querySelector('.health-overview-state')?.getAttribute('title'), summary.reason)
+    assert.equal(list.querySelector('.health-overview-state')?.getAttribute('data-state'), recent.getAttribute('data-state'))
+    assert.equal(list.querySelector('.health-overview-state')?.getAttribute('title'), summary.recent.reason)
     assert.match(list.querySelector('.health-overview-rate').textContent, /98\.9%/)
     assert.match(overall.textContent, /24 小时整体/)
     assert.match(overall.textContent, /健康/)
@@ -141,7 +146,7 @@ describe('channel health detail dashboard', () => {
       assert.equal(document.querySelector('.health-verdict').getAttribute('data-state'), state)
       const metricGrid = document.querySelector('.health-metric-grid')
       assert.match(metricGrid.textContent, /小样本，仅供参考/)
-      assert.doesNotMatch(document.body.textContent, /暂不判定|样本不足/)
+      assert.doesNotMatch(document.querySelector('.health-verdict').textContent, /暂不判定|样本不足/)
       assert.equal(metricGrid.querySelectorAll('.health-metric-warning').length, failures ? 2 : 0)
       assert.match(document.querySelector('.health-breakdown tbody').textContent, /小样本/)
     }
@@ -156,8 +161,8 @@ describe('channel health detail dashboard', () => {
     }
   })
 
-  it('uses only the selected window verdict after switching the detail range', async () => {
-    for (const [window, label] of [['24h', '24 小时'], ['7d', '7 天'], ['15d', '15 天'], ['30d', '30 天']]) {
+  it('keeps a recent comparison except when the same hour is selected', async () => {
+    for (const [window, label] of [['15m', '15 分钟'], ['1h', '1 小时'], ['6h', '6 小时'], ['24h', '24 小时'], ['7d', '7 天'], ['15d', '15 天'], ['30d', '30 天']]) {
       const data = fixture()
       data.report.window = window
       data.report.channels[0].recent = {
@@ -165,8 +170,8 @@ describe('channel health detail dashboard', () => {
         metrics: { ...metrics, successes: 100, failures: 0, successRate: 1, p50FirstTokenMs: 6100, p95FirstTokenMs: 25700 },
       }
       const { document } = await render({ data, initialWindow: window })
-      assert.equal(document.querySelectorAll('.health-verdict').length, 1)
-      assert.equal(document.querySelector('[aria-label="近 1 小时状态"]'), null)
+      assert.equal(document.querySelectorAll('.health-verdict').length, window === '1h' ? 1 : 2)
+      assert.equal(document.querySelector('[aria-label="近 1 小时状态"]')?.getAttribute('data-state'), window === '1h' ? undefined : 'HEALTHY')
       assert.equal(document.querySelector('[aria-label="' + label + '整体状态"]')?.getAttribute('data-state'), 'WARNING')
       assert.match(document.querySelector('.health-metric-grid').textContent, /95\.0%/)
       assert.ok(document.querySelector('.health-metric-grid .health-metric-warning'))
@@ -185,16 +190,20 @@ describe('channel health detail dashboard', () => {
 
   it('preserves the performance dimension while switching cache views without refetching', async () => {
     const { document } = await render({ interact: async state => {
-      const requests = [healthCalls.length, usageCalls.length]
+      assert.equal(usageCalls.length, 0)
       state.dimension.value = 'byProtocol'
-      state.detailView.value = 'cache'
+      await state.setDetailView('cache')
+      const requests = [healthCalls.length, usageCalls.length]
+      assert.equal(usageCalls.length, 1)
       assert.equal(state.cacheHitText.value, '50.0%')
       // 默认先看账号维度：展示各账号承载的缓存用量。
       assert.equal(state.cacheDimension.value, 'byChannelKey')
       assert.deepEqual(state.cacheRows.value.map(row => row.id), ['key-1', 'key-2'])
       state.cacheDimension.value = 'byModel'
       assert.deepEqual(state.cacheRows.value.map(row => row.id), ['model'])
-      state.detailView.value = 'performance'
+      await state.setDetailView('performance')
+      await state.setDetailView('cache')
+      await state.setDetailView('performance')
       await nextTick()
       assert.equal(state.dimension.value, 'byProtocol')
       assert.deepEqual([healthCalls.length, usageCalls.length], requests)
@@ -203,7 +212,7 @@ describe('channel health detail dashboard', () => {
   })
 
   it('renders channel key ids so same-named historical rows stay distinguishable', async () => {
-    const { document } = await render({ interact: state => { state.detailView.value = 'cache' } })
+    const { document } = await render({ interact: state => state.setDetailView('cache') })
     const names = [...document.querySelectorAll('.health-cache-table tbody td[data-label="名称"]')]
     assert.equal(names.length, 2)
     assert.match(names[0].textContent, /#key-1/)
@@ -226,7 +235,7 @@ describe('channel health detail dashboard', () => {
 
   it('isolates actual usage request failures from the health verdict', async () => {
     api.getUsageReport = async () => { throw new Error('用量异常') }
-    const { state, document } = await render({ interact: state => { state.detailView.value = 'cache' } })
+    const { state, document } = await render({ interact: state => state.setDetailView('cache') })
     assert.equal(state.error.value, '')
     assert.match(document.querySelector('.health-verdict').textContent, /需关注/)
     assert.match(document.body.textContent, /缓存用量读取失败/)
@@ -298,12 +307,36 @@ describe('channel health detail dashboard', () => {
   it('uses the selected time window on reload and resets the selected trend bucket', async () => {
     const { state } = await render({ interact: async state => {
       state.selectedBucket.value = 1
+      state.changePage('breakdown')
+      await state.setDetailView('cache')
       state.window.value = '7d'
       await state.load()
     } })
     assert.equal(healthCalls.at(-1)[1], '7d')
     assert.equal(state.selectedBucket.value, null)
+    assert.equal(usageCalls.length, 2)
     assert.equal(usageCalls.at(-1)[0].channelId, channel.id)
+  })
+
+  it('opens errors, model-key pairs and individual failures with the exact report interval', async () => {
+    const data = fixture()
+    const row = { id: 'pair', name: '主密钥', model: 'gpt-5', keyId: 'key-1', metrics: { ...metrics, failureKinds: { timeout: 5 } } }
+    data.byModelKey = [row]
+    data.report.channels[0].metrics.outputLimited = 2
+    data.report.channels[0].recentAttempts = [timestamp - 90_000_000, timestamp - 500].map((createdAt, logId) => ({ createdAt, logId, outcome: 'FAILURE' }))
+    const logs = []
+    const { document, state } = await render({ data, onLogs: query => logs.push(query), interact: state => {
+      state.dimension.value = 'byModelKey'
+      state.showLogs(state.rowCriteria(row))
+      state.showLogs({ code: 'responses_failed' })
+      state.showLogs({ logId: 1 })
+    } })
+    assert.equal(state.failedAttempts.value.length, 1)
+    assert.match(document.querySelector('.health-breakdown').textContent, /gpt-5 · 主密钥/)
+    assert.match(document.querySelector('.health-breakdown').textContent, /超时 5 次/)
+    assert.match(document.body.textContent, /达到输出上限 2 次/)
+    const base = { channelId: channel.id, channelName: channel.name, from: data.report.from, to: data.report.to }
+    assert.deepEqual(logs, [{ ...base, model: row.model, keyId: row.keyId }, { ...base, code: 'responses_failed' }, { ...base, logId: 1 }])
   })
 
   it('preserves explicit refresh and close notifications', async () => {

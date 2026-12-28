@@ -20,6 +20,8 @@ import { vScrollHint } from '../directives/scrollHint'
 import Modal from './Modal.vue'
 import RequestOverridesEditor from './RequestOverridesEditor.vue'
 import ChannelHealthSummary from './ChannelHealthSummary.vue'
+import { healthPriority } from '../utils/channelHealth'
+import type { HealthLogFilter } from '../types/api'
 import ChannelModelPreview from './ChannelModelPreview.vue'
 import ChannelKeyEditor from './ChannelKeyEditor.vue'
 
@@ -117,7 +119,7 @@ function canLeave(): boolean { return true }
 defineExpose({ canLeave })
 
 const props = defineProps<{ pendingBinding?: ProxyBinding | null }>()
-const emit = defineEmits<{ (event: 'binding-opened'): void }>()
+const emit = defineEmits<{ 'binding-opened': []; 'health-logs': [query: HealthLogFilter] }>()
 const channels = ref<Channel[]>([])
 const proxyPool = ref<ChannelEgressProxy[]>([])
 const poolLoading = ref(false)
@@ -189,6 +191,8 @@ const healthTarget = ref<Channel | null>(null)
 const healthLoading = ref(false)
 const healthError = ref('')
 let healthRevision = 0
+let nextEventRefreshAt = 0
+let eventRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let healthController: AbortController | null = null
 const healthByChannel = computed(() => new Map(healthReport.value?.window === healthWindow ? healthReport.value.channels.map(row => [row.channelId, row]) : []))
 const healthDisplayByChannel = computed(() => new Map(healthDisplayReport.value?.window === healthWindow ? healthDisplayReport.value.channels.map(row => [row.channelId, row]) : []))
@@ -255,11 +259,22 @@ function toggleMobileDetails(channelId: string): void {
     ? expandedMobileChannelIds.value.filter((id) => id !== channelId)
     : [...expandedMobileChannelIds.value, channelId]
 }
+function openHealthAction(action: 'test' | 'policy' | 'edit', keyId?: string) {
+  const channel = healthTarget.value
+  if (!channel) return
+  onCloseHealthModal(true)
+  if (action === 'test') openTestDrawer(channel)
+  else if (action === 'policy') keyDisablePolicyTarget.value = channel
+  else {
+    openEdit(channel, keyId)
+    activeFormSection.value = 'keys'
+  }
+}
 function onCloseHealthModal(changed = false) {
   healthTarget.value = null
-  if (changed) void loadHealth()
+  if (changed) void loadHealth(true)
 }
-async function loadHealth() {
+async function loadHealth(force = false) {
   healthController?.abort()
   const controller = new AbortController()
   healthController = controller
@@ -267,7 +282,7 @@ async function loadHealth() {
   const request = ++healthRevision
   healthLoading.value = true
   try {
-    const result = await api.getChannelHealth(healthWindow, { signal: controller.signal })
+    const result = await api.getChannelHealth(healthWindow, { signal: controller.signal }, force ? 'refresh' : 'compact')
     if (request === healthRevision) {
       healthReport.value = result
       healthDisplayReport.value = result
@@ -285,11 +300,15 @@ async function loadHealth() {
   } finally {
     clearTimeout(timer)
     if (healthController === controller) healthController = null
-    if (request === healthRevision) healthLoading.value = false
+    if (request === healthRevision) {
+      nextEventRefreshAt = Date.now() + 5_000
+      healthLoading.value = false
+    }
   }
 }
 onBeforeUnmount(() => {
   listDisposed = true
+  clearTimeout(eventRefreshTimer)
   healthRevision++
   healthController?.abort()
   healthController = null
@@ -379,10 +398,12 @@ let pendingPricePromptId: string | null = null
 const loading = ref(true)
 const error = ref('')
 const channelStatusFilter = ref<ChannelStatusFilter>('all')
+const healthFilter = ref('')
+const healthSort = ref('')
 const channelModelFilter = ref('')
 const channelNameFilter = ref('')
 const hasChannelFilters = computed(() =>
-  channelStatusFilter.value !== 'all'
+  channelStatusFilter.value !== 'all' || !!healthFilter.value || !!healthSort.value
   || !!channelModelFilter.value
   || !!channelNameFilter.value.trim(),
 )
@@ -560,12 +581,28 @@ watch(channelModelOptions, (models) => {
   if (channelModelFilter.value && !models.includes(channelModelFilter.value)) channelModelFilter.value = ''
 })
 const displayedProviders = computed(() => {
-  const matched = providerItems.value.filter((item) =>
-    providerMatchesFilters(item, channelStatusFilter.value, channelModelFilter.value, channelNameFilter.value),
-  )
+  const matched = providerItems.value.filter(item => {
+    if (!providerMatchesFilters(item, channelStatusFilter.value, channelModelFilter.value, channelNameFilter.value)) return false
+    if (!healthFilter.value) return true
+    if (!item.channel?.enabled) return false
+    const row = healthByChannel.value.get(item.channel.id)
+    if (healthFilter.value === 'cooling') return (row?.coolingCandidates ?? 0) > 0
+    if (healthFilter.value === 'credentials') return row?.state === 'NO_CREDENTIALS'
+    return healthPriority(row) <= 3
+  })
   const customs = matched
     .sort((left, right) => left.displayName.localeCompare(right.displayName))
   return customs.sort((left, right) => {
+    if (healthSort.value) {
+      const a = left.channel && healthByChannel.value.get(left.channel.id)
+      const b = right.channel && healthByChannel.value.get(right.channel.id)
+      if (healthSort.value === 'severity') return healthPriority(a ?? undefined) - healthPriority(b ?? undefined)
+      const slow = healthSort.value === 'latency'
+      const first = a?.recent?.metrics
+      const second = b?.recent?.metrics
+      return slow ? (second?.p95FirstTokenMs ?? -1) - (first?.p95FirstTokenMs ?? -1)
+        : (first?.successRate ?? 2) - (second?.successRate ?? 2)
+    }
     const occupancyDifference = (right.channel ? channelConcurrent(right.channel.id) : 0)
       - (left.channel ? channelConcurrent(left.channel.id) : 0)
     if (occupancyDifference !== 0) return occupancyDifference
@@ -999,7 +1036,7 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
     const index = channels.value.findIndex((item) => item.id === channel.id)
     if (index >= 0) channels.value[index] = updated
     clearUpstreamModelCache(channel.id)
-    if (!listDisposed) void loadHealth()
+    if (!listDisposed) void loadHealth(true)
     notify(`提供商「${channel.name}」已${enabled ? '启用' : '停用'}`, 'success')
   } catch (cause) {
     notify(errorMessage(cause), 'error')
@@ -1012,7 +1049,7 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
 
 type VersionObserver = (version: string | null) => void
 
-async function loadChannels(request: number, onProviderVersion?: VersionObserver): Promise<void> {
+async function loadChannels(request: number, onProviderVersion?: VersionObserver, forceHealth = false): Promise<void> {
   loading.value = true
   error.value = ''
   try {
@@ -1032,7 +1069,7 @@ async function loadChannels(request: number, onProviderVersion?: VersionObserver
     }
     // 关闭自动刷新时相对时间不会自动推进；数据加载后校准，避免“x 分钟前”停留在旧时钟。
     relativeNow.value = Date.now()
-    void loadHealth()
+    void loadHealth(forceHealth)
   } catch (cause) {
     if (request === listRevision) error.value = errorMessage(cause)
   } finally {
@@ -1092,7 +1129,7 @@ let initialLoad: Promise<boolean> | undefined
 async function load(mode: 'initial' | 'poll' | 'reload' = 'reload'): Promise<boolean> {
   const request = ++listRevision
   const observe = mode === 'initial' ? (version: string | null) => initialVersions.push(version) : undefined
-  const list = loadChannels(request, observe)
+  const list = loadChannels(request, observe, mode === 'reload')
   // 只有定时轮询复用在途请求。写入、手动刷新和实时变更必须读取新价格。
   if (mode !== 'poll' || !priceRead) void loadPrices('all', observe)
   await list
@@ -1668,12 +1705,21 @@ const autoRefreshPaused = computed(() => Boolean(
 let pendingProviderRefresh = false
 let pendingHealthRefresh = false
 async function flushRealtimeRefresh(): Promise<void> {
-  if (!realtimeEnabled.value || document.hidden || loading.value || autoRefreshPaused.value) return
+  if (listDisposed || !realtimeEnabled.value || document.hidden || loading.value || autoRefreshPaused.value) return
   if (pendingProviderRefresh) {
     pendingProviderRefresh = false
     pendingHealthRefresh = false
     await refresh()
   } else if (pendingHealthRefresh && !healthLoading.value) {
+    // 合并高频日志通知，最后一条仍会在短缓存过期后刷新。
+    const remaining = nextEventRefreshAt - Date.now()
+    if (remaining > 0) {
+      eventRefreshTimer ??= setTimeout(() => {
+        eventRefreshTimer = undefined
+        void flushRealtimeRefresh()
+      }, remaining)
+      return
+    }
     pendingHealthRefresh = false
     await loadHealth()
   }
@@ -1781,10 +1827,18 @@ onMounted(() => {
 
           <FilterSelect v-model="channelStatusFilter" label="状态" default-value="all" :options="channelStatusOptions.map(option => ({ value: option.id, label: option.label + '（' + option.count + '）' }))" />
           <FilterSelect v-model="channelModelFilter" label="模型" searchable :options="[{ value: '', label: '全部模型' }, ...channelModelOptions.map(model => ({ value: model, label: model }))]" />
-          <button v-if="hasChannelFilters" type="button" class="filter-reset" @click="channelStatusFilter = 'all'; channelModelFilter = ''; channelNameFilter = ''">清除筛选</button>
+          <FilterSelect v-model="healthFilter" label="健康度" :options="[
+            { value: '', label: '全部' }, { value: 'abnormal', label: '仅看异常' },
+            { value: 'cooling', label: '冷却中' }, { value: 'credentials', label: '无可用凭据' },
+          ]" />
+          <FilterSelect v-model="healthSort" label="排序" :options="[
+            { value: '', label: '默认' }, { value: 'severity', label: '异常优先' },
+            { value: 'rate', label: '近 1h 成功率从低到高' }, { value: 'latency', label: '近 1h 首 token P95 从高到低' },
+          ]" />
+          <button v-if="hasChannelFilters" type="button" class="filter-reset" @click="channelStatusFilter = 'all'; channelModelFilter = ''; channelNameFilter = ''; healthFilter = ''; healthSort = ''">清除筛选</button>
         </div>
       </div>
-      <ErrorState v-if="healthError" title="健康度读取失败" :message="healthError" :busy="healthLoading" @retry="loadHealth" />
+      <ErrorState v-if="healthError" title="健康度读取失败" :message="healthError" :busy="healthLoading" @retry="loadHealth(true)" />
       <p v-if="healthReport?.indexing" class="muted small health-indexing-note" role="status">正在分批补齐历史健康度；完成后会自动更新。</p>
       <TablePlaceholder
         v-if="(loading && !refreshing) || providerItems.length === 0"
@@ -1874,7 +1928,7 @@ onMounted(() => {
                 </td>
                 <td class="channel-status-cell">
                   <div class="channel-status-stack">
-                    <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
+                    <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" :minimum-samples="healthDisplayReport?.minimumSamples" @open="healthTarget = item.channel" />
                     <button
                       v-if="channelConcurrent(item.channel.id) > 0"
                       type="button"
@@ -1958,7 +2012,7 @@ onMounted(() => {
             </header>
 
             <div class="channel-mobile-status">
-              <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" @open="healthTarget = item.channel" />
+              <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" :minimum-samples="healthDisplayReport?.minimumSamples" @open="healthTarget = item.channel" />
               <div v-if="channelConcurrent(item.channel.id) > 0" class="channel-mobile-status-main">
                 <button
                   type="button"
@@ -2059,7 +2113,7 @@ onMounted(() => {
       <p v-else-if="(!loading || refreshing) && providerItems.length" class="channel-mobile-empty muted">当前筛选条件下没有提供商</p>
     </div>
 
-    <ChannelHealthModal v-if="healthTarget" :key="healthTarget.id" :channel="healthTarget" :initial-window="healthWindow" :concurrent-requests="occupancy ? channelConcurrent(healthTarget.id) : undefined" @close="onCloseHealthModal" />
+    <ChannelHealthModal v-if="healthTarget" :key="healthTarget.id" :channel="healthTarget" :initial-window="healthWindow" :concurrent-requests="occupancy ? channelConcurrent(healthTarget.id) : undefined" @close="onCloseHealthModal" @action="openHealthAction" @logs="emit('health-logs', $event)" />
     <ChannelOccupancyModal
       v-if="occupancyTarget"
       :channel="occupancyTarget"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from './api'
-import type { MeResponse, ProxyBinding } from './types/api'
+import type { HealthLogFilter, MeResponse, ProxyBinding } from './types/api'
 import Icon from './components/Icon.vue'
 import ToastStack from './components/ToastStack.vue'
 import LoginView from './components/LoginView.vue'
@@ -106,6 +106,11 @@ const modelRoutesView = ref<InstanceType<typeof ModelRoutesView> | null>(null)
 const channelsView = ref<InstanceType<typeof ChannelsView> | null>(null)
 const pendingBinding = ref<ProxyBinding | null>(null)
 const pendingLogQuery = ref('')
+const healthLogs = ref<HealthLogFilter | null>(null)
+function showHealthLogs(query: HealthLogFilter) {
+  healthLogs.value = query
+  selectView('logs')
+}
 const currentMeta = computed(() => meta[view.value] || meta.channels)
 const isDataView = computed(() => view.value === 'channels' || view.value === 'model-routes' || view.value === 'live-routing' || view.value === 'logs' || view.value === 'audit-logs')
 /** 列表/分栏视图：固定视口框架 + 内部滚动，避免外层出现多余滚动条。 */
@@ -163,7 +168,10 @@ function closeNav(restoreFocus = false) {
 function selectView(id: keyof typeof meta) {
   if (id !== view.value && !canLeaveCurrentView()) return
   pendingBinding.value = null
-  if (id !== 'logs') pendingLogQuery.value = ''
+  if (id !== 'logs') {
+    pendingLogQuery.value = ''
+    healthLogs.value = null
+  }
   view.value = id
   closeNav()
 }
@@ -328,11 +336,11 @@ onBeforeUnmount(() => {
       </header>
 
       <main class="content" :class="{ 'content-data': isDataView, 'content-fill': isListView }">
-        <ChannelsView v-if="view === 'channels'" ref="channelsView" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" />
+        <ChannelsView v-if="view === 'channels'" ref="channelsView" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" @health-logs="showHealthLogs" />
         <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" :pin-editing-disabled="loggingOut" @open-live-routing="selectView('live-routing')" />
         <ModelRouteLiveView v-else-if="view === 'live-routing'" />
         <ClientKeysView v-else-if="view === 'client-keys'" />
-        <LogsView v-else-if="view === 'logs'" :initial-query="pendingLogQuery" @initial-query-applied="pendingLogQuery = ''" />
+        <LogsView v-else-if="view === 'logs'" :initial-query="pendingLogQuery" :health-filter="healthLogs" @initial-query-applied="pendingLogQuery = ''" />
         <UsageReportsView v-else-if="view === 'usage-reports'" />
         <AdminAuditLogsView v-else-if="view === 'audit-logs'" />
         <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />

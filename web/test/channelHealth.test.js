@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { HEALTH_WINDOWS, HEALTH_LABELS, healthPercent, healthBucketState, healthSymbol, channelHealthSuccessRateText, healthCacheHitText, healthCacheRows, channelListHealthState } from '../src/utils/channelHealth'
-import { healthTrendSlots, healthAttemptTitle } from '../src/utils/channelHealth'
+import { healthTrendSlots, healthAttemptTitle, healthPriority, sampleLabel, recentFailureStreak } from '../src/utils/channelHealth'
 import { healthThroughput, healthMetricWarnings } from '../src/utils/channelHealth'
 
 describe('channel health display', () => {
@@ -92,8 +92,24 @@ describe('channel health display', () => {
     assert.equal(healthBucketState({ attempts: 20, failures: 1, successRate: .95 }, .1, .3), 'HEALTHY')
   })
 
+  it('separates sample confidence from immediate operational issues', () => {
+    const row = { state: 'HEALTHY', recent: { from: 10, state: 'CRITICAL', metrics: { attempts: 3 } },
+      recentAttempts: [1, 10, 12, 13].map(createdAt => ({ createdAt, outcome: 'FAILURE' })) }
+    assert.equal(sampleLabel('CRITICAL', 3), '样本不足')
+    assert.equal(sampleLabel('CRITICAL', 5), '小样本 · 异常')
+    assert.equal(sampleLabel('CRITICAL', 20), '异常')
+    assert.equal(recentFailureStreak(row), 3)
+    assert.equal(healthPriority(row), 1)
+    row.recentAttempts.push({ createdAt: 14, outcome: 'SUCCESS' })
+    assert.equal(healthPriority(row), 4)
+    row.recent.metrics.attempts = 20
+    assert.equal(healthPriority(row), 2)
+    row.recent.state = 'NO_CREDENTIALS'
+    assert.equal(healthPriority(row), 0)
+  })
+
   it('provides symbols and labels independent of colour in all windows', () => {
-    assert.deepEqual(HEALTH_WINDOWS.map(row => row.id), ['24h', '7d', '15d', '30d'])
+    assert.deepEqual(HEALTH_WINDOWS.map(row => row.id), ['15m', '1h', '6h', '24h', '7d', '15d', '30d'])
     for (const state of ['HEALTHY', 'WARNING', 'CRITICAL', 'UNKNOWN', 'DISABLED', 'NO_CREDENTIALS']) {
       assert.ok(healthSymbol(state))
       assert.ok(HEALTH_LABELS[state])

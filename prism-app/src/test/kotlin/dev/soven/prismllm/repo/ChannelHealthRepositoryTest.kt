@@ -18,6 +18,8 @@ import dev.soven.prismllm.requestlog.infra.ChannelHealthRepository
 import dev.soven.prismllm.requestlog.persistence.RequestLogRepository
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.shared.crypto.CredentialCipher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.AfterAll
@@ -232,6 +234,11 @@ class ChannelHealthRepositoryTest {
         assertEquals("UNKNOWN", report.channels[2].state)
 
         val detail = health.detail("24h", subject(a), 30, emptyList(), now)
+        assertEquals(mapOf("limited" to 1L, "other" to 1L), observedA.metrics.failureKinds)
+        assertEquals("model-a", detail.byModelKey.single().model)
+        assertEquals("key-a", detail.byModelKey.single().keyId)
+        assertEquals(3L, detail.trend.sumOf { it.requests })
+        assertEquals(1.0 / 3, detail.trend.last().failoverRate)
         assertEquals(24, detail.trend.size)
         assertEquals(3, detail.trend.sumOf { it.metrics.attempts })
         assertEquals("model-a", detail.byModel.single().id)
@@ -270,7 +277,7 @@ class ChannelHealthRepositoryTest {
         assertEquals(1_000.0, metrics.p95TotalMs)
         for ((window, days) in listOf("7d" to 7, "15d" to 15, "30d" to 30)) {
             val detail = health.detail(window, subject(a), 30, emptyList(), now)
-            assertEquals(days, detail.trend.size)
+            assertEquals(if (window == "7d") 28 else days, detail.trend.size)
             assertEquals(3, detail.report.channels.single().metrics.attempts)
             assertEquals(3, detail.trend.sumOf { it.metrics.attempts })
         }
@@ -501,6 +508,30 @@ class ChannelHealthRepositoryTest {
     }
 
     @Test
+    fun compactOverviewSharesStatisticsButHonorsRefreshExpiryAndConfiguration() = runBlocking {
+        logs.insert(log(listOf(attempt("a"))))
+        suspend fun compact(at: Long = now, count: Int = 1, refresh: Boolean = false) =
+            health.compactOverview(mapOf("a" to true), 30, mapOf("a" to count), refresh, at)
+        val full = health.report("24h", mapOf("a" to true), 30, now).channels.single()
+        val concurrent = List(6) { async { compact() } }.awaitAll()
+        assertTrue(concurrent.all { it === concurrent.first() })
+        val summary = concurrent.first().channels.single()
+        assertEquals(full.recentAttempts, summary.recentAttempts)
+        assertEquals(full.metrics.p95FirstTokenMs, summary.metrics.p95FirstTokenMs)
+        assertEquals(full.state, summary.state)
+        assertEquals(0, summary.requests.requests)
+        assertNull(summary.metrics.p95TotalMs)
+        logs.insert(log(listOf(attempt("a", 503)), failed = true))
+        assertEquals(1, compact(now + 4999).channels.single().metrics.attempts)
+        assertEquals(2, compact(now + 5000).channels.single().metrics.attempts)
+        assertEquals("NO_CREDENTIALS", compact(now + 5001, count = 0).channels.single().state)
+        assertEquals("CRITICAL", compact(now + 5002).channels.single().state)
+        logs.insert(log(listOf(attempt("a"))))
+        assertEquals(3, compact(now + 5003, refresh = true).channels.single().metrics.attempts)
+        assertTrue(health.compactOverview(emptyMap(), 30, emptyMap(), now = now + 5004).channels.isEmpty())
+    }
+
+    @Test
     fun recentAttemptsAreBoundedPerChannelAndExcludeCancelledAttempts() = runBlocking {
         repeat(35) { index ->
             logs.insert(log(listOf(attempt("a")), createdAt = now - 1000 + index))
@@ -580,6 +611,27 @@ class ChannelHealthRepositoryTest {
         assertEquals("NO_CREDENTIALS", health.recentHealth(now).single().state)
         sql("update channels set enabled = false")
         assertEquals("DISABLED", health.recentHealth(now).single().state)
+    }
+
+    @Test
+    fun shortWindowsSeparateRecentHistoryAndFilterFailuresBeforeFallback() = runBlocking {
+        val first = attempt("a", 429).copy(upstreamErrorCode = "limited")
+        val record = log(listOf(first, attempt("b").copy(index = 2)))
+        logs.insert(record)
+        logs.insert(log(listOf(attempt("a")), createdAt = now - 1_000_000L))
+        val filter = dev.soven.prismllm.requestlog.domain.RequestLogQuery(
+            failedAttemptChannel = "a", attemptError = "limited", attemptModel = "model-a", attemptKeyId = "key-a",
+        )
+        assertEquals(record.requestId, logs.listForDisplay(10, filters = filter).single().requestId)
+        assertTrue(logs.listForDisplay(10, filters = filter.copy(attemptKeyId = "key-b")).isEmpty())
+        assertTrue(logs.listForDisplay(10, filters = filter.copy(to = now - 1)).isEmpty())
+        for ((window, size) in mapOf("15m" to 15, "1h" to 12, "6h" to 24)) {
+            val detail = health.detail(window, subject(a), 30, emptyList(), now)
+            assertEquals(size, detail.trend.size)
+            assertEquals(if (window == "15m") 1L else 2L, detail.trend.sumOf { it.metrics.attempts })
+            assertEquals(2L, detail.report.channels.single().recent?.metrics?.attempts)
+            assertEquals(1.0, detail.trend.last().failoverRate)
+        }
     }
 
     private fun subject(channel: ChannelRecord) = HealthChannelSubject(
