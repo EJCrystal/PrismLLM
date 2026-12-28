@@ -31,7 +31,7 @@ describe('请求覆盖编辑器 extraBody', () => {
     const host = document.createElement('div')
     document.body.append(host)
     app = createApp({ render: () => h(component, {
-      ...props, value: value.value, profiles: [], ref: instance => { editor = instance }, onChanged: () => { changes += 1 },
+      profiles: [], ...props, value: value.value, ref: instance => { editor = instance }, onChanged: () => { changes += 1 },
     }) })
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(host)
@@ -124,5 +124,57 @@ describe('请求覆盖编辑器 extraBody', () => {
   it('保存期间禁用补充输入', async () => {
     await mount({}, { disabled: true })
     assert.equal(field('请求体补充（extraBody）').disabled, true)
+  })
+
+  it('渠道模式只读回显已继承的全局配置与合并预览，不改动渠道保存值', async () => {
+    const globalOverrides = {
+      headerProfile: 'codex',
+      protocols: {
+        responses: {
+          extraBody: { prompt_cache_key: '${sessionId}' },
+        },
+      },
+    }
+    const profiles = [{
+      id: 'codex',
+      name: 'Codex',
+      version: '0.165.0',
+      headers: { 'User-Agent': 'codex_cli_rs/0.165.0 (Linux; x86_64)', originator: 'codex_cli_rs', version: '0.165.0' },
+    }]
+    await mount({}, { globalOverrides, profiles })
+    const responsesChip = [...document.querySelectorAll('.request-scope-chip')].find(item => item.querySelector('span').textContent === 'Responses')
+    assert.ok(responsesChip.classList.contains('inherited'))
+    assert.equal(responsesChip.querySelector('small').textContent, '继承全局：codex · 请求体补充')
+
+    await scope('responses')
+    assert.equal(field('请求体补充（extraBody）').value, '{}')
+    assert.deepEqual(editor.getValue().protocols, {})
+    assert.match(document.body.textContent, /已继承的全局配置（只读）/)
+    assert.match(document.body.textContent, /全局通用 → 全局 Responses/)
+    assert.match(document.body.textContent, /已继承全局 extraBody（只读/)
+    assert.ok(document.body.textContent.includes('"prompt_cache_key": "${sessionId}"'))
+    assert.match(document.body.textContent, /Codex 预设请求头/)
+    assert.match(document.body.textContent, /合并后请求头/)
+    assert.ok(document.body.textContent.includes('"originator": "codex_cli_rs"'))
+    assert.equal(field('自定义 User-Agent（UA）', 'input').placeholder, 'codex_cli_rs/0.165.0 (Linux; x86_64)')
+
+    const inheritCheckbox = [...document.querySelectorAll('label.check-row')].find(item => item.textContent.includes('继承全局请求配置')).querySelector('input')
+    inheritCheckbox.checked = false
+    inheritCheckbox.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(document.querySelector('.request-inherited-panel'), null)
+    assert.equal(document.querySelector('.request-inherited-inline'), null)
+    assert.match(document.body.textContent, /已关闭继承全局配置/)
+    assert.equal(responsesChip.querySelector('small').textContent, '未配置')
+  })
+
+  it('全局模式不展示已继承全局配置面板', async () => {
+    await mount({ protocols: { responses: { extraBody: { prompt_cache_key: '${sessionId}' } } } }, {
+      global: true,
+      globalOverrides: { protocols: { responses: { extraBody: { prompt_cache_key: '${sessionId}' } } } },
+    })
+    await scope('responses')
+    assert.equal(document.querySelector('.request-inherited-panel'), null)
+    assert.equal(document.querySelector('.request-inherited-inline'), null)
   })
 })

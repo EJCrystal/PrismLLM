@@ -1,6 +1,15 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildRequestOverrides, createRequestOverrideDrafts, normalizeRequestOverrides, requestOverrideDraftSnapshot, REQUEST_OVERRIDE_SCOPES } from '../src/utils/requestOverrides'
+import {
+  buildRequestOverrides,
+  createRequestOverrideDrafts,
+  normalizeRequestOverrides,
+  requestOverrideDraftSnapshot,
+  REQUEST_OVERRIDE_SCOPES,
+  resolveEffectiveRequestOverrides,
+  resolveInheritedGlobalPreview,
+  resolveInheritedUserAgent,
+} from '../src/utils/requestOverrides'
 import { computed, reactive, ref } from 'vue'
 import { buildChannelPayload, buildChannelTogglePayload } from '../src/utils/channelForm'
 
@@ -221,5 +230,83 @@ describe('上游请求覆盖配置', () => {
       drafts.gemini.bodyText = JSON.stringify(body)
       assert.throws(() => buildRequestOverrides(drafts))
     }
+  })
+
+  it('继承全局预览按通用 → 协议合并，并保留 body 的 null 删除标记与 extraBody 覆盖语义', () => {
+    const globalOverrides = normalizeRequestOverrides({
+      headerProfile: 'codex',
+      userAgent: 'codex_cli_rs/0.150.0 (Linux; x86_64)',
+      headers: { 'X-Global': 'common', 'X-Case': 'global' },
+      body: { store: false, reasoning: { effort: 'high', summary: 'auto' } },
+      extraBody: { '!metadata': { source: 'global' }, tenant: 'team' },
+      protocols: {
+        responses: {
+          extraBody: { prompt_cache_key: '${sessionId}' },
+          headers: { 'X-Resp': 'yes' },
+        },
+      },
+    })
+    const inherited = resolveInheritedGlobalPreview('responses', globalOverrides)
+    assert.deepEqual(inherited.sources, ['全局通用', '全局 Responses'])
+    assert.equal(inherited.headerProfile, 'codex')
+    assert.equal(inherited.userAgent, 'codex_cli_rs/0.150.0 (Linux; x86_64)')
+    assert.deepEqual(inherited.headers, { 'X-Global': 'common', 'X-Case': 'global', 'X-Resp': 'yes' })
+    assert.deepEqual(inherited.extraBody, {
+      '!metadata': { source: 'global' },
+      tenant: 'team',
+      prompt_cache_key: '${sessionId}',
+    })
+
+    const drafts = createRequestOverrideDrafts({
+      headers: { 'x-case': 'channel', 'X-Resp': null },
+      body: { store: null, reasoning: { summary: null } },
+      extraBody: { metadata: { source: 'channel' } },
+      protocols: {
+        responses: {
+          userAgent: 'codex_cli_rs/0.165.0 (Linux; x86_64)',
+        },
+      },
+    })
+    const profiles = [{
+      id: 'codex',
+      name: 'Codex',
+      version: '0.160.0',
+      headers: {
+        'User-Agent': 'codex_cli_rs/0.160.0 (Linux; x86_64)',
+        originator: 'codex_cli_rs',
+        version: '0.160.0',
+      },
+    }]
+    const effective = resolveEffectiveRequestOverrides('responses', drafts, globalOverrides, true, profiles)
+    assert.equal(effective.headerProfile, 'codex')
+    assert.equal(effective.resolvedProfileId, 'codex')
+    assert.equal(effective.headers['User-Agent'], 'codex_cli_rs/0.165.0 (Linux; x86_64)')
+    assert.equal(effective.headers.originator, 'codex_cli_rs')
+    assert.equal(effective.headers.version, '0.165.0')
+    assert.equal(effective.headers['x-case'], 'channel')
+    assert.equal(effective.headers['X-Resp'], null)
+    assert.deepEqual(effective.body, { store: null, reasoning: { effort: 'high', summary: null } })
+    assert.deepEqual(effective.extraBody, {
+      metadata: { source: 'channel' },
+      tenant: 'team',
+      prompt_cache_key: '${sessionId}',
+    })
+    assert.equal(effective.invalidFields.length, 0)
+    assert.equal(resolveInheritedUserAgent('responses', drafts, globalOverrides, true), 'codex_cli_rs/0.150.0 (Linux; x86_64)')
+
+    const isolated = resolveEffectiveRequestOverrides('responses', drafts, globalOverrides, false, profiles)
+    assert.equal(isolated.headerProfile, 'auto')
+    assert.equal(isolated.headers['X-Global'], undefined)
+    assert.deepEqual(isolated.extraBody, { metadata: { source: 'channel' } })
+  })
+
+  it('合并预览遇到未完成的 JSON 草稿时不抛错并标记跳过字段', () => {
+    const drafts = createRequestOverrideDrafts()
+    drafts.responses.extraBodyText = '{unfinished'
+    const preview = resolveEffectiveRequestOverrides('responses', drafts, normalizeRequestOverrides({
+      protocols: { responses: { extraBody: { prompt_cache_key: '${sessionId}' } } },
+    }), true, [])
+    assert.deepEqual(preview.extraBody, { prompt_cache_key: '${sessionId}' })
+    assert.deepEqual(preview.invalidFields, ['Responses请求体补充（extraBody）'])
   })
 })
