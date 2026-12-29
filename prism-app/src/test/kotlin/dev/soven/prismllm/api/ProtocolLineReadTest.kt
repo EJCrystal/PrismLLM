@@ -15,6 +15,19 @@ import kotlin.test.assertNull
 @Tag("unit")
 class ProtocolLineReadTest {
     @Test
+    fun multilineEventUsesUtf8PayloadLimitAndFlushesOnceAtEof() = runBlocking {
+        val raw = "event: response.completed\ndata: {\"a\":\n: ping\ndata: \"中\"}"
+        val limit = "{\"a\":\n\"中\"}".toByteArray().size
+        val reader = UpstreamSseReader(ByteReadChannel(raw), 64, limit)
+        val frame = checkNotNull(reader.next())
+        assertEquals(raw, frame.raw)
+        assertEquals("{\"a\":\"中\"}", frame.event?.json.toString())
+        assertNull(reader.next())
+        val tooLarge = UpstreamSseReader(ByteReadChannel(raw), 64, limit - 1)
+        assertEquals("upstream_event_too_large", assertFailsWith<GatewayError> { tooLarge.next() }.code)
+    }
+
+    @Test
     fun lineLimitChecksUtf8BytesAndAllowsExactBoundaryWithOrWithoutDelimiter() = runBlocking {
         for (delimiter in listOf("\n", "\r\n", "")) {
             val line = "中🙂"

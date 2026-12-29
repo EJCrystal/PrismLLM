@@ -1,11 +1,15 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.channel.domain.key.KeyRuleRequestAction
 import dev.soven.prismllm.protocol.ShapeRefusal
+import dev.soven.prismllm.proxy.parseRateLimitResetMs
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.routing.get
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -102,6 +106,48 @@ private fun isUpstreamPseudo400(statusCode: Int, parsed: ParsedUpstreamError, bo
         targetMessage.contains("upstream error") ||
         targetMessage.contains("no channel available") ||
         targetMessage.contains("no available upstream")
+}
+
+/** 兼容 Chat 上游在 HTTP 200 返回的错误信封。只提取 error，避免把正常输出写进诊断。 */
+internal fun chatEnvelopeError(json: JsonObject, retryAfterMs: Long? = null): GatewayError? {
+    val error = json["error"]?.takeUnless { it == JsonNull } ?: return null
+    val fields = error as? JsonObject
+    fun field(name: String) = (fields?.get(name) as? JsonPrimitive)?.contentOrNull?.lowercase()
+    val status = sequenceOf(field("status"), field("status_code"), field("code"))
+        .mapNotNull { it?.toIntOrNull() }.firstOrNull { it in 400..599 }
+        ?: when (field("code")) {
+            "rate_limit_exceeded", "rate_limit_error", "insufficient_quota" -> 429
+            "invalid_api_key" -> 401
+            "model_not_found" -> 404
+            else -> when (field("type")) {
+                "invalid_request_error", "client_error" -> 400
+                "authentication_error" -> 401
+                "permission_error" -> 403
+                "rate_limit_error", "rate_limit_exceeded" -> 429
+                else -> 500
+            }
+        }
+    val body = JsonObject(mapOf("error" to error)).toString()
+    val retryAfter = retryAfterMs ?: if (status == 429) parseRateLimitResetMs(body) else null
+    return upstreamException(HttpStatusCode.fromValue(status), body, retryAfter, GatewayProtocol.CHAT_COMPLETIONS)
+}
+
+/** 原生响应没有可重试候选时照常交付错误信封，按失败结算。 */
+internal suspend fun handleChatError(
+    app: GatewayApplication,
+    candidate: RouteCandidate,
+    state: ProxyState,
+    error: GatewayError,
+    canFailOver: Boolean,
+    convertJson: Boolean = false,
+) {
+    val (resolved, action) = resolveRequestRuleAction(app, candidate, error, state)
+    if (!state.committed && (convertJson || action == KeyRuleRequestAction.FAILOVER || (canFailOver && resolved.retryable))) {
+        throw resolved
+    }
+    state.errorCode = "chat_failed"
+    state.streamError = resolved
+    state.upstreamErrorBody = resolved.upstreamDiagnosticBody
 }
 
 internal fun upstreamException(

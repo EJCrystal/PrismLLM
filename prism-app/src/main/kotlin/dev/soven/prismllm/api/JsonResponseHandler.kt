@@ -39,6 +39,7 @@ internal suspend fun proxyJson(
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
     traceparent: String,
+    allowUpstreamErrorFailover: Boolean,
 ) {
     val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
@@ -79,6 +80,14 @@ internal suspend fun proxyJson(
                     }.getOrNull()
                     state.attemptUsage = parsedUsage
                     state.liveTrace?.updateUsage(addUsage(state.usage, parsedUsage))
+                    if (upstreamProtocol == GatewayProtocol.CHAT_COMPLETIONS && json != null) {
+                        chatEnvelopeError(json, retryAfterMillis(response.headers[HttpHeaders.RetryAfter]))?.let { error ->
+                            handleChatError(
+                                app, candidate, state, error,
+                                canFailOver = allowUpstreamErrorFailover, convertJson = protocol != upstreamProtocol,
+                            )
+                        }
+                    }
                     val clientBody = if (protocol == upstreamProtocol) {
                         text
                     } else {

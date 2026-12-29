@@ -32,6 +32,17 @@ import java.util.concurrent.atomic.AtomicReference
 @Tag("component")
 class ModelConnectivityTestTest {
     @Test
+    fun multipleDataLinesInTheFinalProbeEventPreserveUsage() {
+        val result = parseResponsesStreamText(
+            """data: {"type":"response.completed",
+                |data: "response":{"model":"m","usage":{"total_tokens":7}}}""".trimMargin(),
+        )
+        assertEquals("m", result?.get("model")?.jsonPrimitive?.content)
+        assertEquals(7L, extractModelTestUsage(GatewayProtocol.RESPONSES, result)?.total)
+        assertNull(result?.get("error"))
+    }
+
+    @Test
     fun `builds chat body with prompt and no reasoning effort`() {
         val body = Json.parseToJsonElement(
             buildModelTestBody(

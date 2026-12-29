@@ -1,6 +1,7 @@
 package dev.soven.prismllm.proxy
 
 import dev.soven.prismllm.protocol.ResponsesOutcome
+import dev.soven.prismllm.protocol.SseEventBuffer
 import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.protocol.extractReportedModel
 
@@ -29,6 +30,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -131,20 +133,19 @@ private suspend fun runModelConnectivityTest(
             val parsed = parseJsonObject(bodyText)
                 ?: if (protocol == GatewayProtocol.RESPONSES) parseResponsesStreamText(bodyText) else null
             val json = parsed
-            // Responses 流可能在 HTTP 2xx 后以 response.failed 终止：只要流内带错误，
-            // 即使已收到部分文本也不能报成功。
-            val responsesError = if (protocol == GatewayProtocol.RESPONSES && status in 200..299) {
-                json?.takeIf { (ResponsesOutcome.fromEvent(it) ?: ResponsesOutcome.fromBody(it)) != ResponsesOutcome.COMPLETED }
-            } else {
-                null
-            }
             if (status in 200..299) {
+                val failed = when (protocol) {
+                    GatewayProtocol.RESPONSES -> json != null &&
+                        (ResponsesOutcome.fromEvent(json) ?: ResponsesOutcome.fromBody(json)) != ResponsesOutcome.COMPLETED
+                    GatewayProtocol.CHAT_COMPLETIONS -> (json?.get("error") ?: JsonNull) != JsonNull
+                    else -> false
+                }
                 ModelConnectivityTestResult(
-                    success = responsesError == null,
+                    success = !failed,
                     statusCode = status,
                     latencyMs = latencyMs,
                     responseText = extractModelTestResponseText(protocol, json)?.take(maxResponseChars),
-                    errorMessage = responsesError?.let { extractModelTestError(json, bodyText, status) },
+                    errorMessage = if (failed) extractModelTestError(json, bodyText, status) else null,
                     usage = extractModelTestUsage(protocol, json),
                     upstreamReportedModel = extractReportedModel(protocol, json),
                 )
@@ -349,11 +350,12 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
     var reportedModel: String? = null
     var failedError: JsonObject? = null
     var terminated = false
-    for (line in body.lineSequence()) {
-        if (!line.startsWith("data:")) continue
-        val payload = line.removePrefix("data:").trim()
-        if (payload.isEmpty() || payload == "[DONE]") continue
-        val event = parseJsonObject(payload) ?: continue
+    // 探测响应已经读入内存，按同一 SSE 规则处理多行和没有结尾空行的最后一帧。
+    val events = SseEventBuffer(Int.MAX_VALUE)
+    for (line in body.lineSequence() + "") {
+        // 兼容探测时部分上游省略事件之间的空行，直接发送下一个 event 字段。
+        val frame = if (events.pending && line.startsWith("event:")) events.finish() else events.feed(line)
+        val event = frame?.json ?: continue
         val type = (event["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val delta = when {
             type.startsWith("response.output_text.delta") -> (event["delta"] as? JsonPrimitive)?.contentOrNull

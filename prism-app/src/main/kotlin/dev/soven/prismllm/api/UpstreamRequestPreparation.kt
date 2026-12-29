@@ -228,8 +228,8 @@ internal suspend fun <Result> withUpstreamClient(
         block(upstreamClient(app, proxy?.address() as InetSocketAddress?))
     }
 
-internal fun upstreamDeadlineExceeded() =
-    GatewayError(HttpStatusCode.GatewayTimeout, "upstream_timeout", "上游响应超时", "timeout_error")
+internal fun upstreamDeadlineExceeded(retryable: Boolean = false) =
+    GatewayError(HttpStatusCode.GatewayTimeout, "upstream_timeout", "上游响应超时", "timeout_error", retryable = retryable)
 
 /** 对话阶段可用的剩余预算；准备阶段耗尽时立即按超时处理。 */
 internal fun remainingMs(deadlineNanos: Long): Long =

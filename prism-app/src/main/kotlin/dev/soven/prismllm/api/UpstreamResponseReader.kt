@@ -1,5 +1,8 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.protocol.SseEvent
+import dev.soven.prismllm.protocol.SseEventBuffer
+import dev.soven.prismllm.protocol.SseEventTooLargeException
 import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.ByteReadChannel
@@ -7,7 +10,9 @@ import io.ktor.utils.io.cancel
 import io.ktor.utils.io.charsets.TooLongLineException
 import io.ktor.utils.io.readBuffer
 import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.withTimeout
 import kotlinx.io.readString
+import okio.utf8Size
 
 /** 在 preparePost.execute 中多读一个字节，区分刚好达到限制和溢出。 */
 internal suspend fun readBoundedBody(upstream: ByteReadChannel, limit: Int): String {
@@ -33,7 +38,7 @@ internal class SsePrefix(private val limit: Int) {
     val lines: Sequence<String> get() = buffer.lineSequence().take(count)
 
     fun add(line: String) {
-        used += line.toByteArray(Charsets.UTF_8).size + 1L
+        used += line.utf8Size() + 1L
         if (used > limit) throw GatewayError(
             HttpStatusCode.BadGateway, "upstream_prefix_too_large",
             "上游首数据前的缓冲超过大小上限", "upstream_error", retryable = false,
@@ -57,11 +62,55 @@ internal suspend fun readProtocolLine(
 ): String? = try {
     upstream.readUTF8Line(max = maxLineBytes)
 } catch (_: TooLongLineException) {
-    throw GatewayError(
-        HttpStatusCode.BadGateway,
-        "upstream_event_too_large",
-        "上游流单个事件超过大小上限",
-        "upstream_error",
-        retryable = false,
-    )
+    throw eventTooLarge()
+}
+
+private fun eventTooLarge() = GatewayError(
+    HttpStatusCode.BadGateway, "upstream_event_too_large", "上游流单个事件超过大小上限", "upstream_error",
+)
+
+/** 原生转发保留 event、id、注释与 data 的原文。每个完整事件只消费一个空行分隔符。 */
+internal class UpstreamSseReader(
+    private val upstream: ByteReadChannel,
+    private val lineLimit: Int,
+    private val eventLimit: Int,
+) {
+    private val data = SseEventBuffer(eventLimit)
+
+    class Frame(val raw: String, val event: SseEvent?, val separator: Boolean = true)
+
+    suspend fun next(idleTimeoutMs: Long? = null): Frame? {
+        val first = readLine(idleTimeoutMs) ?: return null
+        // 独立心跳立即转发，空行仍计入首数据前的字节预算。
+        if (first.isBlank() || first.startsWith(':')) return Frame(first, null, separator = false)
+        try {
+            var line = first
+            var multiline: StringBuilder? = null
+            var rawBytes = first.utf8Size()
+            while (true) {
+                val event = data.feed(line)
+                if (event != null) return Frame(multiline?.toString() ?: first, event)
+                val next = readLine(idleTimeoutMs)
+                if (next == null || next.isBlank()) {
+                    val raw = multiline?.toString() ?: first
+                    val complete = data.finish()
+                    return Frame(raw, complete, separator = next != null || complete != null)
+                }
+                // 限制正文以外的注释、字段与 data 前缀，避免无分隔符的上游持续占用内存。
+                rawBytes += next.utf8Size() + 1L
+                if (rawBytes > eventLimit + lineLimit.toLong()) throw eventTooLarge()
+                val raw = multiline ?: StringBuilder(first).also { multiline = it }
+                raw.append('\n').append(next)
+                line = next
+            }
+        } catch (_: SseEventTooLargeException) {
+            throw eventTooLarge()
+        }
+    }
+
+    private suspend fun readLine(idleTimeoutMs: Long?): String? = if (idleTimeoutMs == null) {
+        readProtocolLine(upstream, lineLimit)
+    } else {
+        withTimeout(idleTimeoutMs) { readProtocolLine(upstream, lineLimit) }
+    }
 }

@@ -209,6 +209,18 @@ class FakeUpstream {
         if (respondKeyHealth(call, scenario)) return
 
         when (scenario) {
+            "chat-error", "chat-error-after-content" -> {
+                if (stream) {
+                    call.respondBytesWriter(ContentType.Text.EventStream) {
+                        if (scenario == "chat-error-after-content") writeEvent(CHUNK_HEL)
+                        writeEvent(ERROR_500)
+                        writeDone()
+                    }
+                } else {
+                    call.respondText(ERROR_500, ContentType.Application.Json)
+                }
+                return
+            }
             "iq-html" -> {
                 val content = """<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><h1>糖果测试答案：21 颗</h1><p>先取完圆形 24 颗和五角星形西瓜 4 颗，共 28 颗；再取 1 颗。</p><svg viewBox="0 0 240 120"><circle cx="60" cy="60" r="40" fill="#f2a33a"><animate attributeName="cx" from="60" to="180" dur="2s" repeatCount="indefinite"/></circle><rect x="120" y="30" width="80" height="60" rx="16" fill="#7dd3fc"/></svg></body></html>"""
                 call.respondText(
@@ -537,6 +549,16 @@ class FakeUpstream {
         var completed = false
         try {
             call.respondBytesWriter(ContentType.Text.EventStream) {
+                if (scenario == "multiline-only" || scenario == "multiline-after-content") {
+                    if (scenario == "multiline-after-content") {
+                        val created = """{"type":"response.created","response":{"id":"resp_fake","status":"in_progress"}}"""
+                        writeSseEvent("response.created", created.replaceFirst(",", ",\ndata: "))
+                        writeSseEvent("response.output_text.delta", """{"type":"response.output_text.delta","delta":"Hi"}""")
+                    }
+                    writeSseEvent("response.completed", RESPONSES_FINAL_EVENT.replaceFirst(",", ",\ndata: "))
+                    completed = true
+                    return@respondBytesWriter
+                }
                 writeSseEvent(
                     "response.created",
                     """{"type":"response.created","response":{"id":"resp_fake","status":"in_progress"}}""",
