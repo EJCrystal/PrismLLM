@@ -93,6 +93,7 @@ internal class ResponsesWebSocketTurn(
     val connection: ResponsesWebSocketConnection,
     val bytes: ByteArray,
     val json: JsonObject,
+    val isFirst: Boolean,
 )
 
 private fun JsonObject.stringValue(name: String): String? = (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -151,7 +152,7 @@ internal class ResponsesWebSocketConnection(
                 slot.active = true
                 try {
                     handleProxyRequest(app, downstream.call, responses, nativeStream = true,
-                        wsTurn = ResponsesWebSocketTurn(this, frame.data, event))
+                        wsTurn = ResponsesWebSocketTurn(this, frame.data, event, isFirst = slot.turns == 0L))
                     slot.turns++
                 } finally {
                     slot.active = false

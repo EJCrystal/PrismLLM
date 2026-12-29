@@ -106,12 +106,16 @@ Prism 在日志中将显式开启的 [Responses 多代理请求](https://develop
 }
 ```
 
-[Codex 可能将 Ultra 解析为普通强度](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models/reasoning_effort.rs)。如果入站请求只带 `max` 等强度，Prism 无法判断用户是否在客户端选择了 Ultra。模型名、提示词和工具名均不会触发模式识别。
+Codex 在客户端启用 Ultra 时，可能将 `reasoning.effort` 映射为 `max` 或 `xhigh`，同时在[本轮元数据](https://github.com/openai/codex/blob/rust-v0.180.0-alpha.5.1/codex-rs/core/src/turn_metadata.rs#L61-L110)中保留用户选择的档位。
+
+Prism 优先从 Responses 请求体的 `client_metadata["x-codex-turn-metadata"]` 读取 `reasoning_effort`，兼容 JSON 字符串和对象。若未读到档位，HTTP 请求和 WebSocket 首帧可使用 `X-Codex-Turn-Metadata` 请求头。后续帧只使用本帧元数据，避免沿用握手时的档位。为限制解析开销，网关会忽略超过 262,144 个字符的内嵌 JSON 字符串或超过 8,192 个字符的元数据请求头。
+
+当元数据明确标记 `ultra`、请求未指定其他原生模式时，日志会同时显示 `Ultra` 和实际强度，例如 `推理 max`。仅有 `max` 的普通请求仍归为 Standard。网关不会从提示词、模型名或工具名猜测模式。从元数据读出的档位只用于日志识别，不改变原请求、协议转换、工具处理或超时策略。
 
 #### 转发与日志
 
 - 部分兼容上游使用上表的别名，或 Responses 的 `reasoning.mode`（`ultra`、`persistent`、`persistence`）。Prism 保留原字段，支持情况由上游决定。网关不会把别名改写成公开 API 参数或自行创建代理。
-- 两种模式都要求同协议渠道。若只有跨协议候选，返回 HTTP 400 和 `protocol_conversion_unsupported`。含 `web_search` 的此类请求也由原生 Responses 上游处理。
+- 使用原生 Ultra、Persistent 字段或模式别名的请求要求同协议渠道。若只有跨协议候选，返回 HTTP 400 和 `protocol_conversion_unsupported`。含 `web_search` 的此类请求也由原生 Responses 上游处理。
 - `GET /admin/api/request-logs` 的 `reasoningMode` 记录入站请求的 `standard`、`ultra` 或 `persistent`，`reasoningEffort` 单独记录强度。模式别名不重复计为强度。上例会记录 `ultra` 和 `high`。可用 `q=ultra` 或 `q=persistent` 搜索。历史日志缺少模式时保留为空。
 - Responses 的 `input` 中若有携带 `reasoning` 的 `configuration_update`，取最后一次更新识别模式和强度。顶层和本次更新中的强度都须通过校验。模式仅依据当前请求判断，不推测未随请求发来的历史设置。Persistent 专用字段优先于多代理标记。
 

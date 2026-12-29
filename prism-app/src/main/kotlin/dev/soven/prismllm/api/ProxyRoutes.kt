@@ -25,6 +25,7 @@ import dev.soven.prismllm.protocol.ReasoningEffort
 import dev.soven.prismllm.protocol.ReasoningMode
 import dev.soven.prismllm.proxy.CandidateAttemptResources
 import dev.soven.prismllm.proxy.ChannelQuotaCharge
+import dev.soven.prismllm.proxy.CodexTurnMetadata
 import dev.soven.prismllm.proxy.UpstreamConversation
 import dev.soven.prismllm.proxy.routing.RoutingLiveTraceHandle
 import dev.soven.prismllm.proxy.trackResponse
@@ -223,7 +224,7 @@ internal suspend fun handleProxyRequest(
     var pricingSnapshotCaptured = false
     var streamMode: Boolean? = null
     var reasoningEffort: String? = null
-    var reasoningMode: ReasoningMode? = null
+    var loggedReasoningMode: ReasoningMode? = null
     var statusCode = HttpStatusCode.InternalServerError.value
     var errorCode: String? = null
     var failureStage: FailureStage? = null
@@ -252,13 +253,15 @@ internal suspend fun handleProxyRequest(
             ReceivedJson(wsTurn.json, wsTurn.bytes)
         }
         val requestJson = received.json
-        val conversation = UpstreamConversation.fromRequest(
-            { name -> call.request.headers[name] }, requestJson, clientKey.id,
-        )
+        val headers = call.request.headers
+        val codex = CodexTurnMetadata(headers::get, requestJson)
+        val conversation = UpstreamConversation.fromRequest(headers::get, requestJson, clientKey.id, codex)
         call.attributes.put(UPSTREAM_CONVERSATION, conversation)
         val reasoning = ReasoningEffort.inspect(requestJson, protocol)
         reasoningEffort = reasoning.effort
-        reasoningMode = reasoning.mode
+        val reasoningMode = reasoning.mode
+        // 握手头不会随轮次更新，只有首帧缺少档位时才可用它兜底。
+        loggedReasoningMode = codex.logMode(protocol, reasoningMode, allowHeader = wsTurn == null || wsTurn.isFirst)
         val totalTimeoutMs = if (reasoningMode == ReasoningMode.PERSISTENT) {
             app.config.persistentTotalTimeoutMs ?: app.config.totalTimeoutMs
         } else app.config.totalTimeoutMs
@@ -1082,7 +1085,7 @@ internal suspend fun handleProxyRequest(
                 cachedWriteTokens = usage?.cacheWrite,
                 reasoningTokens = usage?.reasoning,
                 reasoningEffort = reasoningEffort,
-                reasoningMode = reasoningMode?.value,
+                reasoningMode = loggedReasoningMode?.value,
                 totalTokens = usage?.total,
                 usageKnown = usage?.known ?: false,
                 costAmount = null,

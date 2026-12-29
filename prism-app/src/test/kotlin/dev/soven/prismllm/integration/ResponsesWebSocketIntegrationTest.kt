@@ -91,8 +91,9 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         suspend fun channel(name: String = "native", enabled: Boolean = true, passthrough: Boolean = true) =
             createChannelWithBaseUrl(name, base, listOf(GatewayProtocol.RESPONSES), mappingsOf("m1", "m2"),
                 requestPassthrough = passthrough, requestPassthroughHeaders = listOf("x-extra"), responsesWebSocket = enabled)
-        fun connect(key: String, query: String = ""): Client = Client().also { client ->
+        fun connect(key: String, query: String = "", turnMetadata: String? = null): Client = Client().also { client ->
             client.socket = http.newWebSocketBuilder()
+                .apply { if (turnMetadata != null) header("X-Codex-Turn-Metadata", turnMetadata) }
                 .header("Authorization", "Bearer $key")
                 .header("X-Request-Id", "same-handshake")
                 .header("X-Extra", "allowed")
@@ -197,6 +198,31 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         val logs = app.requestLogRepository.list(10)
         assertEquals(setOf("persistent", "ultra"), logs.map { it.reasoningMode }.toSet())
         assertTrue(logs.all { it.reasoningEffort == null && it.totalTokens == 6L && it.errorCode == null })
+    }
+
+    @Test
+    fun codexModeFollowsEachFrameWithoutReusingTheHandshakeEffort() = withServers {
+        channel()
+        val requests = mutableListOf<String>()
+        connect(createClientKey(), turnMetadata = """{"reasoning_effort":"ultra"}""").use { client ->
+            suspend fun send(turn: String?, expected: String) {
+                val metadata = if (turn == null) "" else
+                    ""","client_metadata":{"x-codex-turn-metadata":"{\"reasoning_effort\":\"$turn\"}"}"""
+                val frame = """{"type":"response.create","model":"m1","input":[],"reasoning":{"effort":"max"}$metadata}"""
+                requests.add(frame)
+                client.send(frame)
+                assertEquals(created, client.receive())
+                assertEquals(completed, client.receive())
+                val log = awaitRequestLog()
+                assertEquals(expected, log.reasoningMode)
+                assertEquals("max", log.reasoningEffort)
+            }
+            send(null, "ultra")
+            send("max", "standard")
+            send("ultra", "ultra")
+            send(null, "standard")
+        }
+        assertEquals(requests, frames.toList())
     }
 
     @Test
