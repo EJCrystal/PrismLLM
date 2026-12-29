@@ -6,12 +6,14 @@ import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.testsupport.db.SharedPostgres
 import dev.soven.prismllm.testsupport.db.TestDatabase
 import kotlinx.coroutines.runBlocking
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import java.math.BigDecimal
+import java.sql.DriverManager
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -25,6 +27,7 @@ import kotlin.test.assertTrue
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Tag("component")
 class RequestLogGroupedCostsTest {
+    private lateinit var databaseUrl: String
     private lateinit var factory: TestDatabase
     private lateinit var logs: RequestLogRepository
     private val now = 1_800_000_000_000L
@@ -32,7 +35,7 @@ class RequestLogGroupedCostsTest {
     @BeforeAll
     fun start() {
         val postgres = SharedPostgres.container
-        val databaseUrl = SharedPostgres.newDatabase()
+        databaseUrl = SharedPostgres.newDatabase()
         factory = TestDatabase(databaseUrl, postgres.username, postgres.password)
         logs = RequestLogRepository(factory.database) { _, _ -> emptyMap() }
     }
@@ -85,7 +88,9 @@ class RequestLogGroupedCostsTest {
         val priced = log("a", "0.25").copy(channelId = "a", channelName = "before", createdAt = timestamp)
         val free = log("b", "0").copy(channelId = "b", createdAt = timestamp)
         val unpriced = log("a", "0").copy(channelId = "a", channelName = "after", costAmount = null, createdAt = timestamp)
-        val unmeasured = log("c", "0.75").copy(channelId = "c", totalTokens = null, createdAt = timestamp)
+        val unmeasured = log("c", "0.75").copy(
+            channelId = "c", totalTokens = null, inputTokens = null, outputTokens = null, createdAt = timestamp,
+        )
         val missing = log("d", "0").copy(channelId = "d", costAmount = null, createdAt = timestamp)
         listOf(priced, free, unpriced, unmeasured, missing).forEach { logs.insert(it) }
 
@@ -109,6 +114,81 @@ class RequestLogGroupedCostsTest {
     }
 
     @Test
+    fun errorsUseTheSameSnapshotAsTotalsWhenLogsAreUpdatedDuringNameResolution() = runBlocking {
+        val timestamp = now + 3
+        val record = log("client", "0.01").copy(createdAt = timestamp)
+        logs.insert(record)
+        val postgres = SharedPostgres.container
+        val reader = RequestLogRepository(factory.database) { kind, _ ->
+            if (kind == RequestLogNameKind.CLIENT_KEY) {
+                val settings = TransactionManager.current().exec(
+                    "select current_setting('transaction_isolation'), current_setting('transaction_read_only')",
+                ) { result ->
+                    check(result.next())
+                    result.getString(1) to result.getString(2)
+                }
+                assertEquals("repeatable read" to "on", settings)
+                DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { writer ->
+                    writer.prepareStatement("update request_logs set status_code = 503 where request_id = ?").use {
+                        it.setString(1, record.requestId)
+                        assertEquals(1, it.executeUpdate())
+                    }
+                }
+            }
+            emptyMap()
+        }
+        val query = UsageReportQuery(timestamp, timestamp)
+        val report = reader.report(query)
+        assertEquals(0L, report.total.errors)
+        assertTrue(report.byErrorCode.isEmpty())
+        assertEquals("503", logs.report(query).byErrorCode.single().id)
+    }
+
+    @Test
+    fun historicalTotalsPreferExplicitZeroAndOnlyUseAvailableInputAndOutput() = runBlocking {
+        val timestamp = now + 2
+        val base = log("client", "0.00000001").copy(
+            channelId = "channel", channelKeyId = "credential", createdAt = timestamp,
+            totalTokens = null, reasoningTokens = 3, cachedTokens = 4, cachedWriteTokens = 5,
+        )
+        listOf(
+            base,
+            base.copy(outputTokens = null),
+            base.copy(inputTokens = null),
+            base.copy(totalTokens = 0),
+            base.copy(totalTokens = 1),
+        ).forEach { logs.insert(it.copy(requestId = UUID.randomUUID().toString())) }
+
+        val query = UsageReportQuery(timestamp, timestamp, timezoneOffsetMinutes = 330)
+        val report = logs.report(query)
+        assertEquals(41L, report.total.totalTokens)
+        assertEquals(41L, logs.report(query, summaryOnly = true).total.totalTokens)
+        assertEquals(41L, report.trend.single().totalTokens)
+        assertEquals(0, report.total.costUsd?.compareTo(BigDecimal("0.00000005")))
+        for (dimension in listOf(report.byClientKey, report.byChannel, report.byChannelKey, report.byModel, report.byProtocol)) {
+            val group = dimension.single()
+            assertEquals(41L, group.totalTokens)
+            assertTrue(group.costCoverageComplete)
+        }
+    }
+
+    @Test
+    fun unassignedLatencyWeightsEachSampleAndIncludesZeroDurationRequests() = runBlocking {
+        val timestamp = now + 4
+        logs.insert(log(null, "0").copy(createdAt = timestamp, totalMs = 0))
+        logs.insert(log(null, "0").copy(createdAt = timestamp, totalMs = 30, firstTokenMs = 10))
+        logs.insert(log("", "0").copy(createdAt = timestamp, totalMs = 90, firstTokenMs = 20))
+
+        val report = logs.report(UsageReportQuery(timestamp, timestamp))
+        val group = report.byClientKey.single()
+        assertEquals(3L, group.requests)
+        assertEquals(40L, group.avgTotalMs)
+        assertEquals(15L, group.avgFirstTokenMs)
+        assertEquals(report.total.avgTotalMs, group.avgTotalMs)
+        assertEquals(report.total.avgFirstTokenMs, group.avgFirstTokenMs)
+    }
+
+    @Test
     fun `unassigned costs from null and blank group ids are summed not overwritten`() = runBlocking {
         logs.insert(log(null, "0.25"))
         logs.insert(log("", "0.75"))
@@ -121,5 +201,7 @@ class RequestLogGroupedCostsTest {
         val assigned = report.byClientKey.single { it.id == "key-a" }
         assertEquals(0, assigned.costUsd?.compareTo(BigDecimal("1.00")))
         assertEquals(0, report.total.costUsd?.compareTo(BigDecimal("2.00")))
+        assertEquals(2L, report.total.activeClientKeys)
+        assertEquals(2L, logs.report(UsageReportQuery(now - 86_400_000L, now), summaryOnly = true).total.activeClientKeys)
     }
 }

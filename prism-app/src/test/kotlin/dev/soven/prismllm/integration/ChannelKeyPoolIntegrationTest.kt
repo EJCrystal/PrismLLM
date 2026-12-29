@@ -1,7 +1,10 @@
 package dev.soven.prismllm.integration
 
+import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.domain.key.KeyAttemptOutcome
@@ -26,6 +29,10 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import org.jetbrains.exposed.v1.core.SqlLogger
+import org.jetbrains.exposed.v1.core.Transaction
+import org.jetbrains.exposed.v1.core.statements.StatementContext
+import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
 import java.sql.DriverManager
@@ -48,6 +55,63 @@ import kotlin.test.assertTrue
 @Tag("shard-1")
 @Tag("channel")
 class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
+
+    @Test
+    fun dailyQuotaLookupReadsOnlyTheSelectedKeysPolicyAndVersions() = runBlocking {
+        val channel = app.channelRepository.create(
+            name = "quota-lookup", baseUrl = fake.baseUrl, authType = "bearer",
+            protocols = GatewayProtocol.default, enabled = true, modelMappings = mappingsOf("m1"),
+            keys = listOf(
+                NewChannelKey("plain", app.credentialCipher.encrypt("plain"), models = listOf("m1")),
+                NewChannelKey(
+                    "daily", app.credentialCipher.encrypt("daily"), models = listOf("m1"),
+                    rateLimit = ChannelKeyRateLimitPolicy(
+                        enabled = true, requestsPerMinute = 30, dailyRequestLimit = 5, dailyTokenLimit = 100,
+                        resetSchedule = parseDailyResetSchedule("Asia/Shanghai", "08:30"),
+                    ),
+                ),
+            ),
+        )
+        val plain = channel.keys.single { it.name == "plain" }
+        val daily = channel.keys.single { it.name == "daily" }
+        suspendTransaction(app.databaseFactory.database) {
+            val selects = mutableListOf<String>()
+            addLogger(object : SqlLogger {
+                override fun log(context: StatementContext, transaction: Transaction) {
+                    val sql = context.statement.prepareSQL(transaction).lowercase()
+                    if (sql.startsWith("select")) selects += sql
+                }
+            })
+            assertEquals(ChannelKeyDailyDecision.Allowed(null), app.channelKeyDailyQuotaService.acquire(plain))
+            val sql = selects.single()
+            assertTrue("channel_key_rate_limits" in sql)
+            assertFalse("credential_ciphertext" in sql || "channel_key_models" in sql)
+        }
+        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.prepareStatement("update channel_keys set config_version = 4, quota_reset_revision = 2 where id = ?")
+                .use { statement ->
+                    statement.setString(1, daily.id)
+                    statement.executeUpdate()
+                }
+        }
+        val repo = app.channelKeyDailyUsageRepository
+        val target = assertNotNull(repo.findQuotaTarget(channel.id, daily.id))
+        assertEquals(4L, target.configVersion)
+        assertEquals(daily.rateLimit.copy(resetRevision = 2L), target.rateLimit)
+        assertEquals(plain.rateLimit, assertNotNull(repo.findQuotaTarget(channel.id, plain.id)).rateLimit)
+        assertNull(repo.findQuotaTarget("another-channel", daily.id))
+
+        // 模拟历史订阅渠道仍留有带每日限额的密钥，额度查询应与常规渠道查询保持一致。
+        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.prepareStatement("update channels set kind = 'provider', provider = 'chatgpt' where id = ?")
+                .use { statement ->
+                    statement.setString(1, channel.id)
+                    assertEquals(1, statement.executeUpdate())
+                }
+        }
+        assertNull(app.channelRepository.find(channel.id))
+        assertNull(repo.findQuotaTarget(channel.id, daily.id))
+    }
 
     @Test
     fun `temporary key blocked by probe lease reports the later recovery time`() = runBlocking {

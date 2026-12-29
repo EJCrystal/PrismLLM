@@ -6,6 +6,7 @@ import {
   formatLiveRelative,
   formatLiveSpeed,
   formatLiveTokens,
+  liveAttemptTone,
   liveCandidateStatus,
   liveTraceDiagnosis,
   liveTraceOutcome,
@@ -82,6 +83,9 @@ describe('实时路由展示工具', () => {
     const failed = liveCandidateStatus({ state: 'failed', activeRequests: 0, cooldownUntil: null, cooldownReason: null, skipReason: null, lastStatusCode: 502, lastErrorCode: 'upstream_error' }, now)
     assert.equal(failed.label, '最近失败')
     assert.match(failed.detail, /HTTP 502.*upstream_error/)
+    const cancelled = liveCandidateStatus({ state: 'failed', lastStatusCode: 200, lastErrorCode: 'responses_cancelled' }, now)
+    assert.deepEqual(cancelled, { label: '已取消', tone: 'warning', detail: '客户端取消' })
+    assert.equal(liveAttemptTone({ state: 'cancelled', statusCode: 200 }), 'warning')
     assert.equal(liveCandidateStatus({ state: 'idle', activeRequests: 0, cooldownUntil: null, cooldownReason: null, skipReason: null, lastStatusCode: null, lastErrorCode: null }, now).label, '空闲')
     assert.deepEqual(liveCandidateStatus({ state: 'unrouted', activeRequests: 0, cooldownUntil: null, cooldownReason: null, skipReason: null, lastStatusCode: null, lastErrorCode: null }, now), {
       label: '未纳入路由', tone: 'muted', detail: '支持此模型，未参与当前路由',

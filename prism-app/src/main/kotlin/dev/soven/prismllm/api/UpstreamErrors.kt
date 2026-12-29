@@ -1,11 +1,15 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.channel.domain.key.KeyRuleRequestAction
 import dev.soven.prismllm.protocol.ShapeRefusal
+import dev.soven.prismllm.proxy.parseRateLimitResetMs
+import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.routing.get
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -104,12 +108,65 @@ private fun isUpstreamPseudo400(statusCode: Int, parsed: ParsedUpstreamError, bo
         targetMessage.contains("no available upstream")
 }
 
+/** Chat 的 HTTP 200 错误信封按原文匹配密钥规则，错误分类和诊断只读取 error。 */
+internal fun chatEnvelopeError(json: JsonObject, retryAfterMs: Long?, rawBody: String): GatewayError? {
+    val error = json["error"]?.takeUnless { it == JsonNull } ?: return null
+    val fields = error as? JsonObject
+    fun field(name: String) = (fields?.get(name) as? JsonPrimitive)?.contentOrNull?.lowercase()
+    val status = sequenceOf(field("status"), field("status_code"), field("code"))
+        .mapNotNull { it?.toIntOrNull() }.firstOrNull { it in 400..599 }
+        ?: when (field("code")) {
+            "rate_limit_exceeded", "rate_limit_error", "insufficient_quota" -> 429
+            "invalid_api_key" -> 401
+            "model_not_found" -> 404
+            else -> when (field("type")) {
+                "invalid_request_error", "client_error" -> 400
+                "authentication_error" -> 401
+                "permission_error" -> 403
+                "rate_limit_error", "rate_limit_exceeded" -> 429
+                else -> 500
+            }
+        }
+    val body = JsonObject(mapOf("error" to error)).toString()
+    val retryAfter = retryAfterMs ?: if (status == 429) parseRateLimitResetMs(body) else null
+    return upstreamException(
+        HttpStatusCode.fromValue(status), body, retryAfter, GatewayProtocol.CHAT_COMPLETIONS,
+        ruleBody = rawBody,
+    )
+}
+
+/** 原生响应没有可重试候选时照常交付错误信封，按失败结算。 */
+internal suspend fun handleChatError(
+    app: GatewayApplication,
+    candidate: RouteCandidate,
+    state: ProxyState,
+    error: GatewayError,
+    canFailOver: Boolean,
+    convertJson: Boolean = false,
+    onRetry: (suspend (preserveBody: Boolean) -> String?)? = null,
+) {
+    val (resolved, action) = resolveRequestRuleAction(app, candidate, error, state)
+    val forced = action == KeyRuleRequestAction.FAILOVER
+    if (!state.committed && (convertJson || forced || (canFailOver && resolved.retryable))) {
+        state.retryChatBody = onRetry?.invoke(!convertJson && !forced)
+        throw resolved
+    }
+    state.markChatFailed(resolved)
+}
+
+internal fun ProxyState.markChatFailed(error: GatewayError) {
+    errorCode = "chat_failed"
+    streamError = error
+    upstreamErrorBody = error.upstreamDiagnosticBody
+}
+
 internal fun upstreamException(
     status: HttpStatusCode,
     body: String,
     retryAfterMs: Long?,
     protocol: GatewayProtocol,
     allowNativeMessagesError: Boolean = true,
+    ruleBody: String? = null,
 ): GatewayError {
     val nativeResponseBody = body.takeIf {
         (allowNativeMessagesError && protocol == GatewayProtocol.MESSAGES && isAnthropicErrorBody(it)) ||
@@ -137,6 +194,7 @@ internal fun upstreamException(
     }
     val retryable = isPseudo400 || shapeRefused || status.value == 429 || status.value >= 500 ||
         status.value == 401 || status.value == 403 || status.value == 404
+    val diagnosticBody = body.take(MAX_KEY_MATCH_BODY_CHARS)
     return GatewayError(
         status = mapped,
         code = "upstream_error",
@@ -147,7 +205,8 @@ internal fun upstreamException(
         retryAfterMs = retryAfterMs.takeIf { retryable },
         upstreamStatus = status.value,
         nativeResponseBody = nativeResponseBody.takeUnless { isPseudo400 },
-        upstreamErrorBody = body.take(MAX_KEY_MATCH_BODY_CHARS),
+        upstreamErrorBody = ruleBody?.take(MAX_KEY_MATCH_BODY_CHARS) ?: diagnosticBody,
+        upstreamDiagnosticBody = diagnosticBody,
         shapeRefused = shapeRefused,
     )
 }

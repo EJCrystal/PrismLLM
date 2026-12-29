@@ -1,10 +1,10 @@
 package dev.soven.prismllm.api
 
-import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.channel.domain.key.KeyRuleRequestAction
 import dev.soven.prismllm.protocol.MAX_PROTOCOL_EVENT_BYTES
 import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.protocol.ProtocolConversionException
+import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.protocol.extractReportedModel
 import dev.soven.prismllm.proxy.ChannelProxy
@@ -20,6 +20,8 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.url
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.HttpStatement
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -31,25 +33,58 @@ import io.ktor.util.cio.ChannelWriteException
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.writeFully
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import okio.utf8Size
+
+/** 等待响应头和首数据共用一个超时。选中任一结果即解除计时，后续转发仍在 Ktor 回调内。 */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun HttpStatement.executeStream(
+    firstDataTimeoutMs: Long,
+    handle: suspend (response: HttpResponse, firstDataReady: suspend () -> Unit) -> Unit,
+) = supervisorScope {
+    // 无缓冲交接保证超时获选后，读取方无法继续提交响应。
+    val ready = Channel<Unit>()
+    val request = async {
+        execute { response ->
+            try {
+                handle(response) { ready.send(Unit) }
+            } finally {
+                // 读取失败时立即结束等待，保留 Ktor 清理连接前的原始错误。
+                ready.close()
+            }
+        }
+    }
+    select<Unit> {
+        ready.onReceiveCatching { }
+        request.onJoin { } // 连接或响应头阶段失败，尚未进入回调。
+        onTimeout(firstDataTimeoutMs) { throw upstreamDeadlineExceeded(retryable = true) }
+    }
+    request.await()
+}
 
 /** 转发流式响应，提交前保留候选切换能力，提交后只完成当前流。 */
 internal suspend fun proxyStream(
@@ -79,14 +114,14 @@ internal suspend fun proxyStream(
     try {
         withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy, prepared.passthrough) { egressClient ->
-                state.upstreamCallStarted = true
-                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
+                state.beginUpstreamCall(candidate, upstreamProtocol)
                 egressClient.preparePost(prepared.upstreamUrl) {
                     applyPreparedRequest(prepared, call, upstreamProtocol, traceparent, stream = true)
-                }.execute { response ->
+                }.executeStream(app.config.firstTokenTimeoutMs) { response, firstDataReady ->
                     state.upstreamStatus = response.status.value
                     if (!response.status.isSuccess()) {
                         val errorText = readBoundedBody(response.bodyAsChannel(), app.config.upstreamBodyLimitBytes)
+                        firstDataReady()
                         val rawError = upstreamException(
                             response.status,
                             // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
@@ -98,87 +133,40 @@ internal suspend fun proxyStream(
                         throw applyRequestRuleAction(app, candidate, rawError, state)
                     }
                     val upstream = response.bodyAsChannel()
-                    val maxLineBytes = if (converter == null) app.config.sseLineLimitBytes
-                        else minOf(app.config.sseLineLimitBytes, MAX_PROTOCOL_EVENT_BYTES + 6)
+                    // 为 "data: " 预留 6 字节。转换器单独检查去掉前缀后的 1 MiB 正文上限。
+                    val eventLimit = if (converter == null) {
+                        maxOf(app.config.sseLineLimitBytes, app.config.upstreamBodyLimitBytes)
+                    } else {
+                        MAX_PROTOCOL_EVENT_BYTES + 6
+                    }
+                    val maxLineBytes = minOf(app.config.sseLineLimitBytes, eventLimit)
+                    val reader = UpstreamSseReader(upstream, maxLineBytes, eventLimit)
                     val prefix = SsePrefix(app.config.ssePrefixLimitBytes)
-                    val firstDataLine = try {
-                        withTimeout(app.config.firstTokenTimeoutMs) {
-                            var found: StreamLine? = null
-                            while (found == null) {
-                                val next = readProtocolLine(upstream, maxLineBytes) ?: break
-                                val frame = StreamLine(next, upstreamProtocol)
-                                frame.recordMetadata(state)
-                                if (upstreamProtocol == GatewayProtocol.RESPONSES) {
-                                    responsesStreamPreCommitException(
-                                        frame,
-                                        retryAfterMillis(response.headers[HttpHeaders.RetryAfter]),
-                                    )?.let { error ->
-                                        val (resolvedError, matchedAction) = resolveRequestRuleAction(app, candidate, error, state)
-                                        state.streamError = resolvedError
-                                        val shouldAbortAndThrow = when (matchedAction) {
-                                            KeyRuleRequestAction.FAILOVER -> true
-                                            KeyRuleRequestAction.FAIL_FAST -> resolvedError.upstreamStatus == 429
-                                            KeyRuleRequestAction.DEFAULT -> if (allowUpstreamErrorFailover) {
-                                                resolvedError.retryable || resolvedError.upstreamStatus == 429
-                                            } else {
-                                                resolvedError.upstreamStatus == 429 && resolvedError.retryable
-                                            }
-                                        }
-                                        if (shouldAbortAndThrow) {
-                                            upstream.cancel(resolvedError)
-                                            throw resolvedError
-                                        }
-                                    }
-                                }
-                                if (
-                                    ((upstreamProtocol == GatewayProtocol.MESSAGES && frame.type == "error") ||
-                                        (upstreamProtocol == GatewayProtocol.GEMINI && frame.geminiError))
-                                ) {
-                                    val rawError = if (upstreamProtocol == GatewayProtocol.GEMINI) geminiStreamException(frame)
-                                        else anthropicStreamException(frame)
-                                    val (error, matchedAction) = resolveRequestRuleAction(app, candidate, rawError, state)
-                                    state.streamError = error
-                                    val shouldAbort = when (matchedAction) {
-                                        KeyRuleRequestAction.FAILOVER -> error.retryable
-                                        KeyRuleRequestAction.FAIL_FAST -> false
-                                        KeyRuleRequestAction.DEFAULT -> allowUpstreamErrorFailover && error.retryable
-                                    }
-                                    if (shouldAbort) {
-                                        upstream.cancel(error)
-                                        throw error
-                                    }
-                                }
-                                if (frame.startsStream) {
-                                    found = frame
-                                } else {
-                                    prefix.add(next)
-                                }
-                            }
-                            found
-                        }
-                    } catch (e: TimeoutCancellationException) {
-                        response.call.cancel(e)
-                        upstream.cancel(e)
-                        throw GatewayError(
-                            HttpStatusCode.GatewayTimeout,
-                            "upstream_timeout",
-                            "上游首 token 超时",
-                            "timeout_error",
-                            retryable = true,
+                    val retryAfter = retryAfterMillis(response.headers[HttpHeaders.RetryAfter])
+                    val firstData: StreamFrame
+                    while (true) {
+                        val next = reader.next() ?: throw GatewayError(
+                            HttpStatusCode.BadGateway, "upstream_empty_stream", "上游没有返回流式数据", retryable = true,
                         )
-                    } ?: throw GatewayError(
-                        HttpStatusCode.BadGateway,
-                        "upstream_empty_stream",
-                        "上游没有返回流式数据",
-                        retryable = true,
-                    )
-
+                        val frame = StreamFrame(next, upstreamProtocol, retryAfter)
+                        frame.recordMetadata(state)
+                        if (frame.startsStream) {
+                            firstData = frame
+                            break
+                        }
+                        next.raw.lineSequence().forEach(prefix::add)
+                        if (next.separator) prefix.add("")
+                    }
+                    firstDataReady()
+                    firstData.checkBeforeCommit(app, candidate, state, allowUpstreamErrorFailover) { preserveBody ->
+                        reader.captureChatError(prefix, firstData.source, state, deadlineNanos, preserveBody && converter == null)
+                    }
                     state.committed = true
                     state.statusCode = HttpStatusCode.OK.value
 
                     val completion = CompletableDeferred<Unit>()
                     try {
-                        if (state.streamError == null && !firstDataLine.responsesFailed) {
+                        if (state.streamError == null && !firstData.responsesFailed) {
                             call.forwardPassthroughResponseHeaders(candidate, protocol, response)
                         }
                         call.respondBytesWriter(contentType = ContentType.Text.EventStream) {
@@ -191,9 +179,6 @@ internal suspend fun proxyStream(
                                         state.liveTrace?.streamProgress(written.toLong())
                                         lastWriteNanos = System.nanoTime()
                                     }
-                                }
-                                suspend fun emitLine(line: String) {
-                                    writeRawLine(line)
                                 }
                                 coroutineScope {
                                     // 流提交后立刻写出一条 SSE 注释强制 flush 响应头，避免转换器过滤思考块期间
@@ -220,28 +205,31 @@ internal suspend fun proxyStream(
                                         var streamFailure: GatewayError? = null
                                         // 前缀只保存原文，元数据已在提交前提取，避免重复解析或保留大量 JSON 对象。
                                         for (line in prefix.lines) {
-                                            converter?.feed(line)?.forEach { emitLine(it) } ?: emitLine(line)
+                                            converter?.feed(line)?.forEach { writeRawLine(it) } ?: writeRawLine(line)
                                             if (converter?.failed == true) break
                                         }
                                         prefix.clear()
-                                        suspend fun forward(frame: StreamLine): Boolean {
-                                            converter?.feed(frame.line, frame.json)?.forEach { emitLine(it) } ?: emitLine(frame.line)
+                                        suspend fun forward(frame: StreamFrame): Boolean {
+                                            val event = frame.source.event
+                                            if (converter == null) {
+                                                writeRawLine(frame.source.raw)
+                                                if (frame.source.separator) writeRawLine("")
+                                            } else if (event != null) {
+                                                converter.feedEvent(event).forEach { writeRawLine(it) }
+                                            }
                                             if (frame.firstToken && converter?.failed != true) {
                                                 recordFirstToken(state, startedAt, attemptStartedNanos, app, alias, candidate, permit)
                                             }
                                             if (frame.done) {
                                                 frame.markTerminalFailure(state)
-                                                emitLine("")
                                                 sawDone = true
                                             }
                                             return converter?.failed != true && (!frame.done || upstreamProtocol == GatewayProtocol.GEMINI)
                                         }
-                                        if (converter?.failed != true && forward(firstDataLine)) {
+                                        if (converter?.failed != true && forward(firstData)) {
                                             while (true) {
-                                                val line = try {
-                                                    withTimeout(app.config.idleTimeoutMs) {
-                                                        readProtocolLine(upstream, maxLineBytes)
-                                                    }
+                                                val next = try {
+                                                    reader.next(app.config.idleTimeoutMs)
                                                 } catch (e: TimeoutCancellationException) {
                                                     throw GatewayError(
                                                         HttpStatusCode.GatewayTimeout,
@@ -252,15 +240,16 @@ internal suspend fun proxyStream(
                                                 } catch (e: GatewayError) {
                                                     if (e.code != "upstream_event_too_large") throw e
                                                     streamFailure = e
-                                                    converter?.fail(e.message)?.forEach { emitLine(it) }
+                                                    converter?.fail(e.message)?.forEach { writeRawLine(it) }
                                                     break
                                                 } ?: break
-                                                val frame = StreamLine(line, upstreamProtocol)
+                                                val frame = StreamFrame(next, upstreamProtocol, retryAfter)
                                                 frame.recordMetadata(state)
+                                                frame.chatError?.let { handleChatError(app, candidate, state, it, canFailOver = false) }
                                                 if (!forward(frame)) break
                                             }
                                         }
-                                        converter?.finish()?.forEach { emitLine(it) }
+                                        converter?.finish()?.forEach { writeRawLine(it) }
                                         if (converter?.failed == true && state.errorCode == null) {
                                             state.errorCode = "protocol_conversion_failed"
                                         }
@@ -338,8 +327,7 @@ internal suspend fun proxyWebSocketTurn(
     val slot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
         withTimeout(remainingMs(deadlineNanos)) {
-            state.upstreamCallStarted = true
-            state.liveTrace?.attemptStarted(candidate, GatewayProtocol.RESPONSES.value, null)
+            state.beginUpstreamCall(candidate, GatewayProtocol.RESPONSES)
             turn.connection.exchange(turn, candidate, open = {
                 val fields = checkNotNull(prepared.passthrough)
                 val request = HttpRequestBuilder().apply {
@@ -392,6 +380,43 @@ private fun recordFirstToken(
     }
 }
 
+/** 首个错误事件已完整读取。只短暂收取随后的用量和结束帧，避免心跳流拖住下一候选。 */
+private suspend fun UpstreamSseReader.captureChatError(
+    prefix: SsePrefix,
+    first: UpstreamSseReader.Frame,
+    state: ProxyState,
+    deadlineNanos: Long,
+    preserveBody: Boolean,
+): String? {
+    val body = if (preserveBody) StringBuilder(": connected\n") else null
+    if (body != null) {
+        prefix.lines.forEach { body.appendLine(it) }
+        body.appendLine(first.raw).appendLine()
+    }
+    // 至多使用剩余预算的一成。心跳和空行只占用字节、时间预算，不挤占用量事件。
+    withTimeoutOrNull(minOf(100L, remainingMs(deadlineNanos) / 10)) {
+        var remainingBytes = 64 * 1024L
+        while (remainingBytes > 0) {
+            ensureActive()
+            val frame = try {
+                next()
+            } catch (e: GatewayError) {
+                if (e.code != "upstream_event_too_large") throw e
+                break
+            } catch (_: IOException) {
+                break
+            } ?: break
+            frame.event?.json?.let { state.recordStreamMetadata(it, GatewayProtocol.CHAT_COMPLETIONS) }
+            remainingBytes -= frame.raw.utf8Size() + if (frame.separator) 2 else 1
+            if (remainingBytes < 0) break
+            body?.appendLine(frame.raw)
+            if (frame.separator) body?.appendLine()
+            if (frame.event?.payload == "[DONE]") break
+        }
+    }
+    return body?.toString()
+}
+
 private fun ProxyState.recordStreamMetadata(json: JsonObject, protocol: GatewayProtocol) {
     extractReportedModel(protocol, json)?.let { upstreamReportedModel = it }
     val reported = when (protocol) {
@@ -406,14 +431,17 @@ private fun ProxyState.recordStreamMetadata(json: JsonObject, protocol: GatewayP
     }
 }
 
-/** 每次只保留当前行的解析结果。原生转发始终写出原文。 */
-private class StreamLine(val line: String, private val protocol: GatewayProtocol) {
-    val payload = ssePayload(line)
-    val json = if (payload == null || payload == "[DONE]") null else try {
-        Json.parseToJsonElement(payload) as? JsonObject
-    } catch (_: kotlinx.serialization.SerializationException) {
-        null
-    }
+/** 元数据与终态按完整事件判断，原生转发使用原文。 */
+private class StreamFrame(
+    val source: UpstreamSseReader.Frame,
+    private val protocol: GatewayProtocol,
+    private val retryAfterMs: Long?,
+) {
+    val payload = source.event?.payload
+    val json = source.event?.json
+    val chatError = if (protocol == GatewayProtocol.CHAT_COMPLETIONS && json != null && payload != null) {
+        chatEnvelopeError(json, retryAfterMs, payload)
+    } else null
     val type = (json?.get("type") as? JsonPrimitive)?.contentOrNull
     val outcome = if (protocol == GatewayProtocol.RESPONSES) json?.let(ResponsesOutcome::fromEvent) else null
     val responsesFailed get() = outcome != null && outcome != ResponsesOutcome.COMPLETED
@@ -424,20 +452,47 @@ private class StreamLine(val line: String, private val protocol: GatewayProtocol
         GatewayProtocol.MESSAGES -> type == "message_stop" || type == "error"
         GatewayProtocol.GEMINI -> json != null && isGeminiStreamTerminal(json)
     }
-    val firstToken = payload != null && payload != "[DONE]" && when (protocol) {
+    val firstToken = !payload.isNullOrEmpty() && payload != "[DONE]" && when (protocol) {
         GatewayProtocol.CHAT_COMPLETIONS -> true
         GatewayProtocol.RESPONSES -> outcome != null || type?.endsWith(".delta") == true
         GatewayProtocol.MESSAGES -> type == "content_block_start" || type == "content_block_delta"
         GatewayProtocol.GEMINI -> isFirstGeminiToken(json)
     }
     val startsStream = when (protocol) {
-        GatewayProtocol.CHAT_COMPLETIONS -> line.trimStart().startsWith("data:")
+        GatewayProtocol.CHAT_COMPLETIONS -> payload != null
         GatewayProtocol.RESPONSES -> firstToken
         else -> firstToken || done
     }
 
     fun recordMetadata(state: ProxyState) {
         if (json != null) state.recordStreamMetadata(json, protocol)
+    }
+
+    suspend fun checkBeforeCommit(
+        app: GatewayApplication,
+        candidate: RouteCandidate,
+        state: ProxyState,
+        canFailOver: Boolean,
+        onChatRetry: suspend (preserveBody: Boolean) -> String?,
+    ) {
+        val raw = when (protocol) {
+            GatewayProtocol.CHAT_COMPLETIONS -> {
+                chatError?.let { handleChatError(app, candidate, state, it, canFailOver, onRetry = onChatRetry) }
+                return
+            }
+            GatewayProtocol.RESPONSES -> responsesStreamPreCommitException(this, retryAfterMs) ?: return
+            GatewayProtocol.MESSAGES -> if (type == "error") anthropicStreamException(this) else return
+            GatewayProtocol.GEMINI -> if (geminiError) geminiStreamException(this) else return
+        }
+        val (error, action) = resolveRequestRuleAction(app, candidate, raw, state)
+        state.streamError = error
+        val responsesLimit = protocol == GatewayProtocol.RESPONSES && error.upstreamStatus == 429
+        val abort = when (action) {
+            KeyRuleRequestAction.FAILOVER -> true
+            KeyRuleRequestAction.FAIL_FAST -> responsesLimit
+            KeyRuleRequestAction.DEFAULT -> (canFailOver || responsesLimit) && error.retryable
+        }
+        if (abort) throw error
     }
 
     fun markTerminalFailure(state: ProxyState) {
@@ -460,7 +515,7 @@ private class StreamLine(val line: String, private val protocol: GatewayProtocol
     }
 }
 
-private fun anthropicStreamException(frame: StreamLine): GatewayError {
+private fun anthropicStreamException(frame: StreamFrame): GatewayError {
     val payload = frame.payload.orEmpty()
     val type = ((frame.json?.get("error") as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
     val status = when (type) {
@@ -475,7 +530,7 @@ private fun anthropicStreamException(frame: StreamLine): GatewayError {
     return upstreamException(status, payload, retryAfterMs = null, protocol = GatewayProtocol.MESSAGES)
 }
 
-private fun responsesStreamPreCommitException(frame: StreamLine, retryAfterMs: Long?): GatewayError? {
+private fun responsesStreamPreCommitException(frame: StreamFrame, retryAfterMs: Long?): GatewayError? {
     if (frame.outcome != ResponsesOutcome.FAILED) return null
     val payload = frame.payload ?: return null
     val root = frame.json ?: return null
@@ -548,12 +603,6 @@ private fun Usage.mergeWith(next: Usage, protocol: GatewayProtocol): Usage {
     )
 }
 
-private fun ssePayload(line: String): String? {
-    val trimmed = line.trim()
-    if (!trimmed.startsWith("data:")) return null
-    return trimmed.removePrefix("data:").trim().takeIf { it.isNotEmpty() }
-}
-
 private fun isFirstGeminiToken(json: JsonObject?): Boolean =
     (json?.get("candidates") as? JsonArray)?.any { candidate ->
         val content = (candidate as? JsonObject)?.get("content") as? JsonObject
@@ -569,7 +618,7 @@ private fun isGeminiStreamTerminal(json: JsonObject): Boolean {
     }
 }
 
-private fun geminiStreamException(frame: StreamLine): GatewayError {
+private fun geminiStreamException(frame: StreamFrame): GatewayError {
     val status = ((frame.json?.get("error") as? JsonObject)?.get("code") as? JsonPrimitive)
         ?.intOrNull?.takeIf { it in 400..599 } ?: 500
     return upstreamException(HttpStatusCode.fromValue(status), frame.payload.orEmpty(), null, GatewayProtocol.GEMINI)

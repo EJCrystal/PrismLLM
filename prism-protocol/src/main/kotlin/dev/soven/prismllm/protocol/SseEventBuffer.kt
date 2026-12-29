@@ -1,0 +1,91 @@
+package dev.soven.prismllm.protocol
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+
+/** 一次 SSE 事件。转换与用量统计共用同一次 JSON 解析。 */
+class SseEvent internal constructor(
+    val payload: String,
+    internal val sizeBytes: Int,
+    parsed: JsonObject?,
+) {
+    val json: JsonObject? = parsed ?: if (payload == "[DONE]") null else try {
+        Json.parseToJsonElement(payload) as? JsonObject
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+internal const val SSE_EVENT_TOO_LARGE = "上游流单个事件超过大小上限"
+class SseEventTooLargeException : IllegalArgumentException(SSE_EVENT_TOO_LARGE)
+
+/** 按空行分隔事件，保留多行 data 间的换行。单行事件不复制正文。 */
+class SseEventBuffer(private val limit: Int) {
+    private var first: String? = null
+    private var multiline: StringBuilder? = null
+    private var singleLineJson: JsonObject? = null
+    private var sizeBytes = 0
+    private var endsWithBrace = false
+    private var invalidBoundary = false
+    val pending: Boolean get() = first != null
+
+    internal fun clear() {
+        first = null
+        multiline = null
+        singleLineJson = null
+        sizeBytes = 0
+        endsWithBrace = false
+        invalidBoundary = false
+    }
+
+    fun feed(line: String, parsed: JsonObject? = null): SseEvent? {
+        // 只有原始空行分隔事件，纯空白行和带缩进的字段名都应忽略。
+        if (line.isEmpty()) return finish()
+        if (!line.startsWith("data:")) return null
+        val data = line.removePrefix("data:").trim()
+        if (data.isNotEmpty()) endsWithBrace = data.endsWith('}')
+        val separator = if (pending) 1 else 0
+        val remaining = limit - sizeBytes - separator
+        if (data.length > remaining) throw SseEventTooLargeException()
+        val bytes = data.toByteArray(Charsets.UTF_8).size
+        if (bytes > remaining) throw SseEventTooLargeException()
+        sizeBytes += separator + bytes
+        val previous = first
+        if (previous == null) {
+            first = data
+            singleLineJson = parsed
+            if (data == "[DONE]") return finish()
+        } else {
+            singleLineJson = null
+            val buffer = multiline ?: StringBuilder(previous).also { multiline = it }
+            buffer.append('\n').append(data)
+        }
+        return null
+    }
+
+    /** 兼容省略空行的上游。仅在上一段已是完整 JSON 对象时补分隔，调用方仍需处理新行。 */
+    fun finishBefore(line: String): SseEvent? {
+        if (!endsWithBrace || invalidBoundary || !line.startsWith("data:")) return null
+        val value = line.removePrefix("data:").trim()
+        if (!value.startsWith('{') && value != "[DONE]") return null
+        val event = pendingEvent() ?: return null
+        if (event.json == null) {
+            // 畸形帧只尝试一次，避免每行重新解析不断增长的缓冲区。
+            invalidBoundary = true
+            return null
+        }
+        clear()
+        return event
+    }
+
+    private fun pendingEvent(): SseEvent? {
+        val payload = multiline?.toString() ?: first ?: return null
+        return SseEvent(payload, sizeBytes, singleLineJson)
+    }
+
+    fun finish(): SseEvent? {
+        val event = pendingEvent() ?: return null
+        clear()
+        return event
+    }
+}

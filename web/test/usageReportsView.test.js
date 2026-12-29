@@ -50,7 +50,11 @@ describe('usage reports layout and contracts', () => {
     const configure = state => { state.dimension.value = 'channel' }
     const all = await render(data, configure)
     assert.match(all.querySelector('.usage-rate-note').textContent, /筛选单个模型/)
-    const filter = state => { configure(state); state.filters.value.model = 'model-a' }
+    const filter = state => {
+      configure(state)
+      state.filters.value.model = 'model-a'
+      state.loadedScope.value = state.reportScope.value
+    }
     const single = await render(data, filter)
     assert.match(single.querySelector('.usage-rate-note').textContent, /2 个可比渠道.*渠道乙.*差额约 \$1.00/)
     assert.deepEqual([...single.querySelectorAll('.usage-unit-price')].map(el => el.textContent), ['每百万 Token $4.00', '每百万 Token $2.00', '每百万 Token —'])
@@ -67,16 +71,62 @@ describe('usage reports layout and contracts', () => {
     assert.equal(page.querySelector('.report-cost').parentElement.querySelector('.usage-kpi-delta b').textContent, '—')
   })
 
-  it('加载中、失败及筛选范围变更时卸载核对表单', async () => {
+  it('加载中、失败及筛选范围变更时卸载核对表单并阻止导出旧报表', async t => {
     const data = report({ pricedRequests: 10, unpricedRequests: 0, unknownUsageRequests: 0 })
+    const current = await render(data)
+    assert.doesNotMatch(current.querySelector('.report-head-note').textContent, /上次查询结果/)
+    const exportButton = '.report-head-actions .button.subtle'
+    assert.equal(current.querySelector(exportButton).disabled, false)
+    const download = t.mock.method(URL, 'createObjectURL', () => 'blob:report')
     for (const change of [
       ...['loading', 'refreshing', 'error', 'rangeError'].map(flag => state => { state[flag].value = true }),
       state => { state.filters.value.channelId = 'other' },
       state => { state.exactRange.value.from += 60000 },
     ]) {
-      const stale = await render(data, change)
+      const stale = await render(data, state => {
+        change(state)
+        state.exportCsv()
+        state.chartIndex.value = 0
+        const before = state.reportScope.value
+        state.chartKey({ key: 'Enter', preventDefault() {} })
+        assert.equal(state.reportScope.value, before)
+      })
       assert.equal(stale.querySelector('.usage-coverage'), null)
+      assert.equal(stale.querySelector(exportButton).disabled, true)
+      assert.equal(stale.querySelector('.usage-chart-filter').disabled, true)
+      assert.doesNotMatch(stale.querySelector('.usage-chart').getAttribute('aria-label'), /进入对应时间段/)
+      assert.match(stale.querySelector('.report-head-note').textContent, /上次查询结果.*未设筛选/)
     }
+    assert.equal(download.mock.callCount(), 0)
+  })
+
+  it('新筛选失败时保留上次成功的时间范围和筛选名称，旧图表不能发起钻取', async t => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    const data = report()
+    const query = t.mock.method(api, 'getUsageReport', async options => {
+      if (options.channelId === 'b') throw new Error('渠道乙查询失败')
+      return data
+    })
+    const wrapper = { ...component, async setup(props, context) {
+      const state = component.setup(props, context)
+      state.channels.value = [{ id: 'a', name: '渠道甲' }, { id: 'b', name: '渠道乙' }]
+      state.clientKeys.value = [{ id: 'one', name: '密钥甲' }]
+      state.filters.value = { clientKeyId: 'one', channelId: 'a', model: 'model-a', protocol: 'responses' }
+      await state.load({ range: { from: data.from, to: data.to } })
+      state.filters.value = { clientKeyId: '', channelId: 'b', model: 'new-model', protocol: '' }
+      await state.load({ range: { from: data.from, to: data.to - 60_000 } })
+      state.dimension.value = 'channel'
+      state.clickChart({ currentTarget: { getBoundingClientRect: () => ({ left: 0, width: 640 }) }, clientX: 200 })
+      assert.equal(query.mock.callCount(), 3)
+      assert.equal(state.exactRange.value.to, data.to - 60_000)
+      assert.equal(state.showRates.value, false)
+      return state
+    } }
+    const html = await renderToString(createSSRApp(wrapper))
+    const status = new JSDOM(html).window.document.querySelector('.report-head-note[role="status"]').textContent
+    assert.match(status, /上次查询结果.*密钥：密钥甲.*渠道：渠道甲.*模型：model-a.*协议：Responses/)
+    assert.equal(status.split(' — ').length, 2)
+    assert.doesNotMatch(status, /渠道乙|new-model/)
   })
 
   it('费用曲线只在有效区间填充，缺失峰值和真实零值分别展示', async () => {

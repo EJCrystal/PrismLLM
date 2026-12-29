@@ -929,6 +929,38 @@ class ProxyAttemptLoggingIntegrationTest {
     }
 
     @Test
+    fun chatRulesMatchOriginalVendorFieldsButLogOnlyTheError() = runBlocking {
+        val rule = KeyDisableRule(
+            id = "chat_vendor_fail_fast", name = "扩展字段阻止切换", statusCodes = listOf(200),
+            bodyPatterns = listOf("vendor_marker\": \"stop_here"), matchLogic = KeyRuleMatchLogic.AND,
+            requestAction = KeyRuleRequestAction.FAIL_FAST, action = KeyDisableAction.TEMPORARY, disableMinutes = 10,
+        )
+        app.keyAutoDisableRepository.saveSettings(KeyDisablePolicy(rules = listOf(rule)))
+        testApplication {
+            application { app.install(this) }
+            for (stream in listOf(false, true)) {
+                val modelId = "chat-extension-rule-$stream"
+                createChannel(modelId, fake.baseUrl + "/chat-extension-error/v1")
+                createChannel(modelId, fake.baseUrl + "/ok/v1", namePrefix = "2")
+                val primary = app.channelRepository.list().single { it.name == "1-$modelId" }
+                app.modelRoutePinRepository.save(modelId, primary.id, expectedRevision = 0)
+                val requestId = UUID.randomUUID().toString()
+                val response = client.sendRequest(modelId, stream, requestId)
+                assertEquals(HttpStatusCode.OK, response.status)
+                assertTrue(response.bodyAsText().contains("stop_here"))
+                val log = awaitRequestLog(requestId)
+                assertEquals("chat_failed", log.errorCode)
+                assertEquals(1, log.upstreamAttempts)
+                assertEquals(ChannelKeyState.AUTO_TEMPORARY, app.channelRepository.find(primary.id)!!.keys.single().state)
+                assertEquals(
+                    """{"error":{"message":"upstream down","code":"upstream_down"}}""",
+                    log.upstreamErrorBody,
+                )
+            }
+        }
+    }
+
+    @Test
     fun responsesStreamRuleCanMatchVendorFieldsWithoutLoggingThem() = runBlocking {
         val rule = KeyDisableRule(
             id = "vendor_failover", name = "扩展字段触发切换", statusCodes = listOf(200),

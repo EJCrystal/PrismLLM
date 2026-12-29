@@ -25,7 +25,7 @@ class RequestLimitServiceTest {
         )
         val key = key(
             id = "key-a",
-            quotas = ClientKeyQuotaLimits(requestsPerMinute = 1),
+            quotas = ClientKeyQuotaLimits(requestsPerMinute = 1, dailyTokens = 100),
         )
 
         val lease = service.acquire(key)
@@ -36,6 +36,40 @@ class RequestLimitServiceTest {
         assertEquals(1, quotaReads)
         service.release(lease)
         assertEquals(0, quotaService.currentUsage(key.id).concurrentRequests)
+    }
+
+    @Test
+    fun `admission without daily limits skips balance reads but still checks pending writes and concurrency`() = runBlocking {
+        var reads = 0
+        var checks = 0
+        val quota = quotaService { reads++ }
+        val service = RequestLimitService(quota, ensureSettled = { _, _, _ ->
+            checks++
+            true
+        })
+        val key = key("no-daily-limit", ClientKeyQuotaLimits(maxConcurrentRequests = 1))
+        val lease = service.acquire(key)
+        val denied = assertFailsWith<GatewayError> { service.acquire(key) }
+        assertEquals("concurrency_limit_exceeded", denied.code)
+        assertEquals(2, checks)
+        assertEquals(0, reads)
+
+        service.settle(lease, 7, BigDecimal("0.25"))
+        assertEquals(ClientKeyQuotaUsage(7, BigDecimal("0.25")), quota.currentUsage(key.id))
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun `failed daily balance read releases the minute slot and leaves concurrency free`() = runBlocking {
+        var failRead = true
+        val quota = quotaService { if (failRead) error("ledger unavailable") }
+        val service = RequestLimitService(quota, rateLimiter = RequestRateLimiter(now = { 0L }))
+        val key = key("daily-balance", ClientKeyQuotaLimits(requestsPerMinute = 1, dailyTokens = 5))
+
+        assertFailsWith<IllegalStateException> { service.acquire(key) }
+        assertEquals(emptyMap(), quota.activeRequestCounts())
+        failRead = false
+        service.release(service.acquire(key))
     }
 
     @Test
@@ -99,7 +133,7 @@ class RequestLimitServiceTest {
                 true
             },
         )
-        val key = key(id = "key-c")
+        val key = key(id = "key-c", quotas = ClientKeyQuotaLimits(dailyUsdLimit = BigDecimal.ONE))
 
         val lease = service.acquire(key)
         assertEquals(1, recoveries)

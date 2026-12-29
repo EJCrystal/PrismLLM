@@ -206,6 +206,37 @@ describe('管理台首屏加载', () => {
     assert.equal(state.modelPreviewItems(channel)[0].priceSource, 'channel')
   })
 
+  it('渠道价、默认价和映射仅按数据规模读取并跨布局复用预览，价格变化后失效', async () => {
+    const state = mount()
+    await flush()
+    const models = Array.from({ length: 30 }, (_, index) => 'm' + index)
+    let mappingsRead = 0
+    let pricesRead = 0
+    let defaultsRead = 0
+    const provider = { ...channel, models, modelMappings: models.map(model => ({
+      get upstreamModel() { mappingsRead++; return model }, canonicalModelId: 'alias-' + model,
+    })) }
+    state.channels.value = [provider]
+    state.prices.value = models.slice(0, 10).map(upstreamModel => ({
+      get channelId() { pricesRead++; return provider.id }, upstreamModel,
+    }))
+    state.defaultPrices.value = models.slice(10, 20).map(model => ({
+      get modelId() { defaultsRead++; return 'alias-' + model },
+    }))
+    const preview = state.modelPreviewItems(provider)
+    assert.equal(state.priceSummary(provider).count, 10)
+    assert.deepEqual([preview[0].priceSource, preview[10].priceSource, preview[20].priceSource], ['channel', 'default', 'none'])
+    assert.ok(pricesRead <= 20 && defaultsRead <= 20 && mappingsRead <= 60)
+    state.receiveAdminEvent({ type: 'occupancy', occupancy: { channels: [], clientKeys: [] } })
+    assert.equal(state.modelPreviewItems(provider), preview)
+    state.defaultPrices.value.push({ modelId: 'alias-m20' })
+    assert.equal(state.modelPreviewItems(provider)[20].priceSource, 'default')
+    assert.equal(state.priceSummary(provider).count, 9)
+    state.channels.value[0].modelMappings[20].canonicalModelId = 'renamed'
+    assert.equal(state.modelPreviewItems(provider)[20].displayName, 'renamed')
+    assert.equal(state.priceSummary(provider).count, 10)
+  })
+
   it('卡住的价格请求超时后可重试，不影响已展示的列表', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     api.listModelPrices.mock.mockImplementationOnce(({ signal }) => new Promise((_, reject) => {

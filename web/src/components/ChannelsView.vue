@@ -42,10 +42,7 @@ import { formatTime, formatDuration, formatRelativeTime } from '../utils/format'
 import { createLatestRequestGuard, refreshUntilCurrent } from '../utils/latestRequest'
 import { useAdminEvents } from '../composables/useAdminEvents'
 import type { AdminEvent } from '../utils/adminEvents'
-import {
-  channelDisplayModels,
-  channelLandingUrl,
-} from '../utils/channelDisplay'
+import { channelLandingUrl } from '../utils/channelDisplay'
 import {
   buildProviderListItems,
   providerMatchesFilters,
@@ -63,7 +60,6 @@ import {
   watchChannelRequestInputs,
 } from '../utils/channelRequestState'
 import { createRequestOverrideDrafts, normalizeRequestOverrides, requestOverrideDraftSnapshot } from '../utils/requestOverrides'
-import type { ChannelDisplayModel } from '../utils/channelDisplay'
 import type { ChannelKeyRateLimitDraft } from '../utils/channelKeyRateLimit'
 import type { ChannelKeyEditorDraft } from '../types/channelEditor'
 import { keyStateBadge, keyStateTone } from '../utils/channelKey'
@@ -71,6 +67,7 @@ import { invalidateKeyModels, applyDiscoveredKeyModels, markKeyModelsStale, watc
 import {
   buildPricePrompt,
   channelPriceSummaries,
+  createModelPriceIndex,
   findModelPrice,
   resolveDisplayPriceSource,
   resolveSavedChannel,
@@ -616,11 +613,8 @@ const displayedProviders = computed(() => {
     return rightLastObservedAt - leftLastObservedAt
   })
 })
-const priceSummaries = computed(() => pricesReady.value ? channelPriceSummaries(
-  providerItems.value.flatMap((item) => item.channel ? [item.channel] : []),
-  prices.value,
-  defaultPrices.value,
-) : null)
+const priceIndex = computed(() => createModelPriceIndex(prices.value, defaultPrices.value, channels.value))
+const priceSummaries = computed(() => pricesReady.value ? channelPriceSummaries(channels.value, priceIndex.value) : null)
 const pricePrompt = computed(() => {
   const channelId = pricePromptChannelId.value
   if (!channelId) return null
@@ -1148,7 +1142,7 @@ async function refresh(mode: 'poll' | 'reload' = 'reload'): Promise<void> {
 function openPrice(channel: Channel, upstreamModel: string | null = null): void {
   if (!pricesReady.value) return
   const existingPrice = upstreamModel
-    ? findModelPrice(prices.value, channel.id, upstreamModel)
+    ? findModelPrice(priceIndex.value, channel.id, upstreamModel)
     : null
   priceEditor.value = {
     channels: channels.value,
@@ -1164,16 +1158,6 @@ function priceSummary(channel: Channel): { unpriced: string[]; count: number } {
   return priceSummaries.value?.get(channel.id) || { unpriced: [], count: 0 }
 }
 
-function unpricedDisplayModels(channel: Channel, item: ChannelDisplayModel): string[] {
-  const unpriced = priceSummary(channel).unpriced
-  return (item.upstreamModels || []).filter((model) => unpriced.includes(String(model).trim()))
-}
-
-function priceSourceForDisplay(channel: Channel, item: ChannelDisplayModel) {
-  if (!pricesReady.value) return priceError.value ? 'unavailable' : 'loading'
-  return resolveDisplayPriceSource(channel, item.upstreamModels, prices.value, defaultPrices.value)
-}
-
 function priceSourceLabel(source: string): string {
   if (source === 'loading') return '单价加载中'
   if (source === 'unavailable') return '单价暂不可用'
@@ -1183,21 +1167,29 @@ function priceSourceLabel(source: string): string {
   return '未定价'
 }
 
-function modelTitle(channel: Channel, item: ChannelDisplayModel): string {
-  const base = item.title || item.displayName
-  const unpriced = unpricedDisplayModels(channel, item)
-  return unpriced.length ? `${base}；未配置单价: ${unpriced.join('、')}` : base
-}
-
 function configureChannelPrices(channel: Channel): void {
   openPrice(channel, priceSummary(channel).unpriced[0] || null)
 }
 
-function modelPreviewItems(channel: Channel) {
-  return channelDisplayModels(channel).map(item => {
-    const source = unpricedDisplayModels(channel, item).length ? 'none' : priceSourceForDisplay(channel, item)
-    return { displayName: item.displayName, title: modelTitle(channel, item) + '；' + priceSourceLabel(source), priceSource: source, priceLabel: priceSourceLabel(source) }
+function buildModelPreviews({ channel, displayModels }: ProviderListItem) {
+  const unpriced = new Set(priceSummary(channel).unpriced)
+  const pending = priceError.value ? 'unavailable' : 'loading'
+  return displayModels.map(item => {
+    const missing = item.upstreamModels.filter(model => unpriced.has(String(model).trim()))
+    const base = item.title || item.displayName
+    const title = missing.length ? base + '；未配置单价: ' + missing.join('、') : base
+    const source = pricesReady.value ? resolveDisplayPriceSource(channel, item.upstreamModels, priceIndex.value) : pending
+    const label = priceSourceLabel(source)
+    return { displayName: item.displayName, title: title + '；' + label, priceSource: source, priceLabel: label }
   })
+}
+
+const previewsByChannel = computed(() => new Map(
+  providerItems.value.map(item => [item.channel.id, buildModelPreviews(item)]),
+))
+
+function modelPreviewItems(channel: Channel) {
+  return previewsByChannel.value.get(channel.id) ?? []
 }
 
 function updatePricePrompt(channel: Channel | null): number {
@@ -2084,14 +2076,14 @@ onMounted(() => {
               </div>
 
               <div class="channel-mobile-detail-section">
-                <span class="channel-mobile-detail-label">全部模型 · {{ channelDisplayModels(item.channel).length }}</span>
+                <span class="channel-mobile-detail-label">全部模型 · {{ modelPreviewItems(item.channel).length }}</span>
                 <div class="channel-mobile-detail-models">
-                  <span v-for="modelItem in channelDisplayModels(item.channel)" :key="modelItem.displayName" class="channel-mobile-detail-model">
-                    <span class="badge info channel-model-name" :title="modelTitle(item.channel, modelItem)">{{ modelItem.displayName }}</span>
-                    <span v-if="unpricedDisplayModels(item.channel, modelItem).length" class="channel-model-price-flag">未定价</span>
-                    <span v-else class="channel-model-price-source" :class="`is-${priceSourceForDisplay(item.channel, modelItem)}`">{{ priceSourceLabel(priceSourceForDisplay(item.channel, modelItem)) }}</span>
+                  <span v-for="modelItem in modelPreviewItems(item.channel)" :key="modelItem.displayName" class="channel-mobile-detail-model">
+                    <span class="badge info channel-model-name" :title="modelItem.title">{{ modelItem.displayName }}</span>
+                    <span v-if="modelItem.priceSource === 'none'" class="channel-model-price-flag">未定价</span>
+                    <span v-else class="channel-model-price-source" :class="`is-${modelItem.priceSource}`">{{ modelItem.priceLabel }}</span>
                   </span>
-                  <span v-if="!channelDisplayModels(item.channel).length" class="muted small">未授权模型</span>
+                  <span v-if="!modelPreviewItems(item.channel).length" class="muted small">未授权模型</span>
                 </div>
               </div>
 

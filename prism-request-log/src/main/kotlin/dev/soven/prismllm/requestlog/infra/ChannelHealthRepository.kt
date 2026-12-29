@@ -31,7 +31,8 @@ import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
-import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
+import org.jetbrains.exposed.v1.jdbc.transactions.inTopLevelSuspendTransaction
+import java.sql.Connection
 import java.sql.ResultSet
 
 class ChannelHealthRepository(
@@ -39,6 +40,15 @@ class ChannelHealthRepository(
     private val healthPolicy: HealthPolicy,
     private val directory: ChannelHealthDirectory,
 ) {
+    /** 保证窗口、近期快照与明细读取同一批已提交的尝试，避免补写或清理穿插查询。 */
+    private suspend fun <T> readSnapshot(block: suspend JdbcTransaction.() -> T): T =
+        inTopLevelSuspendTransaction(
+            db = database,
+            transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ,
+            readOnly = true,
+            statement = block,
+        )
+
     /** 渠道概览由应用层目录实现提供，日志模块只负责报表与详情查询。 */
     suspend fun listHealthChannelOverviews(now: Long = System.currentTimeMillis()): List<HealthChannelOverview> =
         directory.overviews(now)
@@ -55,7 +65,7 @@ class ChannelHealthRepository(
         cooldowns: Map<String, ChannelCooldownSummary> = emptyMap(),
         routableCredentials: Map<String, Int> = emptyMap(),
     ): ChannelHealthReport =
-        suspendTransaction(database) {
+        readSnapshot {
             buildReport(window, channels, retentionDays, now, cooldowns = cooldowns, routableCredentials = routableCredentials)
         }
 
@@ -81,8 +91,7 @@ class ChannelHealthRepository(
             cached.enabled == channels && cached.credentials == routableCredentials && cached.report.retentionDays == retentionDays
         ) return@withLock cached.report
 
-        val report = suspendTransaction(database) {
-            exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        val report = readSnapshot {
             buildReport("24h", channels, retentionDays, now, routableCredentials = routableCredentials, compact = true)
         }
         overview = if (report.indexing) null else CachedOverview(channels.toMap(), routableCredentials.toMap(), report)
@@ -92,8 +101,7 @@ class ChannelHealthRepository(
     /** 告警只读取最近一小时的聚合，不加载图表、明细及长窗口统计。 */
     suspend fun recentHealth(now: Long = System.currentTimeMillis()): List<ChannelHealthSummary> {
         val channels = directory.overviews(now)
-        return suspendTransaction(database) {
-            exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        return readSnapshot {
             val from = now - ChannelHealthThresholds.STALE_AFTER_MS
             val observations = groups(from, now, null, "channel_id")
             val pending = exec(
@@ -131,8 +139,7 @@ class ChannelHealthRepository(
         cooldown: ChannelCooldownSummary? = null,
         routableCredentials: Int? = null,
     ): ChannelHealthDetail {
-        return suspendTransaction(database) {
-            exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        return readSnapshot {
             val report = buildReport(
                 window, mapOf(channel.id to channel.enabled), retentionDays, now, channel.id,
                 cooldowns = cooldown?.let { mapOf(channel.id to it) } ?: emptyMap(),

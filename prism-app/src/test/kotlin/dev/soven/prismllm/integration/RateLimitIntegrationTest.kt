@@ -954,7 +954,8 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
     fun `rejects concurrent request beyond limit and releases slot afterward`() = runBlocking {
-        val channel = createChannel("openai", "slow")
+        rebuildApp(config(firstTokenTimeoutMs = 10_000, totalTimeoutMs = 15_000))
+        val channel = createChannel("openai", "concurrency-hold")
         exposeAsModel("fast-chat", channel to "gpt-4o-mini")
         val key = createClientKey(ClientKeyQuotaLimits(maxConcurrentRequests = 1))
 
@@ -968,15 +969,21 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
 
             // 并发屏障只计请求准入，不把测试宿主的懒启动与迁移校验算入两秒预算。
             startApplication()
+            val release = fake.holdChatRequests()
             val first = async(Dispatchers.Default) { send() }
-            val clientKeyId = app.clientKeyRepository.list().single().id
-            awaitCondition("第一个请求占用并发槽位", timeoutMs = 2_000) {
-                app.clientKeyQuotaService.currentUsage(clientKeyId).concurrentRequests == 1
-            }
+            try {
+                val clientKeyId = app.clientKeyRepository.list().single().id
+                awaitCondition("第一个请求占用并发槽位", timeoutMs = 2_000) {
+                    app.clientKeyQuotaService.currentUsage(clientKeyId).concurrentRequests == 1
+                }
 
-            val rejected = send()
-            assertEquals(HttpStatusCode.TooManyRequests, rejected.status)
-            assertTrue(rejected.bodyAsText().contains("concurrency_limit_exceeded"))
+                val rejected = send()
+                assertEquals(HttpStatusCode.TooManyRequests, rejected.status)
+                assertTrue(rejected.bodyAsText().contains("concurrency_limit_exceeded"))
+            } finally {
+                release.complete(Unit)
+                fake.clearChatHold()
+            }
             assertEquals(HttpStatusCode.OK, first.await().status)
             assertEquals(HttpStatusCode.OK, send().status)
         }
@@ -984,7 +991,8 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
 
     @Test
     fun `occupancy endpoint reports in-flight channel key and client key requests`() = runBlocking {
-        val channel = createChannel("openai", "slow")
+        rebuildApp(config(firstTokenTimeoutMs = 10_000, totalTimeoutMs = 15_000))
+        val channel = createChannel("openai", "concurrency-hold")
         exposeAsModel("fast-chat", channel to "gpt-4o-mini")
         val rawKey = createClientKey()
         val clientKeyId = app.clientKeyRepository.list().single().id
@@ -1001,36 +1009,41 @@ class RateLimitIntegrationTest : GatewayIntegrationTestBase() {
                 client.get("/admin/api/occupancy") { header(HttpHeaders.Cookie, cookie) }.bodyAsText(),
             ).jsonObject
 
+            val release = fake.holdChatRequests()
             val first = async(Dispatchers.Default) { send() }
-            var ready = false
-            val deadline = System.currentTimeMillis() + 5_000
-            while (System.currentTimeMillis() < deadline && !ready) {
-                val json = occupancy()
-                ready = json["channels"]!!.jsonArray.any { row ->
-                    row.jsonObject["channelId"]!!.jsonPrimitive.content == channel.id &&
-                        row.jsonObject["keys"]!!.jsonArray.any { it.jsonObject["concurrentRequests"]!!.jsonPrimitive.content == "1" }
-                } && json["clientKeys"]!!.jsonArray.any {
-                    it.jsonObject["clientKeyId"]!!.jsonPrimitive.content == clientKeyId
+            try {
+                var ready = false
+                val deadline = System.currentTimeMillis() + 5_000
+                while (System.currentTimeMillis() < deadline && !ready) {
+                    val json = occupancy()
+                    ready = json["channels"]!!.jsonArray.any { row ->
+                        row.jsonObject["channelId"]!!.jsonPrimitive.content == channel.id &&
+                            row.jsonObject["keys"]!!.jsonArray.any { it.jsonObject["concurrentRequests"]!!.jsonPrimitive.content == "1" }
+                    } && json["clientKeys"]!!.jsonArray.any {
+                        it.jsonObject["clientKeyId"]!!.jsonPrimitive.content == clientKeyId
+                    }
+                    if (!ready) delay(5)
                 }
-                if (!ready) delay(5)
+                assertTrue(ready, "在途请求未出现在占用快照中")
+
+                val snapshot = occupancy()
+                val channelRow = snapshot["channels"]!!.jsonArray.single {
+                    it.jsonObject["channelId"]!!.jsonPrimitive.content == channel.id
+                }.jsonObject
+                assertEquals("1", channelRow["concurrentRequests"]!!.jsonPrimitive.content)
+                val keyRow = channelRow["keys"]!!.jsonArray.single().jsonObject
+                assertEquals(channel.keys.single().id, keyRow["keyId"]!!.jsonPrimitive.content)
+                assertEquals("1", keyRow["concurrentRequests"]!!.jsonPrimitive.content)
+                val modelRow = keyRow["models"]!!.jsonArray.single().jsonObject
+                assertEquals("gpt-4o-mini", modelRow["upstreamModel"]!!.jsonPrimitive.content)
+                assertEquals("1", modelRow["concurrentRequests"]!!.jsonPrimitive.content)
+                val clientKeyRow = snapshot["clientKeys"]!!.jsonArray.single().jsonObject
+                assertEquals(clientKeyId, clientKeyRow["clientKeyId"]!!.jsonPrimitive.content)
+                assertEquals("1", clientKeyRow["concurrentRequests"]!!.jsonPrimitive.content)
+            } finally {
+                release.complete(Unit)
+                fake.clearChatHold()
             }
-            assertTrue(ready, "在途请求未出现在占用快照中")
-
-            val snapshot = occupancy()
-            val channelRow = snapshot["channels"]!!.jsonArray.single {
-                it.jsonObject["channelId"]!!.jsonPrimitive.content == channel.id
-            }.jsonObject
-            assertEquals("1", channelRow["concurrentRequests"]!!.jsonPrimitive.content)
-            val keyRow = channelRow["keys"]!!.jsonArray.single().jsonObject
-            assertEquals(channel.keys.single().id, keyRow["keyId"]!!.jsonPrimitive.content)
-            assertEquals("1", keyRow["concurrentRequests"]!!.jsonPrimitive.content)
-            val modelRow = keyRow["models"]!!.jsonArray.single().jsonObject
-            assertEquals("gpt-4o-mini", modelRow["upstreamModel"]!!.jsonPrimitive.content)
-            assertEquals("1", modelRow["concurrentRequests"]!!.jsonPrimitive.content)
-            val clientKeyRow = snapshot["clientKeys"]!!.jsonArray.single().jsonObject
-            assertEquals(clientKeyId, clientKeyRow["clientKeyId"]!!.jsonPrimitive.content)
-            assertEquals("1", clientKeyRow["concurrentRequests"]!!.jsonPrimitive.content)
-
             assertEquals(HttpStatusCode.OK, first.await().status)
 
             var idle = false

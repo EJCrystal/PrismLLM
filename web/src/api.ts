@@ -1,4 +1,5 @@
 import { ApiError } from './types/api'
+import { cancellationLabel } from './utils/errorMessage'
 import type {
   RequestLogPageOptions,
   RequestLogFilterOptions,
@@ -173,7 +174,7 @@ async function requestOnce<T>(path: string, options: RequestOptions): Promise<T>
     }
     const body = data as ApiErrorBody | null
     throw new ApiError(
-      body?.error?.message || `请求失败（${response.status}）`,
+      body?.error?.message || cancellationLabel(body?.error?.code, response.status) || `请求失败（${response.status}）`,
       response.status,
       body?.error?.code,
     )

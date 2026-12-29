@@ -1,6 +1,7 @@
 package dev.soven.prismllm.channel.persistence
 
 import dev.soven.prismllm.channel.domain.ChannelKeyRecord
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyQuotaTarget
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDisableMode
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDisablePolicyCodec
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
@@ -317,7 +318,7 @@ class KeyAutoDisableRepository(
      * 返回是否实际修改了密钥状态或自动停用时间。
      */
     suspend fun disableForDailyQuota(
-        key: ChannelKeyRecord,
+        key: ChannelKeyDailyQuotaTarget,
         until: Long,
         reasonCode: String,
         message: String,

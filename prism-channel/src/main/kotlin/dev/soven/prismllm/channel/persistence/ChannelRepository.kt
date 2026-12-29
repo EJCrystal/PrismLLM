@@ -101,16 +101,16 @@ class ChannelRepository(
         setOf(Channels.egressProxies, Channels.protocolBaseUrls, Channels.requestPassthrough,
             Channels.requestPassthroughHeaders, Channels.responsesWebSocket)
 
-    private fun channelRows() = Channels.select(channelReadColumns).where { Channels.kind eq "custom" }
+    private fun channelRows() = Channels.select(channelReadColumns).where { Channels.isCustom() }
 
     /** Health overview needs only channel identities and enabled state, never credentials or relations. */
     suspend fun listHealthChannels(): Map<String, Boolean> = suspendTransaction(database) {
-        Channels.select(Channels.id, Channels.enabled).where { Channels.kind eq "custom" }.toList()
+        Channels.select(Channels.id, Channels.enabled).where { Channels.isCustom() }.toList()
             .associate { row -> row[Channels.id] to row[Channels.enabled] }
     }
 
     suspend fun listNames(): Map<String, String> = suspendTransaction(database) {
-        Channels.select(Channels.id, Channels.name).where { Channels.kind eq "custom" }.associate { it[Channels.id] to it[Channels.name] }
+        Channels.select(Channels.id, Channels.name).where { Channels.isCustom() }.associate { it[Channels.id] to it[Channels.name] }
     }
 
     suspend fun list(): List<ChannelRecord> = suspendTransaction(database) {
@@ -380,7 +380,7 @@ class ChannelRepository(
     }
 
     suspend fun delete(id: String): Boolean = suspendTransaction(database) {
-        Channels.deleteWhere { (Channels.id eq id) and (Channels.kind eq "custom") } > 0
+        Channels.deleteWhere { (Channels.id eq id) and Channels.isCustom() } > 0
     }
 
     suspend fun updateQuota(
@@ -389,7 +389,7 @@ class ChannelRepository(
         credential: EncryptedCredential? = null,
         clearCredential: Boolean = false,
     ): ChannelRecord? = suspendTransaction(database) {
-        val changed = Channels.update({ (Channels.id eq id) and (Channels.kind eq "custom") }) {
+        val changed = Channels.update({ (Channels.id eq id) and Channels.isCustom() }) {
             it[quotaSettings] = Json.encodeToString(settings)
             it.setQuotaCredential(credential, clearCredential)
             it[updatedAt] = System.currentTimeMillis()
@@ -752,6 +752,20 @@ internal fun loadChannelModelMappingsInTransaction(
         }
 }
 
+internal fun ResultRow.toRateLimitPolicy(resetRevision: Long) = ChannelKeyRateLimitPolicy(
+    enabled = this[ChannelKeyRateLimits.enabled],
+    requestsPerMinute = this[ChannelKeyRateLimits.requestsPerMinute],
+    maxConcurrentRequests = this[ChannelKeyRateLimits.maxConcurrentRequests],
+    dailyRequestLimit = getOrNull(ChannelKeyRateLimits.dailyRequestLimit),
+    dailyTokenLimit = getOrNull(ChannelKeyRateLimits.dailyTokenLimit),
+    dailyUsdLimit = getOrNull(ChannelKeyRateLimits.dailyUsdLimit),
+    resetSchedule = parseDailyResetSchedule(
+        getOrNull(ChannelKeyRateLimits.dailyResetTimezone),
+        getOrNull(ChannelKeyRateLimits.dailyResetTime),
+    ),
+    resetRevision = resetRevision,
+)
+
 /** Batch-loads channel keys and their model sets inside the caller's transaction. */
 internal fun loadChannelKeysInTransaction(
     channelIds: Collection<String>,
@@ -799,19 +813,8 @@ internal fun loadChannelKeysInTransaction(
     val rateLimitsByKey = ChannelKeyRateLimits.select(rateLimitColumns)
         .where { ChannelKeyRateLimits.keyId inList keyRows.map { it[ChannelKeys.id] } }
         .associate { row ->
-            row[ChannelKeyRateLimits.keyId] to ChannelKeyRateLimitPolicy(
-                enabled = row[ChannelKeyRateLimits.enabled],
-                requestsPerMinute = row[ChannelKeyRateLimits.requestsPerMinute],
-                maxConcurrentRequests = row[ChannelKeyRateLimits.maxConcurrentRequests],
-                dailyRequestLimit = row.getOrNull(ChannelKeyRateLimits.dailyRequestLimit),
-                dailyTokenLimit = row.getOrNull(ChannelKeyRateLimits.dailyTokenLimit),
-                dailyUsdLimit = row.getOrNull(ChannelKeyRateLimits.dailyUsdLimit),
-                resetSchedule = parseDailyResetSchedule(
-                    row.getOrNull(ChannelKeyRateLimits.dailyResetTimezone),
-                    row.getOrNull(ChannelKeyRateLimits.dailyResetTime),
-                ),
-                resetRevision = resetRevisions[row[ChannelKeyRateLimits.keyId]] ?: 0,
-            )
+            val keyId = row[ChannelKeyRateLimits.keyId]
+            keyId to row.toRateLimitPolicy(resetRevisions[keyId] ?: 0)
         }
     val quotasByKey = ChannelKeyQuotaSettings.selectAll()
         .where { ChannelKeyQuotaSettings.keyId inList keyRows.map { it[ChannelKeys.id] } }

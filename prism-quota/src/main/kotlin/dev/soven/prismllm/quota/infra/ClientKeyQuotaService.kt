@@ -35,20 +35,14 @@ class ClientKeyQuotaService(
         val lock = lockFor(clientKey.id)
         return lock.withLock {
             val current = now()
-            val resetRevision = clientKey.quotas.resetRevision
-            val period = dailyQuotaPeriod(current, clientKey.quotas.resetSchedule)
+            val limits = clientKey.quotas
+            val resetRevision = limits.resetRevision
+            val period = dailyQuotaPeriod(current, limits.resetSchedule)
             beforeUsageRead(clientKey.id, resetRevision, period)
-            val usage = usageReader(clientKey.id, resetRevision, period)
+            // 没有每日上限时仍需补齐待结算事件并检查并发，但准入不依赖账本余额。
+            val usage = if (limits.hasDailyLimit) usageReader(clientKey.id, resetRevision, period) else ClientKeyQuotaUsage()
             val active = concurrentRequests[clientKey.id] ?: 0
-            val result = checkClientKeyQuota(
-                clientKey.quotas,
-                ClientKeyQuotaUsage(
-                    dailyTokens = usage.dailyTokens,
-                    dailyUsdCost = usage.dailyUsdCost,
-                    concurrentRequests = active,
-                    dailyRequests = usage.dailyRequests,
-                ),
-            )
+            val result = checkClientKeyQuota(limits, usage.copy(concurrentRequests = active))
             if (!result.allowed) {
                 throw GatewayError(
                     HttpStatusCode.TooManyRequests,
@@ -57,7 +51,7 @@ class ClientKeyQuotaService(
                     "rate_limit_error",
                 )
             }
-            clientKey.quotas.dailyRequestLimit?.let { limit ->
+            limits.dailyRequestLimit?.let { limit ->
                 if (!consumeDailyRequest(clientKey.id, resetRevision, period, limit)) {
                     throw GatewayError(
                         HttpStatusCode.TooManyRequests,

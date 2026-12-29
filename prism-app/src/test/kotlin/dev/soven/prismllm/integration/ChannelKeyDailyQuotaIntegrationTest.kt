@@ -11,6 +11,7 @@ import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.proxy.ChannelQuotaCharge
+import dev.soven.prismllm.requestlog.domain.UsageReportQuery
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
 import dev.soven.prismllm.shared.domain.nextDailyQuotaReset
@@ -1016,6 +1017,71 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
                 callerCost.compareTo(price) == 0 && backupCost.compareTo(price) == 0
             }
             assertEquals(0, app.channelKeyDailyQuotaService.currentUsage(primary.keys.single()).usdCost.signum())
+        }
+    }
+
+    @Test
+    fun localSkipAfterFailurePreservesTheActualAttemptAndInferredTotal() = runBlocking {
+        val primary = createDailyChannel(
+            name = "primary", scenario = "responses-failed-without-total", protocols = listOf(GatewayProtocol.RESPONSES),
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 1000),
+        )
+        val backup = createDailyChannel(
+            name = "backup", upstreamModel = "m2", protocols = listOf(GatewayProtocol.RESPONSES),
+            rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 0),
+        )
+        exposeAsModel("fallback", primary to "m1", backup to "m2")
+        pinModelChannel("fallback", primary)
+        createPrice(primary, "m1", input = "10", output = "10")
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"fallback","input":"hi","stream":true}""")
+            }
+            assertEquals(HttpStatusCode.TooManyRequests, response.status, response.bodyAsText())
+            val log = awaitRequestLog()
+            assertEquals(1, fake.requests.size)
+            assertEquals(listOf(false, true), log.attempts.map { it.skipped })
+            assertNull(log.attempts.first().billing?.totalTokens)
+            assertEquals(9L, log.totalTokens)
+            assertEquals(BigDecimal("0.00009000"), log.costAmount)
+            assertEquals(primary.id, log.channelId)
+            assertEquals(primary.keys.single().id, log.channelKeyId)
+            assertEquals("m1", log.upstreamModel)
+            assertEquals(GatewayProtocol.RESPONSES, log.upstreamProtocol)
+            val report = app.requestLogRepository.report(
+                UsageReportQuery(log.createdAt - 1_000, log.createdAt + 1_000),
+            )
+            assertEquals(primary.id, report.byChannel.single().id)
+            assertEquals(9L, report.total.totalTokens)
+            awaitCondition("实际调用的渠道记账") {
+                app.channelKeyDailyQuotaService.currentUsage(primary.keys.single()).tokens == 9L
+            }
+        }
+    }
+
+    @Test
+    fun lastNativeChatErrorIsPreservedAfterAKeyWasSkipped() = runBlocking {
+        val exhausted = createDailyChannel("blocked", rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 0))
+        val backup = createChannel("backup", "chat-error")
+        pinModelChannel("m1", exhausted)
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"m1","stream":true,"messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertTrue(response.bodyAsText().contains("upstream down"))
+            val log = awaitRequestLog()
+            assertEquals("chat_failed", log.errorCode)
+            assertEquals(backup.id, log.channelId)
+            assertEquals(listOf(true, false), log.attempts.map { it.skipped })
         }
     }
 

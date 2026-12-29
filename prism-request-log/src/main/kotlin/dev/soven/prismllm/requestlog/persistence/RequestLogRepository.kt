@@ -2,6 +2,7 @@ package dev.soven.prismllm.requestlog.persistence
 
 import dev.soven.prismllm.requestlog.domain.partialCost
 import dev.soven.prismllm.requestlog.domain.attemptOutcome
+import dev.soven.prismllm.requestlog.domain.requestCancellationCodes
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
@@ -14,38 +15,23 @@ import dev.soven.prismllm.requestlog.infra.UpstreamAttemptCodec
 import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.pricing.persistence.PricingTierCodec
 import dev.soven.prismllm.requestlog.domain.CleanupResult
-import dev.soven.prismllm.requestlog.domain.UsageGroup
 import dev.soven.prismllm.requestlog.domain.UsageReport
 import dev.soven.prismllm.requestlog.domain.UsageReportQuery
-import dev.soven.prismllm.requestlog.domain.UsageTotal
-import dev.soven.prismllm.requestlog.domain.UsageTrendPoint
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.QueryBuilder
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.SortOrder
-import org.jetbrains.exposed.v1.core.Case
-import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
-import org.jetbrains.exposed.v1.core.avg
-import org.jetbrains.exposed.v1.core.castTo
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.isNotNull
-import org.jetbrains.exposed.v1.core.coalesce
-import org.jetbrains.exposed.v1.core.count
-import org.jetbrains.exposed.v1.core.countDistinct
-import org.jetbrains.exposed.v1.core.div
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
-import org.jetbrains.exposed.v1.core.lessEq
-import org.jetbrains.exposed.v1.core.minus
-import org.jetbrains.exposed.v1.core.plus
-import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -53,11 +39,11 @@ import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.Query
 import org.jetbrains.exposed.v1.jdbc.andWhere
-import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.inTopLevelSuspendTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
-import java.math.BigDecimal
+import java.sql.Connection
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
@@ -75,22 +61,6 @@ class RequestLogRepository(
     private val nameResolver: RequestLogNameResolver,
 ) {
     private val logger = LoggerFactory.getLogger(RequestLogRepository::class.java)
-    private val failoverAggregate: org.jetbrains.exposed.v1.core.Expression<Long?> = run {
-        val attempts = coalesce(RequestLogs.upstreamAttempts, org.jetbrains.exposed.v1.core.intLiteral(1))
-            .castTo(LongColumnType())
-        val normalized = Case()
-            .When(attempts less org.jetbrains.exposed.v1.core.longLiteral(1L), org.jetbrains.exposed.v1.core.longLiteral(1L))
-            .Else(attempts)
-        normalized.sum() - RequestLogs.id.count()
-    }
-
-    private companion object {
-        const val UNASSIGNED_CLIENT_KEY = "__unassigned_key__"
-        const val UNASSIGNED_CHANNEL = "__unrouted__"
-        const val UNASSIGNED_MODEL = "__unresolved_model__"
-        const val UNASSIGNED_CHANNEL_KEY = "__unassigned_channel_key__"
-        const val UNASSIGNED_PROTOCOL = "__unknown_protocol__"
-    }
 
     suspend fun insert(record: RequestLogRecord, eventId: String? = null): Boolean =
         insertWithId(record, eventId) != null
@@ -409,7 +379,7 @@ class RequestLogRepository(
 
     private val outcomeSql = """
         case
-          when status_code = 499 or error_code in ('client_disconnect', 'client_cancelled') then 'cancelled'
+          when status_code = 499 or error_code in (${requestCancellationCodes.joinToString { "'$it'" }}) then 'cancelled'
           when status_code >= 400 or coalesce(error_code, '') <> '' or coalesce(upstream_error_code, '') <> '' then 'failed'
           when status_code not between 200 and 299 then 'other'
           when coalesce(upstream_attempts, 0) > 1 or exists (
@@ -429,393 +399,13 @@ class RequestLogRepository(
     """.trimIndent()
 
     /** 环比只需总量，跳过百分位排序、时间序列、分组和名称解析。 */
-    suspend fun report(query: UsageReportQuery, summaryOnly: Boolean = false): UsageReport = suspendTransaction(database) {
-        val where = reportWhere(query)
-        val totals = totalQuery(where).singleOrNull()?.toUsageTotal() ?: UsageTotal()
-        if (summaryOnly) return@suspendTransaction UsageReport(
-            from = query.from, to = query.to, granularity = reportGranularity(query.from, query.to), total = totals,
-            trend = emptyList(), byClientKey = emptyList(), byChannel = emptyList(), byModel = emptyList(),
-            byChannelKey = emptyList(), byProtocol = emptyList(), byErrorCode = emptyList(),
-        )
-        val latency = latencyQuery(this, query)
-        UsageReport(
-            from = query.from,
-            to = query.to,
-            granularity = reportGranularity(query.from, query.to),
-            total = totals.copy(
-                successfulLatencySamples = latency.samples,
-                p50TotalMs = latency.p50,
-                p90TotalMs = latency.p90,
-                p99TotalMs = latency.p99,
-            ),
-            trend = trendQuery(this, query),
-            byClientKey = groupedQuery(
-                RequestLogs.clientKeyId,
-                RequestLogs.clientKeyName,
-                where,
-                unassignedId = UNASSIGNED_CLIENT_KEY,
-                resolveCurrentNames = { ids -> nameResolver.resolve(RequestLogNameKind.CLIENT_KEY, ids) },
-            ),
-            byChannel = groupedQuery(
-                RequestLogs.channelId,
-                RequestLogs.channelName,
-                where,
-                unassignedId = UNASSIGNED_CHANNEL,
-                resolveCurrentNames = { ids -> nameResolver.resolve(RequestLogNameKind.CHANNEL, ids) },
-            ),
-            byModel = groupedQuery(RequestLogs.upstreamModel, RequestLogs.upstreamModel, where, unassignedId = UNASSIGNED_MODEL),
-            byChannelKey = groupedQuery(
-                RequestLogs.channelKeyId,
-                RequestLogs.channelKeyName,
-                where,
-                unassignedId = UNASSIGNED_CHANNEL_KEY,
-                resolveCurrentNames = { ids -> nameResolver.resolve(RequestLogNameKind.CHANNEL_KEY, ids) },
-            ),
-            byProtocol = groupedQuery(RequestLogs.protocol, RequestLogs.protocol, where, unassignedId = UNASSIGNED_PROTOCOL),
-            byErrorCode = errorQuery(this, query),
-        )
+    suspend fun report(query: UsageReportQuery, summaryOnly: Boolean = false): UsageReport = inTopLevelSuspendTransaction(
+        db = database,
+        transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ,
+        readOnly = true,
+    ) {
+        UsageReportReader(this, nameResolver, query).read(summaryOnly)
     }
-
-    private fun reportWhere(query: UsageReportQuery): Op<Boolean> {
-        val conditions = buildList {
-            add((RequestLogs.createdAt greaterEq query.from) and (RequestLogs.createdAt lessEq query.to))
-            query.clientKeyId?.let { add(RequestLogs.clientKeyId eq it) }
-            query.channelId?.let { add(RequestLogs.channelId eq it) }
-            query.model?.let { add(RequestLogs.upstreamModel eq it) }
-            query.protocol?.let { add(RequestLogs.protocol eq it) }
-        }
-        return conditions.reduce { left, right -> left and right }
-    }
-
-    private data class LatencyPercentiles(
-        val samples: Long = 0,
-        val p50: Double? = null,
-        val p90: Double? = null,
-        val p99: Double? = null,
-    )
-
-    private fun latencyQuery(transaction: JdbcTransaction, query: UsageReportQuery): LatencyPercentiles {
-        val filter = rawFilter(query)
-        val sql = """
-            select count(*) as samples,
-              percentile_cont(0.5) within group(order by total_ms) as p50,
-              percentile_cont(0.9) within group(order by total_ms) as p90,
-              percentile_cont(0.99) within group(order by total_ms) as p99
-            from request_logs
-            where ${filter.sql} and status_code between 200 and 299
-              and coalesce(error_code, '') = '' and coalesce(upstream_error_code, '') = ''
-              and total_ms >= 0
-        """.trimIndent()
-        return transaction.exec(sql, filter.args) { result ->
-            if (!result.next()) LatencyPercentiles() else LatencyPercentiles(
-                samples = result.getLong("samples"),
-                p50 = result.getDouble("p50").takeUnless { result.wasNull() },
-                p90 = result.getDouble("p90").takeUnless { result.wasNull() },
-                p99 = result.getDouble("p99").takeUnless { result.wasNull() },
-            )
-        } ?: LatencyPercentiles()
-    }
-
-    private fun reportGranularity(from: Long, to: Long): String {
-        val range = (to - from).coerceAtLeast(0)
-        return when {
-            range <= 2 * 86_400_000L -> "hour"
-            range <= 62 * 86_400_000L -> "day"
-            else -> "week"
-        }
-    }
-
-    // 从未发往上游的拒绝请求不算漏计费。按次计费的零金额仍是已知费用。
-    // V16 之前没有尝试次数，V39 才有尝试明细。旧记录只采信用量或上游错误作为转发证据。
-    private val forwarded = (RequestLogs.upstreamAttempts greater 0) or
-        (RequestLogs.upstreamAttempts.isNull() and ((RequestLogs.usageKnown eq true) or RequestLogs.upstreamErrorCode.isNotNull()))
-    private fun missingCost(known: Boolean) = Case()
-        .When(forwarded and (RequestLogs.costAmount.isNull() or (RequestLogs.partialCost eq true)) and
-            (RequestLogs.usageKnown eq known), org.jetbrains.exposed.v1.core.longLiteral(1L))
-        .Else(org.jetbrains.exposed.v1.core.longLiteral(0L)).sum()
-    private val completePrices = Case()
-        .When(RequestLogs.costAmount.isNotNull() and (RequestLogs.partialCost eq false), org.jetbrains.exposed.v1.core.longLiteral(1L))
-        .Else(org.jetbrains.exposed.v1.core.longLiteral(0L)).sum()
-    private val unpricedCount = missingCost(true)
-    private val unknownUsageCount = missingCost(false)
-
-    private fun totalQuery(where: Op<Boolean>): Query {
-        val failure = (RequestLogs.statusCode greaterEq 400) or (RequestLogs.errorCode.isNotNull())
-        val errorCount = Case()
-            .When(failure, org.jetbrains.exposed.v1.core.longLiteral(1L))
-            .Else(org.jetbrains.exposed.v1.core.longLiteral(0L))
-            .sum()
-        val failovers = failoverAggregate
-        return RequestLogs.select(
-            RequestLogs.id.count(),
-            errorCount,
-            RequestLogs.inputTokens.sum(),
-            RequestLogs.outputTokens.sum(),
-            RequestLogs.cachedTokens.sum(),
-            RequestLogs.cachedWriteTokens.sum(),
-            RequestLogs.reasoningTokens.sum(),
-            RequestLogs.totalTokens.sum(),
-            RequestLogs.costAmount.sum(),
-            completePrices, unpricedCount, unknownUsageCount,
-            RequestLogs.clientKeyId.countDistinct(),
-            failovers,
-            RequestLogs.firstTokenMs.avg(),
-            RequestLogs.totalMs.avg(),
-        ).where { where }
-    }
-
-    private fun ResultRow.toUsageTotal(): UsageTotal {
-        val failure = (RequestLogs.statusCode greaterEq 400) or (RequestLogs.errorCode.isNotNull())
-        val errorCount = Case()
-            .When(failure, org.jetbrains.exposed.v1.core.longLiteral(1L))
-            .Else(org.jetbrains.exposed.v1.core.longLiteral(0L))
-            .sum()
-        return UsageTotal(
-            requests = this[RequestLogs.id.count()],
-            errors = this[errorCount] ?: 0L,
-            inputTokens = this[RequestLogs.inputTokens.sum()] ?: 0L,
-            outputTokens = this[RequestLogs.outputTokens.sum()] ?: 0L,
-            cachedTokens = this[RequestLogs.cachedTokens.sum()] ?: 0L,
-            cachedWriteTokens = this[RequestLogs.cachedWriteTokens.sum()] ?: 0L,
-            reasoningTokens = this[RequestLogs.reasoningTokens.sum()] ?: 0L,
-            totalTokens = this[RequestLogs.totalTokens.sum()] ?: 0L,
-            activeClientKeys = this[RequestLogs.clientKeyId.countDistinct()],
-            failovers = (this[failoverAggregate]?.toLong() ?: 0L).coerceAtLeast(0L),
-            avgFirstTokenMs = this[RequestLogs.firstTokenMs.avg()]?.toLong(),
-            avgTotalMs = this[RequestLogs.totalMs.avg()]?.toLong(),
-            costUsd = this[RequestLogs.costAmount.sum()],
-            pricedRequests = this[completePrices] ?: 0L,
-            unpricedRequests = this[unpricedCount] ?: 0L,
-            unknownUsageRequests = this[unknownUsageCount] ?: 0L,
-        )
-    }
-
-    private fun <T : String?> groupedQuery(
-        idColumn: Column<T>,
-        nameColumn: Column<T>,
-        where: Op<Boolean>,
-        unassignedId: String = UNASSIGNED_CLIENT_KEY,
-        resolveCurrentNames: (Set<String>) -> Map<String, String> = { emptyMap() },
-    ): List<UsageGroup> {
-        val count = RequestLogs.id.count()
-        val failure = (RequestLogs.statusCode greaterEq 400) or (RequestLogs.errorCode.isNotNull())
-        val errors = Case()
-            .When(failure, org.jetbrains.exposed.v1.core.longLiteral(1L))
-            .Else(org.jetbrains.exposed.v1.core.longLiteral(0L))
-            .sum()
-        val input = RequestLogs.inputTokens.sum()
-        val output = RequestLogs.outputTokens.sum()
-        val cached = RequestLogs.cachedTokens.sum()
-        val cachedWrite = RequestLogs.cachedWriteTokens.sum()
-        val reasoning = RequestLogs.reasoningTokens.sum()
-        val tokens = RequestLogs.totalTokens.sum()
-        val failovers = failoverAggregate
-        val firstTokenSum = RequestLogs.firstTokenMs.sum()
-        val firstTokenCount = RequestLogs.firstTokenMs.count()
-        val totalSum = RequestLogs.totalMs.sum()
-        val totalCount = RequestLogs.totalMs.count()
-        val cost = RequestLogs.costAmount.sum()
-        val priced = completePrices
-        val measured = RequestLogs.totalTokens.count()
-        val rows = RequestLogs.select(
-            idColumn,
-            nameColumn,
-            count,
-            errors,
-            input,
-            output,
-            cached,
-            cachedWrite,
-            reasoning,
-            tokens,
-            failovers,
-            firstTokenSum,
-            firstTokenCount,
-            totalSum,
-            totalCount,
-            cost,
-            priced,
-            measured,
-        )
-            .where { where }
-            .groupBy(idColumn, nameColumn)
-            .toList()
-        val groups = rows.groupBy { row ->
-            row[idColumn]?.takeIf { it.isNotBlank() } ?: unassignedId
-        }
-        // 只查询当前分组实际出现的实体，避免每次报表读取整张配置表。
-        val currentNames = resolveCurrentNames(groups.keys - unassignedId)
-        return groups.map { (id, grouped) ->
-            val groupRequests = grouped.sumOf { it[count] }
-            UsageGroup(
-                id = id,
-                name = currentNames[id]?.takeIf { it.isNotBlank() }
-                    ?: grouped.firstNotNullOfOrNull { it[nameColumn]?.takeIf { value -> value.isNotBlank() } },
-                requests = groupRequests,
-                errors = grouped.sumOf { it[errors] ?: 0L },
-                inputTokens = grouped.sumOf { it[input] ?: 0L },
-                outputTokens = grouped.sumOf { it[output] ?: 0L },
-                cachedTokens = grouped.sumOf { it[cached] ?: 0L },
-                cachedWriteTokens = grouped.sumOf { it[cachedWrite] ?: 0L },
-                reasoningTokens = grouped.sumOf { it[reasoning] ?: 0L },
-                totalTokens = grouped.sumOf { it[tokens] ?: 0L },
-                failovers = grouped.sumOf { it[failovers]?.toLong() ?: 0L }.coerceAtLeast(0L),
-                avgFirstTokenMs = grouped.sumOf { it[firstTokenCount] }.takeIf { it > 0 }
-                    ?.let { count -> grouped.sumOf { row -> row[firstTokenSum] ?: 0L } / count },
-                avgTotalMs = grouped.sumOf { it[totalCount] }.takeIf { it > 0 }
-                    ?.let { count -> grouped.sumOf { row -> row[totalSum] ?: 0L } / count },
-                // 同一 ID 可能有多个历史名称。合并金额时区分没有计价和实际零费用。
-                costUsd = grouped.mapNotNull { it[cost] }.reduceOrNull(BigDecimal::add),
-                costCoverageComplete = grouped.all { it[priced] == it[count] && it[measured] == it[count] },
-            )
-        }.sortedByDescending { it.totalTokens }
-    }
-
-    private fun trendQuery(transaction: JdbcTransaction, query: UsageReportQuery): List<UsageTrendPoint> {
-        val granularity = reportGranularity(query.from, query.to)
-        val width = when (granularity) {
-            "hour" -> 3_600_000L
-            "week" -> 7 * 86_400_000L
-            else -> 86_400_000L
-        }
-        val offset = query.timezoneOffsetMinutes * 60_000L
-        val firstBucket = Math.floorDiv(query.from + offset, width)
-        val filter = rawFilter(query)
-        val sql = """
-            select ((created_at + ?) / ? - ?) as bucket,
-                   count(*) as requests,
-                   sum(case when status_code >= 400 or error_code is not null then 1 else 0 end) as errors,
-                   coalesce(sum(input_tokens), 0) as input_tokens,
-                   coalesce(sum(output_tokens), 0) as output_tokens,
-                   coalesce(sum(cached_tokens), 0) as cached_tokens,
-                   coalesce(sum(cached_write_tokens), 0) as cached_write_tokens,
-                   coalesce(sum(reasoning_tokens), 0) as reasoning_tokens,
-                   coalesce(sum(total_tokens), 0) as total_tokens,
-                   count(*) filter (where (cost_amount is null or partial_cost) and (upstream_attempts > 0 or
-                       (upstream_attempts is null and (usage_known or upstream_error_code is not null)))) as missing_costs,
-                   sum(cost_amount) as cost_amount
-            from request_logs
-            where ${filter.sql}
-            group by bucket
-            order by bucket
-        """.trimIndent()
-        val args = listOf(
-            LongColumnType() to offset,
-            LongColumnType() to width,
-            LongColumnType() to firstBucket,
-        ) + filter.args
-        val rows = transaction.exec(sql, args) { result ->
-            buildList {
-                while (result.next()) {
-                    add(
-                        TrendRow(
-                            bucket = result.getLong("bucket"),
-                            requests = result.getLong("requests"),
-                            errors = result.getLong("errors"),
-                            inputTokens = result.getLong("input_tokens"),
-                            outputTokens = result.getLong("output_tokens"),
-                            cachedTokens = result.getLong("cached_tokens"),
-                            cachedWriteTokens = result.getLong("cached_write_tokens"),
-                            reasoningTokens = result.getLong("reasoning_tokens"),
-                            totalTokens = result.getLong("total_tokens"),
-                            cost = result.getBigDecimal("cost_amount"),
-                            missingCosts = result.getLong("missing_costs"),
-                        ),
-                    )
-                }
-            }
-        }.orEmpty()
-        return rows.map { row ->
-            UsageTrendPoint(
-                bucketStart = (firstBucket + row.bucket) * width - offset,
-                requests = row.requests,
-                errors = row.errors,
-                inputTokens = row.inputTokens,
-                outputTokens = row.outputTokens,
-                cachedTokens = row.cachedTokens,
-                cachedWriteTokens = row.cachedWriteTokens,
-                reasoningTokens = row.reasoningTokens,
-                totalTokens = row.totalTokens,
-                costUsd = row.cost,
-                missingCosts = row.missingCosts,
-            )
-        }.sortedBy { it.bucketStart }
-    }
-
-    private fun errorQuery(transaction: JdbcTransaction, query: UsageReportQuery): List<UsageGroup> {
-        val filter = rawFilter(query)
-        val sql = """
-            select coalesce(error_code, status_code::text) as code, count(*) as requests
-            from request_logs
-            where ${filter.sql} and (status_code >= 400 or error_code is not null)
-            group by code
-            order by requests desc
-        """.trimIndent()
-        val rows = transaction.exec(sql, filter.args) { result ->
-            buildList {
-                while (result.next()) {
-                    add(result.getString("code") to result.getLong("requests"))
-                }
-            }
-        }.orEmpty()
-        return rows.map { (code, requests) ->
-            val label = code?.takeIf { it.isNotBlank() } ?: "unknown_error"
-            UsageGroup(
-                id = label,
-                name = label,
-                requests = requests,
-                errors = requests,
-                inputTokens = 0,
-                outputTokens = 0,
-                totalTokens = 0,
-                costUsd = null,
-            )
-        }
-    }
-
-    private fun rawFilter(query: UsageReportQuery): RawFilter {
-        val conditions = mutableListOf("created_at >= ?", "created_at <= ?")
-        val args = mutableListOf<Pair<org.jetbrains.exposed.v1.core.IColumnType<*>, Any?>>(
-            LongColumnType() to query.from,
-            LongColumnType() to query.to,
-        )
-        query.clientKeyId?.let {
-            conditions += "client_key_id = ?"
-            args += TextColumnType() to it
-        }
-        query.channelId?.let {
-            conditions += "channel_id = ?"
-            args += TextColumnType() to it
-        }
-        query.model?.let {
-            conditions += "upstream_model = ?"
-            args += TextColumnType() to it
-        }
-        query.protocol?.let {
-            conditions += "protocol = ?"
-            args += TextColumnType() to it
-        }
-        return RawFilter(conditions.joinToString(" and "), args)
-    }
-
-    private data class RawFilter(
-        val sql: String,
-        val args: List<Pair<org.jetbrains.exposed.v1.core.IColumnType<*>, Any?>>,
-    )
-
-    private data class TrendRow(
-        val bucket: Long,
-        val requests: Long,
-        val errors: Long,
-        val inputTokens: Long,
-        val outputTokens: Long,
-        val cachedTokens: Long,
-        val cachedWriteTokens: Long,
-        val reasoningTokens: Long,
-        val totalTokens: Long,
-        val cost: BigDecimal?,
-        val missingCosts: Long,
-    )
 
     suspend fun deleteOlderThan(cutoff: Long, batchSize: Int): CleanupResult = suspendTransaction(database) {
         val ids = RequestLogs.select(RequestLogs.id)

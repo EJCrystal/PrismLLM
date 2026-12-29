@@ -209,6 +209,32 @@ class FakeUpstream {
         if (respondKeyHealth(call, scenario)) return
 
         when (scenario) {
+            "chat-error-with-usage" -> {
+                if (stream) {
+                    call.respondBytesWriter(ContentType.Text.EventStream) {
+                        writeFully(CHAT_ERROR_WITH_USAGE_SSE.toByteArray())
+                        flush()
+                    }
+                } else {
+                    call.respondText(CHAT_ERROR_WITH_USAGE_JSON, ContentType.Application.Json)
+                }
+                return
+            }
+            "chat-error", "chat-error-after-content", "chat-extension-error" -> {
+                val error = if (scenario == "chat-extension-error") {
+                    """{"vendor_marker": "stop_here","choices":[{"message":{"content":"generated_content"}}],"error":{"message":"upstream down","code":"upstream_down"}}"""
+                } else ERROR_500
+                if (stream) {
+                    call.respondBytesWriter(ContentType.Text.EventStream) {
+                        if (scenario == "chat-error-after-content") writeEvent(CHUNK_HEL)
+                        writeEvent(error)
+                        writeDone()
+                    }
+                } else {
+                    call.respondText(error, ContentType.Application.Json)
+                }
+                return
+            }
             "iq-html" -> {
                 val content = """<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><h1>糖果测试答案：21 颗</h1><p>先取完圆形 24 颗和五角星形西瓜 4 颗，共 28 颗；再取 1 颗。</p><svg viewBox="0 0 240 120"><circle cx="60" cy="60" r="40" fill="#f2a33a"><animate attributeName="cx" from="60" to="180" dur="2s" repeatCount="indefinite"/></circle><rect x="120" y="30" width="80" height="60" rx="16" fill="#7dd3fc"/></svg></body></html>"""
                 call.respondText(
@@ -537,6 +563,24 @@ class FakeUpstream {
         var completed = false
         try {
             call.respondBytesWriter(ContentType.Text.EventStream) {
+                if (scenario == "adjacent-events") {
+                    val delta = """data: {"type":"response.output_text.delta","delta":"Hi"}"""
+                    val terminal = """data: {"type":"response.completed","response":{"model":"m1"},"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}"""
+                    writeFully("$delta\nid: last\nevent: response.completed\n$terminal".toByteArray())
+                    flush()
+                    completed = true
+                    return@respondBytesWriter
+                }
+                if (scenario == "multiline-only" || scenario == "multiline-after-content") {
+                    if (scenario == "multiline-after-content") {
+                        val created = """{"type":"response.created","response":{"id":"resp_fake","status":"in_progress"}}"""
+                        writeSseEvent("response.created", created.replaceFirst(",", ",\ndata: "))
+                        writeSseEvent("response.output_text.delta", """{"type":"response.output_text.delta","delta":"Hi"}""")
+                    }
+                    writeSseEvent("response.completed", RESPONSES_FINAL_EVENT.replaceFirst(",", ",\ndata: "))
+                    completed = true
+                    return@respondBytesWriter
+                }
                 writeSseEvent(
                     "response.created",
                     """{"type":"response.created","response":{"id":"resp_fake","status":"in_progress"}}""",
@@ -861,6 +905,15 @@ class FakeUpstream {
 
     companion object {
         private fun freePort(): Int = ServerSocket(0).use { it.localPort }
+
+        private const val CHAT_FAILURE = """{"message":"upstream down","code":"upstream_down"}"""
+        private const val CHAT_USAGE = """{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}"""
+        const val CHAT_ERROR_WITH_USAGE_JSON =
+            """{"vendor_marker": "保留原文","error":$CHAT_FAILURE,"usage":$CHAT_USAGE}"""
+        const val CHAT_ERROR_WITH_USAGE_SSE =
+            ": upstream\n\nid: failed-1\nevent: error\ndata: {\"vendor_marker\": \"保留原文\",\n" +
+                "data: \"error\":$CHAT_FAILURE}\n\n: ping\n\n: ping\n\n: ping\n\n: ping\n\n" +
+                "data: {\"choices\":[],\"usage\":$CHAT_USAGE}\n\ndata: [DONE]\n\n"
 
         private const val CHUNK_HEL =
             """{"id":"fake","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}"""

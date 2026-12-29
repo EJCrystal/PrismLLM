@@ -50,6 +50,7 @@ import dev.soven.prismllm.shared.error.badRequest
 import dev.soven.prismllm.shared.error.notFound
 import dev.soven.prismllm.shared.error.serviceUnavailable
 import dev.soven.prismllm.shared.error.unauthorized
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -57,6 +58,7 @@ import io.ktor.server.request.contentLength
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -79,6 +81,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okio.utf8Size
 import org.slf4j.LoggerFactory
 
 private val proxyLogger = LoggerFactory.getLogger("dev.soven.prismllm.api.ProxyRoutes")
@@ -213,12 +216,7 @@ internal suspend fun handleProxyRequest(
     var keyOutcomePending = false
     var quotaSettlementPending = false
     var alias = "unknown"
-    var channelId: String? = null
-    var channelName: String? = null
-    var channelKeyId: String? = null
-    var channelKeyName: String? = null
-    var upstreamModel: String? = null
-    var upstreamProtocol: GatewayProtocol? = null
+    var lastAttempt: UpstreamAttemptRecord? = null
     var pricingModelId: String? = null
     var pricingSnapshot: ResolvedModelPrice? = null
     var pricingSnapshotCaptured = false
@@ -443,6 +441,7 @@ internal suspend fun handleProxyRequest(
         suspend fun runAttempt(
             candidate: RouteCandidate,
             resources: CandidateAttemptResources,
+            hasRemainingCandidate: Boolean,
         ): GatewayError? {
             val permit = checkNotNull(resources.cooldownPermit)
             if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
@@ -460,12 +459,6 @@ internal suspend fun handleProxyRequest(
             state.hasIncompleteResponsesCompletion = false
             state.outputLimitReached = false
             state.errorCode = null
-            upstreamProtocol = null
-            channelId = candidate.channel.id
-            channelName = candidate.channel.name
-            channelKeyId = candidate.credential.id
-            channelKeyName = candidate.credential.name
-            upstreamModel = candidate.upstreamModel
             val plan = forwardingPlan(candidate, protocol, alias, webSocket = wsTurn != null)
             val attemptProtocol = plan.protocol
             attemptProtocol?.takeIf { it != protocol }?.let { target ->
@@ -487,7 +480,6 @@ internal suspend fun handleProxyRequest(
                 throw serviceUnavailable("pricing_unavailable", "价格查询暂时不可用，请稍后重试")
             }
             if (remainingMs(deadlineNanos) == 0L) throw upstreamDeadlineExceeded()
-            pricingModelId = candidate.pricingModelId
             var dailyLease: ChannelKeyDailyLease? = null
             var attemptSucceeded = false
             var attemptCost = BigDecimal.ZERO
@@ -518,8 +510,8 @@ internal suspend fun handleProxyRequest(
                     }
                 }
                 skippedEvents.remove(candidate)?.let { attemptEvents.remove(it) }
-                upstreamProtocol = attemptProtocol
                 val upstreamError = state.streamError ?: error
+                pricingModelId = candidate.pricingModelId
                 pricingSnapshot = resolvedPricing
                 recordedAttempts += 1
                 val amount = attemptPrice(state.attemptUsage, resolvedPricing, attemptSucceeded)?.amount
@@ -550,6 +542,9 @@ internal suspend fun handleProxyRequest(
                     outputLimitReached = state.outputLimitReached,
                     billing = attemptBilling(state.attemptUsage, resolvedPricing, attemptSucceeded, amount),
                 )
+                // 请求级归属只随实际发出的尝试切换，后续本地跳过的候选只记入明细。
+                lastAttempt = attempt
+                lastError = null
                 attemptEvents += attempt
                 state.liveTrace?.attemptFinished(attempt, addUsage(state.usage, state.attemptUsage))
                 app.routeCandidateStats.record(attempt, stream)
@@ -615,6 +610,7 @@ internal suspend fun handleProxyRequest(
                             is ChannelKeyDailyDecision.Allowed -> dailyLease = dailyDecision.lease
                         }
                     }
+                    val canFailOver = hasRemainingCandidate && upstreamAttempts < app.config.maxAttempts
                     if (wsTurn != null) {
                         proxyWebSocketTurn(app, wsTurn, preparedRequest, candidate, permit, alias,
                             startedAt, attemptStartedNanos, deadlineNanos, state, traceContext.traceparent)
@@ -633,12 +629,13 @@ internal suspend fun handleProxyRequest(
                             protocol,
                             attemptProtocol ?: protocol,
                             traceContext.traceparent,
-                            allowUpstreamErrorFailover = upstreamAttempts < app.config.maxAttempts && upstreamAttempts < candidates.size,
+                            allowUpstreamErrorFailover = canFailOver,
                         )
                     } else {
                         proxyJson(
                             app, call, preparedRequest, alias, candidate, deadlineNanos, state, protocol,
                             attemptProtocol ?: protocol, traceContext.traceparent,
+                            allowUpstreamErrorFailover = canFailOver,
                         )
                     }
                 }
@@ -661,7 +658,13 @@ internal suspend fun handleProxyRequest(
                     resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     recordKeyOutcome(app, candidate, KeyAttemptSignal.Success, requestId, resources.probeLease)
                 } else {
-                    if (state.hasIncompleteResponsesCompletion) {
+                    if (state.errorCode == "chat_failed") {
+                        val error = checkNotNull(state.streamError)
+                        classifyFailure(error)?.let { kind ->
+                            resources.recordCooldown { app.candidateCooldown.recordFailure(it, kind, error.retryAfterMs) }
+                                ?.let { app.metrics.upstreamCooldownStarted(candidate.channel.name, it.reason) }
+                        }
+                    } else if (state.hasIncompleteResponsesCompletion) {
                         // 上游正常结束了流，内层 incomplete 表示生成未完成，不能据此冷却渠道。
                         resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     } else {
@@ -822,6 +825,7 @@ internal suspend fun handleProxyRequest(
         suspend fun admitAndAttempt(
             candidate: RouteCandidate,
             failOpen: Boolean,
+            hasRemainingCandidate: Boolean,
         ): GatewayError? =
             CandidateAttemptResources(
                 releaseCooldown = app.candidateCooldown::release,
@@ -869,14 +873,17 @@ internal suspend fun handleProxyRequest(
                         retryable = true,
                     )
                 }
-                runAttempt(candidate, resources)
+                runAttempt(candidate, resources, hasRemainingCandidate)
             }
 
         var index = 0
         while (index < routed.candidates.size && upstreamAttempts < app.config.maxAttempts) {
             val candidate = routed.candidates[index++]
             val recordedBefore = recordedAttempts
-            val error = admitAndAttempt(candidate, failOpen = false)
+            val error = admitAndAttempt(
+                candidate, failOpen = false,
+                hasRemainingCandidate = index < routed.candidates.size || blocked.isNotEmpty(),
+            )
             if (error == null) {
                 // 返回 null 只表示响应处理结束；提交后以 response.failed 等方式失败的流仍设置了 errorCode。
                 if (state.errorCode == null) {
@@ -908,10 +915,13 @@ internal suspend fun handleProxyRequest(
         if (fallbackCandidates.isNotEmpty()) {
             trace.configureCooldownFallback(fallbackCandidates, fullSchedule.scores, scoreSampledAt)
         }
-        for (candidate in fallbackCandidates) {
+        for ((fallbackIndex, candidate) in fallbackCandidates.withIndex()) {
             if (upstreamAttempts >= app.config.maxAttempts) break
             val recordedBefore = recordedAttempts
-            val error = admitAndAttempt(candidate, failOpen = true)
+            val error = admitAndAttempt(
+                candidate, failOpen = true,
+                hasRemainingCandidate = fallbackIndex < fallbackCandidates.lastIndex,
+            )
             if (error == null) {
                 if (state.errorCode == null) {
                     app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
@@ -931,6 +941,31 @@ internal suspend fun handleProxyRequest(
             retryFrom = candidate.channel.name
             retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
             retryReason = error.code
+        }
+        // 备用候选可能全在本地被跳过。此时只补交最后一次真实调用的原生响应，不重复结算。
+        val chatBody = state.retryChatBody
+        val chatError = lastError
+        if (chatBody != null && chatError != null && !state.committed && !call.response.isCommitted) {
+            currentCoroutineContext().ensureActive()
+            val attempt = checkNotNull(lastAttempt)
+            statusCode = checkNotNull(attempt.statusCode)
+            val contentType = if (stream) ContentType.Text.EventStream else ContentType.Application.Json
+            try {
+                withTimeout(remainingMs(deadlineNanos)) {
+                    state.markChatFailed(chatError)
+                    state.committed = true
+                    call.respondText(chatBody, contentType, HttpStatusCode.fromValue(statusCode))
+                    if (stream) state.liveTrace?.streamProgress(chatBody.utf8Size())
+                }
+            } catch (e: Exception) {
+                if (e.isClientDisconnect()) throw clientDisconnected()
+                throw e
+            }
+            val delivered = attempt.copy(committed = true, errorCode = state.errorCode, retryable = false)
+            attemptEvents[attemptEvents.indexOf(attempt)] = delivered
+            lastAttempt = delivered
+            state.liveTrace?.attemptFinished(delivered, state.usage)
+            return
         }
         if (lastError == null && keyOutcomePending) {
             throw serviceUnavailable("key_outcome_pending", "密钥结果待确认，请稍后重试", 1000)
@@ -1011,7 +1046,7 @@ internal suspend fun handleProxyRequest(
     } catch (e: ProtocolConversionException) {
         app.metrics.protocolConversionFailed(
             protocol.value,
-            (upstreamProtocol ?: protocol).value,
+            (lastAttempt?.upstreamProtocol ?: protocol).value,
             "unsupported_field",
         )
         statusCode = if (state.committed) HttpStatusCode.OK.value else HttpStatusCode.BadRequest.value
@@ -1035,7 +1070,7 @@ internal suspend fun handleProxyRequest(
         if (errorCode == null && state.errorCode != null) {
             failureStage = if (streamMode == true) FailureStage.STREAMING else FailureStage.UPSTREAM
             errorMessage = when (state.errorCode) {
-                "responses_failed" -> "上游响应失败"
+                "responses_failed", "chat_failed" -> "上游响应失败"
                 "responses_incomplete" -> "上游响应未完成"
                 "responses_cancelled" -> "客户端已取消生成"
                 "messages_failed" -> "上游响应失败"
@@ -1067,14 +1102,14 @@ internal suspend fun handleProxyRequest(
                 clientIp = clientAccess.clientIp.takeUnless { it == "-" }?.take(64),
                 clientUserAgent = clientUserAgent,
                 alias = alias,
-                channelId = channelId,
-                channelName = channelName,
-                channelKeyId = channelKeyId,
-                channelKeyName = channelKeyName,
-                upstreamModel = upstreamModel,
+                channelId = lastAttempt?.channelId,
+                channelName = lastAttempt?.channelName,
+                channelKeyId = lastAttempt?.channelKeyId,
+                channelKeyName = lastAttempt?.channelKeyName,
+                upstreamModel = lastAttempt?.upstreamModel,
                 pricingModelId = pricingModelId,
                 protocol = protocol,
-                upstreamProtocol = upstreamProtocol,
+                upstreamProtocol = lastAttempt?.upstreamProtocol,
                 stream = streamMode,
                 statusCode = statusCode,
                 firstTokenMs = state.firstTokenMs,
@@ -1280,6 +1315,9 @@ internal class ProxyState {
     /** 本次尝试的上游响应自报模型。 */
     var upstreamReportedModel: String? = null
     var upstreamCallStarted = false
+    /** 仅供当前请求在候选耗尽时交付，不能作为诊断正文写入日志。 */
+    var retryChatBody: String? = null
+
     var streamError: GatewayError? = null
     var hasResponsesJsonOutcome = false
     var hasIncompleteResponsesCompletion = false
@@ -1290,6 +1328,13 @@ internal class ProxyState {
     var upstreamErrorBody: String? = null
     var liveTrace: RoutingLiveTraceHandle? = null
     var passthroughBody: ByteArray? = null
+
+    fun beginUpstreamCall(candidate: RouteCandidate, protocol: GatewayProtocol) {
+        upstreamCallStarted = true
+        // 仅在实际发出下一次请求时丢弃上一次的响应，本地预检失败仍可交付。
+        retryChatBody = null
+        liveTrace?.attemptStarted(candidate, protocol.value, usage)
+    }
 }
 
 internal suspend fun authenticate(
@@ -1414,11 +1459,14 @@ private fun protocolNotSupported(alias: String, protocol: GatewayProtocol): Gate
     )
 
 internal fun addUsage(left: Usage?, right: Usage?): Usage? {
-    if (left == null) return right
-    if (right == null) return left
     // 各次尝试分别补齐总量，避免漏计只报告输入输出的尝试。
     fun Usage.accountedTotal(): Long? =
         if (total == null && input == null && output == null) null else quotaTokensFromUsage(total, input, output)
+    if (left == null || right == null) {
+        val single = left ?: right ?: return null
+        val total = single.accountedTotal()
+        return if (total == single.total) single else single.copy(total = total)
+    }
     fun sum(a: Long?, b: Long?): Long? = when {
         a == null -> b
         b == null -> a

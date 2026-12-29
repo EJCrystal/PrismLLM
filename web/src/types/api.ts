@@ -92,7 +92,7 @@ export interface RoutingLiveCandidate {
   protocols: string[]
   position: number
   order: number
-  state: 'idle' | 'active' | 'success' | 'failed' | 'skipped' | string
+  state: 'idle' | 'active' | 'success' | 'failed' | 'cancelled' | 'skipped' | string
   activeRequests: number
   attempts: number
   lastStatusCode: number | null
@@ -123,7 +123,7 @@ export interface RoutingLiveAttempt {
   credentialName: string
   upstreamModel: string
   upstreamProtocol: string | null
-  state: 'active' | 'success' | 'failed' | string
+  state: 'active' | 'success' | 'failed' | 'cancelled' | string
   statusCode: number | null
   errorCode: string | null
   failoverFromIndex: number | null

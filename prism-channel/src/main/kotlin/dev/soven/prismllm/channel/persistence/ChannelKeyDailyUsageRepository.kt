@@ -1,5 +1,7 @@
 package dev.soven.prismllm.channel.persistence
 
+import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyQuotaTarget
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyRequestAdmission
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyUsage
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyUsageStore
@@ -14,12 +16,40 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import java.math.BigDecimal
 
+private class StoredQuotaTarget(
+    override val channelId: String,
+    override val id: String,
+    override val configVersion: Long,
+    override val rateLimit: ChannelKeyRateLimitPolicy,
+) : ChannelKeyDailyQuotaTarget
+
 /** 渠道密钥每日额度账本：请求数在准入时原子占用，token 与 USD 在请求结束后结算。 */
 class ChannelKeyDailyUsageRepository(private val database: Database) : ChannelKeyDailyUsageStore {
+    /** 同一条查询读取当前密钥的版本和限流规则，避免在准入、结算时加载整个渠道。 */
+    suspend fun findQuotaTarget(channelId: String, keyId: String): ChannelKeyDailyQuotaTarget? = suspendTransaction(database) {
+        val row = (ChannelKeys innerJoin Channels leftJoin ChannelKeyRateLimits)
+            .select(
+                ChannelKeys.configVersion, ChannelKeys.quotaResetRevision,
+                ChannelKeyRateLimits.keyId, ChannelKeyRateLimits.enabled,
+                ChannelKeyRateLimits.requestsPerMinute, ChannelKeyRateLimits.maxConcurrentRequests,
+                ChannelKeyRateLimits.dailyRequestLimit, ChannelKeyRateLimits.dailyTokenLimit, ChannelKeyRateLimits.dailyUsdLimit,
+                ChannelKeyRateLimits.dailyResetTimezone, ChannelKeyRateLimits.dailyResetTime,
+            )
+            .where { (ChannelKeys.id eq keyId) and (ChannelKeys.channelId eq channelId) and Channels.isCustom() }
+            .singleOrNull() ?: return@suspendTransaction null
+        val policy = if (row.getOrNull(ChannelKeyRateLimits.keyId) == null) {
+            ChannelKeyRateLimitPolicy()
+        } else {
+            row.toRateLimitPolicy(row[ChannelKeys.quotaResetRevision])
+        }
+        StoredQuotaTarget(channelId, keyId, row[ChannelKeys.configVersion], policy)
+    }
+
     override suspend fun usage(
         channelKeyId: String,
         period: Long,

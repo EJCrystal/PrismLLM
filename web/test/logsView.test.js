@@ -313,6 +313,19 @@ describe('request log hierarchy', () => {
     assert.equal(detailBadge.classList.contains('success'), false)
   })
 
+  it('Responses 取消在旧服务返回 failed 时仍显示为取消，尝试不标成失败', async () => {
+    const cancelled = fixture({
+      outcome: 'failed', errorCode: 'responses_cancelled', protocol: 'responses',
+      attempts: [{ index: 1, statusCode: 200, errorCode: 'responses_cancelled', committed: true }],
+    })
+    const document = await render([cancelled], cancelled)
+    assert.match(document.querySelector('.logs-table .log-row-warning .status-head').textContent, /客户端取消/)
+    assert.match(document.querySelector('.log-card.log-row-warning .log-card-result').textContent, /客户端取消/)
+    assert.ok(document.querySelector('.attempt-row-cancelled .attempt-status.warning'))
+    assert.equal(document.querySelector('.attempt-result').textContent, '客户端取消')
+    assert.equal(document.querySelector('.attempt-row-failed'), null)
+  })
+
   it('keeps each summary field once and removes duplicated pricing summaries', async () => {
     const selected = fixture()
     const document = await render([selected], selected)

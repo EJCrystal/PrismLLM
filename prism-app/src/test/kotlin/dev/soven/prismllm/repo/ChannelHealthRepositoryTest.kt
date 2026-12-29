@@ -18,9 +18,12 @@ import dev.soven.prismllm.requestlog.infra.ChannelHealthRepository
 import dev.soven.prismllm.requestlog.persistence.RequestLogRepository
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.shared.crypto.CredentialCipher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -425,6 +428,33 @@ class ChannelHealthRepositoryTest {
         assertTrue(detailB.report.indexing)
         assertTrue(detailB.report.channels.single().reason.contains("补齐"))
         assertFalse(detailC.report.indexing)
+    }
+
+    @Test
+    fun fullReportKeepsAttemptAndRequestCountsConsistentDuringCleanup() = runBlocking {
+        logs.insert(log(listOf(attempt("a"))))
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { writer ->
+            writer.autoCommit = false
+            writer.createStatement().use { statement ->
+                // 阻塞第一次访问 request_logs，让报告先完成 request_attempts 聚合。
+                statement.execute("lock table request_logs in access exclusive mode")
+                val reader = async(Dispatchers.IO) { health.report("24h", mapOf("a" to true), 30, now) }
+                try {
+                    withTimeout(5_000) {
+                        val waiting = "select 1 from pg_locks where relation = 'request_logs'::regclass and not granted"
+                        while (!statement.executeQuery(waiting).use { it.next() }) delay(10)
+                    }
+                    statement.executeUpdate("delete from request_logs")
+                    writer.commit()
+                } finally {
+                    writer.rollback()
+                }
+                val first = reader.await().channels.single()
+                assertEquals(1L, first.metrics.attempts)
+                assertEquals(1L, first.requests.requests)
+                assertEquals(0L, health.report("24h", mapOf("a" to true), 30, now).channels.single().metrics.attempts)
+            }
+        }
     }
 
     @Test

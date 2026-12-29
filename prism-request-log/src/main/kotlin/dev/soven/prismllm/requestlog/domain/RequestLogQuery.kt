@@ -29,8 +29,13 @@ data class RequestLogFilterOptions(
     val statuses: List<RequestLogFilterOption>,
 )
 
+internal val requestCancellationCodes = setOf("client_disconnect", "client_cancelled", "responses_cancelled")
+
+fun isRequestCancellation(statusCode: Int?, errorCode: String?): Boolean =
+    statusCode == 499 || errorCode in requestCancellationCodes
+
 fun RequestLogRecord.requestOutcome(): String = when {
-    statusCode == 499 || errorCode in setOf("client_disconnect", "client_cancelled") -> "cancelled"
+    isRequestCancellation(statusCode, errorCode) -> "cancelled"
     statusCode >= 400 || !errorCode.isNullOrEmpty() || !upstreamErrorCode.isNullOrEmpty() -> "failed"
     statusCode !in 200..299 -> "other"
     (upstreamAttempts ?: 0) > 1 || attempts.count { !it.skipped } > 1 || attempts.any {

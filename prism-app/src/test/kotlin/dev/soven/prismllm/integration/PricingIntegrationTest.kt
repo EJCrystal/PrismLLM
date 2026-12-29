@@ -1,6 +1,10 @@
 package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
+import dev.soven.prismllm.channel.domain.ChannelRecord
+import dev.soven.prismllm.pricing.domain.PricingMode
+import dev.soven.prismllm.requestlog.domain.AttemptOutcome
+import dev.soven.prismllm.requestlog.domain.attemptOutcome
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.client.request.header
 import io.ktor.client.request.delete
@@ -46,6 +50,93 @@ import kotlin.test.assertTrue
 @Tag("integration")
 @Tag("shard-4")
 class PricingIntegrationTest : GatewayIntegrationTestBase() {
+
+    private suspend fun pricePerRequest(channel: ChannelRecord) {
+        app.modelPriceRepository.create(
+            channelId = channel.id, upstreamModel = "m1", currency = "USD",
+            inputPricePerMillion = BigDecimal.ZERO, outputPricePerMillion = BigDecimal.ZERO,
+            cachedInputPricePerMillion = null, pricingMode = PricingMode.PER_REQUEST,
+            perRequestPrice = BigDecimal("0.05"),
+        )
+    }
+
+    @Test fun chatJsonErrorIsFree() = checkChatError(stream = false)
+    @Test fun chatSseErrorFollowedByDoneIsFree() = checkChatError(stream = true)
+    @Test fun chatSseErrorAfterContentDoesNotReplay() = checkChatError(stream = true, afterContent = true, backup = true)
+    @Test fun chatJsonErrorCanFailOver() = checkChatError(stream = false, backup = true)
+    @Test fun chatSseErrorCanFailOverBeforeCommit() = checkChatError(stream = true, backup = true)
+
+    private fun checkChatError(stream: Boolean, afterContent: Boolean = false, backup: Boolean = false) = runBlocking {
+        val primary = createChannel("primary", if (afterContent) "chat-error-after-content" else "chat-error")
+        pricePerRequest(primary)
+        if (backup) pricePerRequest(createChannel("backup", "ok"))
+        pinModelChannel("m1", primary)
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"m1","stream":$stream,"messages":[]}""")
+            }
+            val body = response.bodyAsText()
+            assertEquals(HttpStatusCode.OK, response.status, body)
+            val log = awaitRequestLog()
+            val recovered = backup && !afterContent
+            assertEquals(if (recovered) 2 else 1, fake.requests.size)
+            assertEquals(!recovered, body.contains("upstream down"), body)
+            if (stream) assertEquals(1, body.lineSequence().count { it == "data: [DONE]" })
+            val failed = log.attempts.first()
+            assertEquals(200, failed.statusCode)
+            assertEquals("upstream_down", failed.upstreamErrorCode)
+            assertEquals(!recovered, failed.committed)
+            assertEquals(AttemptOutcome.FAILURE, attemptOutcome(failed))
+            assertEquals("0.00000000", failed.billing?.costUsd)
+            assertEquals(if (recovered) null else "chat_failed", log.errorCode)
+            assertEquals(BigDecimal(if (recovered) "0.05000000" else "0.00000000"), log.costAmount)
+        }
+    }
+
+    @Test fun multilineCompletionCanBeTheFirstDataEvent() = checkMultiline("multiline-only")
+    @Test fun multilineCompletionPreservesNativeDataAndUsage() = checkMultiline("multiline-after-content")
+    @Test fun convertedMultilineCompletionAgreesWithTheLedger() = checkMultiline("multiline-after-content", true)
+    @Test fun adjacentCompletionAtEofKeepsNativeFieldsAndUsage() = checkMultiline("adjacent-events")
+    @Test fun convertedAdjacentCompletionAtEofAgreesWithTheLedger() = checkMultiline("adjacent-events", true)
+
+    private fun checkMultiline(scenario: String, convert: Boolean = false) = runBlocking {
+        val channel = createChannelWithProtocols("multiline", scenario, listOf(GatewayProtocol.RESPONSES))
+        pricePerRequest(channel)
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post(if (convert) "/v1/chat/completions" else "/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody(if (convert) """{"model":"m1","stream":true,"messages":[{"role":"user","content":"hi"}]}"""
+                    else """{"model":"m1","stream":true,"input":"hi"}""")
+            }
+            val body = response.bodyAsText()
+            assertEquals(HttpStatusCode.OK, response.status, body)
+            if (convert) {
+                assertTrue(body.contains("\"total_tokens\":13"), body)
+                assertEquals(1, body.lineSequence().count { it == "data: [DONE]" }, body)
+            } else if (scenario == "adjacent-events") {
+                assertTrue(body.contains("\"Hi\"}\n\nid: last\nevent: response.completed\ndata: {"), body)
+                assertTrue(body.contains("\"total_tokens\":13"), body)
+            } else {
+                if (scenario == "multiline-after-content") {
+                    assertTrue(body.contains("\"in_progress\"}}\n\nevent: response.output_text.delta"), body)
+                }
+                assertTrue(body.contains("response.completed\",\ndata: \"response\""), body)
+            }
+            val log = awaitRequestLog()
+            assertNull(log.errorCode)
+            assertEquals(13L, log.totalTokens)
+            assertEquals(BigDecimal("0.05000000"), log.costAmount)
+            assertEquals(AttemptOutcome.SUCCESS, attemptOutcome(log.attempts.single()))
+            assertTrue(!app.candidateCooldown.isBlocked(channel.id, channel.keys.single().id, "m1"))
+        }
+    }
 
     /** 通过管理接口读取假上游的动态参考价，确保集成测试无需访问公共价格目录。 */
     @Test

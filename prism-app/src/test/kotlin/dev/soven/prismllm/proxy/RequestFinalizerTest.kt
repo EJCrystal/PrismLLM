@@ -43,6 +43,10 @@ class RequestFinalizerTest {
         assertEquals(23L, addUsage(reported, partial)?.total)
         assertEquals(18L, addUsage(partial, partial)?.total)
         assertEquals(9L, addUsage(partial, unknown)?.total)
+        assertEquals(9L, addUsage(partial, null)?.total)
+        assertEquals(9L, addUsage(null, partial)?.total)
+        assertNull(partial.total)
+        assertNull(addUsage(null, unknown)?.total)
         assertEquals(null, addUsage(unknown, unknown)?.total)
         assertEquals(null, addUsage(null, null))
     }

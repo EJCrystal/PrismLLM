@@ -8,6 +8,7 @@ import {
   channelModelPriceOptions,
   channelModelPricingId,
   channelPriceSummaries,
+  createModelPriceIndex,
   defaultPriceModelOptions,
   findDefaultModelPrice,
   findDefaultPriceForModel,
@@ -220,6 +221,25 @@ describe('modelPrice: 模型默认价与渠道覆盖', () => {
     assert.equal(resolved.modelId, 'deepseek-flash')
   })
 
+  it('预览按首个去空白后的记录定价，覆盖价优先，其次规范名，再回退原名', () => {
+    const provider = { id: 'a', models: ['alpha', 'beta', 'gamma', 'delta'], modelMappings: [
+      { upstreamModel: 'alpha', canonicalModelId: 'model' },
+      { upstreamModel: ' beta ', canonicalModelId: ' model ' },
+      { upstreamModel: 'gamma', canonicalModelId: 'missing' },
+      { upstreamModel: 'delta', canonicalModelId: null },
+      { upstreamModel: 'delta', canonicalModelId: 'model' },
+    ] }
+    const overrides = [{ channelId: 'a', upstreamModel: ' alpha ' }, { channelId: 'a', upstreamModel: 'alpha' }]
+    const defaults = [{ modelId: ' model ' }, { modelId: 'model' }, { modelId: 'beta' }, { modelId: 'gamma' }]
+    const index = createModelPriceIndex(overrides, defaults, [provider])
+    assert.equal(resolveChannelModelPrice(provider, 'alpha', index).price, overrides[0])
+    assert.equal(resolveChannelModelPrice(provider, 'beta', index).price, defaults[0])
+    assert.equal(resolveChannelModelPrice(provider, 'gamma', index).price, defaults[3])
+    assert.deepEqual(unpricedChannelModels(provider, index), ['delta'])
+    assert.equal(resolveDisplayPriceSource(provider, ['alpha', 'beta'], index), 'mixed')
+    assert.equal(resolveDisplayPriceSource(provider, ['alpha', 'delta'], index), 'none')
+  })
+
   it('渠道覆盖价优先于模型默认价', () => {
     const prices = [{ id: 'p1', channelId: 'channel-a', upstreamModel: 'deepseek-v4.1-flash' }]
     const resolved = resolveChannelModelPrice(channel, 'deepseek-v4.1-flash', prices, defaults)
@@ -282,6 +302,15 @@ describe('modelPrice: 模型默认价与渠道覆盖', () => {
     assert.equal(options[0].defaultPrice, defaults[0])
     assert.equal(options[0].price, null)
     assert.equal(options[1].defaultPrice, defaults[1])
+  })
+
+  it('模型下拉只读取一轮默认价并保留规范 ID 优先级', () => {
+    const models = Array.from({ length: 25 }, (_, index) => ({ id: 'upstream-' + index, canonicalModelId: 'model-' + index }))
+    let reads = 0
+    const defaults = models.map(model => ({ get modelId() { reads++; return model.canonicalModelId } }))
+    const options = channelModelPriceOptions(models, [], 'channel-a', defaults)
+    assert.equal(reads, defaults.length)
+    assert.equal(options.at(-1).defaultPrice, defaults.at(-1))
   })
 
   it('模型下拉在规范 ID 无默认价时回退上游模型默认价', () => {

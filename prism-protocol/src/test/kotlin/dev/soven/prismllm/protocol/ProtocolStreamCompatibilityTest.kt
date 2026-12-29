@@ -11,6 +11,34 @@ import kotlin.test.assertTrue
 
 class ProtocolStreamCompatibilityTest {
     @Test
+    fun adjacentEventsAtEofPreserveTopLevelUsageInConvertedChat() {
+        for (type in listOf("response.completed", "response.incomplete")) {
+            val converter = ChatCompletionToResponses.streamConverter("public")
+            val lines = listOf(
+                """data: {"type":"response.output_text.delta","delta":"ok"}""",
+                """data: {"type":"$type","response":{"model":"m"},"usage":{"total_tokens":7}}""",
+            ).flatMap { converter.feed(it) } + converter.finish()
+            assertFalse(converter.failed)
+            assertEquals(7L, events(lines).last()["usage"]!!.jsonObject.long("total_tokens"))
+            assertEquals(1, lines.count { it == "data: [DONE]" })
+        }
+    }
+
+    @Test
+    fun adjacentDataEventsStillEmitUsageAndOneTerminalFrame() {
+        val converter = ChatCompletionToResponses.streamConverter("public")
+        val lines = listOf(
+            """data: {"type":"response.output_text.delta","delta":"hello"}""",
+            """data: {"type":"response.completed","response":{"usage":{"total_tokens":6}}}""",
+            "data: [DONE]",
+        ).flatMap { converter.feed(it) } + converter.finish()
+        assertFalse(converter.failed)
+        assertTrue(lines.any { "hello" in it })
+        assertEquals(6L, events(lines).last()["usage"]!!.jsonObject.long("total_tokens"))
+        assertEquals(1, lines.count { it == "data: [DONE]" })
+    }
+
+    @Test
     fun responsesDoneConversionUsesNestedOutcomeAndKeepsUsage() {
         fun convert(body: String): Pair<Boolean, List<String>> {
             val converter = ChatCompletionToResponses.streamConverter("public")
@@ -43,6 +71,20 @@ class ProtocolStreamCompatibilityTest {
         assertFalse(converter.failed)
         assertTrue(secondLines.any { "second" in it })
         assertFalse(secondLines.any { "first" in it })
+    }
+
+    @Test
+    fun whitespaceLinesAndIndentedDataNamesDoNotSplitOrExtendEvents() {
+        val converter = ChatCompletionToResponses.streamConverter("public")
+        val lines = listOf(
+            """data: {"type":"response.output_text.delta",""",
+            " ", "\t", " data: [DONE]", "\tdata: ignored",
+            """data: "delta":"hello"}""",
+        )
+        for (line in lines) assertTrue(converter.feed(line).isEmpty())
+        val output = events(converter.feed(""))
+        assertFalse(converter.failed)
+        assertEquals("hello", output.single().array("choices").single().jsonObject["delta"]!!.jsonObject.string("content"))
     }
 
     @Test

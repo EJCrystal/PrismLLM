@@ -1,6 +1,7 @@
 package dev.soven.prismllm.proxy
 
 import dev.soven.prismllm.protocol.ResponsesOutcome
+import dev.soven.prismllm.protocol.SseEventBuffer
 import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.protocol.extractReportedModel
 
@@ -29,6 +30,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -131,20 +133,19 @@ private suspend fun runModelConnectivityTest(
             val parsed = parseJsonObject(bodyText)
                 ?: if (protocol == GatewayProtocol.RESPONSES) parseResponsesStreamText(bodyText) else null
             val json = parsed
-            // Responses 流可能在 HTTP 2xx 后以 response.failed 终止：只要流内带错误，
-            // 即使已收到部分文本也不能报成功。
-            val responsesError = if (protocol == GatewayProtocol.RESPONSES && status in 200..299) {
-                json?.takeIf { (ResponsesOutcome.fromEvent(it) ?: ResponsesOutcome.fromBody(it)) != ResponsesOutcome.COMPLETED }
-            } else {
-                null
-            }
             if (status in 200..299) {
+                val failed = when (protocol) {
+                    GatewayProtocol.RESPONSES -> json != null &&
+                        (ResponsesOutcome.fromEvent(json) ?: ResponsesOutcome.fromBody(json)) != ResponsesOutcome.COMPLETED
+                    GatewayProtocol.CHAT_COMPLETIONS -> (json?.get("error") ?: JsonNull) != JsonNull
+                    else -> false
+                }
                 ModelConnectivityTestResult(
-                    success = responsesError == null,
+                    success = !failed,
                     statusCode = status,
                     latencyMs = latencyMs,
                     responseText = extractModelTestResponseText(protocol, json)?.take(maxResponseChars),
-                    errorMessage = responsesError?.let { extractModelTestError(json, bodyText, status) },
+                    errorMessage = if (failed) extractModelTestError(json, bodyText, status) else null,
                     usage = extractModelTestUsage(protocol, json),
                     upstreamReportedModel = extractReportedModel(protocol, json),
                 )
@@ -349,24 +350,36 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
     var reportedModel: String? = null
     var failedError: JsonObject? = null
     var terminated = false
-    for (line in body.lineSequence()) {
-        if (!line.startsWith("data:")) continue
-        val payload = line.removePrefix("data:").trim()
-        if (payload.isEmpty() || payload == "[DONE]") continue
-        val event = parseJsonObject(payload) ?: continue
-        val type = (event["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val delta = when {
-            type.startsWith("response.output_text.delta") -> (event["delta"] as? JsonPrimitive)?.contentOrNull
-            else -> null
+    // 探测响应已经读入内存，按同一 SSE 规则处理多行和没有结尾空行的最后一帧。
+    val events = SseEventBuffer(Int.MAX_VALUE)
+    var eventName: String? = null
+    for (line in body.lineSequence() + "") {
+        val currentName = eventName
+        val frame = if (line.startsWith("event:")) {
+            // 部分上游省略帧间空行。新名字属于下一帧，当前帧仍使用之前的名字。
+            eventName = line.removePrefix("event:").trim().ifEmpty { null }
+            events.finish()
+        } else {
+            val previous = events.finishBefore(line)
+            val current = events.feed(line)
+            if (line.isEmpty() || previous != null || current != null) eventName = null
+            previous ?: current
         }
-        if (delta != null) {
+        val payload = frame?.json ?: continue
+        val payloadType = (payload["type"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val type = payloadType ?: currentName ?: continue
+        if (type.startsWith("response.output_text.delta")) {
+            val delta = (payload["delta"] as? JsonPrimitive)?.contentOrNull ?: continue
             text = (text.orEmpty() + delta).takeIf { it.isNotEmpty() }
+            continue
         }
+        val event = if (payloadType == null) JsonObject(payload + ("type" to JsonPrimitive(type))) else payload
         val outcome = ResponsesOutcome.fromEvent(event) ?: continue
         terminated = true
         val response = event["response"] as? JsonObject ?: event
-        usage = response["usage"] as? JsonObject
+        usage = UsageParser.responsesUsage(event)
         reportedModel = (response["model"] as? JsonPrimitive)?.contentOrNull
+            ?: (event["model"] as? JsonPrimitive)?.contentOrNull
         when (outcome) {
             ResponsesOutcome.FAILED -> failedError = response
             ResponsesOutcome.CANCELLED -> failedError = buildJsonObject { put("message", "上游响应已取消") }
@@ -395,27 +408,18 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
         }
         break
     }
-    // 空流（例如只收到 response.created 就断开）：没有任何聚合字段也没有终止事件，
-    // 同样按截断失败处理，不能返回 null 让调用方误判成功。
-    if (text == null && usage == null && output == null && failedError == null) {
-        if (terminated) return null
-        return buildJsonObject {
-            put("stream_truncated", true)
-            put("error", buildJsonObject { put("message", "上游流式响应未收到终止事件，连接可能中断") })
-        }
-    }
     return buildJsonObject {
         text?.let { put("output_text", it) }
         output?.let { put("output", it) }
         usage?.let { put("usage", it) }
         reportedModel?.let { put("model", it) }
         failedError?.let { failed -> put("error", (failed["error"] as? JsonObject) ?: failed) }
-        // 上游或代理可能中途断流：没有终止事件时直接折叠成 error 形状，调用方按失败处理。
+        // 空流和中途断流都缺少终止事件，调用方按截断失败处理。
         if (!terminated) {
             put("stream_truncated", true)
             put("error", buildJsonObject { put("message", "上游流式响应未收到终止事件，连接可能中断") })
         }
-    }
+    }.takeIf { it.isNotEmpty() }
 }
 
 internal fun collectText(element: JsonElement?): String? = when (element) {

@@ -87,6 +87,18 @@ class UsageParserTest {
     }
 
     @Test
+    fun responsesUsageFallsBackToTheOuterEventAndPrefersNestedTotals() {
+        val outer = Json.parseToJsonElement(
+            """{"response":{"model":"m"},"usage":{"total_tokens":7}}""",
+        ).jsonObject
+        val nested = Json.parseToJsonElement(
+            """{"response":{"usage":{"total_tokens":0}},"usage":{"total_tokens":7}}""",
+        ).jsonObject
+        assertEquals(7L, UsageParser.fromResponsesJson(outer)?.total)
+        assertEquals(0L, UsageParser.fromResponsesJson(nested)?.total)
+    }
+
+    @Test
     fun `parses responses usage from non streaming response`() {
         val json = Json.parseToJsonElement(
             """{"object":"response","usage":{"input_tokens":20,"output_tokens":4,"total_tokens":24}}""",

@@ -1716,6 +1716,32 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun delayedResponseHeadersUseFirstDataBudgetAndLeaveTimeForFallback() = runBlocking {
+        app.close()
+        app = GatewayApplication(config(firstTokenTimeoutMs = 500, totalTimeoutMs = 5_000))
+        val primary = createChannel("slow-headers", "slow")
+        val backup = createChannel("backup", "ok")
+        exposeAsModel("fast-chat", primary to "m1", backup to "m2")
+        pinModelChannel("fast-chat", primary)
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/chat/completions") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"fast-chat","stream":true,"messages":[]}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertTrue(response.bodyAsText().contains("[DONE]"))
+            val log = awaitRequestLog()
+            assertEquals(listOf(primary.id, backup.id), log.attempts.map { it.channelId })
+            assertEquals("upstream_timeout", log.attempts.first().errorCode)
+            assertFalse(log.attempts.first().committed)
+            assertEquals(backup.id, log.channelId)
+        }
+    }
+
+    @Test
     fun `returns gateway timeout when first token is too slow`() = runBlocking {
         app.close()
         app = GatewayApplication(config(firstTokenTimeoutMs = 300, idleTimeoutMs = 300, totalTimeoutMs = 2_000))

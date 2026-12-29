@@ -7,6 +7,63 @@ export interface PriceChannel {
   modelMappings?: ChannelModelMapping[] | null
 }
 
+export interface ModelPriceIndex {
+  channelPrices: Map<string, Map<string, ModelPrice>>
+  defaultPrices: Map<string, ModelDefaultPrice>
+  channelMappings: Map<string, Map<string, string>>
+}
+
+type PriceInput = ModelPrice[] | ModelPriceIndex | null | undefined
+
+function isModelPriceIndex(prices: PriceInput): prices is ModelPriceIndex {
+  return !!prices && !Array.isArray(prices) && prices.channelPrices instanceof Map
+}
+
+function indexDefaultPrices(prices: ModelDefaultPrice[] | null | undefined) {
+  const defaults = new Map<string, ModelDefaultPrice>()
+  for (const price of Array.isArray(prices) ? prices : []) {
+    const modelId = price?.modelId
+    if (typeof modelId !== 'string') continue
+    const model = modelId.trim()
+    if (model && !defaults.has(model)) defaults.set(model, price)
+  }
+  return defaults
+}
+
+/** Match the first trimmed record, including when the first mapping has no canonical ID. */
+export function createModelPriceIndex(
+  prices: ModelPrice[] | null | undefined,
+  defaultPrices: ModelDefaultPrice[] | null | undefined,
+  channels: PriceChannel[] | null | undefined,
+): ModelPriceIndex {
+  const channelPrices = new Map<string, Map<string, ModelPrice>>()
+  for (const price of Array.isArray(prices) ? prices : []) {
+    const channelId = price?.channelId
+    if (!channelId || typeof price.upstreamModel !== 'string') continue
+    const model = price.upstreamModel.trim()
+    if (!model) continue
+    let byModel = channelPrices.get(channelId)
+    if (!byModel) {
+      byModel = new Map()
+      channelPrices.set(channelId, byModel)
+    }
+    if (!byModel.has(model)) byModel.set(model, price)
+  }
+
+  const channelMappings = new Map<string, Map<string, string>>()
+  for (const channel of Array.isArray(channels) ? channels : []) {
+    if (!channel?.id) continue
+    const mappings = new Map<string, string>()
+    for (const mapping of Array.isArray(channel.modelMappings) ? channel.modelMappings : []) {
+      const upstream = String(mapping?.upstreamModel ?? '').trim()
+      const canonical = String(mapping?.canonicalModelId ?? '').trim()
+      if (upstream && !mappings.has(upstream)) mappings.set(upstream, canonical || upstream)
+    }
+    channelMappings.set(channel.id, mappings)
+  }
+  return { channelPrices, defaultPrices: indexDefaultPrices(defaultPrices), channelMappings }
+}
+
 function toChannel(value: PriceChannel | Channel): Channel | null {
   return value as Channel
 }
@@ -81,10 +138,12 @@ export function shouldSelectInitialModel(models: Array<Pick<ChannelModel, 'id'>>
 }
 
 /** Find the price record for one channel/model pair. */
-export function findModelPrice(prices: ModelPrice[] | null | undefined, channelId: string | null | undefined, upstreamModel: string | null | undefined): ModelPrice | null {
-  if (!Array.isArray(prices) || !channelId) return null
+export function findModelPrice(prices: PriceInput, channelId: string | null | undefined, upstreamModel: string | null | undefined): ModelPrice | null {
+  if (!channelId) return null
   const target = typeof upstreamModel === 'string' ? upstreamModel.trim() : ''
   if (!target) return null
+  if (isModelPriceIndex(prices)) return prices.channelPrices.get(channelId)?.get(target) ?? null
+  if (!Array.isArray(prices)) return null
   return prices.find((price) =>
     price &&
     price.channelId === channelId &&
@@ -93,11 +152,14 @@ export function findModelPrice(prices: ModelPrice[] | null | undefined, channelI
   ) || null
 }
 
+type DefaultPriceInput = ModelDefaultPrice[] | Map<string, ModelDefaultPrice> | null | undefined
+
 /** Find one model-level default price by trimmed model ID. */
-export function findDefaultModelPrice(defaultPrices: ModelDefaultPrice[] | null | undefined, modelId: string | null | undefined): ModelDefaultPrice | null {
-  if (!Array.isArray(defaultPrices)) return null
+export function findDefaultModelPrice(defaultPrices: DefaultPriceInput, modelId: string | null | undefined): ModelDefaultPrice | null {
   const target = typeof modelId === 'string' ? modelId.trim() : ''
   if (!target) return null
+  if (defaultPrices instanceof Map) return defaultPrices.get(target) ?? null
+  if (!Array.isArray(defaultPrices)) return null
   return defaultPrices.find((price) =>
     price &&
     typeof price.modelId === 'string' &&
@@ -106,7 +168,7 @@ export function findDefaultModelPrice(defaultPrices: ModelDefaultPrice[] | null 
 }
 
 /** Resolve a model default price by canonical ID first, then upstream model name. */
-export function findDefaultPriceForModel(defaultPrices: ModelDefaultPrice[] | null | undefined, upstreamModel: string | null | undefined, canonicalModelId: string | null = null): ModelDefaultPrice | null {
+export function findDefaultPriceForModel(defaultPrices: DefaultPriceInput, upstreamModel: string | null | undefined, canonicalModelId: string | null = null): ModelDefaultPrice | null {
   const upstream = String(upstreamModel ?? '').trim()
   const canonical = String(canonicalModelId ?? '').trim()
   return findDefaultModelPrice(defaultPrices, canonical || upstream) ||
@@ -197,20 +259,18 @@ export interface ChannelModelPriceResolution {
 export function resolveChannelModelPrice(
   channel: PriceChannel | null | undefined,
   upstreamModel: string | null | undefined,
-  prices: ModelPrice[] | null | undefined,
+  prices: PriceInput,
   defaultPrices: ModelDefaultPrice[] = [],
 ): ChannelModelPriceResolution {
   const channelPrice = findModelPrice(prices, channel?.id, upstreamModel)
-  const modelId = channelModelPricingId(channel, upstreamModel)
+  const index = isModelPriceIndex(prices) ? prices : null
+  const mappings = channel?.id ? index?.channelMappings.get(channel.id) : undefined
+  const upstream = String(upstreamModel ?? '').trim()
+  const modelId = mappings ? mappings.get(upstream) ?? upstream : channelModelPricingId(channel, upstream)
   if (channelPrice) {
     return { source: 'channel', price: channelPrice, modelId, defaultPrice: null }
   }
-  const upstream = String(upstreamModel ?? '').trim()
-  const defaultPrice = findDefaultPriceForModel(
-    defaultPrices,
-    upstream,
-    modelId !== upstream ? modelId : null,
-  )
+  const defaultPrice = findDefaultPriceForModel(index?.defaultPrices ?? defaultPrices, upstream, modelId)
   if (defaultPrice) {
     return { source: 'default', price: defaultPrice, modelId, defaultPrice }
   }
@@ -221,11 +281,12 @@ export function resolveChannelModelPrice(
 export function resolveDisplayPriceSource(
   channel: PriceChannel | null | undefined,
   upstreamModels: string[] | null | undefined,
-  prices: ModelPrice[] | null | undefined,
+  prices: PriceInput,
   defaultPrices: ModelDefaultPrice[] = [],
 ): 'channel' | 'default' | 'mixed' | 'none' {
+  const index = isModelPriceIndex(prices) ? prices : createModelPriceIndex(prices, defaultPrices, channel ? [channel] : [])
   const sources = (Array.isArray(upstreamModels) ? upstreamModels : [])
-    .map((model) => resolveChannelModelPrice(channel, model, prices, defaultPrices).source)
+    .map((model) => resolveChannelModelPrice(channel, model, index).source)
   if (sources.length === 0 || sources.some((source) => source === 'none')) return 'none'
   if (sources.every((source) => source === 'channel')) return 'channel'
   if (sources.every((source) => source === 'default')) return 'default'
@@ -256,10 +317,11 @@ export function channelModelPriceOptions(
   const pricesByModel = new Map(
     pricesForChannel(prices, channelId).map((price) => [price.upstreamModel.trim(), price]),
   )
+  const defaultsByModel = indexDefaultPrices(defaultPrices)
   return (Array.isArray(channelModels) ? channelModels : []).map((model) => ({
     ...model,
     price: pricesByModel.get(String(model.id).trim()) || null,
-    defaultPrice: findDefaultPriceForModel(defaultPrices, model.id, model.canonicalModelId),
+    defaultPrice: findDefaultPriceForModel(defaultsByModel, model.id, model.canonicalModelId),
   }))
 }
 
@@ -272,10 +334,11 @@ export function isSamePriceTarget(price: ModelPrice | null | undefined, channelI
 /** Return the channel's upstream models that have no price record. */
 export function unpricedChannelModels(
   channel: PriceChannel | null | undefined,
-  prices: ModelPrice[] | null | undefined,
+  prices: PriceInput,
   defaultPrices: ModelDefaultPrice[] = [],
 ): string[] {
   if (!channel || !Array.isArray(channel.models)) return []
+  const index = isModelPriceIndex(prices) ? prices : createModelPriceIndex(prices, defaultPrices, [channel])
   const models = [
     ...new Set(
       channel.models
@@ -284,19 +347,20 @@ export function unpricedChannelModels(
         .filter(Boolean),
     ),
   ]
-  return models.filter((model) => resolveChannelModelPrice(channel, model, prices, defaultPrices).source === 'none')
+  return models.filter((model) => resolveChannelModelPrice(channel, model, index).source === 'none')
 }
 
 /** Build unpriced-model summaries keyed by channel id. Recomputed from current data. */
 export function channelPriceSummaries(
   channels: PriceChannel[] | null | undefined,
-  prices: ModelPrice[] | null | undefined,
+  prices: PriceInput,
   defaultPrices: ModelDefaultPrice[] = [],
 ): Map<string, { unpriced: string[], count: number }> {
-  const summaries = new Map()
+  const summaries = new Map<string, { unpriced: string[], count: number }>()
+  const index = isModelPriceIndex(prices) ? prices : createModelPriceIndex(prices, defaultPrices, channels)
   for (const channel of Array.isArray(channels) ? channels : []) {
     if (!channel?.id) continue
-    const unpriced = unpricedChannelModels(channel, prices, defaultPrices)
+    const unpriced = unpricedChannelModels(channel, index)
     summaries.set(channel.id, { unpriced, count: unpriced.length })
   }
   return summaries
