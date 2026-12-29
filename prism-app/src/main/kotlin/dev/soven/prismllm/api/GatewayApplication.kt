@@ -9,6 +9,7 @@ import dev.soven.prismllm.shared.error.ErrorEnvelope
 import dev.soven.prismllm.shared.error.GatewayError
 import dev.soven.prismllm.shared.error.GeminiErrorEnvelope
 import dev.soven.prismllm.shared.error.anthropicErrorType
+import dev.soven.prismllm.shared.error.badRequest
 import dev.soven.prismllm.shared.error.toAnthropicEnvelope
 import dev.soven.prismllm.shared.error.toEnvelope
 import dev.soven.prismllm.shared.error.toGeminiEnvelope
@@ -680,16 +681,9 @@ class GatewayApplication(
         runBlocking { runCatching { routeCandidateStats.refresh() } }
         val resumedJobs = if (config.iqTestEnabled) runBlocking { iqTestJobs.running() } else emptyList()
         runBlocking {
-            val storedCleanupEnabled = retentionSettingsRepository.loadCleanupEnabled()
-            if (storedCleanupEnabled != null) {
-                logRetentionService.setCleanupEnabled(storedCleanupEnabled)
-                logger.info("request log cleanup setting from database: {}", storedCleanupEnabled)
-            } else {
-                logger.info(
-                    "request log cleanup setting from environment: {}",
-                    logRetentionService.currentPolicy().cleanupEnabled,
-                )
-            }
+            val policy = retentionSettingsRepository.loadCleanupPolicy(config.retention) ?: config.retention
+            logRetentionService.updatePolicy(policy)
+            logger.info("request log cleanup policy: {}", policy)
             retentionSettingsRepository.loadRequestBodyLoggingEnabled()
             requestBodyCompressionService.markInterruptedOnStartup()
         }
@@ -963,15 +957,26 @@ class GatewayApplication(
         enabled: Boolean,
         requestBodyLoggingEnabled: Boolean? = null,
         requestBodyLogLimitKiB: Int? = null,
+        retentionDays: Int? = null,
+        dailyCleanupTime: String? = null,
+        dailyCleanupTimezone: String? = null,
     ) = logRetentionMutex.withLock {
+        val current = logRetentionService.currentPolicy()
+        val updated = try {
+            current.withCleanupSettings(enabled, retentionDays, dailyCleanupTime, dailyCleanupTimezone)
+        } catch (_: IllegalArgumentException) {
+            throw badRequest("invalid_daily_cleanup", "请填写有效的清理时间（HH:mm）和时区（如 Asia/Shanghai）")
+        }
         withContext(NonCancellable) {
             retentionSettingsRepository.saveSettings(
-                enabled,
+                updated,
                 requestBodyLoggingEnabled ?: retentionSettingsRepository.isRequestBodyLoggingEnabled(),
                 requestBodyLogLimitKiB,
+                updateRetentionDays = retentionDays != null,
             )
-            logRetentionService.setCleanupEnabled(enabled)
-            if (enabled) startLogRetentionJobLocked() else stopLogRetentionJobLocked()
+            if (!enabled || current.dailyCleanup != updated.dailyCleanup) stopLogRetentionJobLocked()
+            logRetentionService.updatePolicy(updated)
+            if (enabled) startLogRetentionJobLocked()
         }
     }
 

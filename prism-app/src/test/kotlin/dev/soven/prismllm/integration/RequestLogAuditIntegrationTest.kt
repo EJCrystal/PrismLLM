@@ -61,7 +61,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-private const val LATEST_MIGRATION_VERSION = 117
+private const val LATEST_MIGRATION_VERSION = 118
 
 /**
  * 数据面集成测试：真实 PostgreSQL、假上游、Ktor 测试宿主。
@@ -1700,7 +1700,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 Json.parseToJsonElement(disabled.bodyAsText()).jsonObject["cleanupEnabled"]!!.jsonPrimitive.boolean,
             )
             assertFalse(app.logRetentionService.scheduledCleanupRunning)
-            assertEquals(false, app.retentionSettingsRepository.loadCleanupEnabled())
+            assertEquals(false, app.retentionSettingsRepository.loadCleanupPolicy(app.config.retention)?.cleanupEnabled)
 
             app.requestLogRepository.insert(
                 requestLog(
@@ -1752,7 +1752,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 assertEquals(HttpStatusCode.OK, result.await().status)
             }
 
-            val persistedAfterConcurrentBatch = app.retentionSettingsRepository.loadCleanupEnabled()
+            val persistedAfterConcurrentBatch = app.retentionSettingsRepository.loadCleanupPolicy(app.config.retention)?.cleanupEnabled
             assertEquals(
                 app.logRetentionService.currentPolicy().cleanupEnabled,
                 persistedAfterConcurrentBatch,
@@ -1764,7 +1764,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
 
             assertEquals(HttpStatusCode.OK, setCleanup(true).status)
 
-            val persisted = app.retentionSettingsRepository.loadCleanupEnabled()
+            val persisted = app.retentionSettingsRepository.loadCleanupPolicy(app.config.retention)?.cleanupEnabled
             assertEquals(true, persisted)
             assertEquals(true, app.logRetentionService.currentPolicy().cleanupEnabled)
             assertEquals(app.logRetentionService.scheduledCleanupRunning, persisted)

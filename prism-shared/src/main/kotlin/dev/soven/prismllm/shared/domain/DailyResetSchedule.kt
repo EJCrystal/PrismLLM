@@ -59,11 +59,13 @@ fun dailyQuotaPeriod(
 fun nextDailyQuotaReset(
     epochMillis: Long,
     schedule: DailyResetSchedule = DailyResetSchedule(),
-): Long {
-    val zone = schedule.timezone
-    var nextDate = quotaWindowStartDate(epochMillis, schedule).plusDays(1)
+): Long = schedule.nextOccurrenceAfter(epochMillis)
+
+/** 按当地日历计算下一个执行时刻，夏令时切换时一天不一定是 24 小时。 */
+fun DailyResetSchedule.nextOccurrenceAfter(epochMillis: Long): Long {
+    var nextDate = quotaWindowStartDate(epochMillis, this).plusDays(1)
     while (true) {
-        val boundary = nextDate.atTime(schedule.time).atZone(zone).toInstant().toEpochMilli()
+        val boundary = nextDate.atTime(time).atZone(timezone).toInstant().toEpochMilli()
         if (boundary > epochMillis) return boundary
         nextDate = nextDate.plusDays(1)
     }

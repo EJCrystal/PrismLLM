@@ -1607,7 +1607,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
             val channels = app.channelHealthRepository.listHealthChannelOverviews()
             val enabled = channels.associate { it.id to it.enabled }
             val credentials = channels.associate { it.id to it.routableCredentials }
-            val retention = app.config.retention.retentionDays
+            val retention = app.logRetentionService.currentPolicy().retentionDays
             fun cooldowns() = channels.associate { channel ->
                 channel.id to app.candidateCooldown.channelCooldownSummary(
                     channel.id, channel.keys.map { it.id to it.models },
@@ -1677,7 +1677,7 @@ fun Route.adminRoutes(app: GatewayApplication) {
                     dev.soven.prismllm.requestlog.domain.HealthChannelSubject(
                         channel.id, channel.enabled, channel.keys.associate { it.id to it.name },
                     ),
-                    app.config.retention.retentionDays, availability, now = now,
+                    app.logRetentionService.currentPolicy().retentionDays, availability, now = now,
                     cooldown = app.candidateCooldown.channelCooldownSummary(
                         channel.id,
                         channel.keys.map { it.id to it.models.filter(models::contains) },

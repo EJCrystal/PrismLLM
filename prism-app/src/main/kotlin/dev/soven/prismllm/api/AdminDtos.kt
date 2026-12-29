@@ -46,6 +46,7 @@ import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
 import dev.soven.prismllm.requestlog.domain.CleanupResult
 import dev.soven.prismllm.requestlog.domain.RetentionPolicy
+import dev.soven.prismllm.requestlog.domain.retentionCutoff
 import dev.soven.prismllm.requestlog.domain.UsageGroup
 import dev.soven.prismllm.requestlog.domain.UsageReport
 import dev.soven.prismllm.requestlog.domain.UsageTotal
@@ -741,6 +742,8 @@ data class RetentionPolicyResponse(
     val requestBodyLoggingEnabled: Boolean = false,
     val requestBodyLogLimitKiB: Int = 64,
     val cleanupIntervalMs: Long,
+    val dailyCleanupTime: String?,
+    val dailyCleanupTimezone: String?,
     val cutoff: Long,
 )
 
@@ -749,6 +752,10 @@ data class UpdateRetentionPolicyRequest(
     val cleanupEnabled: Boolean,
     val requestBodyLoggingEnabled: Boolean? = null,
     val requestBodyLogLimitKiB: Int? = null,
+    val retentionDays: Int? = null,
+    // 省略时保留原计划；空字符串切回间隔清理。
+    val dailyCleanupTime: String? = null,
+    val dailyCleanupTimezone: String? = null,
 )
 
 @Serializable
@@ -869,7 +876,9 @@ fun RetentionPolicy.toResponse(
     requestBodyLoggingEnabled = requestBodyLoggingEnabled,
     requestBodyLogLimitKiB = requestBodyLogLimitKiB,
     cleanupIntervalMs = cleanupIntervalMs,
-    cutoff = now - retentionDays * 86_400_000L,
+    dailyCleanupTime = dailyCleanupTime,
+    dailyCleanupTimezone = dailyCleanupTimezone,
+    cutoff = retentionCutoff(now, retentionDays),
 )
 
 fun CleanupResult.toResponse() = CleanupResultResponse(deleted, cutoff)

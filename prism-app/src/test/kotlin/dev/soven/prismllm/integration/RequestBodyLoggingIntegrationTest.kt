@@ -26,6 +26,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.sql.DriverManager
+import java.time.LocalTime
+import java.time.ZoneId
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -283,7 +285,90 @@ class RequestBodyLoggingIntegrationTest : GatewayIntegrationTestBase() {
             startApplication()
             assertTrue(app.retentionSettingsRepository.isRequestBodyLoggingEnabled())
             assertEquals(128 * 1024, app.retentionSettingsRepository.requestBodyLogLimitBytes())
+            // 旧版只改开关和正文大小，不应把启动时的默认天数固化到数据库。
+            val defaults = app.config.retention.copy(retentionDays = 14)
+            assertEquals(14, app.retentionSettingsRepository.loadCleanupPolicy(defaults)?.retentionDays)
             assertEquals(true, app.retentionSettingsRepository.loadRequestBodyLoggingEnabled())
+        }
+    }
+
+    @Test
+    fun adminRetentionScheduleSurvivesRestartAndManualCleanupUsesSavedDays() = runBlocking {
+        val zone = "Asia/Shanghai"
+        val time = LocalTime.now(ZoneId.of(zone)).plusHours(6).withSecond(0).withNano(0).toString()
+        val now = System.currentTimeMillis()
+        app.requestLogRepository.insert(requestLog("expired", now - 8 * 86_400_000L).copy(requestBody = "old"))
+        app.requestLogRepository.insert(requestLog("kept", now - 6 * 86_400_000L).copy(requestBody = "new"))
+        val records = app.requestLogRepository.list(10).associateBy(RequestLogRecord::requestId)
+        val expiredId = records.getValue("expired").id!!
+        val keptId = records.getValue("kept").id!!
+        testApplication {
+            application { app.install(this) }
+            val admin = jsonClient()
+            val (cookie, csrf) = admin.loginAdmin()
+            suspend fun save(payload: String) = admin.put("/admin/api/request-log-retention") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }
+
+            val saved = save("""{"cleanupEnabled":true,"retentionDays":7,"dailyCleanupTime":"$time","dailyCleanupTimezone":"$zone"}""")
+            assertEquals(HttpStatusCode.OK, saved.status)
+            val policy = Json.parseToJsonElement(saved.bodyAsText()).jsonObject
+            assertEquals("7", policy.getValue("retentionDays").jsonPrimitive.content)
+            assertEquals(time, policy.getValue("dailyCleanupTime").jsonPrimitive.content)
+            assertEquals(zone, policy.getValue("dailyCleanupTimezone").jsonPrimitive.content)
+            assertTrue(app.logRetentionService.scheduledCleanupRunning)
+            val invalidUpdates = listOf(
+                """{"cleanupEnabled":false,"retentionDays":0}""",
+                """{"cleanupEnabled":false,"retentionDays":3651}""",
+                """{"cleanupEnabled":false,"dailyCleanupTime":"24:00"}""",
+                """{"cleanupEnabled":false,"dailyCleanupTime":"03:00","dailyCleanupTimezone":"Invalid/Zone"}""",
+                """{"cleanupEnabled":false,"dailyCleanupTime":"03:00","dailyCleanupTimezone":"  "}""",
+                """{"cleanupEnabled":false,"dailyCleanupTimezone":"UTC"}""",
+            )
+            for (payload in invalidUpdates) {
+                assertEquals(HttpStatusCode.BadRequest, save(payload).status, payload)
+            }
+            assertTrue(app.logRetentionService.scheduledCleanupRunning)
+            assertEquals(HttpStatusCode.OK, save("""{"cleanupEnabled":true}""").status)
+        }
+
+        app.close()
+        app = GatewayApplication(config())
+        testApplication {
+            application { app.install(this) }
+            val admin = jsonClient()
+            val (cookie, csrf) = admin.loginAdmin()
+            val loaded = admin.get("/admin/api/request-log-retention") { header(HttpHeaders.Cookie, cookie) }
+            val policy = Json.parseToJsonElement(loaded.bodyAsText()).jsonObject
+            assertEquals("7", policy.getValue("retentionDays").jsonPrimitive.content)
+            assertEquals(time, policy.getValue("dailyCleanupTime").jsonPrimitive.content)
+            assertEquals(zone, policy.getValue("dailyCleanupTimezone").jsonPrimitive.content)
+            assertTrue(app.logRetentionService.scheduledCleanupRunning)
+            assertEquals("old", app.requestLogRepository.findRequestBody(expiredId))
+
+            val manual = admin.post("/admin/api/request-log-retention/cleanup") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+            }
+            assertEquals(HttpStatusCode.OK, manual.status)
+            assertNull(app.requestLogRepository.findRequestBody(expiredId))
+            assertEquals("new", app.requestLogRepository.findRequestBody(keptId))
+            assertEquals(listOf("kept"), app.requestLogRepository.list(10).map { it.requestId })
+
+            val interval = admin.put("/admin/api/request-log-retention") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"cleanupEnabled":false,"dailyCleanupTime":""}""")
+            }
+            assertEquals(HttpStatusCode.OK, interval.status)
+            assertFalse(app.logRetentionService.scheduledCleanupRunning)
+            val stored = app.retentionSettingsRepository.loadCleanupPolicy(app.config.retention)!!
+            assertNull(stored.dailyCleanup)
+            assertEquals(7, stored.retentionDays)
         }
     }
 

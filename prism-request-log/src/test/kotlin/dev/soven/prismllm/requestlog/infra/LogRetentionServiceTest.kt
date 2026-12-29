@@ -2,6 +2,8 @@ package dev.soven.prismllm.requestlog.infra
 
 import dev.soven.prismllm.requestlog.domain.CleanupResult
 import dev.soven.prismllm.requestlog.domain.RetentionPolicy
+import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,6 +22,61 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class LogRetentionServiceTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `daily cleanup waits for local time and applies live retention without an extra run`() = runTest {
+        val cutoffs = mutableListOf<Long>()
+        val day = 86_400_000L
+        val service = LogRetentionService(
+            deleteBatch = { cutoff, _ ->
+                cutoffs += cutoff
+                CleanupResult(0, cutoff)
+            },
+            policy = RetentionPolicy(
+                retentionDays = 7,
+                dailyCleanup = parseDailyResetSchedule("Asia/Shanghai", "08:01"),
+            ),
+            // Unix epoch is 08:00 in Shanghai.
+            now = { testScheduler.currentTime },
+        )
+        val job = assertNotNull(service.start(this))
+        testScheduler.advanceTimeBy(60_000)
+        assertTrue(cutoffs.isEmpty())
+        testScheduler.runCurrent()
+        assertEquals(listOf(60_000 - 7 * day), cutoffs)
+
+        service.updatePolicy(service.currentPolicy().copy(retentionDays = 2))
+        testScheduler.advanceTimeBy(day)
+        assertEquals(1, cutoffs.size)
+        testScheduler.runCurrent()
+        assertEquals(listOf(60_000 - 7 * day, 60_000 - day), cutoffs)
+        job.cancelAndJoin()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `rescheduling after todays time cancels the previous wakeup and waits until tomorrow`() = runTest {
+        val times = mutableListOf<Long>()
+        val service = LogRetentionService(
+            deleteBatch = { cutoff, _ ->
+                times += testScheduler.currentTime
+                CleanupResult(0, cutoff)
+            },
+            policy = RetentionPolicy(dailyCleanup = parseDailyResetSchedule("UTC", "00:02")),
+            now = { testScheduler.currentTime },
+        )
+        val first = assertNotNull(service.start(this))
+        testScheduler.advanceTimeBy(60_000)
+        first.cancelAndJoin()
+        service.updatePolicy(service.currentPolicy().copy(dailyCleanup = parseDailyResetSchedule("UTC", "00:00")))
+        val second = assertNotNull(service.start(this))
+        testScheduler.advanceTimeBy(86_400_000 - 60_000L)
+        assertTrue(times.isEmpty())
+        testScheduler.runCurrent()
+        assertEquals(listOf(86_400_000L), times)
+        second.cancelAndJoin()
+    }
+
     @Test
     fun `cleans in batches until a short page`() = runBlocking {
         val cutoff = 1_000L

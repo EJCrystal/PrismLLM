@@ -830,7 +830,18 @@ export interface RetentionPolicy {
   requestBodyLoggingEnabled: boolean
   requestBodyLogLimitKiB: number
   cleanupIntervalMs: number
+  dailyCleanupTime?: string | null
+  dailyCleanupTimezone?: string | null
   cutoff: number
+}
+
+export interface UpdateRetentionPolicy {
+  cleanupEnabled: boolean
+  requestBodyLoggingEnabled: boolean
+  requestBodyLogLimitKiB?: number
+  retentionDays?: number
+  dailyCleanupTime?: string
+  dailyCleanupTimezone?: string
 }
 
 export interface CleanupResult {
