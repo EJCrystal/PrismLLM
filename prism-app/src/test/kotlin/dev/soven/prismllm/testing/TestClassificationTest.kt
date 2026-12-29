@@ -134,6 +134,7 @@ class TestClassificationTest {
             "IqTestJobPersistenceIntegrationTest" to setOf("shard-3"),
             "KeyAutoDisableIntegrationTest" to setOf("shard-3", "channel"),
             "ModelCredentialRoutesIntegrationTest" to setOf("shard-4", "channel"),
+            "NativeChatFallbackIntegrationTest" to setOf("shard-4", "channel", "protocol"),
             "NotificationIntegrationTest" to setOf("shard-4", "channel"),
             "PricingIntegrationTest" to setOf("shard-4"),
             "ProtocolBaseUrlForwardingIntegrationTest" to setOf("shard-2", "channel", "protocol"),

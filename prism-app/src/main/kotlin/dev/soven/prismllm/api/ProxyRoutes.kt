@@ -50,6 +50,7 @@ import dev.soven.prismllm.shared.error.badRequest
 import dev.soven.prismllm.shared.error.notFound
 import dev.soven.prismllm.shared.error.serviceUnavailable
 import dev.soven.prismllm.shared.error.unauthorized
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -57,6 +58,7 @@ import io.ktor.server.request.contentLength
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -79,6 +81,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okio.utf8Size
 import org.slf4j.LoggerFactory
 
 private val proxyLogger = LoggerFactory.getLogger("dev.soven.prismllm.api.ProxyRoutes")
@@ -541,6 +544,7 @@ internal suspend fun handleProxyRequest(
                 )
                 // 请求级归属只随实际发出的尝试切换，后续本地跳过的候选只记入明细。
                 lastAttempt = attempt
+                lastError = null
                 attemptEvents += attempt
                 state.liveTrace?.attemptFinished(attempt, addUsage(state.usage, state.attemptUsage))
                 app.routeCandidateStats.record(attempt, stream)
@@ -938,6 +942,31 @@ internal suspend fun handleProxyRequest(
             retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
             retryReason = error.code
         }
+        // 备用候选可能全在本地被跳过。此时只补交最后一次真实调用的原生响应，不重复结算。
+        val chatBody = state.retryChatBody
+        val chatError = lastError
+        if (chatBody != null && chatError != null && !state.committed && !call.response.isCommitted) {
+            currentCoroutineContext().ensureActive()
+            val attempt = checkNotNull(lastAttempt)
+            statusCode = checkNotNull(attempt.statusCode)
+            val contentType = if (stream) ContentType.Text.EventStream else ContentType.Application.Json
+            try {
+                withTimeout(remainingMs(deadlineNanos)) {
+                    state.markChatFailed(chatError)
+                    state.committed = true
+                    call.respondText(chatBody, contentType, HttpStatusCode.fromValue(statusCode))
+                    if (stream) state.liveTrace?.streamProgress(chatBody.utf8Size())
+                }
+            } catch (e: Exception) {
+                if (e.isClientDisconnect()) throw clientDisconnected()
+                throw e
+            }
+            val delivered = attempt.copy(committed = true, errorCode = state.errorCode, retryable = false)
+            attemptEvents[attemptEvents.indexOf(attempt)] = delivered
+            lastAttempt = delivered
+            state.liveTrace?.attemptFinished(delivered, state.usage)
+            return
+        }
         if (lastError == null && keyOutcomePending) {
             throw serviceUnavailable("key_outcome_pending", "密钥结果待确认，请稍后重试", 1000)
         }
@@ -1286,6 +1315,9 @@ internal class ProxyState {
     /** 本次尝试的上游响应自报模型。 */
     var upstreamReportedModel: String? = null
     var upstreamCallStarted = false
+    /** 仅供当前请求在候选耗尽时交付，不能作为诊断正文写入日志。 */
+    var retryChatBody: String? = null
+
     var streamError: GatewayError? = null
     var hasResponsesJsonOutcome = false
     var hasIncompleteResponsesCompletion = false
@@ -1296,6 +1328,13 @@ internal class ProxyState {
     var upstreamErrorBody: String? = null
     var liveTrace: RoutingLiveTraceHandle? = null
     var passthroughBody: ByteArray? = null
+
+    fun beginUpstreamCall(candidate: RouteCandidate, protocol: GatewayProtocol) {
+        upstreamCallStarted = true
+        // 仅在实际发出下一次请求时丢弃上一次的响应，本地预检失败仍可交付。
+        retryChatBody = null
+        liveTrace?.attemptStarted(candidate, protocol.value, usage)
+    }
 }
 
 internal suspend fun authenticate(

@@ -45,8 +45,7 @@ internal suspend fun proxyJson(
     try {
         withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy, prepared.passthrough) { egressClient ->
-                state.upstreamCallStarted = true
-                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
+                state.beginUpstreamCall(candidate, upstreamProtocol)
                 egressClient.preparePost(prepared.upstreamUrl) {
                     applyPreparedRequest(prepared, call, upstreamProtocol, traceparent, stream = false)
                 }.execute { response ->
@@ -81,10 +80,11 @@ internal suspend fun proxyJson(
                     state.attemptUsage = parsedUsage
                     state.liveTrace?.updateUsage(addUsage(state.usage, parsedUsage))
                     if (upstreamProtocol == GatewayProtocol.CHAT_COMPLETIONS && json != null) {
-                        chatEnvelopeError(json, retryAfterMillis(response.headers[HttpHeaders.RetryAfter]))?.let { error ->
+                        chatEnvelopeError(json, retryAfterMillis(response.headers[HttpHeaders.RetryAfter]), text)?.let { error ->
                             handleChatError(
                                 app, candidate, state, error,
                                 canFailOver = allowUpstreamErrorFailover, convertJson = protocol != upstreamProtocol,
+                                onRetry = { preserveBody -> if (preserveBody) text else null },
                             )
                         }
                     }

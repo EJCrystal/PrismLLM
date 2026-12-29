@@ -46,6 +46,20 @@ class ProtocolStreamCompatibilityTest {
     }
 
     @Test
+    fun whitespaceLinesAndIndentedDataNamesDoNotSplitOrExtendEvents() {
+        val converter = ChatCompletionToResponses.streamConverter("public")
+        val lines = listOf(
+            """data: {"type":"response.output_text.delta",""",
+            " ", "\t", " data: [DONE]", "\tdata: ignored",
+            """data: "delta":"hello"}""",
+        )
+        for (line in lines) assertTrue(converter.feed(line).isEmpty())
+        val output = events(converter.feed(""))
+        assertFalse(converter.failed)
+        assertEquals("hello", output.single().array("choices").single().jsonObject["delta"]!!.jsonObject.string("content"))
+    }
+
+    @Test
     fun `chat tool indexes are dense and stable across sparse upstream blocks`() {
         listOf(GatewayProtocol.MESSAGES, GatewayProtocol.RESPONSES).forEach { source ->
             val converter = ProtocolConverterRegistry.get(GatewayProtocol.CHAT_COMPLETIONS, source).streamConverter("public")

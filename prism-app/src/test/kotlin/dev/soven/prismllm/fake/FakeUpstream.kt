@@ -209,15 +209,29 @@ class FakeUpstream {
         if (respondKeyHealth(call, scenario)) return
 
         when (scenario) {
-            "chat-error", "chat-error-after-content" -> {
+            "chat-error-with-usage" -> {
+                if (stream) {
+                    call.respondBytesWriter(ContentType.Text.EventStream) {
+                        writeFully(CHAT_ERROR_WITH_USAGE_SSE.toByteArray())
+                        flush()
+                    }
+                } else {
+                    call.respondText(CHAT_ERROR_WITH_USAGE_JSON, ContentType.Application.Json)
+                }
+                return
+            }
+            "chat-error", "chat-error-after-content", "chat-extension-error" -> {
+                val error = if (scenario == "chat-extension-error") {
+                    """{"vendor_marker": "stop_here","choices":[{"message":{"content":"generated_content"}}],"error":{"message":"upstream down","code":"upstream_down"}}"""
+                } else ERROR_500
                 if (stream) {
                     call.respondBytesWriter(ContentType.Text.EventStream) {
                         if (scenario == "chat-error-after-content") writeEvent(CHUNK_HEL)
-                        writeEvent(ERROR_500)
+                        writeEvent(error)
                         writeDone()
                     }
                 } else {
-                    call.respondText(ERROR_500, ContentType.Application.Json)
+                    call.respondText(error, ContentType.Application.Json)
                 }
                 return
             }
@@ -883,6 +897,15 @@ class FakeUpstream {
 
     companion object {
         private fun freePort(): Int = ServerSocket(0).use { it.localPort }
+
+        private const val CHAT_FAILURE = """{"message":"upstream down","code":"upstream_down"}"""
+        private const val CHAT_USAGE = """{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}"""
+        const val CHAT_ERROR_WITH_USAGE_JSON =
+            """{"vendor_marker": "保留原文","error":$CHAT_FAILURE,"usage":$CHAT_USAGE}"""
+        const val CHAT_ERROR_WITH_USAGE_SSE =
+            ": upstream\n\nid: failed-1\nevent: error\ndata: {\"vendor_marker\": \"保留原文\",\n" +
+                "data: \"error\":$CHAT_FAILURE}\n\n: ping\n\n: ping\n\n: ping\n\n: ping\n\n" +
+                "data: {\"choices\":[],\"usage\":$CHAT_USAGE}\n\ndata: [DONE]\n\n"
 
         private const val CHUNK_HEL =
             """{"id":"fake","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}"""

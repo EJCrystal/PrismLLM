@@ -31,6 +31,7 @@ import io.ktor.util.cio.ChannelWriteException
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.writeFully
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -45,11 +46,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import okio.utf8Size
 
 /** 转发流式响应，提交前保留候选切换能力，提交后只完成当前流。 */
 internal suspend fun proxyStream(
@@ -79,8 +82,7 @@ internal suspend fun proxyStream(
     try {
         withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy, prepared.passthrough) { egressClient ->
-                state.upstreamCallStarted = true
-                state.liveTrace?.attemptStarted(candidate, upstreamProtocol.value, null)
+                state.beginUpstreamCall(candidate, upstreamProtocol)
                 // 首数据预算从发出请求开始，包含等待 HTTP 响应头的时间。提交后只保留空闲与总超时。
                 val firstDataTimeout = launch(start = CoroutineStart.UNDISPATCHED) {
                     delay(app.config.firstTokenTimeoutMs)
@@ -128,7 +130,9 @@ internal suspend fun proxyStream(
                         if (next.separator) prefix.add("")
                     }
                     firstDataTimeout.cancelAndJoin()
-                    firstData.checkBeforeCommit(app, candidate, state, allowUpstreamErrorFailover)
+                    firstData.checkBeforeCommit(app, candidate, state, allowUpstreamErrorFailover) { preserveBody ->
+                        reader.captureChatError(prefix, firstData.source, state, deadlineNanos, preserveBody && converter == null)
+                    }
                     state.committed = true
                     state.statusCode = HttpStatusCode.OK.value
 
@@ -295,8 +299,7 @@ internal suspend fun proxyWebSocketTurn(
     val slot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
         withTimeout(remainingMs(deadlineNanos)) {
-            state.upstreamCallStarted = true
-            state.liveTrace?.attemptStarted(candidate, GatewayProtocol.RESPONSES.value, null)
+            state.beginUpstreamCall(candidate, GatewayProtocol.RESPONSES)
             turn.connection.exchange(turn, candidate, open = {
                 val fields = checkNotNull(prepared.passthrough)
                 val request = HttpRequestBuilder().apply {
@@ -349,6 +352,43 @@ private fun recordFirstToken(
     }
 }
 
+/** 首个错误事件已完整读取。只短暂收取随后的用量和结束帧，避免心跳流拖住下一候选。 */
+private suspend fun UpstreamSseReader.captureChatError(
+    prefix: SsePrefix,
+    first: UpstreamSseReader.Frame,
+    state: ProxyState,
+    deadlineNanos: Long,
+    preserveBody: Boolean,
+): String? {
+    val body = if (preserveBody) StringBuilder(": connected\n") else null
+    if (body != null) {
+        prefix.lines.forEach { body.appendLine(it) }
+        body.appendLine(first.raw).appendLine()
+    }
+    // 至多使用剩余预算的一成。心跳和空行只占用字节、时间预算，不挤占用量事件。
+    withTimeoutOrNull(minOf(100L, remainingMs(deadlineNanos) / 10)) {
+        var remainingBytes = 64 * 1024L
+        while (remainingBytes > 0) {
+            ensureActive()
+            val frame = try {
+                next()
+            } catch (e: GatewayError) {
+                if (e.code != "upstream_event_too_large") throw e
+                break
+            } catch (_: IOException) {
+                break
+            } ?: break
+            frame.event?.json?.let { state.recordStreamMetadata(it, GatewayProtocol.CHAT_COMPLETIONS) }
+            remainingBytes -= frame.raw.utf8Size() + if (frame.separator) 2 else 1
+            if (remainingBytes < 0) break
+            body?.appendLine(frame.raw)
+            if (frame.separator) body?.appendLine()
+            if (frame.event?.payload == "[DONE]") break
+        }
+    }
+    return body?.toString()
+}
+
 private fun ProxyState.recordStreamMetadata(json: JsonObject, protocol: GatewayProtocol) {
     extractReportedModel(protocol, json)?.let { upstreamReportedModel = it }
     val reported = when (protocol) {
@@ -371,7 +411,9 @@ private class StreamFrame(
 ) {
     val payload = source.event?.payload
     val json = source.event?.json
-    val chatError = if (protocol == GatewayProtocol.CHAT_COMPLETIONS && json != null) chatEnvelopeError(json, retryAfterMs) else null
+    val chatError = if (protocol == GatewayProtocol.CHAT_COMPLETIONS && json != null && payload != null) {
+        chatEnvelopeError(json, retryAfterMs, payload)
+    } else null
     val type = (json?.get("type") as? JsonPrimitive)?.contentOrNull
     val outcome = if (protocol == GatewayProtocol.RESPONSES) json?.let(ResponsesOutcome::fromEvent) else null
     val responsesFailed get() = outcome != null && outcome != ResponsesOutcome.COMPLETED
@@ -403,10 +445,11 @@ private class StreamFrame(
         candidate: RouteCandidate,
         state: ProxyState,
         canFailOver: Boolean,
+        onChatRetry: suspend (preserveBody: Boolean) -> String?,
     ) {
         val raw = when (protocol) {
             GatewayProtocol.CHAT_COMPLETIONS -> {
-                chatError?.let { handleChatError(app, candidate, state, it, canFailOver) }
+                chatError?.let { handleChatError(app, candidate, state, it, canFailOver, onRetry = onChatRetry) }
                 return
             }
             GatewayProtocol.RESPONSES -> responsesStreamPreCommitException(this, retryAfterMs) ?: return

@@ -15,6 +15,21 @@ import kotlin.test.assertNull
 @Tag("unit")
 class ProtocolLineReadTest {
     @Test
+    fun whitespaceAndIndentedFieldsStayInTheRawEventWithoutSplittingItsData() = runBlocking {
+        val raw = listOf(
+            "  ", "event: response.completed", "data: {\"a\":", " ", "\t",
+            " data: [DONE]", "\tdata: 1", "data: 2}",
+        ).joinToString("\n")
+        val reader = UpstreamSseReader(ByteReadChannel(raw + "\n\ndata: {}\n\n"), 64, 64)
+        val first = checkNotNull(reader.next())
+        assertEquals(raw, first.raw)
+        assertEquals("{\"a\":\n2}", first.event?.payload)
+        assertEquals("{\"a\":2}", first.event?.json.toString())
+        assertEquals("{}", reader.next()?.event?.payload)
+        assertNull(reader.next())
+    }
+
+    @Test
     fun multilineEventUsesUtf8PayloadLimitAndFlushesOnceAtEof() = runBlocking {
         val raw = "event: response.completed\ndata: {\"a\":\n: ping\ndata: \"中\"}"
         val limit = "{\"a\":\n\"中\"}".toByteArray().size

@@ -35,10 +35,10 @@ class SseEventBuffer(private val limit: Int) {
     }
 
     fun feed(line: String, parsed: JsonObject? = null): SseEvent? {
-        val trimmed = line.trim()
-        if (trimmed.isEmpty()) return finish()
-        if (!trimmed.startsWith("data:")) return null
-        val data = trimmed.removePrefix("data:").trimStart()
+        // 只有原始空行分隔事件，纯空白行和带缩进的字段名都应忽略。
+        if (line.isEmpty()) return finish()
+        if (!line.startsWith("data:")) return null
+        val data = line.removePrefix("data:").trim()
         val separator = if (pending) 1 else 0
         val remaining = limit - sizeBytes - separator
         if (data.length > remaining) throw SseEventTooLargeException()

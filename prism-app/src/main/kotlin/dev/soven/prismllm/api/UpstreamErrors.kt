@@ -108,8 +108,8 @@ private fun isUpstreamPseudo400(statusCode: Int, parsed: ParsedUpstreamError, bo
         targetMessage.contains("no available upstream")
 }
 
-/** 兼容 Chat 上游在 HTTP 200 返回的错误信封。只提取 error，避免把正常输出写进诊断。 */
-internal fun chatEnvelopeError(json: JsonObject, retryAfterMs: Long? = null): GatewayError? {
+/** Chat 的 HTTP 200 错误信封按原文匹配密钥规则，错误分类和诊断只读取 error。 */
+internal fun chatEnvelopeError(json: JsonObject, retryAfterMs: Long?, rawBody: String): GatewayError? {
     val error = json["error"]?.takeUnless { it == JsonNull } ?: return null
     val fields = error as? JsonObject
     fun field(name: String) = (fields?.get(name) as? JsonPrimitive)?.contentOrNull?.lowercase()
@@ -129,7 +129,10 @@ internal fun chatEnvelopeError(json: JsonObject, retryAfterMs: Long? = null): Ga
         }
     val body = JsonObject(mapOf("error" to error)).toString()
     val retryAfter = retryAfterMs ?: if (status == 429) parseRateLimitResetMs(body) else null
-    return upstreamException(HttpStatusCode.fromValue(status), body, retryAfter, GatewayProtocol.CHAT_COMPLETIONS)
+    return upstreamException(
+        HttpStatusCode.fromValue(status), body, retryAfter, GatewayProtocol.CHAT_COMPLETIONS,
+        ruleBody = rawBody,
+    )
 }
 
 /** 原生响应没有可重试候选时照常交付错误信封，按失败结算。 */
@@ -140,14 +143,21 @@ internal suspend fun handleChatError(
     error: GatewayError,
     canFailOver: Boolean,
     convertJson: Boolean = false,
+    onRetry: (suspend (preserveBody: Boolean) -> String?)? = null,
 ) {
     val (resolved, action) = resolveRequestRuleAction(app, candidate, error, state)
-    if (!state.committed && (convertJson || action == KeyRuleRequestAction.FAILOVER || (canFailOver && resolved.retryable))) {
+    val forced = action == KeyRuleRequestAction.FAILOVER
+    if (!state.committed && (convertJson || forced || (canFailOver && resolved.retryable))) {
+        state.retryChatBody = onRetry?.invoke(!convertJson && !forced)
         throw resolved
     }
-    state.errorCode = "chat_failed"
-    state.streamError = resolved
-    state.upstreamErrorBody = resolved.upstreamDiagnosticBody
+    state.markChatFailed(resolved)
+}
+
+internal fun ProxyState.markChatFailed(error: GatewayError) {
+    errorCode = "chat_failed"
+    streamError = error
+    upstreamErrorBody = error.upstreamDiagnosticBody
 }
 
 internal fun upstreamException(
@@ -156,6 +166,7 @@ internal fun upstreamException(
     retryAfterMs: Long?,
     protocol: GatewayProtocol,
     allowNativeMessagesError: Boolean = true,
+    ruleBody: String? = null,
 ): GatewayError {
     val nativeResponseBody = body.takeIf {
         (allowNativeMessagesError && protocol == GatewayProtocol.MESSAGES && isAnthropicErrorBody(it)) ||
@@ -183,6 +194,7 @@ internal fun upstreamException(
     }
     val retryable = isPseudo400 || shapeRefused || status.value == 429 || status.value >= 500 ||
         status.value == 401 || status.value == 403 || status.value == 404
+    val diagnosticBody = body.take(MAX_KEY_MATCH_BODY_CHARS)
     return GatewayError(
         status = mapped,
         code = "upstream_error",
@@ -193,7 +205,8 @@ internal fun upstreamException(
         retryAfterMs = retryAfterMs.takeIf { retryable },
         upstreamStatus = status.value,
         nativeResponseBody = nativeResponseBody.takeUnless { isPseudo400 },
-        upstreamErrorBody = body.take(MAX_KEY_MATCH_BODY_CHARS),
+        upstreamErrorBody = ruleBody?.take(MAX_KEY_MATCH_BODY_CHARS) ?: diagnosticBody,
+        upstreamDiagnosticBody = diagnosticBody,
         shapeRefused = shapeRefused,
     )
 }

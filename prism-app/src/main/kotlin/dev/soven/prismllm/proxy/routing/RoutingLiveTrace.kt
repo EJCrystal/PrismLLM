@@ -723,8 +723,8 @@ internal class RoutingLiveTraceStore(
                         it.upstreamModel == record.upstreamModel
                 }
                 ?: return@update false
-            val now = clock()
-            attempt.finishedAt = now
+            // 后续本地候选跳过后补交已收到的响应，仍保留上游实际完成时间。
+            if (attempt.finishedAt == null) attempt.finishedAt = clock()
             attempt.eventSeq = ++eventSequence
             attempt.elapsedMs = record.elapsedMs
             attempt.firstTokenMs = record.firstTokenMs

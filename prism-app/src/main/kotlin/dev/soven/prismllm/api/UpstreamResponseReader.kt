@@ -82,7 +82,7 @@ internal class UpstreamSseReader(
     suspend fun next(idleTimeoutMs: Long? = null): Frame? {
         val first = readLine(idleTimeoutMs) ?: return null
         // 独立心跳立即转发，空行仍计入首数据前的字节预算。
-        if (first.isBlank() || first.startsWith(':')) return Frame(first, null, separator = false)
+        if (first.isEmpty() || first.startsWith(':')) return Frame(first, null, separator = false)
         try {
             var line = first
             var multiline: StringBuilder? = null
@@ -91,7 +91,7 @@ internal class UpstreamSseReader(
                 val event = data.feed(line)
                 if (event != null) return Frame(multiline?.toString() ?: first, event)
                 val next = readLine(idleTimeoutMs)
-                if (next == null || next.isBlank()) {
+                if (next == null || next.isEmpty()) {
                     val raw = multiline?.toString() ?: first
                     val complete = data.finish()
                     return Frame(raw, complete, separator = next != null || complete != null)
