@@ -101,16 +101,16 @@ class ChannelRepository(
         setOf(Channels.egressProxies, Channels.protocolBaseUrls, Channels.requestPassthrough,
             Channels.requestPassthroughHeaders, Channels.responsesWebSocket)
 
-    private fun channelRows() = Channels.select(channelReadColumns).where { Channels.kind eq "custom" }
+    private fun channelRows() = Channels.select(channelReadColumns).where { Channels.isCustom() }
 
     /** Health overview needs only channel identities and enabled state, never credentials or relations. */
     suspend fun listHealthChannels(): Map<String, Boolean> = suspendTransaction(database) {
-        Channels.select(Channels.id, Channels.enabled).where { Channels.kind eq "custom" }.toList()
+        Channels.select(Channels.id, Channels.enabled).where { Channels.isCustom() }.toList()
             .associate { row -> row[Channels.id] to row[Channels.enabled] }
     }
 
     suspend fun listNames(): Map<String, String> = suspendTransaction(database) {
-        Channels.select(Channels.id, Channels.name).where { Channels.kind eq "custom" }.associate { it[Channels.id] to it[Channels.name] }
+        Channels.select(Channels.id, Channels.name).where { Channels.isCustom() }.associate { it[Channels.id] to it[Channels.name] }
     }
 
     suspend fun list(): List<ChannelRecord> = suspendTransaction(database) {
@@ -380,7 +380,7 @@ class ChannelRepository(
     }
 
     suspend fun delete(id: String): Boolean = suspendTransaction(database) {
-        Channels.deleteWhere { (Channels.id eq id) and (Channels.kind eq "custom") } > 0
+        Channels.deleteWhere { (Channels.id eq id) and Channels.isCustom() } > 0
     }
 
     suspend fun updateQuota(
@@ -389,7 +389,7 @@ class ChannelRepository(
         credential: EncryptedCredential? = null,
         clearCredential: Boolean = false,
     ): ChannelRecord? = suspendTransaction(database) {
-        val changed = Channels.update({ (Channels.id eq id) and (Channels.kind eq "custom") }) {
+        val changed = Channels.update({ (Channels.id eq id) and Channels.isCustom() }) {
             it[quotaSettings] = Json.encodeToString(settings)
             it.setQuotaCredential(credential, clearCredential)
             it[updatedAt] = System.currentTimeMillis()

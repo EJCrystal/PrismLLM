@@ -140,6 +140,7 @@ internal class UsageReportReader(
         val firstTokenSum = result.getLong("first_token_sum")
         val firstTokenCount = result.getLong("first_token_count")
         val totalMsSum = result.getLong("total_ms_sum")
+        val totalMsCount = result.getLong("total_ms_count")
         val cost: BigDecimal? = result.getBigDecimal("cost_amount")
         val covered = result.getBoolean("covered")
     }
@@ -163,6 +164,7 @@ internal class UsageReportReader(
                 sum(first_token_ms) as first_token_sum,
                 count(first_token_ms) as first_token_count,
                 sum(total_ms) as total_ms_sum,
+                count(total_ms) as total_ms_count,
                 bool_and($completePrice and $tokenTotal is not null) as covered
             from request_logs where ${filter.sql}
             group by grouping sets ((client_key_id), (channel_id), (upstream_model), (channel_key_id), (protocol))
@@ -184,6 +186,7 @@ internal class UsageReportReader(
         return groups.map { (id, grouped) ->
             val requests = grouped.sumOf { it.requests }
             val firstCount = grouped.sumOf { it.firstTokenCount }
+            val totalCount = grouped.sumOf { it.totalMsCount }
             UsageGroup(
                 id = id,
                 name = currentNames[id]?.takeIf(String::isNotBlank)
@@ -198,8 +201,7 @@ internal class UsageReportReader(
                 totalTokens = grouped.sumOf { it.tokens },
                 failovers = grouped.sumOf { it.failovers },
                 avgFirstTokenMs = if (firstCount > 0) grouped.sumOf { it.firstTokenSum } / firstCount else null,
-                // V1 起 total_ms 为 NOT NULL，包含 0 毫秒请求，样本数等于合并后的请求数。
-                avgTotalMs = grouped.sumOf { it.totalMsSum } / requests,
+                avgTotalMs = if (totalCount > 0) grouped.sumOf { it.totalMsSum } / totalCount else null,
                 costUsd = grouped.mapNotNull { it.cost }.reduceOrNull(BigDecimal::add),
                 costCoverageComplete = grouped.all { it.covered },
             )

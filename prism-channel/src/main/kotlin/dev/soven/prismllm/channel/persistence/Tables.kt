@@ -2,6 +2,7 @@ package dev.soven.prismllm.channel.persistence
 
 import org.jetbrains.exposed.v1.core.ReferenceOption
 import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.eq
 
 /**
  * 渠道表。
@@ -35,6 +36,9 @@ object Channels : Table("channels") {
     val modelMappingRevision = long("model_mapping_revision").default(0)
     val createdAt = long("created_at")
     val updatedAt = long("updated_at")
+
+    /** 旧订阅专用 provider 渠道只保留历史数据，渠道目录、路由与密钥额度共用此条件。 */
+    internal fun isCustom() = kind eq "custom"
 
     override val primaryKey = PrimaryKey(id)
 }

@@ -40,7 +40,7 @@ class ChannelKeyDailyUsageRepository(private val database: Database) : ChannelKe
                 ChannelKeyRateLimits.dailyRequestLimit, ChannelKeyRateLimits.dailyTokenLimit, ChannelKeyRateLimits.dailyUsdLimit,
                 ChannelKeyRateLimits.dailyResetTimezone, ChannelKeyRateLimits.dailyResetTime,
             )
-            .where { (ChannelKeys.id eq keyId) and (ChannelKeys.channelId eq channelId) and (Channels.kind eq "custom") }
+            .where { (ChannelKeys.id eq keyId) and (ChannelKeys.channelId eq channelId) and Channels.isCustom() }
             .singleOrNull() ?: return@suspendTransaction null
         val policy = if (row.getOrNull(ChannelKeyRateLimits.keyId) == null) {
             ChannelKeyRateLimitPolicy()
