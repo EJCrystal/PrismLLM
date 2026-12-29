@@ -141,6 +141,7 @@ class DurableWriteOutboxTest {
             inputPricePerMillion = BigDecimal("1"), outputPricePerMillion = BigDecimal("2"),
             cachedInputPricePerMillion = null, errorCode = null, failureStage = null,
             errorMessage = null, upstreamErrorCode = null, createdAt = 42,
+            reasoningMode = "ultra",
             requestBody = "sensitive prompt",
         )
         val first = DurableWriteOutbox(key, directory)

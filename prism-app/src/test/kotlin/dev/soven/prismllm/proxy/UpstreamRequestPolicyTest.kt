@@ -49,6 +49,24 @@ class UpstreamRequestPolicyTest {
     }
 
     @Test
+    fun nativeMultiAgentBetaHonorsChannelOverridesAndConnectionFiltering() {
+        fun resolve(protocol: GatewayProtocol, hop: Boolean = false, overrides: Map<String, String?> = emptyMap()) =
+            UpstreamRequestPolicy(
+                UpstreamRequestOverrides(), UpstreamRequestOverrides(headers = overrides), protocol, "bearer",
+                nativeResponsesHeaders = Headers.build {
+                    append("OpenAI-Beta", "responses_multi_agent=v1, unknown=2")
+                    if (hop) append("Connection", "keep-alive, OpenAI-Beta")
+                },
+            ).resolvedHeaders()["openai-beta"]
+        val responses = GatewayProtocol.RESPONSES
+        assertEquals("responses_multi_agent=v1", resolve(responses))
+        assertNull(resolve(responses, hop = true))
+        assertNull(resolve(GatewayProtocol.CHAT_COMPLETIONS))
+        assertNull(resolve(responses, overrides = mapOf("OpenAI-Beta" to null)))
+        assertEquals("custom", resolve(responses, overrides = mapOf("OpenAI-Beta" to "custom")))
+    }
+
+    @Test
     fun nativeCodexHeadersStayLiteralAndExplicitOverridesWin() {
         val literal = "\${threadId}"
         val incoming = Headers.build {

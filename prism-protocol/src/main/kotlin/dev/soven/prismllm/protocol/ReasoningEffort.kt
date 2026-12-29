@@ -7,10 +7,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
+data class RequestReasoning(val mode: ReasoningMode, val effort: String?, val validEffort: Boolean)
+
 /**
  * 从调用方请求中提取推理强度。
  *
- * Chat Completions 只读取顶层 `reasoning_effort`；Responses API 只读取 `reasoning.effort`；
+ * Chat Completions 读取顶层 `reasoning_effort`；Responses API 读取最近一次配置更新或顶层 `reasoning.effort`；
  * Messages 协议读取 `output_config.effort`、`thinking.effort`，或根据 `thinking.budget_tokens` 换算；
  * Gemini 协议读取 `generationConfig.thinkingConfig.thinkingLevel`。
  *
@@ -21,39 +23,52 @@ import kotlinx.serialization.json.contentOrNull
  */
 object ReasoningEffort {
     private const val MAX_LENGTH = 40
-    private val KNOWN_EFFORTS = setOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    val knownEfforts = setOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
     fun hasKnownRequestEffort(request: JsonObject, protocol: GatewayProtocol): Boolean =
-        explicitEffortFields(request, protocol).all { value ->
+        inspect(request, protocol).validEffort
+
+    fun fromRequest(request: JsonObject, protocol: GatewayProtocol): String? = inspect(request, protocol).effort
+
+    fun inspect(request: JsonObject, protocol: GatewayProtocol): RequestReasoning {
+        val settings = if (protocol == GatewayProtocol.RESPONSES) request.responsesReasoning() else null
+        val valid = explicitEffortFields(request, protocol, settings).all { value ->
             if (value == JsonNull) {
                 true
             } else {
                 val effort = (value as? JsonPrimitive)
                     ?.takeIf { it.isString }
                     ?.contentOrNull
-                effort != null && effort == effort.trim() && effort.lowercase() in KNOWN_EFFORTS
+                effort != null && effort == effort.trim() &&
+                    (effort.lowercase() in knownEfforts || ReasoningMode.effortAlias(effort, protocol) != null)
             }
         }
 
-    fun fromRequest(request: JsonObject, protocol: GatewayProtocol): String? {
         val raw = when (protocol) {
             GatewayProtocol.CHAT_COMPLETIONS -> request["reasoning_effort"]
-            GatewayProtocol.RESPONSES -> (request["reasoning"] as? JsonObject)?.get("effort")
+            GatewayProtocol.RESPONSES -> settings?.get("effort")
             GatewayProtocol.MESSAGES -> request.thinkingEffort()?.let { JsonPrimitive(it) }
             GatewayProtocol.GEMINI -> ((request["generationConfig"] as? JsonObject)
                 ?.get("thinkingConfig") as? JsonObject)?.get("thinkingLevel")
         }
-        return (raw as? JsonPrimitive)
+        val effort = (raw as? JsonPrimitive)
             ?.takeIf { it.isString }
             ?.contentOrNull
+            ?.takeUnless { ReasoningMode.effortAlias(it, protocol) != null }
             ?.trim()
             ?.take(MAX_LENGTH)
             ?.takeIf { it.isNotEmpty() }
+        return RequestReasoning(ReasoningMode.resolve(request, protocol, settings), effort, valid)
     }
 
-    private fun explicitEffortFields(request: JsonObject, protocol: GatewayProtocol): List<JsonElement> = when (protocol) {
+    private fun explicitEffortFields(
+        request: JsonObject, protocol: GatewayProtocol, settings: JsonObject?,
+    ): List<JsonElement> = when (protocol) {
         GatewayProtocol.CHAT_COMPLETIONS -> listOfNotNull(request["reasoning_effort"])
-        GatewayProtocol.RESPONSES -> listOfNotNull((request["reasoning"] as? JsonObject)?.get("effort"))
+        GatewayProtocol.RESPONSES -> listOfNotNull(
+            (request["reasoning"] as? JsonObject)?.get("effort"),
+            settings?.takeUnless { it === request["reasoning"] }?.get("effort"),
+        )
         GatewayProtocol.MESSAGES -> listOfNotNull(
             (request["output_config"] as? JsonObject)?.get("effort"),
             (request["thinking"] as? JsonObject)?.get("effort"),

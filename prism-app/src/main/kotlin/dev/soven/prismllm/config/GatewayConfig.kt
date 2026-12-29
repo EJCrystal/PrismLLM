@@ -72,6 +72,8 @@ data class GatewayConfig(
     val durableWriteDirectory: Path = Path.of("data/compensation"),
     /** 动态参考价目录。后台预热和按需查询使用同一个数据源。 */
     val modelPriceCatalogUrl: String = DEFAULT_MODEL_PRICE_CATALOG_URL,
+    /** 仅在部署方显式配置时覆盖 Persistent 请求的单次总超时。 */
+    val persistentTotalTimeoutMs: Long? = null,
 ) {
     companion object {
         internal const val DEFAULT_MODEL_PRICE_CATALOG_URL = "https://models.dev/catalog.json"
@@ -205,6 +207,13 @@ data class GatewayConfig(
                 firstTokenTimeoutMs = longValue("FIRST_TOKEN_TIMEOUT_MS", 120_000),
                 idleTimeoutMs = longValue("IDLE_TIMEOUT_MS", 60_000),
                 totalTimeoutMs = longValue("TOTAL_TIMEOUT_MS", 600_000),
+                persistentTotalTimeoutMs = env["PERSISTENT_TOTAL_TIMEOUT_MS"]?.takeIf { it.isNotBlank() }?.let {
+                    val timeout = it.toLongOrNull()
+                    require(timeout != null && timeout in 1..Long.MAX_VALUE / 1_000_000) {
+                        "PERSISTENT_TOTAL_TIMEOUT_MS 必须为可换算为纳秒的正整数"
+                    }
+                    timeout
+                },
                 maxAttempts = maxAttempts,
                 routingAffinity = RoutingAffinityConfig.fromEnv(env),
                 drainTimeoutMs = longValue("DRAIN_TIMEOUT_MS", 30_000),

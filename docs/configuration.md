@@ -43,6 +43,7 @@ openssl rand -base64 32
 | `FIRST_TOKEN_TIMEOUT_MS` | `120000` | 流式首数据等待超时（默认 120 秒；变量名沿用，不是等待有语义的文本 Token） |
 | `IDLE_TIMEOUT_MS` | `60000` | 流式传输空闲帧超时时间（默认 60 秒） |
 | `TOTAL_TIMEOUT_MS` | `600000` | 单请求总耗时上限（默认 10 分钟） |
+| `PERSISTENT_TOTAL_TIMEOUT_MS` | 沿用 `TOTAL_TIMEOUT_MS` | Persistent 单次 HTTP 请求或 WebSocket 单轮的总耗时上限（正整数，毫秒）。首数据和空闲超时仍然生效。较大的值会延长对并发名额的占用。 |
 | `MAX_ATTEMPTS` | `2` | 响应提交前最多尝试的候选上游数量；首数据触发提交后不再回退 |
 | `DRAIN_TIMEOUT_MS` | `30000` | 优雅停机的在途请求 Drain 等待预算（默认 30 秒；不含完整 server/队列/资源关闭耗时） |
 
@@ -106,7 +107,11 @@ openssl rand -base64 32
 
 ### Web 搜索代理
 
-启用后，网关会把 Responses 请求里的内置 `web_search` 改写成普通 `web_search` 函数工具，由网关调用搜索 API 代跑搜索，再以 `web_search_call` 返回给调用方。同时支持原生 Responses 与 Chat 的渠道也会改走该代理，保证配置搜索后端后内置 `web_search` 一定被执行；只支持 Responses 的渠道保持透传。`filters.allowed_domains` 会传给搜索后端并再次过滤结果；上游的 `refusal` 会保留为 Responses 拒绝内容项；流式请求在搜索和文本产出时增量发送事件。未启用时保留原有协议转换行为。
+启用搜索代理后，普通模式（`standard`）的 Responses 请求在支持 Chat 且未开启请求透传的渠道上使用网关代理，包括同时支持 Responses 与 Chat 的渠道。网关把内置 `web_search` 改写成函数工具，调用搜索后端，并以 `web_search_call` 返回结果。只支持 Responses 的渠道和开启请求透传的渠道仍由上游处理搜索。
+
+[Ultra 和 Persistent](api.md#推理强度与运行模式) 请求即使走双协议渠道，也会把 `web_search` 交给原生 Responses 上游，搜索能力取决于该上游。网关不会为这两种模式调用配置的搜索后端。
+
+使用网关代理时，网关会把 `filters.allowed_domains` 传给搜索后端并再次过滤结果，保留上游的 `refusal` 作为 Responses 拒绝内容项，并在流式请求中增量发送搜索和文本事件。未启用代理时保留原有协议转换行为。
 
 搜索后端可以在管理台「系统配置 → Web 搜索」中直接编辑，保存后立即生效，无需重启。下面的环境变量是该页面的默认值：管理台保存过设置后以管理台为准；管理台未保存的密钥或地址回退到环境变量。
 

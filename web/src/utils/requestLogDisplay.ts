@@ -1,3 +1,12 @@
+export function reasoningModeLabel(mode: string | null | undefined): string | null {
+  switch (mode) {
+    case 'standard': return 'Standard'
+    case 'ultra': return 'Ultra'
+    case 'persistent': return 'Persistent'
+    default: return null
+  }
+}
+
 export function reasoningEffortLabel(value: string | null | undefined): string {
   const normalized = String(value ?? '').trim().toLowerCase()
   return normalized || 'none'

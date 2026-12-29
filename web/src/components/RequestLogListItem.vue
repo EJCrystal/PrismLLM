@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { RequestLog } from '../types/api'
 import { formatCost, formatDuration, formatNumber, formatTime } from '../utils/format'
-import { requestLogOutcome, requestLogStatusLabel, requestLogTone, tokenUsageLabel, tokenUsageState } from '../utils/requestLogDisplay'
+import { reasoningModeLabel, requestLogOutcome, requestLogStatusLabel, requestLogTone, tokenUsageLabel, tokenUsageState } from '../utils/requestLogDisplay'
 import { shouldOpenRequestLog } from '../utils/requestLogQuery'
 import CopyButton from './CopyButton.vue'
 
@@ -18,7 +18,12 @@ function open(event: MouseEvent | KeyboardEvent) {
   <article class="log-card" :data-request-id="log.requestId" :class="[requestLogTone(log) ? 'log-row-' + requestLogTone(log) : '', { 'is-selected': active }]"
     :aria-current="active ? 'true' : undefined" :aria-label="log.alias + '，HTTP ' + log.statusCode" tabindex="0" @click="open" @keydown="open">
     <div class="log-card-heading">
-      <strong class="log-card-model" :title="log.alias">{{ log.alias }}</strong>
+      <strong class="log-card-model" :title="log.alias">
+        {{ log.alias }}
+        <span v-if="log.reasoningMode && log.reasoningMode !== 'standard'" class="reasoning-badge" title="请求推理模式">
+          {{ reasoningModeLabel(log.reasoningMode) }}
+        </span>
+      </strong>
       <span class="badge" :class="requestLogTone(log) === 'danger' ? 'danger' : requestLogTone(log) === 'warning' ? 'warning' : requestLogOutcome(log) === 'other' ? 'neutral' : 'success'">{{ log.statusCode }}</span>
       <span class="log-card-result">{{ requestLogStatusLabel(log) || (requestLogOutcome(log) === 'other' ? '其他结果' : '成功') }}</span>
     </div>

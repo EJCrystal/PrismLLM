@@ -133,6 +133,7 @@ class RequestLogRepository(
             it[cachedWriteTokens] = record.cachedWriteTokens
             it[reasoningTokens] = record.reasoningTokens
             it[reasoningEffort] = record.reasoningEffort
+            it[reasoningMode] = record.reasoningMode
             it[totalTokens] = record.totalTokens
             it[usageKnown] = record.usageKnown
             it[costAmount] = record.costAmount
@@ -384,7 +385,7 @@ class RequestLogRepository(
                 else sqlCondition("($outcomeSql) = ?", listOf(it))
         }
         filters.keyword?.takeIf { it.isNotEmpty() }?.let { keyword ->
-            val fields = "request_id, trace_id, alias, channel_id, channel_name, channel_key_name, upstream_model, protocol, upstream_protocol, status_code, error_code, error_message, failure_stage, upstream_error_code, reasoning_effort, client_key_name, client_ip, client_user_agent"
+            val fields = "request_id, trace_id, alias, channel_id, channel_name, channel_key_name, upstream_model, protocol, upstream_protocol, status_code, error_code, error_message, failure_stage, upstream_error_code, reasoning_effort, reasoning_mode, client_key_name, client_ip, client_user_agent"
             var matches = sqlCondition("strpos(lower(concat_ws(' ', $fields)), ?) > 0", listOf(keyword.lowercase()))
             listOf(RequestLogNameKind.CHANNEL to RequestLogs.channelId, RequestLogNameKind.CLIENT_KEY to RequestLogs.clientKeyId,
                 RequestLogNameKind.CHANNEL_KEY to RequestLogs.channelKeyId).forEach { (kind, column) ->
@@ -854,6 +855,7 @@ class RequestLogRepository(
         cachedWriteTokens = row[RequestLogs.cachedWriteTokens],
         reasoningTokens = row[RequestLogs.reasoningTokens],
         reasoningEffort = row[RequestLogs.reasoningEffort],
+        reasoningMode = row[RequestLogs.reasoningMode],
         totalTokens = row[RequestLogs.totalTokens],
         usageKnown = row[RequestLogs.usageKnown],
         costAmount = row[RequestLogs.costAmount],

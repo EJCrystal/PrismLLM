@@ -432,6 +432,7 @@ internal data class DurableRequestLog(
     val upstreamModel: String? = null, val protocol: String, val upstreamProtocol: String? = null, val stream: Boolean? = null,
     val statusCode: Int, val firstTokenMs: Long? = null, val totalMs: Long, val inputTokens: Long? = null,
     val outputTokens: Long? = null, val cachedTokens: Long? = null, val cachedWriteTokens: Long? = null,
+    val reasoningMode: String? = null,
     val reasoningTokens: Long? = null, val reasoningEffort: String? = null, val totalTokens: Long? = null,
     val usageKnown: Boolean, val costAmount: String? = null, val costCurrency: String? = null,
     val inputPricePerMillion: String? = null, val outputPricePerMillion: String? = null,
@@ -454,6 +455,7 @@ internal data class DurableRequestLog(
         errorCode, FailureStage.fromValue(failureStage), errorMessage, upstreamErrorCode, upstreamErrorBody, createdAt,
         upstreamAttempts, UpstreamAttemptCodec.decode(attemptsJson), pricingModelId, id, requestBody,
         requestBodySizeBytes, requestBodySizeExact, requestBodyCaptured, requestBodyTruncated,
+        reasoningMode = reasoningMode,
     )
 
     companion object {
@@ -469,6 +471,7 @@ internal data class DurableRequestLog(
             statusCode = record.statusCode, firstTokenMs = record.firstTokenMs, totalMs = record.totalMs,
             inputTokens = record.inputTokens, outputTokens = record.outputTokens, cachedTokens = record.cachedTokens,
             cachedWriteTokens = record.cachedWriteTokens, reasoningTokens = record.reasoningTokens,
+            reasoningMode = record.reasoningMode,
             reasoningEffort = record.reasoningEffort, totalTokens = record.totalTokens, usageKnown = record.usageKnown,
             costAmount = record.costAmount?.toPlainString(), costCurrency = record.costCurrency,
             inputPricePerMillion = record.inputPricePerMillion?.toPlainString(),

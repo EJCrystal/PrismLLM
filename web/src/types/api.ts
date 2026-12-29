@@ -935,6 +935,7 @@ export interface RequestLog {
   cachedWriteTokens: number | null
   reasoningTokens: number | null
   reasoningEffort: string | null
+  reasoningMode?: 'standard' | 'ultra' | 'persistent' | null
   totalTokens: number | null
   usageKnown: boolean
   costAmount: string | null

@@ -1,5 +1,6 @@
 package dev.soven.prismllm.api
 
+import dev.soven.prismllm.protocol.ReasoningEffort
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -39,7 +40,7 @@ internal object RequestBodySampler {
      * model 是自由命名的模型标识，不参与枚举校验。
      */
     private val ENUM_VALUES = mapOf(
-        "reasoning_effort" to setOf("minimal", "low", "medium", "high", "xhigh"),
+        "reasoning_effort" to ReasoningEffort.knownEfforts,
         "truncation" to setOf("auto", "disabled"),
         "service_tier" to setOf("auto", "default", "flex", "scale", "priority", "on_demand"),
         "thinking_type" to setOf("enabled", "disabled"),

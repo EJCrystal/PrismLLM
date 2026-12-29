@@ -31,6 +31,7 @@ import {
   protocolEndpoint,
   protocolLabel,
   reasoningEffortLabel,
+  reasoningModeLabel,
   reportedModelStatus,
   requestLogStatusLabel,
   requestLogTone,
@@ -80,7 +81,7 @@ const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadM
 const query = ref('')
 const searchField = ref<'q' | 'requestId' | 'traceId'>('q')
 const searchPlaceholders = {
-  q: '搜索请求 ID、错误信息、IP、UA 等',
+  q: '搜索请求 ID、推理模式、错误信息、IP、UA 等',
   requestId: '输入完整请求 ID',
   traceId: '输入完整 Trace ID',
 }
@@ -360,6 +361,7 @@ function reportedModelTitle(log: RequestLog): string {
 const selectedAttempts = computed<RequestLogAttempt[]>(() => selected.value?.attempts || [])
 const attemptTimings = computed(() => summarizeAttemptTimings(selectedAttempts.value))
 const routeTrace = computed(() => summarizeRouteTrace(selectedAttempts.value))
+const selectedReasoningMode = computed(() => reasoningModeLabel(selected.value?.reasoningMode))
 const selectedReasoningEffort = computed(() => {
   const effort = reasoningEffortLabel(selected.value?.reasoningEffort)
   return effort === 'none' ? null : effort
@@ -794,6 +796,9 @@ function forwardingLabel(mode: string) {
                       :upstream-attempts="log.upstreamAttempts"
                     />
                     <span class="mode-badge" :class="`mode-${requestModeClass(log.stream)}`">{{ requestModeLabel(log.stream) }}</span>
+                    <span v-if="log.reasoningMode && log.reasoningMode !== 'standard'" class="reasoning-badge" title="请求推理模式">
+                      {{ reasoningModeLabel(log.reasoningMode) }}
+                    </span>
                     <span v-if="log.reasoningEffort && reasoningEffortLabel(log.reasoningEffort) !== 'none'" class="reasoning-badge">
                       推理 {{ reasoningEffortLabel(log.reasoningEffort) }}
                     </span>
@@ -1104,6 +1109,10 @@ function forwardingLabel(mode: string) {
               <div v-if="selected.usageKnown && selected.reasoningTokens != null" class="detail-item">
                 <span>推理 Token</span>
                 <strong>{{ formatTokens(selected.reasoningTokens) }}</strong>
+              </div>
+              <div v-if="selectedReasoningMode" class="detail-item">
+                <span>推理模式</span>
+                <strong><span class="reasoning-badge">{{ selectedReasoningMode }}</span></strong>
               </div>
               <div v-if="selectedReasoningEffort" class="detail-item">
                 <span>推理强度</span>

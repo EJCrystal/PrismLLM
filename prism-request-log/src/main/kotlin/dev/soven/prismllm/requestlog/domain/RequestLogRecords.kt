@@ -67,6 +67,8 @@ data class RequestLogRecord(
     val requestBodySizeExact: Boolean = true,
     val requestBodyCaptured: Boolean = requestBody != null,
     val requestBodyTruncated: Boolean = false,
+    /** 调用方请求的运行模式。历史记录及请求体解析失败时为 null。 */
+    val reasoningMode: String? = null,
 )
 
 /**

@@ -23,6 +23,8 @@ object ProtocolConversion {
         carry: ReasoningCarryStore? = null,
     ): JsonObject = when {
         inbound == outbound -> request.withModel(upstreamModel)
+        ReasoningMode.fromRequest(request, inbound) != ReasoningMode.STANDARD ->
+            unsupported("reasoning", "Ultra 和 Persistent 模式需要原生 ${inbound.value} 渠道，无法跨协议转换")
         carry != null && inbound == GatewayProtocol.MESSAGES && outbound == GatewayProtocol.RESPONSES ->
             messagesToResponsesRequest(request, upstreamModel, carry)
         carry != null && inbound == GatewayProtocol.CHAT_COMPLETIONS && outbound == GatewayProtocol.RESPONSES ->
