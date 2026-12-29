@@ -563,6 +563,14 @@ class FakeUpstream {
         var completed = false
         try {
             call.respondBytesWriter(ContentType.Text.EventStream) {
+                if (scenario == "adjacent-events") {
+                    val delta = """data: {"type":"response.output_text.delta","delta":"Hi"}"""
+                    val terminal = """data: {"type":"response.completed","response":{"model":"m1"},"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}"""
+                    writeFully("$delta\nid: last\nevent: response.completed\n$terminal".toByteArray())
+                    flush()
+                    completed = true
+                    return@respondBytesWriter
+                }
                 if (scenario == "multiline-only" || scenario == "multiline-after-content") {
                     if (scenario == "multiline-after-content") {
                         val created = """{"type":"response.created","response":{"id":"resp_fake","status":"in_progress"}}"""

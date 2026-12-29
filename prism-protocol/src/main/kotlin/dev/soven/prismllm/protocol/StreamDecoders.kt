@@ -151,7 +151,7 @@ internal class ResponsesStreamDecoder : StreamDecoder {
                 arguments = json.string("delta"),
             ))))
             "response.completed" -> {
-                nativeUsage = response?.get("usage") as? JsonObject
+                nativeUsage = UsageParser.responsesUsage(json)
                 val hasTool = responseToolSeen ||
                     (response?.get("output") as? JsonArray)?.any { (it as? JsonObject)?.string("type") == "function_call" } == true
                 val refusalTexts = (response?.get("output") as? JsonArray).orEmpty().flatMap { item ->
@@ -167,7 +167,7 @@ internal class ResponsesStreamDecoder : StreamDecoder {
                 refusalEvents + StreamEvent(id, finishReason = finishReason, done = true)
             }
             "response.incomplete" -> {
-                nativeUsage = response?.get("usage") as? JsonObject
+                nativeUsage = UsageParser.responsesUsage(json)
                 val reason = (response?.get("incomplete_details") as? JsonObject)?.string("reason")
                 listOf(StreamEvent(
                     id,

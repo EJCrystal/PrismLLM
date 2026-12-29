@@ -100,6 +100,8 @@ class PricingIntegrationTest : GatewayIntegrationTestBase() {
     @Test fun multilineCompletionCanBeTheFirstDataEvent() = checkMultiline("multiline-only")
     @Test fun multilineCompletionPreservesNativeDataAndUsage() = checkMultiline("multiline-after-content")
     @Test fun convertedMultilineCompletionAgreesWithTheLedger() = checkMultiline("multiline-after-content", true)
+    @Test fun adjacentCompletionAtEofKeepsNativeFieldsAndUsage() = checkMultiline("adjacent-events")
+    @Test fun convertedAdjacentCompletionAtEofAgreesWithTheLedger() = checkMultiline("adjacent-events", true)
 
     private fun checkMultiline(scenario: String, convert: Boolean = false) = runBlocking {
         val channel = createChannelWithProtocols("multiline", scenario, listOf(GatewayProtocol.RESPONSES))
@@ -117,7 +119,10 @@ class PricingIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, response.status, body)
             if (convert) {
                 assertTrue(body.contains("\"total_tokens\":13"), body)
-                assertTrue(body.contains("data: [DONE]"), body)
+                assertEquals(1, body.lineSequence().count { it == "data: [DONE]" }, body)
+            } else if (scenario == "adjacent-events") {
+                assertTrue(body.contains("\"Hi\"}\n\nid: last\nevent: response.completed\ndata: {"), body)
+                assertTrue(body.contains("\"total_tokens\":13"), body)
             } else {
                 if (scenario == "multiline-after-content") {
                     assertTrue(body.contains("\"in_progress\"}}\n\nevent: response.output_text.delta"), body)

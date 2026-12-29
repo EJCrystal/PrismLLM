@@ -19,6 +19,23 @@ import kotlin.test.assertTrue
 @Tag("unit")
 class ProtocolLineReadTest {
     @Test
+    fun metadataBeforeAnAdjacentEventConsumesOnlyItsOwnByteBudget() = runBlocking {
+        val first = "data: {\"x\":\"" + "x".repeat(50) + "\"}"
+        val id = "id: " + "界".repeat(20)
+        val second = "$id\nevent: update\ndata: {}"
+        for (separator in listOf("\n", "\n\n")) {
+            val reader = UpstreamSseReader(ByteReadChannel(first + separator + second), 64, 64)
+            assertEquals(first, reader.next()?.raw)
+            assertEquals(second, reader.next()?.raw)
+            assertNull(reader.next())
+        }
+
+        // 没有下一条数据时，字段仍属于原事件，不能绕开该事件的原文上限。
+        val oversized = UpstreamSseReader(ByteReadChannel("$first\n$id\n\n"), 64, 64)
+        assertEquals("upstream_event_too_large", assertFailsWith<GatewayError> { oversized.next() }.code)
+    }
+
+    @Test
     fun metadataAfterDataStaysWithTheFrameUnlessAnotherObjectFollows() = runBlocking {
         val data = "data: {}"
         val fields = "id: 8\nevent: update"

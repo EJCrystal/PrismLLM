@@ -36,15 +36,19 @@ import io.ktor.utils.io.writeFully
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -56,28 +60,30 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import okio.utf8Size
 
-/** 首数据预算包含等待响应头的时间。尝试结束时由独立的作用域等待计时任务退出。 */
+/** 等待响应头和首数据共用一个超时。选中任一结果即解除计时，后续转发仍在 Ktor 回调内。 */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal suspend fun HttpStatement.executeStream(
     firstDataTimeoutMs: Long,
-    handle: suspend (response: HttpResponse, stopTimer: suspend () -> Unit) -> Unit,
-) = coroutineScope {
-    val timer = launch(start = CoroutineStart.UNDISPATCHED) {
-        delay(firstDataTimeoutMs)
-        throw upstreamDeadlineExceeded(retryable = true)
-    }
-    try {
+    handle: suspend (response: HttpResponse, firstDataReady: suspend () -> Unit) -> Unit,
+) = supervisorScope {
+    // 无缓冲交接保证超时获选后，读取方无法继续提交响应。
+    val ready = Channel<Unit>()
+    val request = async {
         execute { response ->
             try {
-                handle(response) { timer.cancelAndJoin() }
+                handle(response) { ready.send(Unit) }
             } finally {
-                // 空流、超限或读取失败时，在 Ktor 清理连接前先停表，保留原异常。
-                timer.cancel()
+                // 读取失败时立即结束等待，保留 Ktor 清理连接前的原始错误。
+                ready.close()
             }
         }
-    } finally {
-        // 连接或响应头阶段失败时，execute 的回调尚未开始。
-        timer.cancel()
     }
+    select<Unit> {
+        ready.onReceiveCatching { }
+        request.onJoin { } // 连接或响应头阶段失败，尚未进入回调。
+        onTimeout(firstDataTimeoutMs) { throw upstreamDeadlineExceeded(retryable = true) }
+    }
+    request.await()
 }
 
 /** 转发流式响应，提交前保留候选切换能力，提交后只完成当前流。 */
@@ -111,11 +117,11 @@ internal suspend fun proxyStream(
                 state.beginUpstreamCall(candidate, upstreamProtocol)
                 egressClient.preparePost(prepared.upstreamUrl) {
                     applyPreparedRequest(prepared, call, upstreamProtocol, traceparent, stream = true)
-                }.executeStream(app.config.firstTokenTimeoutMs) { response, stopTimer ->
+                }.executeStream(app.config.firstTokenTimeoutMs) { response, firstDataReady ->
                     state.upstreamStatus = response.status.value
                     if (!response.status.isSuccess()) {
                         val errorText = readBoundedBody(response.bodyAsChannel(), app.config.upstreamBodyLimitBytes)
-                        stopTimer()
+                        firstDataReady()
                         val rawError = upstreamException(
                             response.status,
                             // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
@@ -151,7 +157,7 @@ internal suspend fun proxyStream(
                         next.raw.lineSequence().forEach(prefix::add)
                         if (next.separator) prefix.add("")
                     }
-                    stopTimer()
+                    firstDataReady()
                     firstData.checkBeforeCommit(app, candidate, state, allowUpstreamErrorFailover) { preserveBody ->
                         reader.captureChatError(prefix, firstData.source, state, deadlineNanos, preserveBody && converter == null)
                     }

@@ -76,55 +76,79 @@ internal class UpstreamSseReader(
     private val eventLimit: Int,
 ) {
     private val data = SseEventBuffer(eventLimit)
-    private var pendingLines: Iterator<String>? = null
+    private val rawLimit = eventLimit.toLong() + lineLimit
+    private var pendingDataLine: String? = null
+    private var pendingFields: RawLines? = null
 
     class Frame(val raw: String, val event: SseEvent?, val separator: Boolean = true)
 
     suspend fun next(idleTimeoutMs: Long? = null): Frame? {
-        val first = readLine(idleTimeoutMs) ?: return null
+        val first = pendingDataLine ?: readLine(idleTimeoutMs) ?: return null
         // 独立心跳立即转发，空行仍计入首数据前的字节预算。
         if (first.isEmpty() || first.startsWith(':')) return Frame(first, null, separator = false)
+        val raw = pendingFields ?: RawLines()
+        pendingFields = null
+        pendingDataLine = null
+        var fields: RawLines? = null
+        var line: String? = first
         try {
-            var line = first
-            var multiline: StringBuilder? = null
-            var rawBytes = first.utf8Size()
-            var lastDataEnd = 0
-            while (true) {
-                val event = data.feed(line)
-                if (event != null) return Frame(multiline?.toString() ?: first, event)
-                if (line.startsWith("data:")) lastDataEnd = multiline?.length ?: first.length
-                val next = readLine(idleTimeoutMs)
-                if (next == null || next.isEmpty()) {
-                    val raw = multiline?.toString() ?: first
-                    val complete = data.finish()
-                    return Frame(raw, complete, separator = next != null || complete != null)
+            while (!line.isNullOrEmpty()) {
+                if (line.startsWith("data:")) {
+                    // 在追加新行前判断边界。缺少空行时，帧间字段和预读行归下一帧，留待下次消费。
+                    val previous = data.finishBefore(line)
+                    if (previous != null) {
+                        pendingFields = fields
+                        pendingDataLine = line
+                        return Frame(raw.toString(), previous)
+                    }
+                    if (fields != null) {
+                        raw.add(fields.toString())
+                        fields = null
+                    }
+                    raw.add(line)
+                    val event = data.feed(line)
+                    if (event != null) return Frame(raw.toString(), event)
+                } else if (data.pending) {
+                    // data 后的 id、event 和注释可能属于下一帧，暂按独立的字节上限缓冲。
+                    if (fields == null) fields = RawLines()
+                    fields.add(line)
+                } else {
+                    raw.add(line)
                 }
-                // 只有出现下一条独立 data 才补分隔。正常带空行的帧允许 event 和 id 写在 data 后面。
-                data.finishBefore(next)?.let { complete ->
-                    val raw = multiline?.toString() ?: first
-                    pendingLines = if (lastDataEnd < raw.length) {
-                        (raw.substring(lastDataEnd + 1).lineSequence() + next).iterator()
-                    } else sequenceOf(next).iterator()
-                    return Frame(raw.substring(0, lastDataEnd), complete)
-                }
-                // 限制正文以外的注释、字段与 data 前缀，避免无分隔符的上游持续占用内存。
-                rawBytes += next.utf8Size() + 1L
-                if (rawBytes > eventLimit + lineLimit.toLong()) throw eventTooLarge()
-                val raw = multiline ?: StringBuilder(first).also { multiline = it }
-                raw.append('\n').append(next)
-                line = next
+                line = readLine(idleTimeoutMs)
             }
         } catch (_: SseEventTooLargeException) {
             throw eventTooLarge()
         }
+        if (fields != null) raw.add(fields.toString())
+        val complete = data.finish()
+        return Frame(raw.toString(), complete, separator = line != null || complete != null)
     }
 
-    private suspend fun readLine(idleTimeoutMs: Long?): String? {
-        pendingLines?.let { lines ->
-            if (lines.hasNext()) return lines.next()
-            pendingLines = null
+    /** 单行事件复用原字符串，多行事件按 UTF-8 字节计入字段名与换行。 */
+    private inner class RawLines {
+        private var first: String? = null
+        private var multiline: StringBuilder? = null
+        private var bytes = 0L
+
+        fun add(line: String) {
+            val initial = first
+            bytes += line.utf8Size() + if (initial == null) 0 else 1
+            if (bytes > rawLimit) throw eventTooLarge()
+            if (initial == null) {
+                first = line
+            } else {
+                val buffer = multiline ?: StringBuilder(initial).also { multiline = it }
+                buffer.append('\n').append(line)
+            }
         }
-        return if (idleTimeoutMs == null) readProtocolLine(upstream, lineLimit)
-        else withTimeout(idleTimeoutMs) { readProtocolLine(upstream, lineLimit) }
+
+        override fun toString(): String = multiline?.toString() ?: first.orEmpty()
+    }
+
+    private suspend fun readLine(idleTimeoutMs: Long?): String? = if (idleTimeoutMs == null) {
+        readProtocolLine(upstream, lineLimit)
+    } else {
+        withTimeout(idleTimeoutMs) { readProtocolLine(upstream, lineLimit) }
     }
 }
