@@ -32,6 +32,17 @@ import java.util.concurrent.atomic.AtomicReference
 @Tag("component")
 class ModelConnectivityTestTest {
     @Test
+    fun consecutiveProbeDataLinesPreserveCompletionAtEof() {
+        val result = parseResponsesStreamText(
+            """data: {"type":"response.output_text.delta","delta":"OK"}
+                |data: {"type":"response.completed","response":{"usage":{"total_tokens":5}}}""".trimMargin(),
+        )
+        assertEquals("OK", collectText(result?.get("output_text")))
+        assertEquals(5L, extractModelTestUsage(GatewayProtocol.RESPONSES, result)?.total)
+        assertNull(result?.get("error"))
+    }
+
+    @Test
     fun multipleDataLinesInTheFinalProbeEventPreserveUsage() {
         val result = parseResponsesStreamText(
             """data: {"type":"response.completed",

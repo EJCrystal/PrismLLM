@@ -360,9 +360,10 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
             eventName = line.removePrefix("event:").trim().ifEmpty { null }
             events.finish()
         } else {
-            val data = events.feed(line)
-            if (line.isEmpty() || data != null) eventName = null
-            data
+            val previous = events.finishBefore(line)
+            val current = events.feed(line)
+            if (line.isEmpty() || previous != null || current != null) eventName = null
+            previous ?: current
         }
         val payload = frame?.json ?: continue
         val payloadType = (payload["type"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }

@@ -11,6 +11,20 @@ import kotlin.test.assertTrue
 
 class ProtocolStreamCompatibilityTest {
     @Test
+    fun adjacentDataEventsStillEmitUsageAndOneTerminalFrame() {
+        val converter = ChatCompletionToResponses.streamConverter("public")
+        val lines = listOf(
+            """data: {"type":"response.output_text.delta","delta":"hello"}""",
+            """data: {"type":"response.completed","response":{"usage":{"total_tokens":6}}}""",
+            "data: [DONE]",
+        ).flatMap { converter.feed(it) } + converter.finish()
+        assertFalse(converter.failed)
+        assertTrue(lines.any { "hello" in it })
+        assertEquals(6L, events(lines).last()["usage"]!!.jsonObject.long("total_tokens"))
+        assertEquals(1, lines.count { it == "data: [DONE]" })
+    }
+
+    @Test
     fun responsesDoneConversionUsesNestedOutcomeAndKeepsUsage() {
         fun convert(body: String): Pair<Boolean, List<String>> {
             val converter = ChatCompletionToResponses.streamConverter("public")

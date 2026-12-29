@@ -21,12 +21,16 @@ internal class EventStreamConverter(
 
     override fun feed(line: String, parsed: JsonObject?): List<String> {
         if (finished) return emptyList()
+        val previous = data.finishBefore(line)?.let(::feedEvent).orEmpty()
+        if (finished) return previous
         val event = try {
             data.feed(line, parsed)
         } catch (_: SseEventTooLargeException) {
-            return fail(SSE_EVENT_TOO_LARGE)
+            return previous + fail(SSE_EVENT_TOO_LARGE)
         }
-        return event?.let(::feedEvent).orEmpty()
+        if (event == null) return previous
+        val current = feedEvent(event)
+        return if (previous.isEmpty()) current else previous + current
     }
 
     override fun finish(): List<String> {

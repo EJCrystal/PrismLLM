@@ -1,6 +1,8 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.protocol.MAX_PROTOCOL_EVENT_BYTES
+import dev.soven.prismllm.protocol.ResponsesOutcome
+import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.ByteReadChannel
@@ -10,10 +12,77 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @Tag("unit")
 class ProtocolLineReadTest {
+    @Test
+    fun metadataAfterDataStaysWithTheFrameUnlessAnotherObjectFollows() = runBlocking {
+        val data = "data: {}"
+        val fields = "id: 8\nevent: update"
+        val normal = UpstreamSseReader(ByteReadChannel("$data\n$fields\n\n"), 64, 64)
+        assertEquals("$data\n$fields", normal.next()?.raw)
+        assertNull(normal.next())
+        val missing = UpstreamSseReader(ByteReadChannel("$data\n$fields\n$data"), 64, 64)
+        assertEquals(data, missing.next()?.raw)
+        assertEquals("$fields\n$data", missing.next()?.raw)
+        assertNull(missing.next())
+    }
+
+    @Test
+    fun consecutiveChatDataLinesKeepSeparateUsageAndDoneFramesAtEof() = runBlocking {
+        val delta = """{"choices":[{"delta":{"content":"hello"}}]}"""
+        val usage = """{"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}"""
+        val stream = "data: $delta\ndata:$usage\ndata: [DONE]"
+        val reader = UpstreamSseReader(ByteReadChannel(stream), 128, usage.toByteArray().size)
+
+        val first = assertNotNull(reader.next())
+        assertEquals("data: $delta", first.raw)
+        assertEquals(delta, first.event?.payload)
+        assertTrue(first.separator)
+        val measured = assertNotNull(reader.next())
+        assertEquals("data:$usage", measured.raw)
+        assertEquals(6L, UsageParser.fromJson(assertNotNull(measured.event?.json))?.total)
+        assertTrue(measured.separator)
+        val done = assertNotNull(reader.next())
+        assertEquals("data: [DONE]", done.raw)
+        assertEquals("[DONE]", done.event?.payload)
+        assertNull(reader.next())
+    }
+
+    @Test
+    fun consecutiveResponsesEventsKeepTheTerminalOutcomeAndUsageWithOrWithoutTrailingBlankLine() = runBlocking {
+        val delta = """{"type":"response.output_text.delta","delta":"hello"}"""
+        val terminal = """{"type":"response.completed","response":{"usage":{"total_tokens":7}}}"""
+        for (ending in listOf("", "\r\n", "\r\n\r\n")) {
+            val stream = "data: $delta\r\ndata: $terminal$ending"
+            val reader = UpstreamSseReader(ByteReadChannel(stream), 256, 256)
+            assertEquals(delta, reader.next()?.event?.payload)
+            val event = assertNotNull(reader.next()?.event?.json)
+            assertEquals(ResponsesOutcome.COMPLETED, ResponsesOutcome.fromEvent(event))
+            assertEquals(7L, UsageParser.fromResponsesJson(event)?.total)
+            assertNull(reader.next())
+        }
+    }
+
+    @Test
+    fun nestedObjectOnItsOwnDataLineStaysInTheMultilineEvent() = runBlocking {
+        val start = """{"type":"response.completed","response":"""
+        val nested = """{"usage":{"total_tokens":9}}"""
+        val raw = "event: response.completed\ndata: $start\ndata: $nested\n: ping\ndata: }\ndata:"
+        val reader = UpstreamSseReader(ByteReadChannel("$raw\n\ndata: [DONE]"), 128, 128)
+        val frame = assertNotNull(reader.next())
+        assertEquals(raw, frame.raw)
+        assertEquals("$start\n$nested\n}\n", frame.event?.payload)
+        val event = assertNotNull(frame.event?.json)
+        assertEquals(ResponsesOutcome.COMPLETED, ResponsesOutcome.fromEvent(event))
+        assertEquals(9L, UsageParser.fromResponsesJson(event)?.total)
+        assertEquals("[DONE]", reader.next()?.event?.payload)
+        assertNull(reader.next())
+    }
+
     @Test
     fun whitespaceAndIndentedFieldsStayInTheRawEventWithoutSplittingItsData() = runBlocking {
         val raw = listOf(

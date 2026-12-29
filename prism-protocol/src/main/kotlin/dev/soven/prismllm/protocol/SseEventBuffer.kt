@@ -25,6 +25,8 @@ class SseEventBuffer(private val limit: Int) {
     private var multiline: StringBuilder? = null
     private var singleLineJson: JsonObject? = null
     private var sizeBytes = 0
+    private var endsWithBrace = false
+    private var invalidBoundary = false
     val pending: Boolean get() = first != null
 
     internal fun clear() {
@@ -32,6 +34,8 @@ class SseEventBuffer(private val limit: Int) {
         multiline = null
         singleLineJson = null
         sizeBytes = 0
+        endsWithBrace = false
+        invalidBoundary = false
     }
 
     fun feed(line: String, parsed: JsonObject? = null): SseEvent? {
@@ -39,6 +43,7 @@ class SseEventBuffer(private val limit: Int) {
         if (line.isEmpty()) return finish()
         if (!line.startsWith("data:")) return null
         val data = line.removePrefix("data:").trim()
+        if (data.isNotEmpty()) endsWithBrace = data.endsWith('}')
         val separator = if (pending) 1 else 0
         val remaining = limit - sizeBytes - separator
         if (data.length > remaining) throw SseEventTooLargeException()
@@ -58,9 +63,28 @@ class SseEventBuffer(private val limit: Int) {
         return null
     }
 
-    fun finish(): SseEvent? {
+    /** 兼容省略空行的上游。仅在上一段已是完整 JSON 对象时补分隔，调用方仍需处理新行。 */
+    fun finishBefore(line: String): SseEvent? {
+        if (!endsWithBrace || invalidBoundary || !line.startsWith("data:")) return null
+        val value = line.removePrefix("data:").trim()
+        if (!value.startsWith('{') && value != "[DONE]") return null
+        val event = pendingEvent() ?: return null
+        if (event.json == null) {
+            // 畸形帧只尝试一次，避免每行重新解析不断增长的缓冲区。
+            invalidBoundary = true
+            return null
+        }
+        clear()
+        return event
+    }
+
+    private fun pendingEvent(): SseEvent? {
         val payload = multiline?.toString() ?: first ?: return null
-        val event = SseEvent(payload, sizeBytes, singleLineJson)
+        return SseEvent(payload, sizeBytes, singleLineJson)
+    }
+
+    fun finish(): SseEvent? {
+        val event = pendingEvent() ?: return null
         clear()
         return event
     }

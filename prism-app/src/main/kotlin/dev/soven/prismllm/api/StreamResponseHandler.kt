@@ -20,6 +20,8 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.url
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.HttpStatement
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -54,6 +56,30 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import okio.utf8Size
 
+/** 首数据预算包含等待响应头的时间。尝试结束时由独立的作用域等待计时任务退出。 */
+internal suspend fun HttpStatement.executeStream(
+    firstDataTimeoutMs: Long,
+    handle: suspend (response: HttpResponse, stopTimer: suspend () -> Unit) -> Unit,
+) = coroutineScope {
+    val timer = launch(start = CoroutineStart.UNDISPATCHED) {
+        delay(firstDataTimeoutMs)
+        throw upstreamDeadlineExceeded(retryable = true)
+    }
+    try {
+        execute { response ->
+            try {
+                handle(response) { timer.cancelAndJoin() }
+            } finally {
+                // 空流、超限或读取失败时，在 Ktor 清理连接前先停表，保留原异常。
+                timer.cancel()
+            }
+        }
+    } finally {
+        // 连接或响应头阶段失败时，execute 的回调尚未开始。
+        timer.cancel()
+    }
+}
+
 /** 转发流式响应，提交前保留候选切换能力，提交后只完成当前流。 */
 internal suspend fun proxyStream(
     app: GatewayApplication,
@@ -83,17 +109,13 @@ internal suspend fun proxyStream(
         withTimeout(remainingMs(deadlineNanos)) {
             withUpstreamClient(app, prepared.egressProxy, prepared.passthrough) { egressClient ->
                 state.beginUpstreamCall(candidate, upstreamProtocol)
-                // 首数据预算从发出请求开始，包含等待 HTTP 响应头的时间。提交后只保留空闲与总超时。
-                val firstDataTimeout = launch(start = CoroutineStart.UNDISPATCHED) {
-                    delay(app.config.firstTokenTimeoutMs)
-                    throw upstreamDeadlineExceeded(retryable = true)
-                }
                 egressClient.preparePost(prepared.upstreamUrl) {
                     applyPreparedRequest(prepared, call, upstreamProtocol, traceparent, stream = true)
-                }.execute { response ->
+                }.executeStream(app.config.firstTokenTimeoutMs) { response, stopTimer ->
                     state.upstreamStatus = response.status.value
                     if (!response.status.isSuccess()) {
                         val errorText = readBoundedBody(response.bodyAsChannel(), app.config.upstreamBodyLimitBytes)
+                        stopTimer()
                         val rawError = upstreamException(
                             response.status,
                             // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
@@ -129,7 +151,7 @@ internal suspend fun proxyStream(
                         next.raw.lineSequence().forEach(prefix::add)
                         if (next.separator) prefix.add("")
                     }
-                    firstDataTimeout.cancelAndJoin()
+                    stopTimer()
                     firstData.checkBeforeCommit(app, candidate, state, allowUpstreamErrorFailover) { preserveBody ->
                         reader.captureChatError(prefix, firstData.source, state, deadlineNanos, preserveBody && converter == null)
                     }
