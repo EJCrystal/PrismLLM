@@ -5,6 +5,8 @@ import dev.soven.prismllm.channel.domain.ChannelEgressProxy
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.fake.RecordingSocks5Proxy
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
+import dev.soven.prismllm.requestlog.domain.RequestLogQuery
+import dev.soven.prismllm.requestlog.domain.requestOutcome
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
@@ -418,6 +420,13 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(1L, metrics.successes)
         assertEquals(2L, metrics.excluded)
         assertEquals(setOf("responses_cancelled", null, "client_disconnect"), app.requestLogRepository.list(10).map { it.errorCode }.toSet())
+        val cancellations = app.requestLogRepository.listForDisplay(10, filters = RequestLogQuery(outcome = "cancelled"))
+        assertEquals(setOf("responses_cancelled", "client_disconnect"), cancellations.map { it.errorCode }.toSet())
+        assertTrue(cancellations.all { it.requestOutcome() == "cancelled" })
+        assertTrue(app.requestLogRepository.listForDisplay(10, filters = RequestLogQuery(outcome = "failed")).isEmpty())
+        val cancelledTrace = app.routingLiveTraces.snapshot().traces.single { it.errorCode == "responses_cancelled" }
+        assertEquals("cancelled", cancelledTrace.state)
+        assertEquals("cancelled", cancelledTrace.attempts.single().state)
     }
 
     @Test

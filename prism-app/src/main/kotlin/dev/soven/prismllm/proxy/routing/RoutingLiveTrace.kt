@@ -1,6 +1,7 @@
 package dev.soven.prismllm.proxy.routing
 
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
+import dev.soven.prismllm.requestlog.domain.isRequestCancellation
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidateKey
 import dev.soven.prismllm.routing.domain.scheduling.CandidateScore
@@ -243,11 +244,11 @@ internal class RoutingLiveTraceStore(
             trace.bytesOut += maxOf(0, pendingBytes)
             applyUsage(trace, usage)
             trace.state = when {
-                errorCode == "client_disconnect" || errorCode == "client_cancelled" || statusCode == 499 -> "cancelled"
+                isRequestCancellation(statusCode, errorCode) -> "cancelled"
                 errorCode == null && statusCode in 200..299 -> "succeeded"
                 else -> "failed"
             }
-            val terminal = if (trace.state == "succeeded") "success" else "failed"
+            val terminal = if (trace.state == "succeeded") "success" else trace.state
             for (attempt in trace.attempts) {
                 if (attempt.state != "active") continue
                 attempt.state = terminal
@@ -407,6 +408,7 @@ internal class RoutingLiveTraceStore(
                 skipAt != null && skipAt >= (latest?.finishedAt ?: latest?.startedAt ?: Long.MIN_VALUE) -> "skipped"
                 latest?.state == "success" -> "success"
                 latest?.state == "failed" -> "failed"
+                latest?.state == "cancelled" -> "cancelled"
                 else -> "idle"
             }
             val latestOutput = latest?.outputTokens
@@ -730,7 +732,11 @@ internal class RoutingLiveTraceStore(
             attempt.errorCode = record.errorCode
             attempt.failoverFromIndex = record.failoverFromIndex
             attempt.failoverReason = record.failoverReason
-            attempt.state = if (record.errorCode == null && (record.statusCode ?: 200) < 400) "success" else "failed"
+            attempt.state = when {
+                isRequestCancellation(record.statusCode, record.errorCode) -> "cancelled"
+                record.errorCode == null && (record.statusCode ?: 200) < 400 -> "success"
+                else -> "failed"
+            }
             val output = usage?.output ?: 0L
             val delta = (output - attempt.baseOutputTokens).coerceAtLeast(0L)
             if (delta > 0) attempt.outputTokens = delta

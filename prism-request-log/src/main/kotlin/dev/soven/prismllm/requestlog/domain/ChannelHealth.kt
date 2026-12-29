@@ -5,8 +5,7 @@ import kotlinx.serialization.Serializable
 
 enum class AttemptOutcome { SUCCESS, FAILURE, EXCLUDED }
 
-private val excludedErrors = setOf(
-    "client_cancelled", "client_disconnect", "responses_cancelled",
+private val excludedErrors = requestCancellationCodes + setOf(
     "protocol_conversion_failed", "protocol_conversion_unsupported",
     "quota_settlement_pending", "key_rate_limit_exceeded", "upstream_key_rate_limit_exceeded",
     "daily_request_quota_exceeded", "daily_token_quota_exceeded", "daily_cost_quota_exceeded",
