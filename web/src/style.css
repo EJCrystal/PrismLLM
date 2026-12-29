@@ -5384,6 +5384,14 @@ textarea:disabled {
   --attempt-accent: var(--success);
 }
 
+.attempt-row-cancelled {
+  --attempt-accent: var(--warning);
+}
+
+.attempt-row-cancelled .attempt-result {
+  color: var(--warning);
+}
+
 .attempt-row-failed .attempt-result,
 .attempt-row-failed .attempt-field-wide .attempt-value {
   color: var(--danger);
@@ -6827,7 +6835,7 @@ textarea:disabled {
 .usage-filter-control .report-range-bar { padding: 10px 14px; }
 .usage-filter-control .report-filter-bar { padding: 8px 14px; border-top: 1px solid var(--glass-line); }
 .usage-report-page .report-head { align-items: center; gap: 12px; }
-.usage-report-page .report-head-note { margin: 0; line-height: 1.6; }
+.usage-report-page .report-head-note { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .usage-report-page .report-range-field input { width: 188px; }
 .usage-kpis .stat-card { align-content: start; overflow: visible; min-height: 132px; padding: 14px 18px; gap: 4px; }
 .usage-kpis .stat-card::after { display: none; }

@@ -1,5 +1,5 @@
 import type { Channel } from '../types/api'
-import { channelDisplayModels, type ChannelStatusFilter } from './channelDisplay'
+import { channelDisplayModels, type ChannelDisplayModel, type ChannelStatusFilter } from './channelDisplay'
 
 export interface ProviderListItem {
   key: string
@@ -9,6 +9,7 @@ export interface ProviderListItem {
   protocols: string[]
   enabled: boolean
   updatedAt: number
+  displayModels: ChannelDisplayModel[]
 }
 
 export function buildProviderListItems(channels: readonly Channel[]): ProviderListItem[] {
@@ -20,13 +21,14 @@ export function buildProviderListItems(channels: readonly Channel[]): ProviderLi
     protocols: channel.protocols,
     enabled: channel.enabled,
     updatedAt: channel.updatedAt,
+    displayModels: channelDisplayModels(channel),
   }))
 }
 
 export function providerModelFilterOptions(items: readonly ProviderListItem[]): string[] {
   const models = new Set<string>()
   for (const item of items) {
-    for (const model of channelDisplayModels(item.channel)) models.add(model.displayName)
+    for (const model of item.displayModels) models.add(model.displayName)
   }
   return [...models].sort()
 }
@@ -41,5 +43,5 @@ export function providerMatchesFilters(
   if (status === 'disabled' && item.enabled) return false
   const query = keyword.trim().toLocaleLowerCase()
   if (query && !item.displayName.toLocaleLowerCase().includes(query)) return false
-  return !model || channelDisplayModels(item.channel).some((entry) => entry.displayName === model)
+  return !model || item.displayModels.some((entry) => entry.displayName === model)
 }

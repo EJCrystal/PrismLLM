@@ -19,6 +19,7 @@ import { useAnchoredPanel } from '../composables/useAnchoredPanel'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { useAdminEvents } from '../composables/useAdminEvents'
 import { createCursorPager } from '../utils/cursorPager'
+import { cancellationLabel } from '../utils/errorMessage'
 import { requestModeClass, requestModeLabel } from '../utils/requestMode'
 import {
   attemptFailoverLabel,
@@ -336,9 +337,17 @@ const selectedOutboundEndpoint = computed(() =>
 
 function attemptStatusClass(attempt: RequestLogAttempt): string {
   if (attempt.skipped) return 'neutral'
+  if (cancellationLabel(attempt.errorCode, attempt.statusCode)) return 'warning'
   if (attemptHasError(attempt)) return 'danger'
   if (attempt.statusCode == null) return 'neutral'
   return statusClass(attempt.statusCode)
+}
+
+function attemptRowClass(attempt: RequestLogAttempt): string {
+  if (attempt.skipped) return 'attempt-row-skipped'
+  if (cancellationLabel(attempt.errorCode, attempt.statusCode)) return 'attempt-row-cancelled'
+  if (attemptHasError(attempt)) return 'attempt-row-failed'
+  return attempt.statusCode != null && attempt.statusCode >= 200 && attempt.statusCode < 300 ? 'attempt-row-success' : ''
 }
 
 function attemptStatusAriaLabel(attempt: RequestLogAttempt, hasFollowingAttempt: boolean): string {
@@ -1185,7 +1194,7 @@ function forwardingLabel(mode: string) {
                   v-for="(attempt, attemptIndex) in selectedAttempts"
                   :key="attempt.index + '-' + attemptIndex"
                   class="attempt-row"
-                  :class="{ 'attempt-row-skipped': attempt.skipped, 'attempt-row-failed': !attempt.skipped && attemptHasError(attempt), 'attempt-row-success': !attempt.skipped && !attemptHasError(attempt) && (attempt.statusCode ?? 0) >= 200 && (attempt.statusCode ?? 0) < 300 }"
+                  :class="attemptRowClass(attempt)"
                 >
                   <div v-if="attempt.skipped" class="attempt-head">
                     <span class="badge attempt-status neutral" aria-label="路由跳过，未发起上游请求">跳过</span>

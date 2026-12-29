@@ -40,6 +40,8 @@ interface ClientKeyForm {
 }
 
 const keys = ref<ClientKey[]>([])
+let listRevision = 0
+const togglingKeyIds = reactive(new Set<string>())
 const loading = ref(true)
 const error = ref('')
 // 实时占用独立轮询；计数只在网关单实例内存中，读取失败时保留上一次快照。
@@ -122,15 +124,21 @@ const accessConflicts = computed(() => conflictingClientKeyAccessKeys(form.acces
 const emptyAccessScopes = computed(() => emptyAccessDimensionLabels(form.accessPolicy))
 
 async function load() {
+  const request = ++listRevision
   loading.value = true
   error.value = ''
   try {
-    keys.value = await api.listClientKeys()
+    const result = await api.listClientKeys()
+    if (request === listRevision) keys.value = result
   } catch (cause) {
-    error.value = errorMessage(cause)
+    if (request === listRevision) error.value = errorMessage(cause)
   } finally {
-    loading.value = false
+    if (request === listRevision) loading.value = false
   }
+}
+
+function keyBusy(key: ClientKey): boolean {
+  return pendingKeyId.value != null || togglingKeyIds.has(key.id)
 }
 
 function openCreate() {
@@ -155,7 +163,7 @@ function openCreate() {
 }
 
 function openEdit(key: ClientKey) {
-  if (pendingKeyId.value != null || key.revokedAt != null) return
+  if (keyBusy(key) || key.revokedAt != null) return
   editingId.value = key.id
   editingConfigVersion.value = key.configVersion ?? null
   Object.assign(form, {
@@ -222,7 +230,8 @@ async function save() {
 }
 
 async function toggle(key: ClientKey) {
-  if (pendingKeyId.value != null || key.revokedAt != null) return
+  if (keyBusy(key) || key.revokedAt != null) return
+  togglingKeyIds.add(key.id)
   try {
     // 启停只提交生命周期字段与配置版本，不携带额度/重置规则快照，避免旧页面回滚他人修改。
     await api.updateClientKey(key.id, {
@@ -240,6 +249,8 @@ async function toggle(key: ClientKey) {
     } else {
       notify(errorMessage(cause), 'error')
     }
+  } finally {
+    togglingKeyIds.delete(key.id)
   }
 }
 
@@ -249,7 +260,7 @@ function isUpdateConflict(cause: unknown): boolean {
 }
 
 async function remove(key: ClientKey) {
-  if (pendingKeyId.value != null) return
+  if (keyBusy(key)) return
   if (!window.confirm(`确定删除调用方密钥「${key.name}」？已发出的请求会立即失效。`)) return
   try {
     await api.deleteClientKey(key.id)
@@ -272,6 +283,7 @@ function fromLocalInput(value: string): number | null {
 }
 
 function keyMoreAction(id: string, key: ClientKey) {
+  if (keyBusy(key)) return
   if (id === 'rotate') rotate(key)
   if (id === 'revoke') revoke(key)
   if (id === 'delete') remove(key)
@@ -394,7 +406,7 @@ onMounted(() => {
                     v-if="key.revokedAt == null"
                     type="button"
                     class="button mini"
-                    :disabled="pendingKeyId != null"
+                    :disabled="keyBusy(key)"
                     @click="toggle(key)"
                   >
                     {{ key.enabled ? '停用' : '启用' }}
@@ -405,12 +417,12 @@ onMounted(() => {
                     class="icon-button"
                     title="编辑"
                     aria-label="编辑调用方密钥"
-                    :disabled="pendingKeyId != null"
+                    :disabled="keyBusy(key)"
                     @click="openEdit(key)"
                   >
                     <Icon name="edit" :size="16" />
                   </button>
-                  <ActionMenu :label="key.name + '的更多操作'" compact :disabled="pendingKeyId != null" :items="key.revokedAt ? [{ id: 'delete', label: '删除密钥', icon: 'trash', danger: true }] : [{ id: 'rotate', label: pendingAction === 'rotate' && pendingKeyId === key.id ? '轮换中…' : '轮换密钥', icon: 'refresh' }, { id: 'revoke', label: '永久撤销', icon: 'shield', danger: true }, { id: 'delete', label: '删除密钥', icon: 'trash', danger: true }]" @select="keyMoreAction($event, key)" />
+                  <ActionMenu :label="key.name + '的更多操作'" compact :disabled="keyBusy(key)" :items="key.revokedAt ? [{ id: 'delete', label: '删除密钥', icon: 'trash', danger: true }] : [{ id: 'rotate', label: pendingAction === 'rotate' && pendingKeyId === key.id ? '轮换中…' : '轮换密钥', icon: 'refresh' }, { id: 'revoke', label: '永久撤销', icon: 'shield', danger: true }, { id: 'delete', label: '删除密钥', icon: 'trash', danger: true }]" @select="keyMoreAction($event, key)" />
                 </div>
               </td>
             </tr>
@@ -472,7 +484,7 @@ onMounted(() => {
               v-if="key.revokedAt == null"
               type="button"
               class="button ghost mini"
-              :disabled="pendingKeyId != null"
+              :disabled="keyBusy(key)"
               @click="toggle(key)"
             >
               {{ key.enabled ? '停用' : '启用' }}
@@ -482,13 +494,13 @@ onMounted(() => {
               type="button"
               class="button ghost mini"
               aria-label="编辑调用方密钥"
-              :disabled="pendingKeyId != null"
+              :disabled="keyBusy(key)"
               @click="openEdit(key)"
             >
               <Icon name="edit" :size="14" />
               编辑
             </button>
-            <ActionMenu :label="key.name + '的更多操作'" compact :disabled="pendingKeyId != null" :items="key.revokedAt ? [{ id: 'delete', label: '删除密钥', icon: 'trash', danger: true }] : [{ id: 'rotate', label: pendingAction === 'rotate' && pendingKeyId === key.id ? '轮换中…' : '轮换密钥', icon: 'refresh' }, { id: 'revoke', label: '永久撤销', icon: 'shield', danger: true }, { id: 'delete', label: '删除密钥', icon: 'trash', danger: true }]" @select="keyMoreAction($event, key)" />
+            <ActionMenu :label="key.name + '的更多操作'" compact :disabled="keyBusy(key)" :items="key.revokedAt ? [{ id: 'delete', label: '删除密钥', icon: 'trash', danger: true }] : [{ id: 'rotate', label: pendingAction === 'rotate' && pendingKeyId === key.id ? '轮换中…' : '轮换密钥', icon: 'refresh' }, { id: 'revoke', label: '永久撤销', icon: 'shield', danger: true }, { id: 'delete', label: '删除密钥', icon: 'trash', danger: true }]" @select="keyMoreAction($event, key)" />
           </div>
         </article>
       </div>

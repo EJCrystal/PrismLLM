@@ -767,6 +767,25 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.match(text(host), /no_candidate/)
   })
 
+  it('Responses 取消在请求、候选和尝试中都显示为取消，不计入失败', async () => {
+    const trace = snapshot.traces[0]
+    const terminal = { state: 'failed', statusCode: 200, errorCode: 'responses_cancelled', finishedAt: snapshot.sampledAt }
+    Object.assign(trace, terminal)
+    Object.assign(trace.attempts[0], terminal)
+    snapshot.traces = [trace]
+    Object.assign(snapshot.routes[0].candidates[0], {
+      state: 'cancelled', activeRequests: 0, lastErrorCode: 'responses_cancelled', lastStatusCode: 200,
+    })
+    await mount()
+    assert.equal(text(host.querySelector('.live-trace-badge.is-warning')), '已取消')
+    assert.match(text(host.querySelector('.live-stats')), /0 失败/)
+    assert.match(text(host.querySelector('.live-candidate')), /已取消/)
+    host.querySelector('.live-trace-button').click()
+    await settle()
+    assert.equal(text(host.querySelector('.live-attempt-state.is-warning')), '客户端取消')
+    assert.equal(host.querySelector('.live-wire.is-failed'), null)
+  })
+
   it('收到 routing 实时事件后重新读取快照', async () => {
     await mount()
     const initial = loadCalls

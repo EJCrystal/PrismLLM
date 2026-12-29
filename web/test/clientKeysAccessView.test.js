@@ -141,6 +141,41 @@ describe('真实调用方密钥视图访问范围行为', () => {
     assert.equal(calls.filter(url => url === '/admin/api/channels').length, 1)
   })
 
+  it('同一密钥仅发起一次启停，并发操作以最后发起的列表回读为准', async t => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    const first = record()
+    const second = { ...record(), id: 'client-2', name: '第二个调用方' }
+    const list = t.mock.method(api, 'listClientKeys', async () => [first, second])
+    const writes = [Promise.withResolvers(), Promise.withResolvers()]
+    const update = t.mock.method(api, 'updateClientKey', id => writes[id === first.id ? 0 : 1].promise)
+    await mount()
+    const reads = [Promise.withResolvers(), Promise.withResolvers()]
+    let nextRead = 0
+    list.mock.mockImplementation(() => reads[nextRead++].promise)
+    const toggles = () => [...document.querySelectorAll('tbody .row-actions .button.mini')]
+    const [a, b] = toggles()
+    a.click()
+    a.click()
+    await nextTick()
+    assert.equal(a.disabled, true)
+    assert.equal(b.disabled, false)
+    b.click()
+    assert.deepEqual(update.mock.calls.map(call => call.arguments[0]), [first.id, second.id])
+    writes[0].resolve()
+    await nextTick()
+    writes[1].resolve()
+    await settle()
+    assert.equal(list.mock.callCount(), 3)
+    const disabled = { ...first, enabled: false }
+    reads[1].resolve([disabled, { ...second, enabled: false }])
+    await settle()
+    assert.deepEqual(toggles().map(node => node.textContent.trim()), ['启用', '启用'])
+    reads[0].resolve([disabled, second])
+    await settle()
+    assert.deepEqual(toggles().map(node => node.textContent.trim()), ['启用', '启用'])
+    assert.ok(toggles().every(node => !node.disabled))
+  })
+
   it('编辑回显树形勾选，保存完整范围和原有额度字段', async () => {
     await mount(); await edit(); await expandAll()
     assert.deepEqual([...document.querySelectorAll('.modal select')].map(node => node.getAttribute('aria-label')), ['预览协议'])

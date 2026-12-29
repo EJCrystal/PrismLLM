@@ -16,6 +16,11 @@ describe('API 契约的运行时形状', () => {
     assert.equal(error instanceof Error, true)
   })
 
+  it('请求取消缺少服务端提示时展示取消文案并保留状态码和错误码', async t => {
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { code: 'responses_cancelled' } }, { status: 400 }))
+    await assert.rejects(api.listChannels(), { name: 'ApiError', message: '客户端取消', status: 400, code: 'responses_cancelled' })
+  })
+
   it('列表端点的成功响应必须提供 JSON 数组；空响应归一为空数组', async (t) => {
     const originalFetch = globalThis.fetch
     const responses = [

@@ -1,3 +1,5 @@
+import { cancellationLabel } from './errorMessage'
+
 export function reasoningModeLabel(mode: string | null | undefined): string | null {
   switch (mode) {
     case 'standard': return 'Standard'
@@ -303,8 +305,9 @@ export interface RequestLogOutcomeInput {
 }
 
 export function requestLogOutcome(log: RequestLogOutcomeInput): NonNullable<RequestLogOutcomeInput['outcome']> {
+  // 旧版服务会把 HTTP 200 的 Responses 取消记录成 failed。
+  if (cancellationLabel(log.errorCode, log.statusCode)) return 'cancelled'
   if (log.outcome) return log.outcome
-  if (log.statusCode === 499 || log.errorCode === 'client_disconnect' || log.errorCode === 'client_cancelled') return 'cancelled'
   if (log.statusCode >= 400 || log.errorCode || log.upstreamErrorCode) return 'failed'
   if (log.statusCode < 200 || log.statusCode >= 300) return 'other'
   if ((log.upstreamAttempts ?? 0) > 1 || (log.attempts?.filter(attempt => !attempt.skipped).length ?? 0) > 1 || log.attempts?.some(attemptHasError)) return 'recovered'
@@ -320,9 +323,7 @@ export function requestLogTone(log: RequestLogOutcomeInput): 'danger' | 'warning
 }
 
 export function requestLogStatusLabel(log: RequestLogOutcomeInput): string {
-  if (log.errorCode === 'client_disconnect') return '客户端断开'
-  if (log.errorCode === 'client_cancelled') return '客户端取消'
-  if (requestLogOutcome(log) === 'cancelled') return '取消或断开'
+  if (requestLogOutcome(log) === 'cancelled') return cancellationLabel(log.errorCode, log.statusCode) || '取消或断开'
   const tone = requestLogTone(log)
   if (tone === 'recovered') return '重试成功'
   if (tone === 'danger') return '请求失败'
@@ -336,8 +337,8 @@ export function attemptResultLabel(attempt: AttemptDisplayInput | null | undefin
     const label = SKIP_REASON_RESULT_LABELS[String(attempt.skipReason ?? '').trim()]
     return label ? `跳过（${label}）` : '路由跳过'
   }
-  if (attempt.errorCode === 'client_disconnect') return '客户端断开'
-  if (attempt.errorCode === 'client_cancelled') return '客户端取消'
+  const cancellation = cancellationLabel(attempt.errorCode, attempt.statusCode)
+  if (cancellation) return cancellation
   // 缺少状态码只说明没收到响应：连接失败与超时前都已发出请求，不能一律判为未到达上游。
   if (attempt.statusCode == null && attempt.errorCode) {
     return attempt.errorCode === 'upstream_unreachable' ? '未连接到上游' : '未收到上游响应'

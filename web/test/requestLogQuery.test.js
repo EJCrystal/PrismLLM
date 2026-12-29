@@ -24,6 +24,7 @@ describe('request log server queries', () => {
   it('keeps server outcomes authoritative and handles legacy outcomes consistently', () => {
     assert.equal(requestLogOutcome({ statusCode: 200, errorCode: 'stream_interrupted' }), 'failed')
     assert.equal(requestLogOutcome({ statusCode: 499 }), 'cancelled')
+    assert.equal(requestLogOutcome({ statusCode: 200, errorCode: 'responses_cancelled' }), 'cancelled')
     assert.equal(requestLogOutcome({ statusCode: 200, outcome: 'recovered' }), 'recovered')
     assert.equal(requestLogOutcome({ statusCode: 302 }), 'other')
     assert.equal(requestLogOutcome({ statusCode: 200, attempts: [{ skipped: true, statusCode: 503 }] }), 'success')

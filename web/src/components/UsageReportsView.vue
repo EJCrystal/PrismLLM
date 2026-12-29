@@ -94,7 +94,8 @@ const refreshing = ref(false)
 const error = ref('')
 const reportScope = computed(() => JSON.stringify([exactRange.value, filters.value, reportTimezoneOffset()]))
 const loadedScope = ref<string | null>(null)
-const canReconcile = computed(() => !!report.value && !loading.value && !refreshing.value && !error.value &&
+const loadedFilterSummary = ref('')
+const reportIsCurrent = computed(() => !!report.value && !loading.value && !refreshing.value && !error.value &&
   !rangeError.value && loadedScope.value === reportScope.value)
 const requests = createLatestRequestGuard()
 const comparisonRequests = createLatestRequestGuard()
@@ -146,8 +147,7 @@ const overallErrorRateText = computed(() => total.value.requests ? `${((total.va
 const cacheHitText = computed(() => formatCacheHit(total.value))
 const activeDimension = computed(() => dimensions.find((item) => item.id === dimension.value) || dimensions[0])
 const dimensionRows = computed<UsageGroup[]>(() => report.value?.[activeDimension.value.key] || [])
-const showRates = computed(() => ['channel', 'model'].includes(dimension.value) &&
-  !loading.value && !refreshing.value && !error.value && !rangeError.value)
+const showRates = computed(() => reportIsCurrent.value && ['channel', 'model'].includes(dimension.value))
 const channelComparison = computed(() => showRates.value && dimension.value === 'channel' && filters.value.model
   ? compareChannelCosts(dimensionRows.value) : null)
 const trendRows = computed(() => fillTrendBuckets(
@@ -158,6 +158,12 @@ const trendRows = computed(() => fillTrendBuckets(
   reportTimezoneOffset(),
 ))
 const activeTrendMetric = computed(() => trendMetrics.find((item) => item.id === trendMetric.value) || trendMetrics[0])
+const chartHint = computed(() => reportIsCurrent.value ? '悬停查看，点击进入该时间段' : '悬停查看上次查询结果')
+const chartLabel = computed(() => {
+  const unit = { cost: 'USD', tokens: 'token', requests: '次与百分比' }[trendMetric.value]
+  const drilldown = reportIsCurrent.value ? '，点击图表或按 Enter 进入对应时间段' : ''
+  return activeTrendMetric.value.label + '趋势，单位 ' + unit + drilldown + '，使用左右方向键查看读数'
+})
 const trendSeriesClasses = ['', 'secondary', 'tertiary', 'quaternary']
 function trendSeriesClass(index: number): string {
   return trendSeriesClasses[index] || ''
@@ -290,7 +296,7 @@ function chartFocusOut(event: FocusEvent) {
 }
 function selectChartBucket(): void {
   const row = chartRow.value
-  if (!row || !report.value) return
+  if (!reportIsCurrent.value || !row || !report.value) return
   const range = usageChartBucketRange(report.value, row.bucketStart)
   if (!range) return
   if (range.from === exactRange.value.from && range.to === exactRange.value.to) return
@@ -486,6 +492,7 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
   // 服务端按毫秒闭区间查询，上一周期应与当前周期等长且不重叠。
   const previousEnd = from - 1
   const scope = reportScope.value
+  const filterSummary = filterChips.value.map(chip => chip.label).join(' · ')
   const queryFilters = { ...filters.value, timezoneOffsetMinutes: reportTimezoneOffset() }
   comparisonRequests.invalidate()
   try {
@@ -499,6 +506,7 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
     if (!result.isLatest) return
     report.value = result.value
     loadedScope.value = scope
+    loadedFilterSummary.value = filterSummary
     previousReport.value = null
     void comparisonRequests.run(async () => api.getUsageReport({
       summaryOnly: true,
@@ -535,7 +543,7 @@ function resetFilters(): void {
 }
 
 function exportCsv() {
-  if (!report.value) return
+  if (!reportIsCurrent.value || !report.value) return
   const csv = usageReportCsv(report.value, dimensionRows.value, activeDimension.value.title)
   const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
@@ -559,14 +567,16 @@ onBeforeUnmount(() => {
 <template>
   <section class="page-stack usage-report-page">
     <div class="section-head report-head">
-      <span class="report-head-note">
+      <span class="report-head-note" role="status">
+        <strong v-if="report && !reportIsCurrent" class="text-warning">上次查询结果 · </strong>
         <template v-if="rangeLabel">{{ rangeLabel }} · </template>{{ usageGranularityLabel(report?.granularity) }}
+        <template v-if="report && !reportIsCurrent"> · {{ loadedFilterSummary || '未设筛选' }}</template>
       </span>
       <div class="report-head-actions">
         <button type="button" class="button ghost refresh-button" :disabled="loading || refreshing" :aria-busy="refreshing" @click="refresh">
           <Icon name="refresh" :size="16" /> {{ refreshing ? '刷新中…' : '刷新' }}
         </button>
-        <button type="button" class="button subtle" :disabled="!report" @click="exportCsv">
+        <button type="button" class="button subtle" :disabled="!reportIsCurrent" @click="exportCsv">
           <Icon name="down" :size="16" /> 导出 CSV
         </button>
       </div>
@@ -647,7 +657,7 @@ onBeforeUnmount(() => {
           <small>平均总耗时 {{ latency(total.avgTotalMs) }}</small>
         </div>
       </div>
-      <CostCoverage v-if="canReconcile" :key="reportScope" :total="total" />
+      <CostCoverage v-if="reportIsCurrent" :key="reportScope" :total="total" />
       <div class="usage-support-metrics">
         <div class="usage-support-group"><span class="usage-support-label">缓存效率</span><strong title="缓存命中率 = 缓存读 token / 输入 token；输入 token 已包含缓存读写">命中率 {{ cacheHitText }}</strong><span>读 {{ formatTokensCompact(total.cachedTokens) }}</span><span>写 {{ formatTokensCompact(total.cachedWriteTokens) }}</span></div>
         <div class="usage-support-group"><span class="usage-support-label">推理用量</span><strong>{{ formatTokensCompact(total.reasoningTokens) }} token</strong><span>已含在输出用量中</span></div>
@@ -670,18 +680,18 @@ onBeforeUnmount(() => {
         <div v-else class="usage-chart-wrap" @focusout="chartFocusOut">
           <div class="usage-chart-readout" :class="{ 'is-idle': !chartRow }">
             <div class="usage-chart-values" aria-live="polite" aria-atomic="true">
-              <strong>{{ chartRow ? formatTimeRange(chartRow.bucketStart) : '悬停查看，点击进入该时间段' }}</strong>
+              <strong>{{ chartRow ? formatTimeRange(chartRow.bucketStart) : chartHint }}</strong>
               <span v-for="series in activeTrendMetric.series" :key="series.id"><span class="usage-chart-series-label" :title="series.label">{{ series.label }}</span><b>{{ chartRow ? formatTrendValue(series.value(chartRow)) : '—' }}</b></span>
               <span v-if="trendMetric === 'requests'"><span class="usage-chart-series-label">错误率</span><b>{{ chartRow ? formatErrorRateValue(usageErrorRate(chartRow)) : '—' }}</b></span>
               <span v-if="trendMetric === 'tokens'"><span class="usage-chart-series-label" title="缓存命中率 = 缓存读 token / 输入 token">缓存命中率</span><b>{{ chartRow ? formatCacheHit(chartRow) : '—' }}</b></span>
             </div>
-            <button type="button" class="button subtle usage-chart-filter" :disabled="!chartRow" @click="selectChartBucket">只看此时间段</button>
+            <button type="button" class="button subtle usage-chart-filter" :disabled="!reportIsCurrent || !chartRow" @click="selectChartBucket">只看此时间段</button>
           </div>
           <div class="usage-chart-with-axis" :class="{ 'has-right-axis': trendMetric === 'requests' }">
           <div class="usage-chart-y-axis" aria-hidden="true"><span v-for="tick in chartScale.ticks" :key="tick" :style="{ top: `${(142 - tick / chartScale.max * 134) / 150 * 100}%` }">{{ trendMetric === 'cost' ? Number(tick.toPrecision(6)).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) : formatTokensCompact(tick) }}</span></div>
           <div v-if="trendMetric === 'requests'" class="usage-chart-y-axis is-right" aria-hidden="true"><span v-for="tick in errorRateScale.ticks" :key="'rate-' + tick" :style="{ top: `${(142 - tick / errorRateScale.max * 134) / 150 * 100}%` }">{{ tick }}%</span></div>
           <div class="usage-chart-canvas">
-            <svg class="usage-chart" viewBox="0 0 640 150" preserveAspectRatio="none" role="slider" tabindex="0" aria-orientation="horizontal" :aria-valuemin="1" :aria-valuemax="trendRows.length" :aria-valuenow="chartSliderIndex + 1" :aria-valuetext="chartValueText" @focus="chartIndex = chartSliderIndex" :aria-label="`${activeTrendMetric.label}趋势，${trendMetric === 'cost' ? '单位 USD' : trendMetric === 'tokens' ? '单位 token' : '单位 次与百分比'}，点击图表或按 Enter 进入对应时间段，使用左右方向键查看读数`" @pointermove="inspectChart" @pointerdown="inspectChart" @click="clickChart" @keydown="chartKey">
+            <svg class="usage-chart" viewBox="0 0 640 150" preserveAspectRatio="none" role="slider" tabindex="0" aria-orientation="horizontal" :aria-valuemin="1" :aria-valuemax="trendRows.length" :aria-valuenow="chartSliderIndex + 1" :aria-valuetext="chartValueText" @focus="chartIndex = chartSliderIndex" :aria-label="chartLabel" @pointermove="inspectChart" @pointerdown="inspectChart" @click="clickChart" @keydown="chartKey">
               <defs><linearGradient id="usage-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="var(--brand)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--brand)" stop-opacity="0.01"/></linearGradient></defs>
               <line v-for="tick in chartScale.ticks" :key="tick" x1="8" :y1="142 - tick / chartScale.max * 134" x2="632" :y2="142 - tick / chartScale.max * 134" class="usage-chart-grid" />
               <polygon v-for="area in trendAreas" :key="area" :points="area" class="usage-chart-area" />
