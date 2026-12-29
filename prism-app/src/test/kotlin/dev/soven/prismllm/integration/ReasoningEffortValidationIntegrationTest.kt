@@ -27,6 +27,63 @@ import org.junit.jupiter.api.Tag
 @Tag("protocol")
 class ReasoningEffortValidationIntegrationTest : GatewayIntegrationTestBase() {
     @Test
+    fun codexUltraIsSearchableAlongsideTheActualResponsesEffort() = runBlocking {
+        createChannelWithProtocols("native", "ok", listOf(GatewayProtocol.RESPONSES))
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            suspend fun send(effort: String, turn: String?, headerTurn: String?, expected: String) {
+                val metadata = if (turn == null) "" else
+                    ""","client_metadata":{"x-codex-turn-metadata":"{\"reasoning_effort\":\"$turn\"}"}"""
+                val body = """{"model":"m1","stream":true,"input":"hi","reasoning":{"effort":"$effort"}$metadata}"""
+                val response = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $key")
+                    if (headerTurn != null) header("X-Codex-Turn-Metadata", """{"reasoning_effort":"$headerTurn"}""")
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                val sent = fake.requests.last()
+                assertEquals(Json.parseToJsonElement(body), Json.parseToJsonElement(sent.body))
+                val log = awaitRequestLog()
+                assertEquals(expected, log.reasoningMode)
+                assertEquals(effort.takeUnless { it == "disabled" }, log.reasoningEffort)
+            }
+            send("max", "ultra", null, "ultra")
+            send("xhigh", null, "ultra", "ultra")
+            send("max", "max", "ultra", "standard")
+            send("disabled", "ultra", "ultra", "persistent")
+
+            val (cookie, _) = client.loginAdmin()
+            val logs = client.get("/admin/api/request-logs?q=ultra") { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.OK, logs.status)
+            val results = Json.parseToJsonElement(logs.bodyAsText()).jsonArray.map { it.jsonObject }
+            assertEquals(listOf("max", "xhigh"), results.map { it.getValue("reasoningEffort").jsonPrimitive.content }.sorted())
+            assertTrue(results.all { it.getValue("reasoningMode").jsonPrimitive.content == "ultra" })
+        }
+    }
+
+    @Test
+    fun codexUltraMetadataDoesNotRequireANativeMultiAgentUpstream() = runBlocking {
+        createChannelWithProtocols("chat-only", "ok", listOf(GatewayProtocol.CHAT_COMPLETIONS))
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/responses") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                header("X-Codex-Turn-Metadata", """{"reasoning_effort":"ultra"}""")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"m1","input":"hi","reasoning":{"effort":"max"}}""")
+            }
+            assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            val sent = fake.requests.single()
+            assertEquals("/ok/v1/chat/completions", sent.uri)
+            assertEquals("max", Json.parseToJsonElement(sent.body).jsonObject.getValue("reasoning_effort").jsonPrimitive.content)
+            assertEquals("ultra", awaitRequestLog().reasoningMode)
+        }
+    }
+
+    @Test
     fun nativeResponsesKeepModeOptionsAndLogEffortSeparately() = runBlocking {
         createChannelWithProtocols("native", "ok", listOf(GatewayProtocol.RESPONSES))
         val key = createClientKey()

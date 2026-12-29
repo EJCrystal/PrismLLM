@@ -400,23 +400,25 @@ describe('request log hierarchy', () => {
   })
 
   it('keeps requested mode separate from effort and hides standard badges in the list', async () => {
-    const selected = fixture({ reasoningMode: 'ultra', reasoningEffort: 'high' })
+    const selected = fixture({ protocol: 'responses', upstreamProtocol: 'responses', reasoningMode: 'ultra', reasoningEffort: 'max' })
     const document = await render([
       selected,
       fixture({ id: 2, requestId: 'persistent', reasoningMode: 'persistent' }),
       fixture({ id: 3, requestId: 'standard', reasoningMode: 'standard', reasoningEffort: 'max' }),
+      fixture({ id: 4, requestId: 'native', reasoningMode: 'ultra', reasoningEffort: 'high' }),
     ], selected)
     const rows = [...document.querySelectorAll('.logs-table tbody tr')]
     const labels = row => [...row.querySelectorAll('.log-model-meta .reasoning-badge')].map(el => el.textContent.trim())
-    assert.deepEqual(labels(rows[0]), ['Ultra', '推理 high'])
+    assert.deepEqual(labels(rows[0]), ['Ultra', '推理 max'])
     assert.deepEqual(labels(rows[1]), ['Persistent'])
     assert.deepEqual(labels(rows[2]), ['推理 max'])
+    assert.deepEqual(labels(rows[3]), ['Ultra', '推理 high'])
     const cards = [...document.querySelectorAll('.logs-card-list .log-card')]
-    assert.deepEqual(cards.map(card => card.querySelector('.reasoning-badge')?.textContent.trim()), ['Ultra', 'Persistent', undefined])
+    assert.deepEqual(cards.map(card => card.querySelector('.reasoning-badge')?.textContent.trim()), ['Ultra', 'Persistent', undefined, 'Ultra'])
     const fields = [...document.querySelectorAll('.detail-item')]
     const value = label => fields.find(field => field.firstElementChild.textContent === label).querySelector('strong').textContent.trim()
     assert.equal(value('推理模式'), 'Ultra')
-    assert.equal(value('推理强度'), 'high')
+    assert.equal(value('推理强度'), 'max')
   })
 
   it('omits absent optional detail fields but keeps explicitly recorded zeros', async () => {

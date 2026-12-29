@@ -1,6 +1,5 @@
 package dev.soven.prismllm.proxy
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -49,7 +48,12 @@ data class UpstreamConversation(
             }
 
         /** Like Magpie, prefer the agent's session; hash the first user turn only when none is named. */
-        fun fromRequest(header: (String) -> String?, body: JsonObject, callerId: String): UpstreamConversation {
+        fun fromRequest(header: (String) -> String?, body: JsonObject, callerId: String): UpstreamConversation =
+            fromRequest(header, body, callerId, CodexTurnMetadata(header, body))
+
+        internal fun fromRequest(
+            header: (String) -> String?, body: JsonObject, callerId: String, codex: CodexTurnMetadata,
+        ): UpstreamConversation {
             fun named(name: String) = header(name)?.trim()?.takeIf(String::isNotEmpty)?.take(128)
             val explicitSession = explicitSessionId(header)
             val opening = firstUserTurn(body)
@@ -62,14 +66,7 @@ data class UpstreamConversation(
                 val hash = digest.digest(openingIdentity(first).toString().toByteArray(Charsets.UTF_8))
                 "prismllm-" + hash.take(12).joinToString("") { "%02x".format(it) }
             }
-            val clientMetadata = body["client_metadata"] as? JsonObject
-            val turn = header("x-codex-turn-metadata")
-                ?: (clientMetadata?.get("x-codex-turn-metadata") as? JsonPrimitive)?.contentOrNull
-            val metadata = turn?.takeIf { it.length <= 8192 }?.let {
-                runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull()
-            }
-            val metadataThread = (metadata?.get("thread_id") as? JsonPrimitive)
-                ?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.length in 1..128 }
+            val metadataThread = codex.threadId
             val headerThread = named("thread-id")
             val thread = metadataThread ?: headerThread ?: session
             return UpstreamConversation(
