@@ -67,11 +67,53 @@ curl "http://localhost:8080/v1beta/models/gemini-2.5-flash:streamGenerateContent
   }'
 ```
 
-### 推理档位校验
+### 推理强度与运行模式
 
-显式设置推理档位时，Prism 只接受 none、minimal、low、medium、high、xhigh 或 max；匹配不区分大小写，转发时保留原值。缺失或 null 表示不指定。未知档位、空字符串、带首尾空白的字符串或非字符串值会在转发前返回 HTTP 400；OpenAI 格式错误码为 invalid_reasoning_effort，Messages 和 Gemini 使用各自的原生错误格式。识别通过不代表该档位受每个上游模型支持，上游仍可能按自身能力拒绝请求。
+标准推理强度包括 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。匹配时忽略大小写，转发时保留原值。缺失或 `null` 表示不指定。未知档位、空字符串、首尾空白或非字符串值会在转发前返回 HTTP 400。OpenAI 格式错误码为 `invalid_reasoning_effort`，Messages 和 Gemini 使用各自的原生错误格式。
 
-字段位置按协议区分：Chat Completions 使用 reasoning_effort，Responses 使用 reasoning.effort，Messages 使用 output_config.effort 或 thinking.effort，Gemini 使用 generationConfig.thinkingConfig.thinkingLevel。
+| 入站协议 | 强度字段 | 可原样转发的模式别名 |
+| --- | --- | --- |
+| Chat Completions | `reasoning_effort` | `ultra`、`persistent`、`persistence` |
+| Responses | `reasoning.effort` | 同上，另兼容 Codex 使用的 `disabled` |
+| Messages | `output_config.effort`、`thinking.effort` | 无 |
+| Gemini | `generationConfig.thinkingConfig.thinkingLevel` | 无 |
+
+#### Persistent
+
+[OpenAI Responses 的 Persistent 请求](https://developers.openai.com/api/docs/guides/persistent-reasoning)使用 `reasoning.experimental.persistent.deadline` 和 `clock` 工具，省略固定强度。下面的请求需要支持此能力的原生 Responses 渠道。
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "input": "检查给定的实现，反复验证直到所有验收用例都通过。",
+  "reasoning": { "experimental": { "persistent": { "deadline": "24h" } } },
+  "tools": [{ "type": "clock" }]
+}
+```
+
+`deadline` 由上游解释。Prism 默认沿用 `TOTAL_TIMEOUT_MS`（10 分钟），可通过 [`PERSISTENT_TOTAL_TIMEOUT_MS`](configuration.md) 单独设置这类请求的总超时。每次 HTTP 请求或 WebSocket 每轮独立计时和计费，重试共享本轮时间预算。首数据、空闲、额度和并发限制照常生效。网关不会在断线后后台续跑或自动重放已开始输出的请求。
+
+#### Ultra
+
+Prism 在日志中将显式开启的 [Responses 多代理请求](https://developers.openai.com/api/docs/guides/responses-multi-agent)归为 Ultra。调用方需要发送 `OpenAI-Beta: responses_multi_agent=v1`，WebSocket 在握手时发送。标准原生 Responses 渠道仅转发该已知 beta 标记，显式请求头覆盖优先。透传渠道沿用原有的请求头白名单。
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "input": "并行检查数据层和 API 的一致性，再汇总问题。",
+  "reasoning": { "effort": "high" },
+  "multi_agent": { "enabled": true }
+}
+```
+
+[Codex 可能将 Ultra 解析为普通强度](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models/reasoning_effort.rs)。如果入站请求只带 `max` 等强度，Prism 无法判断用户是否在客户端选择了 Ultra。模型名、提示词和工具名均不会触发模式识别。
+
+#### 转发与日志
+
+- 部分兼容上游使用上表的别名，或 Responses 的 `reasoning.mode`（`ultra`、`persistent`、`persistence`）。Prism 保留原字段，支持情况由上游决定。网关不会把别名改写成公开 API 参数或自行创建代理。
+- 两种模式都要求同协议渠道。若只有跨协议候选，返回 HTTP 400 和 `protocol_conversion_unsupported`。含 `web_search` 的此类请求也由原生 Responses 上游处理。
+- `GET /admin/api/request-logs` 的 `reasoningMode` 记录入站请求的 `standard`、`ultra` 或 `persistent`，`reasoningEffort` 单独记录强度。模式别名不重复计为强度。上例会记录 `ultra` 和 `high`。可用 `q=ultra` 或 `q=persistent` 搜索。历史日志缺少模式时保留为空。
+- Responses 的 `input` 中若有携带 `reasoning` 的 `configuration_update`，取最后一次更新识别模式和强度。顶层和本次更新中的强度都须通过校验。模式仅依据当前请求判断，不推测未随请求发来的历史设置。Persistent 专用字段优先于多代理标记。
 
 ### 5. 可用模型发现
 

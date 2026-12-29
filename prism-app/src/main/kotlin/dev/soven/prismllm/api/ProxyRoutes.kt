@@ -23,6 +23,7 @@ import dev.soven.prismllm.pricing.domain.ResolvedModelPrice
 import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.protocol.ProtocolConversionException
 import dev.soven.prismllm.protocol.ReasoningEffort
+import dev.soven.prismllm.protocol.ReasoningMode
 import dev.soven.prismllm.proxy.CandidateAttemptResources
 import dev.soven.prismllm.proxy.ChannelQuotaCharge
 import dev.soven.prismllm.proxy.UpstreamConversation
@@ -210,7 +211,6 @@ internal suspend fun handleProxyRequest(
     if (wsTurn == null) call.response.header("X-Request-Id", requestId)
 
     val startedAt = System.nanoTime()
-    val deadlineNanos = startedAt + app.config.totalTimeoutMs * 1_000_000
     val state = ProxyState()
     var clientKey: ClientKeyRecord? = null
     var requestLimitLease: RequestLimitLease? = null
@@ -229,6 +229,7 @@ internal suspend fun handleProxyRequest(
     var pricingSnapshotCaptured = false
     var streamMode: Boolean? = null
     var reasoningEffort: String? = null
+    var reasoningMode: ReasoningMode? = null
     var statusCode = HttpStatusCode.InternalServerError.value
     var errorCode: String? = null
     var failureStage: FailureStage? = null
@@ -261,7 +262,14 @@ internal suspend fun handleProxyRequest(
             { name -> call.request.headers[name] }, requestJson, clientKey.id,
         )
         call.attributes.put(UPSTREAM_CONVERSATION, conversation)
-        reasoningEffort = ReasoningEffort.fromRequest(requestJson, protocol)
+        val reasoning = ReasoningEffort.inspect(requestJson, protocol)
+        reasoningEffort = reasoning.effort
+        reasoningMode = reasoning.mode
+        val totalTimeoutMs = if (reasoningMode == ReasoningMode.PERSISTENT) {
+            app.config.persistentTotalTimeoutMs ?: app.config.totalTimeoutMs
+        } else app.config.totalTimeoutMs
+        // 读取请求和鉴权耗时仍计入本轮预算，切换候选时不重置。
+        val deadlineNanos = startedAt + totalTimeoutMs * 1_000_000
         val modelElement = requestJson["model"] as? JsonPrimitive
         alias = nativeModel ?: modelElement
             ?.takeIf { it.isString }
@@ -280,10 +288,10 @@ internal suspend fun handleProxyRequest(
         }
         streamMode = stream
         if (stream) app.metrics.activeStreams.incrementAndGet()
-        if (!ReasoningEffort.hasKnownRequestEffort(requestJson, protocol)) {
+        if (!reasoning.validEffort) {
             throw badRequest(
                 "invalid_reasoning_effort",
-                "推理档位必须是 none、minimal、low、medium、high、xhigh 或 max",
+                "无效的推理强度，支持的标准档位为 ${ReasoningEffort.knownEfforts.joinToString("、")}",
             )
         }
         val trace = app.routingLiveTraces.start(
@@ -332,6 +340,7 @@ internal suspend fun handleProxyRequest(
         // 读取失败只代表搜索不可用，不能影响本来可以透传的请求；也不回退环境变量，避免意外重新开启搜索。
         val hasStandardChannel = candidates.any { !it.channel.requestPassthrough }
         val webSearchRuntime = if (hasStandardChannel && protocol == GatewayProtocol.RESPONSES &&
+            reasoningMode == ReasoningMode.STANDARD &&
             hasBuiltInWebSearch(requestJson)
         ) {
             val settings = try {
@@ -620,7 +629,7 @@ internal suspend fun handleProxyRequest(
                         val leaseMs = maxOf(
                             KeyAutoDisableRepository.PROBE_LEASE_MS,
                             app.config.firstTokenTimeoutMs + 5_000,
-                            app.config.totalTimeoutMs + 5_000,
+                            totalTimeoutMs + 5_000,
                         )
                         val probeLease = resources.claimProbe {
                             app.keyAutoDisableRepository.claimProbe(channelKey, leaseMs = leaseMs)
@@ -1228,6 +1237,7 @@ internal suspend fun handleProxyRequest(
                 cachedWriteTokens = usage?.cacheWrite,
                 reasoningTokens = usage?.reasoning,
                 reasoningEffort = reasoningEffort,
+                reasoningMode = reasoningMode?.value,
                 totalTokens = usage?.total,
                 usageKnown = usage?.known ?: false,
                 costAmount = null,

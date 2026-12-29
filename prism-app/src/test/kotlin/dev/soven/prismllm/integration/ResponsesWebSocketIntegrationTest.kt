@@ -179,6 +179,27 @@ class ResponsesWebSocketIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun nativeReasoningModesPreserveFramesAndAreLoggedPerTurn() = withServers {
+        channel()
+        val requests = listOf(
+            """{"type":"response.create","model":"m1","reasoning":{"effort":"disabled"},"input":"one"}""",
+            """{"type":"response.create","model":"m1","reasoning":{"effort":"ultra"},"input":"two"}""",
+        )
+        connect(createClientKey()).use { client ->
+            for (text in requests) {
+                client.send(text)
+                assertEquals(created, client.receive())
+                assertEquals(completed, client.receive())
+            }
+        }
+        assertEquals(requests, frames.toList())
+        awaitRequestLogCount(2)
+        val logs = app.requestLogRepository.list(10)
+        assertEquals(setOf("persistent", "ultra"), logs.map { it.reasoningMode }.toSet())
+        assertTrue(logs.all { it.reasoningEffort == null && it.totalTokens == 6L && it.errorCode == null })
+    }
+
+    @Test
     fun authenticatesBeforeUpgradeAndForwardsWarmupAndContinuationOnOneConnection() = withServers {
         val native = channel()
         val wrong = assertFailsWith<ExecutionException> { connect("bad") }

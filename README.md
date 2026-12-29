@@ -96,6 +96,7 @@ java -jar prism-app/target/prism-llm-0.1.0-SNAPSHOT.jar
 | `ADMIN_PASSWORD` | *(必填)* | 初始管理员密码 |
 | `CONNECT_TIMEOUT_MS` | `30000` | 上游连接超时时间（毫秒） |
 | `FIRST_TOKEN_TIMEOUT_MS` | `120000`| 流式首数据等待超时（毫秒；沿用变量名，不是语义 Token 的保证） |
+| `PERSISTENT_TOTAL_TIMEOUT_MS` | 沿用 `TOTAL_TIMEOUT_MS` | [Persistent 模式](docs/api.md#persistent)单次请求总超时（毫秒），默认与普通请求相同 |
 
 完整环境变量清单、代理配置与日志保留策略请参阅 [配置指南](docs/configuration.md)。
 

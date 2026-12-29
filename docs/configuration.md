@@ -43,6 +43,7 @@ openssl rand -base64 32
 | `FIRST_TOKEN_TIMEOUT_MS` | `120000` | 流式首数据等待超时（默认 120 秒；变量名沿用，不是等待有语义的文本 Token） |
 | `IDLE_TIMEOUT_MS` | `60000` | 流式传输空闲帧超时时间（默认 60 秒） |
 | `TOTAL_TIMEOUT_MS` | `600000` | 单请求总耗时上限（默认 10 分钟） |
+| `PERSISTENT_TOTAL_TIMEOUT_MS` | 沿用 `TOTAL_TIMEOUT_MS` | Persistent 单次 HTTP 请求或 WebSocket 单轮的总耗时上限（正整数，毫秒）。首数据和空闲超时仍然生效。较大的值会延长对并发名额的占用。 |
 | `MAX_ATTEMPTS` | `2` | 响应提交前最多尝试的候选上游数量；首数据触发提交后不再回退 |
 | `DRAIN_TIMEOUT_MS` | `30000` | 优雅停机的在途请求 Drain 等待预算（默认 30 秒；不含完整 server/队列/资源关闭耗时） |
 

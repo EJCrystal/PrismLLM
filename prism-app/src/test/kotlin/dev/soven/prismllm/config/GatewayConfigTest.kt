@@ -18,6 +18,19 @@ class GatewayConfigTest {
 
 
     @Test
+    fun persistentTotalTimeoutIsOptInAndCannotOverflowNanos() {
+        val key = "PERSISTENT_TOTAL_TIMEOUT_MS"
+        assertNull(GatewayConfig.fromEnv(requiredEnv).persistentTotalTimeoutMs)
+        assertNull(GatewayConfig.fromEnv(requiredEnv + (key to "")).persistentTotalTimeoutMs)
+        val custom = GatewayConfig.fromEnv(requiredEnv + (key to "86400000"))
+        assertEquals(86_400_000L, custom.persistentTotalTimeoutMs)
+        assertEquals(600_000L, custom.totalTimeoutMs)
+        for (value in listOf("0", "-1", "invalid", Long.MAX_VALUE.toString())) {
+            assertFailsWith<IllegalArgumentException> { GatewayConfig.fromEnv(requiredEnv + (key to value)) }
+        }
+    }
+
+    @Test
     fun keyOutcomeWaitIsBounded() {
         assertEquals(150L, GatewayConfig.fromEnv(requiredEnv).keyOutcomeWaitMs)
         assertEquals(0L, GatewayConfig.fromEnv(requiredEnv + ("KEY_OUTCOME_WAIT_MS" to "0")).keyOutcomeWaitMs)

@@ -107,6 +107,14 @@ class UpstreamRequestPolicy(
         nativeResponsesHeaders?.let(::nativeCodexHeaders)
     } else null
 
+    // Responses 多代理需要配套的 beta 标记。只复制已知能力，渠道显式覆盖仍优先。
+    private val multiAgentBeta = protocol == GatewayProtocol.RESPONSES && nativeResponsesHeaders != null &&
+        nativeResponsesHeaders.getAll("connection").orEmpty().none { line ->
+            line.split(',').any { it.trim().equals("openai-beta", ignoreCase = true) }
+        } && nativeResponsesHeaders.getAll("openai-beta").orEmpty().any { line ->
+            line.split(',').any { it.trim() == MULTI_AGENT_BETA }
+        }
+
     fun applyHeaders(builder: HttpRequestBuilder) {
         resolvedHeaders().forEach { (name, value) ->
             builder.headers.remove(name)
@@ -119,6 +127,7 @@ class UpstreamRequestPolicy(
     /** Resolve configured templates separately so client data never undergoes placeholder expansion. */
     fun resolvedHeaders(): Map<String, String?> {
         val result = linkedMapOf<String, String?>()
+        if (multiAgentBeta) result["openai-beta"] = MULTI_AGENT_BETA
         val selectedHeaders = UpstreamHeaderProfiles.headers(profile, protocol, authType, profiles)
         selectedHeaders.forEach { (name, value) ->
             result[name.lowercase()] = value
@@ -254,6 +263,7 @@ fun validateUpstreamRequestOverrides(overrides: UpstreamRequestOverrides) {
 internal fun validHeaderValue(value: String): Boolean = value.length <= 8192 &&
     value.all { it == '\t' || it in ' '..'~' }
 
+private const val MULTI_AGENT_BETA = "responses_multi_agent=v1"
 private val CODEX_ORIGINATORS = setOf(
     "codex-tui", "codex_exec", "codex_cli_rs", "codex_vscode", "codex desktop", "codex_desktop", "codex-app-server",
 )

@@ -399,11 +399,29 @@ describe('request log hierarchy', () => {
     assert.equal(document.querySelector('.detail-section-title'), null)
   })
 
+  it('keeps requested mode separate from effort and hides standard badges in the list', async () => {
+    const selected = fixture({ reasoningMode: 'ultra', reasoningEffort: 'high' })
+    const document = await render([
+      selected,
+      fixture({ id: 2, requestId: 'persistent', reasoningMode: 'persistent' }),
+      fixture({ id: 3, requestId: 'standard', reasoningMode: 'standard', reasoningEffort: 'max' }),
+    ], selected)
+    const rows = [...document.querySelectorAll('.logs-table tbody tr')]
+    const labels = row => [...row.querySelectorAll('.log-model-meta .reasoning-badge')].map(el => el.textContent.trim())
+    assert.deepEqual(labels(rows[0]), ['Ultra', '推理 high'])
+    assert.deepEqual(labels(rows[1]), ['Persistent'])
+    assert.deepEqual(labels(rows[2]), ['推理 max'])
+    const fields = [...document.querySelectorAll('.detail-item')]
+    const value = label => fields.find(field => field.firstElementChild.textContent === label).querySelector('strong').textContent.trim()
+    assert.equal(value('推理模式'), 'Ultra')
+    assert.equal(value('推理强度'), 'high')
+  })
+
   it('omits absent optional detail fields but keeps explicitly recorded zeros', async () => {
     const missing = fixture({ reasoningEffort: ' none ', firstTokenMs: null, clientIp: null, clientUserAgent: null, traceId: null, clientKeyId: null })
     const absent = await render([missing], missing)
     const labels = [...absent.querySelectorAll('.detail-item > span')].map(element => element.textContent.trim())
-    for (const label of ['推理 Token', '推理强度', '缓存读取', '缓存写入', '首 token', '来源 IP', 'User-Agent']) assert.ok(!labels.includes(label), label)
+    for (const label of ['推理 Token', '推理模式', '推理强度', '缓存读取', '缓存写入', '首 token', '来源 IP', 'User-Agent']) assert.ok(!labels.includes(label), label)
     assert.equal(absent.querySelectorAll('.detail-meta-item').length, 1)
     const zero = fixture({ inputTokens: 0, outputTokens: 0, totalTokens: 0, reasoningTokens: 0, cachedTokens: 0, cachedWriteTokens: 0, firstTokenMs: 0, reasoningEffort: 'high' })
     const present = await render([zero], zero)

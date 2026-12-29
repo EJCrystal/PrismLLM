@@ -35,6 +35,7 @@ object RequestLogs : Table("request_logs") {
     val cachedWriteTokens = long("cached_write_tokens").nullable()
     val reasoningTokens = long("reasoning_tokens").nullable()
     val reasoningEffort = varchar("reasoning_effort", 40).nullable()
+    val reasoningMode = varchar("reasoning_mode", 24).nullable()
     val totalTokens = long("total_tokens").nullable()
     val usageKnown = bool("usage_known")
     val partialCost = bool("partial_cost").default(false)
