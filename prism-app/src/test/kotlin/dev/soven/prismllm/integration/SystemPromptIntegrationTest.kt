@@ -4,9 +4,6 @@ import dev.soven.prismllm.admin.domain.SystemPromptRule
 import dev.soven.prismllm.admin.domain.SystemPromptScope
 import dev.soven.prismllm.admin.domain.SystemPromptSettingsRecord
 import dev.soven.prismllm.admin.domain.encodeForStorage
-import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -256,50 +253,6 @@ class SystemPromptIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, iq.status, iq.bodyAsText())
             assertEquals(1, fake.requests.size)
             assertTrue(fake.requests.none { it.body.contains("connectivity-configured-system") })
-        }
-    }
-
-    @Test
-    fun searchFollowUpRoundsKeepTheSameOutboundPromptAndToolMessages() = runBlocking {
-        val search = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        search.createContext("/search") { exchange ->
-            val bytes = """{"results":[{"title":"Fixture result","url":"https://example.com/result","content":"Local fixture response"}]}""".toByteArray()
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
-        search.start()
-        try {
-            app.webSearchSettingsRepository.save(WebSearchSettingsRecord(
-                enabled = true, provider = "tavily", apiKey = "fixture-key", baseUrl = "http://127.0.0.1:" + search.address.port,
-                maxResults = 3, timeoutMs = 2_000, maxRounds = 2, maxPageChars = 2_000, updatedAt = 0,
-            ))
-            app.systemPromptSettingsRepository.save(SystemPromptSettingsRecord(true, listOf(
-                SystemPromptRule("chat", "Chat 出口", scope = SystemPromptScope.PROTOCOLS, protocols = listOf("chat_completions"), prompt = "search-outbound-system"),
-                SystemPromptRule("responses", "Responses 入口不应匹配", scope = SystemPromptScope.PROTOCOLS, protocols = listOf("responses"), prompt = "wrong-inbound-system"),
-            )))
-            val channel = createChannel("prompt-search", "web-search")
-            exposeAsModel("prompt-search-model", channel to "gpt-4o-mini")
-            val key = createClientKey()
-            testApplication {
-                application { app.install(this) }
-                val result = client.post("/v1/responses") {
-                    header(HttpHeaders.Authorization, "Bearer $key")
-                    contentType(ContentType.Application.Json)
-                    setBody("""{"model":"prompt-search-model","stream":false,"instructions":"client-original","input":"Search the fixture","tools":[{"type":"web_search"}]}""")
-                }
-                assertEquals(HttpStatusCode.OK, result.status, result.bodyAsText())
-                assertEquals(2, fake.requests.size)
-                for (sent in fake.requests) {
-                    assertEquals("search-outbound-system", promptOf(Json.parseToJsonElement(sent.body).jsonObject, GatewayProtocol.CHAT_COMPLETIONS))
-                    assertFalse(sent.body.contains("wrong-inbound-system"))
-                    assertFalse(sent.body.contains("client-original"))
-                }
-                val followUp = Json.parseToJsonElement(fake.requests.last().body).jsonObject["messages"]!!.jsonArray
-                assertTrue(followUp.any { it.jsonObject["role"]?.jsonPrimitive?.content == "tool" })
-            }
-        } finally {
-            search.stop(0)
         }
     }
 

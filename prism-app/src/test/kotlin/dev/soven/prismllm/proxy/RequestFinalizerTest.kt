@@ -1,6 +1,6 @@
 package dev.soven.prismllm.proxy
 
-import dev.soven.prismllm.api.describeForwarding
+import dev.soven.prismllm.api.addUsage
 import dev.soven.prismllm.pricing.domain.ModelPriceSource
 import dev.soven.prismllm.pricing.domain.ModelPriceTier
 import dev.soven.prismllm.pricing.domain.PricingMode
@@ -16,6 +16,7 @@ import dev.soven.prismllm.quota.infra.RequestLimitService
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import dev.soven.prismllm.shared.domain.Usage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -34,10 +35,16 @@ import kotlin.test.assertSame
 @Tag("unit")
 class RequestFinalizerTest {
     @Test
-    fun streamedSearchUsesNonStreamingHttpUpstream() {
-        val details = null.describeForwarding(stream = true, socket = false)
-        assertEquals("http", details.transport)
-        assertEquals("search", details.bodyHandling)
+    fun totalsUseEachAttemptsReportedTotalOrItsOwnInputAndOutput() {
+        val partial = Usage(input = 7, output = 2, cached = 3, reasoning = 1, total = null)
+        val reported = Usage(input = 10, output = 3, cached = null, reasoning = null, total = 14)
+        val unknown = Usage(null, null, null, reasoning = null, total = null)
+        assertEquals(23L, addUsage(partial, reported)?.total)
+        assertEquals(23L, addUsage(reported, partial)?.total)
+        assertEquals(18L, addUsage(partial, partial)?.total)
+        assertEquals(9L, addUsage(partial, unknown)?.total)
+        assertEquals(null, addUsage(unknown, unknown)?.total)
+        assertEquals(null, addUsage(null, null))
     }
 
     @Test

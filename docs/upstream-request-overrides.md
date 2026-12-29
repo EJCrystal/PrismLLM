@@ -8,7 +8,7 @@
 
 - 若某个调用方只允许原生透传，请在调用方密钥上同时启用「严格透传」。模型列表、首次选路、重试与切换渠道均会排除未开启透传的渠道。该设置沿用请求头过滤和渠道鉴权规则，不模拟客户端身份。可在密钥编辑页预览已保存的路由。
 - 透传要求渠道或模型已启用客户端请求的原生协议，且对外模型 ID 与上游模型名一致。网关会从候选中排除需要转换协议或改写模型名的透传渠道。没有其他可用映射时，协议不匹配返回 `protocol_not_supported`，模型名不匹配返回 `passthrough_model_mismatch`。
-- 支持 Chat Completions、Responses、Messages 和 Gemini 的流式与非流式请求。网关仍解析 JSON 做路由和校验，向上游发送原始请求体字节。请求头预设、全局与渠道请求覆盖、系统提示词替换、工具格式调整和内置搜索代理不参与透传。
+- 支持 Chat Completions、Responses、Messages 和 Gemini 的流式与非流式请求。网关仍解析 JSON 做路由和校验，向上游发送原始请求体字节。请求头预设、全局与渠道请求覆盖、系统提示词替换和工具格式调整不参与透传。
 - 普通查询参数保留原顺序、大小写、重复项、空值、无值项和百分号编码。例如 `a=one&b=x%20y&a=two&Flag&flag=` 保持原样。网关只解码参数名用于过滤，忽略大小写，剔除 `key`、`api_key`、`apikey`、`api-key`、`x-api-key`、`x-goog-api-key`、`token`、`access_token`、`auth`、`authorization`、`signature` 以及与上游端点已有参数同名的项。Gemini 流式端点只保留网关生成的 `alt=sse`。
 - 直连、HTTP 和 SOCKS5 代理渠道都保留查询串中原有的单引号。例如 `q='a%27b'&q=%2527` 会原样转发。网关在发送前校验查询串，编码无效或代理客户端无法保留原始形式时返回 400 和 `invalid_passthrough_query`。代理渠道的单引号处理依赖 OkHttp 5.5 的内部构造接口，升级依赖时应重跑两种代理的透传回归测试。
 - `Content-Type` 保留 `application/json` 和 `application/*+json` 的原始大小写、参数、引号与顺序。未提供或被 `Connection` 指定为逐跳头时使用 `application/json`。重复的类型头、非 JSON 类型和与 UTF-8 不兼容的字符集会在转发前返回 400 和 `invalid_passthrough_content_type`。

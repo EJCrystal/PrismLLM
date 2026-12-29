@@ -9,7 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import java.security.MessageDigest
 import java.util.UUID
 
-/** Values shared by a request's configured headers and extraBody, across attempts and search rounds. */
+/** Values shared by a request's configured headers and extraBody, across attempts. */
 data class UpstreamConversation(
     val sessionId: String,
     val threadId: String = sessionId,

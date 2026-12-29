@@ -1,7 +1,6 @@
 package dev.soven.prismllm.integration
 
 import com.sun.net.httpserver.HttpServer
-import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.api.parseChannelProxy
 import dev.soven.prismllm.api.withUpstreamClient
 import dev.soven.prismllm.api.normalizeChannelProxies
@@ -550,30 +549,6 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
                     setBody("""{"model":"m1","stream":false,"messages":[{"role":"user","content":"hi"}]}""")
                 }
                 assertEquals(HttpStatusCode.BadGateway, response.status, response.bodyAsText())
-            }
-            assertTrue(proxy.requests.isNotEmpty())
-            assertTrue(fake.requests.isEmpty())
-        }
-    }
-
-    @Test
-    fun `responses web search orchestration uses the assigned key proxy`() = runBlocking {
-        RecordingProxy().use { proxy ->
-            val channel = channel(listOf(ChannelEgressProxy("us", "美国", proxy.url)), listOf("us"))
-            authorizeModelKeysFor("m1", channel to channel.keys.single())
-            val clientKey = createClientKey()
-            app.webSearchSettingsRepository.save(WebSearchSettingsRecord(
-                enabled = true, provider = "tavily", apiKey = "test-key", baseUrl = "http://127.0.0.1:1",
-                maxResults = 3, timeoutMs = 2_000, maxRounds = 2, maxPageChars = 2_000, updatedAt = 0,
-            ))
-            testApplication {
-                application { app.install(this) }
-                val response = client.post("/v1/responses") {
-                    header(HttpHeaders.Authorization, "Bearer $clientKey")
-                    contentType(ContentType.Application.Json)
-                    setBody("""{"model":"m1","stream":false,"input":"hi","tools":[{"type":"web_search"}]}""")
-                }
-                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
             }
             assertTrue(proxy.requests.isNotEmpty())
             assertTrue(fake.requests.isEmpty())

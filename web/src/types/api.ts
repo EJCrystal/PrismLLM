@@ -1185,38 +1185,6 @@ export interface NotificationTestResponse {
   eventId: string
 }
 
-export type WebSearchApiKeySource = 'settings' | 'environment' | 'none'
-export type WebSearchBaseUrlSource = 'settings' | 'environment' | 'none'
-export type WebSearchSettingsSource = 'settings' | 'environment'
-
-export interface WebSearchSettings {
-  enabled: boolean
-  provider: string
-  apiKeySet: boolean
-  apiKeySource: WebSearchApiKeySource
-  apiKeyUnreadable: boolean
-  baseUrl: string | null
-  baseUrlSource: WebSearchBaseUrlSource
-  maxResults: number
-  timeoutMs: number
-  maxRounds: number
-  maxPageChars: number
-  source: WebSearchSettingsSource
-  updatedAt: number
-}
-
-export interface WebSearchSettingsRequest {
-  enabled: boolean
-  provider: string
-  apiKey?: string
-  clearApiKey?: boolean
-  baseUrl?: string | null
-  maxResults: number
-  timeoutMs: number
-  maxRounds: number
-  maxPageChars: number
-}
-
 export interface ChannelModelTestRequest {
   transport?: 'http' | 'websocket' | 'websocket_session'
   model: string

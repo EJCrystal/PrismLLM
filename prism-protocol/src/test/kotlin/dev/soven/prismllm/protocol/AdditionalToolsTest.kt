@@ -214,7 +214,7 @@ class AdditionalToolsTest {
 
     @Test
     fun `builtin tools inside additional_tools still refuse with a clear field`() {
-        // 抬升解决的是形状问题；内置工具仍按 ADR 0013 显式拒绝（web_search 由搜索代理负责）。
+        // 抬升后，跨协议转换仍按 ADR 0013 拒绝内置工具。
         val request = json(
             """{
               "model":"gpt",

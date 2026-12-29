@@ -1,7 +1,5 @@
 package dev.soven.prismllm.integration
 
-import com.sun.net.httpserver.HttpServer
-import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
@@ -39,7 +37,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
-import java.net.InetSocketAddress
 import java.math.BigDecimal
 import java.sql.DriverManager
 import kotlin.test.Test
@@ -940,155 +937,6 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `search proxy consumes daily request quota on every upstream call`() = runBlocking {
-        val searchServer = startSearchServer()
-        try {
-            app.webSearchSettingsRepository.save(
-                WebSearchSettingsRecord(
-                    enabled = true,
-                    provider = "tavily",
-                    apiKey = "fixture-key",
-                    baseUrl = "http://127.0.0.1:${searchServer.address.port}",
-                    maxResults = 3,
-                    timeoutMs = 2_000,
-                    maxRounds = 2,
-                    maxPageChars = 2_000,
-                    updatedAt = 0,
-                ),
-            )
-            val channel = createDailyChannel(
-                name = "search-rounds",
-                rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 10),
-                scenario = "web-search",
-            )
-            exposeAsModel("search-rounds-model", channel to "m1")
-            val clientKey = createClientKey()
-            val key = channel.keys.single()
-            val period = dailyQuotaPeriod(System.currentTimeMillis(), key.rateLimit.resetSchedule)
-
-            testApplication {
-                application { app.install(this) }
-                val response = client.post("/v1/responses") {
-                    header(HttpHeaders.Authorization, "Bearer $clientKey")
-                    contentType(ContentType.Application.Json)
-                    setBody("""{"model":"search-rounds-model","input":"latest go","tools":[{"type":"web_search"}]}""")
-                }
-                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-                assertEquals(2, fake.requests.size)
-                awaitCondition("搜索每一轮都占用并结算每日用量", timeoutMs = 5_000) {
-                    val usage = app.channelKeyDailyUsageRepository.usage(key.id, period, key.rateLimit.resetRevision)
-                    usage.requests == 2L && usage.tokens == 37L
-                }
-            }
-        } finally {
-            searchServer.stop(0)
-        }
-    }
-
-    @Test
-    fun `search proxy denies a later round once daily request quota is exhausted`() = runBlocking {
-        val searchServer = startSearchServer()
-        try {
-            app.webSearchSettingsRepository.save(
-                WebSearchSettingsRecord(
-                    enabled = true,
-                    provider = "tavily",
-                    apiKey = "fixture-key",
-                    baseUrl = "http://127.0.0.1:${searchServer.address.port}",
-                    maxResults = 3,
-                    timeoutMs = 2_000,
-                    maxRounds = 2,
-                    maxPageChars = 2_000,
-                    updatedAt = 0,
-                ),
-            )
-            val channel = createDailyChannel(
-                name = "search-limit",
-                rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyRequestLimit = 1),
-                scenario = "web-search",
-            )
-            exposeAsModel("search-limit-model", channel to "m1")
-            val clientKey = createClientKey()
-            val key = channel.keys.single()
-            val period = dailyQuotaPeriod(System.currentTimeMillis(), key.rateLimit.resetSchedule)
-
-            testApplication {
-                application { app.install(this) }
-                val response = client.post("/v1/responses") {
-                    header(HttpHeaders.Authorization, "Bearer $clientKey")
-                    contentType(ContentType.Application.Json)
-                    setBody("""{"model":"search-limit-model","input":"latest go","tools":[{"type":"web_search"}]}""")
-                }
-                assertEquals(HttpStatusCode.TooManyRequests, response.status, response.bodyAsText())
-                assertTrue(response.bodyAsText().contains("upstream_key_rate_limit_exceeded"), response.bodyAsText())
-                assertEquals(1, fake.requests.size)
-                awaitCondition("首轮用尽每日请求后停用密钥", timeoutMs = 5_000) {
-                    app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
-                }
-                awaitCondition("首轮用量结算完成", timeoutMs = 5_000) {
-                    val usage = app.channelKeyDailyUsageRepository.usage(key.id, period, key.rateLimit.resetRevision)
-                    usage.requests == 1L && usage.tokens == 12L
-                }
-            }
-        } finally {
-            searchServer.stop(0)
-        }
-    }
-
-    @Test
-    fun `search proxy settles usage from a failed upstream round`() = runBlocking {
-        val searchServer = startSearchServer()
-        try {
-            app.webSearchSettingsRepository.save(
-                WebSearchSettingsRecord(
-                    enabled = true,
-                    provider = "tavily",
-                    apiKey = "fixture-key",
-                    baseUrl = "http://127.0.0.1:${searchServer.address.port}",
-                    maxResults = 3,
-                    timeoutMs = 2_000,
-                    maxRounds = 2,
-                    maxPageChars = 2_000,
-                    updatedAt = 0,
-                ),
-            )
-            val channel = createDailyChannel(
-                name = "search-failed-round-usage",
-                rateLimit = ChannelKeyRateLimitPolicy(enabled = true, dailyTokenLimit = 5, dailyRequestLimit = 10),
-                scenario = "web-search-fail-with-usage",
-            )
-            exposeAsModel("search-failed-round-model", channel to "m1")
-            val clientKey = createClientKey()
-            val key = channel.keys.single()
-            val period = dailyQuotaPeriod(System.currentTimeMillis(), key.rateLimit.resetSchedule)
-
-            testApplication {
-                application { app.install(this) }
-                val response = client.post("/v1/responses") {
-                    header(HttpHeaders.Authorization, "Bearer $clientKey")
-                    contentType(ContentType.Application.Json)
-                    setBody("""{"model":"search-failed-round-model","input":"latest go","tools":[{"type":"web_search"}]}""")
-                }
-                assertEquals(HttpStatusCode.BadGateway, response.status, response.bodyAsText())
-                assertTrue(response.bodyAsText().contains("upstream_error"), response.bodyAsText())
-                assertEquals(1, fake.requests.size)
-                awaitCondition("失败搜索轮次仍结算已产生用量并停用", timeoutMs = 5_000) {
-                    val usage = app.channelKeyDailyUsageRepository.usage(key.id, period, key.rateLimit.resetRevision)
-                    usage.requests == 1L && usage.tokens == 9L &&
-                        app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
-                }
-                val clientKeyRecord = app.clientKeyRepository.list().single()
-                awaitCondition("失败搜索轮次用量同步到调用方账本与请求日志", timeoutMs = 5_000) {
-                    app.clientKeyQuotaRepository.usage(clientKeyRecord.id, period).dailyTokens == 9L &&
-                        app.requestLogRepository.list(10).firstOrNull()?.totalTokens == 9L
-                }
-            }
-        } finally {
-            searchServer.stop(0)
-        }
-    }
-
-    @Test
     fun `per-request channel price is settled even when response has no token usage`() = runBlocking {
         val channel = createDailyChannel(
             name = "per-request-usage-less",
@@ -1124,16 +972,6 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
                     app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
             }
         }
-    }
-
-    private fun startSearchServer(): HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-        createContext("/search") { exchange ->
-            val bytes = """{"results":[{"title":"Fixture result","url":"https://example.com/result","content":"Local fixture response"}]}""".toByteArray()
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
-        start()
     }
 
     @Test

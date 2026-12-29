@@ -104,7 +104,6 @@ internal suspend fun prepareUpstreamRequest(
     upstreamProtocol: GatewayProtocol,
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
-    clientKeyId: String?,
     stream: Boolean,
     webSocket: Boolean = false,
 ): PreparedUpstreamRequest {
@@ -171,7 +170,7 @@ internal suspend fun prepareUpstreamRequest(
 }
 
 /** 构造已应用全局覆盖、渠道覆盖与系统提示词策略的出站请求策略。 */
-internal fun outboundRequestPolicy(
+private fun outboundRequestPolicy(
     call: ApplicationCall,
     candidate: RouteCandidate,
     upstreamProtocol: GatewayProtocol,
@@ -179,7 +178,7 @@ internal fun outboundRequestPolicy(
     globalOverrides: UpstreamRequestOverrides,
     headerProfiles: List<UpstreamHeaderProfile>,
     systemPromptSettings: SystemPromptSettingsRecord,
-    inboundProtocol: GatewayProtocol? = null,
+    inboundProtocol: GatewayProtocol,
 ): UpstreamRequestPolicy = UpstreamRequestPolicy(
     global = globalOverrides,
     channel = candidate.channel.requestOverrides,

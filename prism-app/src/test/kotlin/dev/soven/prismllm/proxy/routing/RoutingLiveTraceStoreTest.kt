@@ -623,10 +623,10 @@ class RoutingLiveTraceStoreTest {
     }
 
     @Test
-    fun `stream progress can record bytes without marking a search response as streaming`() {
+    fun `stream progress can record keepalive bytes before the first content`() {
         val store = RoutingLiveTraceStore()
         val primary = candidate("channel-a", "渠道 A", "key-a", "主密钥", "upstream-a", 0)
-        val handle = store.start("search-progress", null, null, "search-model", "responses", true)
+        val handle = store.start("keepalive-progress", null, null, "m1", "responses", true)
         handle.configureCandidates(listOf(primary))
         handle.attemptStarted(primary, "chat_completions", null)
 

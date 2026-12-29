@@ -2,7 +2,6 @@ package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.admin.domain.SystemPromptRule
 import dev.soven.prismllm.admin.domain.SystemPromptSettingsRecord
-import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.api.ChannelEgressProxyRequest
 import dev.soven.prismllm.api.normalizeChannelProxies
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
@@ -200,10 +199,6 @@ class ChannelRequestPassthroughIntegrationTest : GatewayIntegrationTestBase() {
         ))
         app.systemPromptSettingsRepository.save(SystemPromptSettingsRecord(
             enabled = true, rules = listOf(SystemPromptRule("global", "全局", prompt = "replacement")),
-        ))
-        app.webSearchSettingsRepository.save(WebSearchSettingsRecord(
-            enabled = true, provider = "tavily", apiKey = "test", baseUrl = fake.baseUrl,
-            maxResults = 3, timeoutMs = 1_000, maxRounds = 2, maxPageChars = 2_000, updatedAt = 0,
         ))
         val channel = createChannelWithBaseUrl(
             "native", fake.baseUrl + "/ok/v1", protocols, mappingsOf("m1"), requestPassthrough = true,

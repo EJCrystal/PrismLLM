@@ -12,7 +12,6 @@ import dev.soven.prismllm.config.RoutingAffinityConfig
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
-import dev.soven.prismllm.domain.effective
 import dev.soven.prismllm.channel.persistence.KeyAutoDisableRepository
 import dev.soven.prismllm.channel.domain.key.KeyAttemptOutcome
 import dev.soven.prismllm.channel.domain.key.KeyAttemptSignal

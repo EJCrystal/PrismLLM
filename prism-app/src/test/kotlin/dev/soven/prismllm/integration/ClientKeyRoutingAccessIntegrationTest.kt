@@ -1,7 +1,5 @@
 package dev.soven.prismllm.integration
 
-import com.sun.net.httpserver.HttpServer
-import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.ChannelRecord
@@ -32,7 +30,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Tag
-import java.net.InetSocketAddress
 import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -66,7 +63,7 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `access denial precedes all four protocols Gemini versions and search preparation`() = runBlocking {
+    fun `access checks cover all four protocols both Gemini versions and hosted tools`() = runBlocking {
         accessChannel("all", models = listOf("allowed", "denied"), protocols = GatewayProtocol.entries.toList())
         val key = scopedKey(ClientKeyAccessPolicy(allowedModelIds = setOf("allowed")))
         testApplication {
@@ -335,47 +332,6 @@ class ClientKeyRoutingAccessIntegrationTest : GatewayIntegrationTestBase() {
 
 
 
-
-    @Test
-    fun `search internal model rounds reuse the selected authorized candidate`() = runBlocking {
-        val outside = accessChannel("outside-search")
-        val allowed = createChannelWithBaseUrl("selected-search", "${fake.baseUrl}/web-search/v1",
-            modelMappings = mappingsOf("m1"))
-        val keys = listOf(
-            scopedKey(ClientKeyAccessPolicy(allowedChannelIds = setOf(allowed.id))),
-            scopedKey(ClientKeyAccessPolicy(deniedChannelIds = setOf(outside.id))),
-        )
-        val searchServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        searchServer.createContext("/search") { exchange ->
-            val bytes = """{"results":[{"title":"Result","url":"https://example.test","content":"Answer"}]}""".toByteArray()
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
-        searchServer.start()
-        try {
-            app.webSearchSettingsRepository.save(WebSearchSettingsRecord(
-                enabled = true, provider = "tavily", apiKey = "test", baseUrl = "http://127.0.0.1:${searchServer.address.port}",
-                maxResults = 3, timeoutMs = 2_000, maxRounds = 2, maxPageChars = 2_000, updatedAt = 0,
-            ))
-            testApplication {
-                application { app.install(this) }
-                keys.forEach { key ->
-                    // 假上游只在首个 web-search 请求返回工具调用，每种权限单独重置回合。
-                    fake.requests.clear()
-                    val response = client.send(key, "/v1/responses",
-                        """{"model":"m1","input":"latest?","tools":[{"type":"web_search"}]}""")
-                    assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-                    assertEquals(2, fake.requests.size)
-                    assertTrue(fake.requests.all { it.scenario == "web-search" })
-                    assertTrue(fake.requests.none { it.authorization == "Bearer outside-search-secret" })
-                }
-                assertEquals(0, app.requestLimitService.clientKeyOccupancy().values.sum())
-            }
-        } finally {
-            searchServer.stop(0)
-        }
-    }
 
     @Test
     fun `authorized mapping without any credentials remains unavailable with unrestricted key dimension`() = runBlocking {
