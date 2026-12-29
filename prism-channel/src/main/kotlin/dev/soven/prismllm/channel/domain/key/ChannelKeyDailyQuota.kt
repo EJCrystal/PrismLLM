@@ -1,6 +1,15 @@
 package dev.soven.prismllm.channel.domain.key
 
+import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
 import java.math.BigDecimal
+
+/** 每日额度准入和停用校验只依赖密钥标识、配置版本及限额规则。 */
+interface ChannelKeyDailyQuotaTarget {
+    val channelId: String
+    val id: String
+    val configVersion: Long
+    val rateLimit: ChannelKeyRateLimitPolicy
+}
 
 /** 渠道密钥在单个每日周期内累计的准入请求数、token 与 USD 费用。 */
 data class ChannelKeyDailyUsage(

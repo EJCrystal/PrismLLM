@@ -424,10 +424,8 @@ class GatewayApplication(
     )
     val channelKeyDailyQuotaService = ChannelKeyDailyQuotaService(
         store = channelKeyDailyUsageRepository,
-        loadKey = { channelId, keyId -> channelRepository.find(channelId)?.keys?.firstOrNull { it.id == keyId } },
-        disableKey = { key, until, reason, message ->
-            keyAutoDisableRepository.disableForDailyQuota(key, until, reason, message)
-        },
+        loadKey = channelKeyDailyUsageRepository::findQuotaTarget,
+        disableKey = keyAutoDisableRepository::disableForDailyQuota,
         ensureSettled = ::ensureChannelQuotaSettled,
     )
     val channelHealthRepository = dev.soven.prismllm.requestlog.infra.ChannelHealthRepository(

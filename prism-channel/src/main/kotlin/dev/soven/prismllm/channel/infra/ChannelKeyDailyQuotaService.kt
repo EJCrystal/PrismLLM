@@ -3,6 +3,7 @@ package dev.soven.prismllm.channel.infra
 import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyDecision
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyLease
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyQuotaTarget
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyUsage
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyUsageStore
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyWindow
@@ -19,8 +20,8 @@ import java.math.BigDecimal
  */
 class ChannelKeyDailyQuotaService(
     private val store: ChannelKeyDailyUsageStore,
-    private val loadKey: (suspend (channelId: String, channelKeyId: String) -> ChannelKeyRecord?)? = null,
-    private val disableKey: suspend (ChannelKeyRecord, Long, String, String) -> Boolean = { _, _, _, _ -> false },
+    private val loadKey: (suspend (channelId: String, channelKeyId: String) -> ChannelKeyDailyQuotaTarget?)? = null,
+    private val disableKey: suspend (ChannelKeyDailyQuotaTarget, Long, String, String) -> Boolean = { _, _, _, _ -> false },
     private val ensureSettled: suspend (String, Long, Long) -> Boolean = { _, _, _ -> true },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
@@ -151,7 +152,7 @@ class ChannelKeyDailyQuotaService(
     }
 
     private suspend fun disable(
-        key: ChannelKeyRecord,
+        key: ChannelKeyDailyQuotaTarget,
         resetRevision: Long,
         period: Long,
         current: Long,

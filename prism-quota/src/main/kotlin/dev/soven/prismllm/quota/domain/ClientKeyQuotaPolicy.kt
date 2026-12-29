@@ -26,6 +26,9 @@ data class ClientKeyQuotaLimits(
             "每日费用上限必须是非负数字，最多 8 位小数且小于 10000000000"
         }
     }
+
+    val hasDailyLimit: Boolean
+        get() = dailyTokens != null || dailyRequestLimit != null || dailyUsdLimit != null
 }
 
 /**

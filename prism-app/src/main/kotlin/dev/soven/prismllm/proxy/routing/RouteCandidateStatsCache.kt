@@ -17,6 +17,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+private const val STATS_WINDOW_MS = 24 * 60 * 60 * 1000L
+private const val EWMA_ALPHA = 0.2
+
 private data class StatsKey(val channelId: String, val keyId: String, val upstreamModel: String)
 
 private data class HistoricalStats(
@@ -27,11 +30,15 @@ private data class HistoricalStats(
 )
 
 private data class LiveStats(
-    var samples: Long = 0,
-    var successRate: Double = 0.5,
-    var firstTokenMs: Double? = null,
-    var totalMs: Double? = null,
+    val lastSampleAt: Long,
+    val samples: Long,
+    val successRate: Double,
+    val firstTokenMs: Double?,
+    val totalMs: Double?,
 )
+
+private fun ewma(previous: Double?, sample: Double): Double =
+    if (previous == null) sample else previous * (1 - EWMA_ALPHA) + sample * EWMA_ALPHA
 
 /**
  * Historical metrics are refreshed from request_attempts; live metrics are EWMA updates from
@@ -46,7 +53,11 @@ class RouteCandidateStatsCache(
     private val live = ConcurrentHashMap<StatsKey, LiveStats>()
 
     suspend fun refresh() {
-        val from = nowMs() - 24 * 60 * 60 * 1000L
+        val from = nowMs() - STATS_WINDOW_MS
+        // 过期快照只在仍是当前值时删除，避免清理期间丢失同一候选新完成的尝试。
+        live.forEach { (key, snapshot) ->
+            if (snapshot.lastSampleAt < from) live.remove(key, snapshot)
+        }
         val loaded = suspendTransaction(database) {
             exec(
                 """
@@ -90,19 +101,18 @@ class RouteCandidateStatsCache(
         val key = StatsKey(channelId, keyId, attempt.upstreamModel.orEmpty())
         val outcome = attemptOutcome(attempt)
         if (outcome == AttemptOutcome.EXCLUDED) return
-        val current = live.computeIfAbsent(key) { LiveStats() }
-        synchronized(current) {
-            val alpha = 0.2
-            current.successRate = current.successRate * (1 - alpha) + if (outcome == AttemptOutcome.SUCCESS) alpha else 0.0
-            if (outcome == AttemptOutcome.SUCCESS) {
-                attempt.firstTokenMs?.takeIf { stream && it > 0 }?.let { value ->
-                    current.firstTokenMs = current.firstTokenMs?.let { it * (1 - alpha) + value * alpha } ?: value.toDouble()
-                }
-                if (!stream) {
-                    current.totalMs = current.totalMs?.let { it * (1 - alpha) + attempt.elapsedMs * alpha } ?: attempt.elapsedMs.toDouble()
-                }
-            }
-            current.samples += 1
+        val success = outcome == AttemptOutcome.SUCCESS
+        live.compute(key) { _, existing ->
+            val now = nowMs()
+            val previous = existing?.takeIf { it.lastSampleAt >= now - STATS_WINDOW_MS }
+            val firstToken = attempt.firstTokenMs?.takeIf { success && stream && it > 0 }
+            LiveStats(
+                lastSampleAt = now,
+                samples = (previous?.samples ?: 0L) + 1,
+                successRate = ewma(previous?.successRate ?: 0.5, if (success) 1.0 else 0.0),
+                firstTokenMs = firstToken?.let { ewma(previous?.firstTokenMs, it.toDouble()) } ?: previous?.firstTokenMs,
+                totalMs = if (success && !stream) ewma(previous?.totalMs, attempt.elapsedMs.toDouble()) else previous?.totalMs,
+            )
         }
     }
 
@@ -110,21 +120,19 @@ class RouteCandidateStatsCache(
         val exact = StatsKey(candidate.channel.id, candidate.credential.id, candidate.upstreamModel)
         val aggregate = StatsKey(candidate.channel.id, candidate.credential.id, "")
         val history = historical[exact] ?: historical[aggregate]
-        val liveStats = live[exact] ?: live[aggregate]
-        val base = RouteCandidateStats(
+        val from = nowMs() - STATS_WINDOW_MS
+        val liveStats = live[exact]?.takeIf { it.lastSampleAt >= from }
+            ?: live[aggregate]?.takeIf { it.lastSampleAt >= from }
+        return RouteCandidateStats(
             samples = history?.samples ?: 0,
             successRate = history?.successRate,
             p95FirstTokenMs = history?.p95FirstTokenMs,
             totalP95Ms = history?.totalP95Ms,
+            liveSamples = liveStats?.samples ?: 0L,
+            liveSuccessRate = liveStats?.successRate,
+            liveFirstTokenMs = liveStats?.firstTokenMs,
+            liveTotalMs = liveStats?.totalMs,
         )
-        return if (liveStats == null) base else synchronized(liveStats) {
-            base.copy(
-                liveSamples = liveStats.samples,
-                liveSuccessRate = liveStats.successRate,
-                liveFirstTokenMs = liveStats.firstTokenMs,
-                liveTotalMs = liveStats.totalMs,
-            )
-        }
     }
 
     private fun args(vararg values: Long) = values.map { LongColumnType() to it }

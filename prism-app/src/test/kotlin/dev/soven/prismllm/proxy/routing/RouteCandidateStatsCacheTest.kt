@@ -11,6 +11,8 @@ import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.testsupport.db.SharedPostgres
 import dev.soven.prismllm.testsupport.db.TestDatabase
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.exposed.v1.jdbc.deleteAll
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -120,14 +122,7 @@ class RouteCandidateStatsCacheTest {
     fun liveMetricsIgnoreSkippedAndClientErrors() {
         val cache = RouteCandidateStatsCache(database.database) { now }
         val candidate = candidate()
-        val base = UpstreamAttemptRecord(
-            index = 1,
-            channelId = candidate.channel.id,
-            channelKeyId = candidate.credential.id,
-            upstreamModel = candidate.upstreamModel,
-            statusCode = 200,
-            elapsedMs = 100,
-        )
+        val base = candidate.attempt()
         cache.record(base.copy(skipped = true))
         cache.record(base.copy(errorCode = "client_cancelled"))
         cache.record(base.copy(statusCode = 400, retryable = false))
@@ -136,6 +131,59 @@ class RouteCandidateStatsCacheTest {
         assertEquals(1L, cache.stats(candidate).liveSamples)
         assertNull(cache.stats(candidate).liveTotalMs)
     }
+
+    @Test
+    fun liveMetricsExpireWithTheClockAndTheFirstNewSampleStartsFresh() {
+        var current = now
+        val cache = RouteCandidateStatsCache(database.database) { current }
+        val candidate = candidate()
+        val attempt = candidate.attempt()
+        cache.record(attempt.copy(firstTokenMs = 20), stream = true)
+        repeat(4) { cache.record(attempt) }
+        current += 86_400_000
+        assertEquals(5L, cache.stats(candidate).liveSamples)
+        cache.record(attempt.copy(skipped = true))
+        current++
+        assertEquals(0L, cache.stats(candidate).liveSamples)
+        assertNull(cache.stats(candidate).liveSuccessRate)
+        cache.record(attempt.copy(elapsedMs = 300))
+        val fresh = cache.stats(candidate)
+        assertEquals(1L, fresh.liveSamples)
+        assertEquals(0.6, fresh.liveSuccessRate!!, 1e-12)
+        assertNull(fresh.liveFirstTokenMs)
+        assertEquals(300.0, fresh.liveTotalMs)
+    }
+
+    @Test
+    fun staleExactStatsYieldToFreshAggregateAndConcurrentRecordsSurviveRefresh() = runBlocking {
+        var current = now
+        val cache = RouteCandidateStatsCache(database.database) { current }
+        val candidate = candidate()
+        val attempt = candidate.attempt()
+        repeat(5) { cache.record(attempt) }
+        current += 86_400_001
+        cache.record(attempt.copy(upstreamModel = null, elapsedMs = 250))
+        assertEquals(250.0, cache.stats(candidate).liveTotalMs)
+
+        val refresh = launch(Dispatchers.IO) { cache.refresh() }
+        val updates = List(8) {
+            launch(Dispatchers.Default) { repeat(25) { cache.record(attempt.copy(elapsedMs = 350)) } }
+        }
+        refresh.join()
+        updates.forEach { it.join() }
+        assertEquals(200L, cache.stats(candidate).liveSamples)
+        assertEquals(350.0, cache.stats(candidate).liveTotalMs)
+        assertEquals(250.0, cache.stats(candidate.copy(upstreamModel = "other")).liveTotalMs)
+    }
+
+    private fun RouteCandidate.attempt() = UpstreamAttemptRecord(
+        index = 1,
+        channelId = channel.id,
+        channelKeyId = credential.id,
+        upstreamModel = upstreamModel,
+        statusCode = 200,
+        elapsedMs = 100,
+    )
 
     private fun candidate(): RouteCandidate {
         val key = ChannelKeyRecord(

@@ -752,6 +752,20 @@ internal fun loadChannelModelMappingsInTransaction(
         }
 }
 
+internal fun ResultRow.toRateLimitPolicy(resetRevision: Long) = ChannelKeyRateLimitPolicy(
+    enabled = this[ChannelKeyRateLimits.enabled],
+    requestsPerMinute = this[ChannelKeyRateLimits.requestsPerMinute],
+    maxConcurrentRequests = this[ChannelKeyRateLimits.maxConcurrentRequests],
+    dailyRequestLimit = getOrNull(ChannelKeyRateLimits.dailyRequestLimit),
+    dailyTokenLimit = getOrNull(ChannelKeyRateLimits.dailyTokenLimit),
+    dailyUsdLimit = getOrNull(ChannelKeyRateLimits.dailyUsdLimit),
+    resetSchedule = parseDailyResetSchedule(
+        getOrNull(ChannelKeyRateLimits.dailyResetTimezone),
+        getOrNull(ChannelKeyRateLimits.dailyResetTime),
+    ),
+    resetRevision = resetRevision,
+)
+
 /** Batch-loads channel keys and their model sets inside the caller's transaction. */
 internal fun loadChannelKeysInTransaction(
     channelIds: Collection<String>,
@@ -799,19 +813,8 @@ internal fun loadChannelKeysInTransaction(
     val rateLimitsByKey = ChannelKeyRateLimits.select(rateLimitColumns)
         .where { ChannelKeyRateLimits.keyId inList keyRows.map { it[ChannelKeys.id] } }
         .associate { row ->
-            row[ChannelKeyRateLimits.keyId] to ChannelKeyRateLimitPolicy(
-                enabled = row[ChannelKeyRateLimits.enabled],
-                requestsPerMinute = row[ChannelKeyRateLimits.requestsPerMinute],
-                maxConcurrentRequests = row[ChannelKeyRateLimits.maxConcurrentRequests],
-                dailyRequestLimit = row.getOrNull(ChannelKeyRateLimits.dailyRequestLimit),
-                dailyTokenLimit = row.getOrNull(ChannelKeyRateLimits.dailyTokenLimit),
-                dailyUsdLimit = row.getOrNull(ChannelKeyRateLimits.dailyUsdLimit),
-                resetSchedule = parseDailyResetSchedule(
-                    row.getOrNull(ChannelKeyRateLimits.dailyResetTimezone),
-                    row.getOrNull(ChannelKeyRateLimits.dailyResetTime),
-                ),
-                resetRevision = resetRevisions[row[ChannelKeyRateLimits.keyId]] ?: 0,
-            )
+            val keyId = row[ChannelKeyRateLimits.keyId]
+            keyId to row.toRateLimitPolicy(resetRevisions[keyId] ?: 0)
         }
     val quotasByKey = ChannelKeyQuotaSettings.selectAll()
         .where { ChannelKeyQuotaSettings.keyId inList keyRows.map { it[ChannelKeys.id] } }

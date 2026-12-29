@@ -1,5 +1,6 @@
 package dev.soven.prismllm.channel.domain
 
+import dev.soven.prismllm.channel.domain.key.ChannelKeyDailyQuotaTarget
 import dev.soven.prismllm.channel.domain.key.ChannelKeyDisableMode
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.shared.crypto.EncryptedCredential
@@ -93,14 +94,14 @@ data class ChannelKeyRateLimitPolicy(
  */
 data class ChannelKeyRecord(
     override val id: String,
-    val channelId: String,
+    override val channelId: String,
     override val name: String,
     val credentialCiphertext: String,
     val credentialNonce: String,
     val credentialKeyVersion: Int,
     val state: ChannelKeyState,
     override val models: List<String> = emptyList(),
-    val rateLimit: ChannelKeyRateLimitPolicy = ChannelKeyRateLimitPolicy(),
+    override val rateLimit: ChannelKeyRateLimitPolicy = ChannelKeyRateLimitPolicy(),
     val createdAt: Long,
     val updatedAt: Long,
     val stateVersion: Long = 0,
@@ -116,8 +117,8 @@ data class ChannelKeyRecord(
     val autoSyncModels: Boolean = false,
     val modelsSyncedAt: Long? = null,
     /** 密钥配置版本；规则/授权/状态变更递增，用于拒绝旧配置快照覆盖。 */
-    val configVersion: Long = 0,
-) : UpstreamCredential {
+    override val configVersion: Long = 0,
+) : UpstreamCredential, ChannelKeyDailyQuotaTarget {
 
     override val enabled: Boolean get() = state == ChannelKeyState.ACTIVE
     val credentialSet: Boolean get() = credentialCiphertext.isNotBlank()
