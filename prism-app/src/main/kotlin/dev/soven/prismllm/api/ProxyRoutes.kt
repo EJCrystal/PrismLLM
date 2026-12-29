@@ -500,8 +500,7 @@ internal suspend fun handleProxyRequest(
             channelKeyId = candidate.credential.id
             channelKeyName = candidate.credential.name
             upstreamModel = candidate.upstreamModel
-            // 内置 web_search 无法转成 Chat；有搜索后端时，统一走“合成函数工具 + 多轮搜索”的 Chat 代理。
-            // 同时支持原生 Responses 与 Chat 的渠道也走代理，保证配置搜索后端后内置 web_search 一定被执行。
+            // 普通模式下，双协议渠道也可走 Chat 搜索代理。Ultra 和 Persistent 由原生 Responses 上游处理搜索。
             val searchRuntime = webSearchRuntime?.takeIf { it.available && !candidate.channel.requestPassthrough }
                 ?.takeIf { GatewayProtocol.CHAT_COMPLETIONS in candidate.channel.protocols }
             val webSearchProxy = searchRuntime != null

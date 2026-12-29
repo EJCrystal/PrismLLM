@@ -411,6 +411,8 @@ describe('request log hierarchy', () => {
     assert.deepEqual(labels(rows[0]), ['Ultra', '推理 high'])
     assert.deepEqual(labels(rows[1]), ['Persistent'])
     assert.deepEqual(labels(rows[2]), ['推理 max'])
+    const cards = [...document.querySelectorAll('.logs-card-list .log-card')]
+    assert.deepEqual(cards.map(card => card.querySelector('.reasoning-badge')?.textContent.trim()), ['Ultra', 'Persistent', undefined])
     const fields = [...document.querySelectorAll('.detail-item')]
     const value = label => fields.find(field => field.firstElementChild.textContent === label).querySelector('strong').textContent.trim()
     assert.equal(value('推理模式'), 'Ultra')
@@ -420,6 +422,7 @@ describe('request log hierarchy', () => {
   it('omits absent optional detail fields but keeps explicitly recorded zeros', async () => {
     const missing = fixture({ reasoningEffort: ' none ', firstTokenMs: null, clientIp: null, clientUserAgent: null, traceId: null, clientKeyId: null })
     const absent = await render([missing], missing)
+    assert.equal(absent.querySelector('.log-card .reasoning-badge'), null)
     const labels = [...absent.querySelectorAll('.detail-item > span')].map(element => element.textContent.trim())
     for (const label of ['推理 Token', '推理模式', '推理强度', '缓存读取', '缓存写入', '首 token', '来源 IP', 'User-Agent']) assert.ok(!labels.includes(label), label)
     assert.equal(absent.querySelectorAll('.detail-meta-item').length, 1)

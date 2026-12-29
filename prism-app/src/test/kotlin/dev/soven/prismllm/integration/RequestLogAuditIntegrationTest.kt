@@ -61,6 +61,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+private const val LATEST_MIGRATION_VERSION = 117
+
 /**
  * 数据面集成测试：真实 PostgreSQL、假上游、Ktor 测试宿主。
  *
@@ -567,7 +569,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     }
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("116", result.getString(1))
+                        assertEquals(LATEST_MIGRATION_VERSION.toString(), result.getString(1))
                     }
                     statement.executeQuery(
                         "select count(*) from information_schema.tables where table_name in ('redaction_hits', 'redaction_request_logs', 'redaction_settings')",
@@ -787,9 +789,10 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         assertTrue(result.next())
                         assertEquals("YES", result.getString(1))
                     }
-                    statement.executeQuery("select stream from request_logs where request_id = 'legacy-request-log'").use { result ->
+                    statement.executeQuery("select stream, reasoning_mode from request_logs where request_id = 'legacy-request-log'").use { result ->
                         assertTrue(result.next())
                         assertNull(result.getObject(1))
+                        assertNull(result.getString("reasoning_mode"), "V117 应保留历史日志中未知的推理模式为 NULL")
                     }
                     statement.executeQuery("select canonical_model_id, mapping_source from channel_models where channel_id = 'migration-channel'").use { result ->
                         assertTrue(result.next())
@@ -1285,7 +1288,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                 connection.createStatement().use { statement ->
                     statement.executeQuery("select version from flyway_schema_history where success order by installed_rank desc limit 1").use { result ->
                         assertTrue(result.next())
-                        assertEquals("116", result.getString(1))
+                        assertEquals(LATEST_MIGRATION_VERSION.toString(), result.getString(1))
                     }
                     statement.executeQuery("select id, model_mapping_revision, key_disable_policy_revision, updated_at, request_passthrough, request_passthrough_headers, responses_websocket from channels order by id").use { result ->
                         for (id in listOf("v69-provider", "v69-static")) {
@@ -1850,7 +1853,7 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         "select version from flyway_schema_history where success order by installed_rank desc limit 1",
                     ).use { result ->
                         assertTrue(result.next())
-                        assertEquals("116", result.getString(1))
+                        assertEquals(LATEST_MIGRATION_VERSION.toString(), result.getString(1))
                     }
                 }
             }
@@ -1864,7 +1867,8 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
     fun `database factory applies pending migrations out of order`() {
         val databaseName = createMigrationDatabase("migration_out_of_order")
         val url = migrationDatabaseUrl(databaseName)
-        val versionsPending = listOf("90", "91", "92", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116")
+        // 首次迁移只安装 V90 之前的版本和 V93，再验证其余迁移的补跑顺序。
+        val versionsPending = (90..LATEST_MIGRATION_VERSION).filterNot { it == 93 }.map { it.toString() }
         val migrations = copyMigrationsExcluding(*versionsPending.toTypedArray())
         try {
             Flyway.configure()
