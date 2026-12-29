@@ -24,7 +24,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -33,7 +32,6 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -107,16 +105,6 @@ class AdminConsoleIntegrationTest : GatewayIntegrationTestBase() {
             assertTrue(invalidStream.bodyAsText().contains("invalid_stream"))
             assertTrue(fake.requests.isEmpty())
         }
-    }
-
-    @Test
-    fun `search proxy rejects an oversized model response`() = runBlocking {
-        assertOversizedSearchResponseRejected("oversized-search-response")
-    }
-
-    @Test
-    fun `search proxy rejects an oversized model error response`() = runBlocking {
-        assertOversizedSearchResponseRejected("oversized-search-error")
     }
 
     @Test
@@ -353,78 +341,20 @@ class AdminConsoleIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `admin web search settings round trip without exposing the api key`() = runBlocking {
-        // 共享测试数据库：无论断言在哪一步失败，finally 都会把开关恢复为关闭。
+    fun retiredWebSearchSettingsAreUnavailableToAdmins() = runBlocking {
         testApplication {
             application { app.install(this) }
-            val client = jsonClient()
-
-            val unauthorized = client.get("/admin/api/web-search-settings")
-            assertEquals(HttpStatusCode.Unauthorized, unauthorized.status)
-
-            val (sessionCookie, csrf) = client.loginAdmin()
-            try {
-                val initial = client.get("/admin/api/web-search-settings") {
-                    header(HttpHeaders.Cookie, sessionCookie)
-                }
-                assertEquals(HttpStatusCode.OK, initial.status)
-                assertEquals(
-                    "environment",
-                    Json.parseToJsonElement(initial.bodyAsText()).jsonObject["source"]?.jsonPrimitive?.content,
-                )
-
-                val updated = client.put("/admin/api/web-search-settings") {
-                    header(HttpHeaders.Cookie, sessionCookie)
-                    header("X-CSRF-Token", csrf)
-                    contentType(ContentType.Application.Json)
-                    setBody(
-                        """{"enabled":true,"provider":"tavily","apiKey":"tvly-secret","baseUrl":null,"maxResults":8,"timeoutMs":10000,"maxRounds":4,"maxPageChars":1200}""",
-                    )
-                }
-                assertEquals(HttpStatusCode.OK, updated.status)
-                val body = updated.bodyAsText()
-                val json = Json.parseToJsonElement(body).jsonObject
-                assertEquals(true, json["enabled"]?.jsonPrimitive?.boolean)
-                assertEquals("settings", json["source"]?.jsonPrimitive?.content)
-                assertEquals("settings", json["apiKeySource"]?.jsonPrimitive?.content)
-                assertEquals(true, json["apiKeySet"]?.jsonPrimitive?.boolean)
-                assertEquals(8, json["maxResults"]?.jsonPrimitive?.int)
-                assertEquals(1200, json["maxPageChars"]?.jsonPrimitive?.int)
-                assertFalse(body.contains("tvly-secret"), "BODY=[$body]")
-
-                // 切换后端时不能沿用旧后端的密钥。
-                val switched = client.put("/admin/api/web-search-settings") {
-                    header(HttpHeaders.Cookie, sessionCookie)
-                    header("X-CSRF-Token", csrf)
-                    contentType(ContentType.Application.Json)
-                    setBody(
-                        """{"enabled":true,"provider":"brave","baseUrl":null,"maxResults":6,"timeoutMs":15000,"maxRounds":6,"maxPageChars":1500}""",
-                    )
-                }
-                assertEquals(HttpStatusCode.BadRequest, switched.status)
-
-                // 地址长度在保存前校验，避免数据库列宽错误变成 500。
-                val tooLong = client.put("/admin/api/web-search-settings") {
-                    header(HttpHeaders.Cookie, sessionCookie)
-                    header("X-CSRF-Token", csrf)
-                    contentType(ContentType.Application.Json)
-                    setBody(
-                        """{"enabled":true,"provider":"tavily","apiKey":"tvly-secret","baseUrl":"https://example.com/${"a".repeat(500)}","maxResults":6,"timeoutMs":15000,"maxRounds":6,"maxPageChars":1500}""",
-                    )
-                }
-                assertEquals(HttpStatusCode.BadRequest, tooLong.status)
-            } finally {
-                // 共享测试数据库：即使断言失败也把开关恢复为关闭，避免影响其它用例。
-                val disabled = client.put("/admin/api/web-search-settings") {
-                    header(HttpHeaders.Cookie, sessionCookie)
-                    header("X-CSRF-Token", csrf)
-                    contentType(ContentType.Application.Json)
-                    setBody(
-                        """{"enabled":false,"provider":"tavily","baseUrl":null,"maxResults":6,"timeoutMs":15000,"maxRounds":6,"maxPageChars":1500}""",
-                    )
-                }
-                assertEquals(HttpStatusCode.OK, disabled.status)
+            val (cookie, csrf) = client.loginAdmin()
+            val path = "/admin/api/web-search-settings"
+            val read = client.get(path) { header(HttpHeaders.Cookie, cookie) }
+            assertEquals(HttpStatusCode.NotFound, read.status)
+            val update = client.put(path) {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody("""{"enabled":false}""")
             }
+            assertEquals(HttpStatusCode.NotFound, update.status)
         }
     }
 

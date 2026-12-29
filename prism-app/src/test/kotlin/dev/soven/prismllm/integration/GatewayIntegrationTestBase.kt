@@ -7,7 +7,6 @@ import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
-import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.fake.FakeUpstream
 import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
@@ -121,43 +120,6 @@ abstract class GatewayIntegrationTestBase {
     fun tearDown() {
         // close() 幂等：测试内重建应用时已经关闭过的实例再次关闭不会产生副作用。
         if (::app.isInitialized) app.close()
-    }
-
-    /** 确认超限正文被拒绝，且响应头到达不会被计为首 token。 */
-    protected suspend fun assertOversizedSearchResponseRejected(scenario: String) {
-        app.webSearchSettingsRepository.save(
-            WebSearchSettingsRecord(
-                enabled = true,
-                provider = "tavily",
-                apiKey = "tvly-test",
-                baseUrl = "http://127.0.0.1:1",
-                maxResults = 3,
-                timeoutMs = 2_000,
-                maxRounds = 2,
-                maxPageChars = 2_000,
-                updatedAt = 0,
-            ),
-        )
-        val channel = createChannel(scenario, scenario)
-        exposeAsModel(scenario, channel to "gpt-4o-mini")
-        val key = createClientKey()
-
-        testApplication {
-            application { app.install(this) }
-            val response = client.post("/v1/responses") {
-                header(HttpHeaders.Authorization, "Bearer $key")
-                contentType(ContentType.Application.Json)
-                setBody("""{"model":"$scenario","stream":false,"input":"hi","tools":[{"type":"web_search"}]}""")
-            }
-            val body = response.bodyAsText()
-
-            assertEquals(HttpStatusCode.BadGateway, response.status, body)
-            assertTrue(body.contains("upstream_invalid_response"), "BODY=[$body]")
-            assertTrue(body.contains("上限"), "BODY=[$body]")
-            val log = awaitRequestLog()
-            assertNull(log.firstTokenMs)
-            assertNull(log.attempts.single().firstTokenMs)
-        }
     }
 
     protected suspend fun assertSixConverterRoutes(stream: Boolean) {

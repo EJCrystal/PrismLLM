@@ -1,15 +1,12 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.protocol.ResponsesOutcome
-import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.protocol.ProtocolConversionException
 import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.protocol.extractReportedModel
-import dev.soven.prismllm.proxy.search.addUsage
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.client.request.preparePost
 import io.ktor.client.statement.bodyAsChannel
@@ -26,7 +23,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -35,7 +31,7 @@ import kotlinx.serialization.json.jsonObject
 internal suspend fun proxyJson(
     app: GatewayApplication,
     call: ApplicationCall,
-    requestJson: JsonObject,
+    prepared: PreparedUpstreamRequest,
     alias: String,
     candidate: RouteCandidate,
     deadlineNanos: Long,
@@ -43,15 +39,7 @@ internal suspend fun proxyJson(
     protocol: GatewayProtocol,
     upstreamProtocol: GatewayProtocol,
     traceparent: String,
-    globalOverrides: UpstreamRequestOverrides,
-    headerProfiles: List<UpstreamHeaderProfile>,
-    clientKeyId: String? = null,
-    preparedInput: PreparedUpstreamRequest? = null,
 ) {
-    val prepared = preparedInput ?: prepareUpstreamRequest(
-        app, call, requestJson, candidate, alias, state, protocol, upstreamProtocol,
-        globalOverrides, headerProfiles, clientKeyId, stream = false,
-    )
     val occupancySlot = app.upstreamOccupancy.begin(candidate.channel.id, candidate.credential.id, prepared.upstreamModel)
     try {
         withTimeout(remainingMs(deadlineNanos)) {

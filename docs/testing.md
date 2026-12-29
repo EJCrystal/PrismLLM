@@ -55,7 +55,7 @@ npm --prefix web run build
 | 所属模块 | 测试类 | 分类契约测试 |
 |---|---|---|
 | `prism-request-log` | `RequestLogGroupedCostsTest` | `RequestLogPersistenceClassificationTest` |
-| `prism-admin` | `WebSearchSettingsRepositoryTest` | `AdminPersistenceClassificationTest` |
+| `prism-admin` | `SystemPromptSettingsRepositoryTest` | `AdminPersistenceClassificationTest` |
 | `prism-quota` | `ClientKeyQuotaRepositoryTest` | `QuotaPersistenceClassificationTest` |
 
 迁移后的类使用共享测试基础设施，在真实 PostgreSQL 中执行**完整 Flyway schema**并克隆隔离数据库，不以缩减表结构或手工建表替代。数据库连接与仓储按类释放，共享容器只在同一个测试 JVM 内复用；不同模块的 Surefire JVM、不同 Maven 执行或 job 之间不共享容器。

@@ -1,6 +1,5 @@
 package dev.soven.prismllm.integration
 
-import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.client.request.get
@@ -66,12 +65,8 @@ class ReasoningEffortValidationIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun multiAgentStreamingUsesNativeResponsesEvenWhenChatSearchIsEnabled() = runBlocking {
+    fun multiAgentStreamingForwardsWebSearchToNativeResponses() = runBlocking {
         createChannelWithProtocols("dual", "ok", listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES))
-        app.webSearchSettingsRepository.save(WebSearchSettingsRecord(
-            enabled = true, provider = "tavily", apiKey = "test", baseUrl = fake.baseUrl,
-            maxResults = 3, timeoutMs = 1_000, maxRounds = 2, maxPageChars = 2_000, updatedAt = 0,
-        ))
         val key = createClientKey()
         testApplication {
             application { app.install(this) }

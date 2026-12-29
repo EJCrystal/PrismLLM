@@ -8,7 +8,6 @@ import dev.soven.prismllm.shared.domain.FailureStage
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.UpstreamProtocolOverrides
-import dev.soven.prismllm.admin.domain.WebSearchSettingsRecord
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.header
@@ -23,7 +22,6 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.install
 import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
@@ -146,79 +144,49 @@ class ProtocolConversionIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
-    fun `responses web search streams search events before the final answer`() = runBlocking {
-        val searchServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        searchServer.createContext("/search") { exchange ->
-            val response =
-                """{"results":[{"title":"Go downloads","url":"https://go.dev/dl/","content":"Go 1.27.1 is the latest release."}]}"""
-            val bytes = response.toByteArray()
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
+    fun webSearchUsesNativeResponsesOnDualProtocolChannels() = runBlocking {
+        createChannelWithProtocols("dual", "ok", listOf(GatewayProtocol.CHAT_COMPLETIONS, GatewayProtocol.RESPONSES))
+        val key = createClientKey()
+        val tools = """[{"type":"web_search","filters":{"allowed_domains":["example.com"]}}]"""
+        val choice = """{"type":"web_search"}"""
+        testApplication {
+            application { app.install(this) }
+            for (stream in listOf(false, true)) {
+                val response = client.post("/v1/responses") {
+                    header(HttpHeaders.Authorization, "Bearer $key")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"m1","stream":$stream,"input":"hi","tools":$tools,"tool_choice":$choice}""")
+                }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                val sent = fake.requests.last()
+                assertEquals("/ok/v1/responses", sent.path)
+                val body = Json.parseToJsonElement(sent.body).jsonObject
+                assertEquals(Json.parseToJsonElement(tools), body["tools"])
+                assertEquals(Json.parseToJsonElement(choice), body["tool_choice"])
+                val attempt = awaitRequestLog().attempts.single()
+                assertEquals(GatewayProtocol.RESPONSES, attempt.upstreamProtocol)
+                assertEquals("standard", attempt.forwardingMode)
+                assertEquals(if (stream) "sse" else "http", attempt.forwarding?.transport)
+            }
+            assertEquals(2, fake.requests.size)
         }
-        // 测试宿主会缓冲整个响应体，无法观察增量到达；这里用真实 Netty 宿主和流式客户端验证首事件时间。
-        val server = embeddedServer(Netty, port = 0, host = "127.0.0.1") { app.install(this) }
-        val http = HttpClient(CIO)
-        try {
-            searchServer.start()
-            server.start(wait = false)
-            val channel = createChannel("web-search", "web-search")
-            exposeAsModel("fast-chat", channel to "gpt-4o-mini")
-            val key = createClientKey()
-            app.webSearchSettingsRepository.save(
-                WebSearchSettingsRecord(
-                    enabled = true,
-                    provider = "tavily",
-                    apiKey = "tvly-test",
-                    baseUrl = "http://127.0.0.1:${searchServer.address.port}",
-                    maxResults = 3,
-                    timeoutMs = 2_000,
-                    maxRounds = 2,
-                    maxPageChars = 2_000,
-                    updatedAt = 0,
-                ),
-            )
-            val port = server.engine.resolvedConnectors().first().port
+    }
 
-            http.preparePost("http://127.0.0.1:$port/v1/responses") {
+    @Test
+    fun webSearchRequiresAnUpstreamThatSupportsResponses() = runBlocking {
+        createChannelWithProtocols("chat-only", "ok", listOf(GatewayProtocol.CHAT_COMPLETIONS))
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/responses") {
                 header(HttpHeaders.Authorization, "Bearer $key")
                 contentType(ContentType.Application.Json)
-                setBody(
-                    """{"model":"fast-chat","stream":true,"input":"latest go?","tools":[{"type":"web_search"}]}""",
-                )
-            }.execute { response ->
-                assertEquals(HttpStatusCode.OK, response.status)
-                val body = response.bodyAsChannel()
-                val events = mutableListOf<String>()
-                val raw = mutableListOf<String>()
-                val started = System.currentTimeMillis()
-                var searchAt = -1L
-                var textAt = -1L
-                while (true) {
-                    val line = body.readUTF8Line() ?: break
-                    raw += line
-                    if (!line.startsWith("event: ")) continue
-                    val event = line.removePrefix("event: ")
-                    val elapsed = System.currentTimeMillis() - started
-                    when (event) {
-                        "response.web_search_call.completed" -> searchAt = elapsed
-                        "response.output_text.delta" -> if (textAt < 0) textAt = elapsed
-                    }
-                    events += event
-                }
-
-                assertEquals("response.created", events.first())
-                assertTrue(events.contains("response.web_search_call.completed"), "RAW=${raw.joinToString("\n")}")
-                assertTrue(events.contains("response.completed"), "RAW=${raw.joinToString("\n")}")
-                // 最终回答延迟 1 秒返回：搜索事件必须在那之前到达，而不是等回答完成后一起回放。
-                assertTrue(searchAt >= 0, "searchAt=${searchAt}ms")
-                assertTrue(textAt - searchAt >= 500, "searchAt=${searchAt}ms textAt=${textAt}ms")
+                setBody("""{"model":"m1","input":"hi","tools":[{"type":"web_search"}]}""")
             }
-        } finally {
-            http.close()
-            // 启动阶段失败时 stop 可能抛出未启动异常，清理阶段忽略即可。
-            runCatching { server.stop(0, 1_000) }
-            runCatching { searchServer.stop(0) }
+            assertEquals(HttpStatusCode.BadRequest, response.status, response.bodyAsText())
+            val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            assertEquals("protocol_conversion_unsupported", body.getValue("error").jsonObject.getValue("code").jsonPrimitive.content)
+            assertTrue(fake.requests.isEmpty())
         }
     }
 

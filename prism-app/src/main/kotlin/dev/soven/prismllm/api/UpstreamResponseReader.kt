@@ -9,17 +9,14 @@ import io.ktor.utils.io.readBuffer
 import io.ktor.utils.io.readUTF8Line
 import kotlinx.io.readString
 
-/** 搜索会话原有的单轮模型响应上限。 */
-internal const val SEARCH_BODY_LIMIT_BYTES = 8 * 1024 * 1024
-
 /** 在 preparePost.execute 中多读一个字节，区分刚好达到限制和溢出。 */
-internal suspend fun readBoundedBody(upstream: ByteReadChannel, limit: Int, search: Boolean = false): String {
+internal suspend fun readBoundedBody(upstream: ByteReadChannel, limit: Int): String {
     val buffer = upstream.readBuffer(limit.toLong() + 1)
     if (buffer.size > limit) {
         upstream.cancel()
         throw GatewayError(
             HttpStatusCode.BadGateway,
-            if (search) "upstream_invalid_response" else "upstream_response_too_large",
+            "upstream_response_too_large",
             "上游响应超过 $limit 字节上限", "api_error", retryable = false,
         )
     }

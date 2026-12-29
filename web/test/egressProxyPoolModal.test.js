@@ -58,7 +58,6 @@ describe('出口代理池合并白名单后的交互', () => {
       ModelTestSettingsModal: { render: () => null },
       ModelSyncSettingsModal: { render: () => null },
       UpstreamRequestSettingsModal: { render: () => null },
-      WebSearchSettingsModal: { render: () => null },
       KeyAutoDisableSettingsModal: { render: () => null },
       NotificationSettingsModal: { render: () => null },
       RetentionSettingsModal: { render: () => null },
@@ -101,7 +100,6 @@ describe('出口代理池合并白名单后的交互', () => {
         '/upstream-model-sync-settings': { cronExpression: '*/5 * * * *', timeZone: 'Asia/Shanghai', updatedAt: 0 },
         '/upstream-request-settings': { overrides: { headers: {}, body: {}, protocols: {} }, profiles: [], updatedAt: 0, headerCatalog: {} },
         '/system-prompt-settings': { enabled: false, rules: [], updatedAt: 0 },
-        '/web-search-settings': { enabled: false, provider: 'tavily', apiKeySource: 'none', source: 'settings', maxResults: 3, maxRounds: 2, updatedAt: 0 },
         '/key-auto-disable-settings': { enabled: false, rules: [], updatedAt: 0 },
         '/notification-settings': { enabled: false, consecutiveFailureThreshold: 5, updatedAt: 0 },
         '/request-log-retention': { cleanupEnabled: false, updatedAt: 0 },
@@ -153,7 +151,8 @@ describe('出口代理池合并白名单后的交互', () => {
     await mount(systemView)
     assert.match(document.body.textContent, /1 个代理 · 1 个绑定密钥/)
     assert.match(document.body.textContent, /已关联 1 个提供商 · HTTP \/ SOCKS5/)
-    assert.doesNotMatch(document.body.textContent, /渠道出口代理白名单/)
+    assert.doesNotMatch(document.body.textContent, /渠道出口代理白名单|Web 搜索/)
+    assert.equal(calls.some(call => call.path === '/web-search-settings'), false)
     assert.equal(calls.some(call => call.path === '/channel-egress-settings'), false)
 
     document.querySelector('[aria-label="编辑：出口代理池"]').click()
@@ -194,7 +193,6 @@ describe('出口代理池合并白名单后的交互', () => {
         '/upstream-model-sync-settings': { cronExpression: '*/5 * * * *', timeZone: 'Asia/Shanghai', updatedAt: 0 },
         '/upstream-request-settings': { overrides: { headers: {}, body: {}, protocols: {} }, profiles: [], updatedAt: 0, headerCatalog: {} },
         '/system-prompt-settings': { enabled: false, rules: [], updatedAt: 0 },
-        '/web-search-settings': { enabled: false, provider: 'tavily', apiKeySource: 'none', source: 'settings', maxResults: 3, maxRounds: 2, updatedAt: 0 },
         '/key-auto-disable-settings': { enabled: false, rules: [], updatedAt: 0 },
         '/notification-settings': { enabled: false, consecutiveFailureThreshold: 5, updatedAt: 0 },
         '/request-log-retention': { cleanupEnabled: false, updatedAt: 0 },

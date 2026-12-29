@@ -321,7 +321,6 @@ class GracefulShutdownIntegrationTest : GatewayIntegrationTestBase() {
                     "UPSTREAM_HEADER_REFRESH_ENABLED" to "false",
                     "KEY_AUTO_RECOVERY_INTERVAL_MS" to config.keyAutoRecoveryIntervalMs.toString(),
                     "MANXUE_ENABLED" to "false",
-                    "WEB_SEARCH_ENABLED" to "false",
                 ),
             )
         }

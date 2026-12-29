@@ -61,7 +61,6 @@ import dev.soven.prismllm.requestlog.persistence.RequestLogRepository
 import dev.soven.prismllm.requestlog.persistence.RequestBodyCompressionStateRepository
 import dev.soven.prismllm.requestlog.persistence.RetentionSettingsRepository
 import dev.soven.prismllm.channel.persistence.ModelTestSettingsRepository
-import dev.soven.prismllm.admin.persistence.WebSearchSettingsRepository
 import dev.soven.prismllm.admin.persistence.SystemPromptSettingsRepository
 import dev.soven.prismllm.admin.persistence.NotificationRepository
 import dev.soven.prismllm.admin.persistence.UpstreamModelSyncSettingsRepository
@@ -440,7 +439,6 @@ class GatewayApplication(
     val retentionSettingsRepository = RetentionSettingsRepository(databaseFactory.database)
     val modelTestSettingsRepository = ModelTestSettingsRepository(databaseFactory.database)
     val upstreamModelSyncSettingsRepository = UpstreamModelSyncSettingsRepository(databaseFactory.database)
-    val webSearchSettingsRepository = WebSearchSettingsRepository(databaseFactory.database, credentialCipher)
     val systemPromptSettingsRepository = SystemPromptSettingsRepository(databaseFactory.database)
     val iqTestRunRepository = dev.soven.prismllm.admin.persistence.IqTestRunRepository(databaseFactory.database)
     internal val iqTestJobRepository = dev.soven.prismllm.admin.persistence.IqTestJobRepository(databaseFactory.database)
@@ -606,16 +604,6 @@ class GatewayApplication(
      * 必须走同一个代理，因此按代理地址复用一条客户端（含连接池），关闭网关时统一关闭。
      */
     val accountEgressClients = java.util.concurrent.ConcurrentHashMap<String, HttpClient>()
-
-    /** 搜索后端不跟随跳转，避免把 API Key 带到别的站点。 */
-    val searchHttpClient = HttpClient(Java) {
-        followRedirects = false
-        install(HttpTimeout) {
-            connectTimeoutMillis = 10_000
-            requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
-            socketTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
-        }
-    }
 
     val manxueHtmlClassifier = dev.soven.prismllm.proxy.ManxueHtmlClassifier(
         httpClient = httpClient,
@@ -1252,7 +1240,6 @@ class GatewayApplication(
         accountEgressClients.clear()
         channelProxyClients.close()
         httpClient.close()
-        searchHttpClient.close()
         channelQuotaService.close()
         channelQuotaProviderRegistry.close()
         databaseFactory.close()

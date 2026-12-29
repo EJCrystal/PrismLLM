@@ -11,8 +11,6 @@ import type {
   NotificationSettings,
   RetentionPolicy,
   UpstreamRequestSettings,
-  WebSearchApiKeySource,
-  WebSearchSettings,
 } from '../types/api'
 import { formatTime } from '../utils/format'
 import { countUpstreamOverrides } from '../utils/systemConfig'
@@ -27,7 +25,6 @@ const ModelSyncSettingsModal = defineAsyncComponent(() => import('./ModelSyncSet
 const NotificationSettingsModal = defineAsyncComponent(() => import('./NotificationSettingsModal.vue'))
 const RetentionSettingsModal = defineAsyncComponent(() => import('./RetentionSettingsModal.vue'))
 const UpstreamRequestSettingsModal = defineAsyncComponent(() => import('./UpstreamRequestSettingsModal.vue'))
-const WebSearchSettingsModal = defineAsyncComponent(() => import('./WebSearchSettingsModal.vue'))
 
 const emit = defineEmits<{ (event: 'edit-binding', binding: ProxyBinding): void }>()
 const runtimePanel = ref<InstanceType<typeof RuntimeStatusPanel> | null>(null)
@@ -38,7 +35,6 @@ const cards = reactive({
   modelSync: { loading: true, error: '', data: null as UpstreamModelSyncSettings | null },
   upstream: { loading: true, error: '', data: null as UpstreamRequestSettings | null },
   systemPrompt: { loading: true, error: '', data: null as SystemPromptSettings | null },
-  webSearch: { loading: true, error: '', data: null as WebSearchSettings | null },
   egressPool: { loading: true, error: '', data: null as EgressPoolEntry[] | null },
   autoDisable: { loading: true, error: '', data: null as KeyAutoDisableSettingsResponse | null },
   notification: { loading: true, error: '', data: null as NotificationSettings | null },
@@ -48,7 +44,6 @@ const cards = reactive({
 const showModelTest = ref(false)
 const showModelSync = ref(false)
 const showUpstream = ref(false)
-const showWebSearch = ref(false)
 const showProxyPool = ref(false)
 const showAutoDisable = ref(false)
 const showNotification = ref(false)
@@ -112,18 +107,6 @@ async function loadUpstream() {
     cards.upstream.error = errorMessage(cause)
   } finally {
     cards.upstream.loading = false
-  }
-}
-
-async function loadWebSearch() {
-  cards.webSearch.loading = true
-  cards.webSearch.error = ''
-  try {
-    cards.webSearch.data = await api.getWebSearchSettings()
-  } catch (cause) {
-    cards.webSearch.error = errorMessage(cause)
-  } finally {
-    cards.webSearch.loading = false
   }
 }
 
@@ -203,7 +186,6 @@ async function loadAll(refresh = false) {
     loadModelSync(),
     loadUpstream(),
     loadSystemPrompt(),
-    loadWebSearch(),
     loadEgressPool(),
     loadAutoDisable(),
     loadNotification(),
@@ -220,12 +202,6 @@ function promptValue(prompt: string): string {
   const normalized = prompt.replace(/\s+/g, ' ').trim()
   if (!normalized) return '未设置默认提示词'
   return `“${normalized.length > 90 ? `${normalized.slice(0, 90)}…` : normalized}”`
-}
-
-function apiKeySourceLabel(source: WebSearchApiKeySource): string {
-  if (source === 'settings') return '管理台'
-  if (source === 'environment') return '环境变量'
-  return '无'
 }
 
 function modelTestSummaryValue(settings: ModelTestSettings): string {
@@ -248,7 +224,6 @@ const settingRows = computed<SettingRow[]>(() => {
   const modelSync = cards.modelSync
   const upstream = cards.upstream
   const systemPrompt = cards.systemPrompt
-  const webSearch = cards.webSearch
   const egressPool = cards.egressPool
   const autoDisable = cards.autoDisable
   const notification = cards.notification
@@ -314,33 +289,6 @@ const settingRows = computed<SettingRow[]>(() => {
         if (upstream.error) void loadUpstream()
         if (systemPrompt.error) void loadSystemPrompt()
       },
-    },
-    {
-      id: 'web-search',
-      title: 'Web 搜索',
-      description: '内置 web_search 的搜索后端',
-      icon: 'globe',
-      group: 'request',
-      loading: webSearch.loading,
-      error: webSearch.error,
-      value: webSearch.data
-        ? `${webSearch.data.enabled ? '已启用' : '已关闭'} · ${webSearch.data.provider}`
-        : '',
-      valueTitle: '',
-      meta: webSearch.data
-        ? [
-            webSearch.data.apiKeySet
-              ? `密钥已配置（${apiKeySourceLabel(webSearch.data.apiKeySource)}）`
-              : '密钥未配置',
-            webSearch.data.source === 'settings'
-              ? updatedLabel(webSearch.data.updatedAt)
-              : '使用环境变量默认值',
-          ].join(' · ')
-        : '',
-      alert: '',
-      tone: webSearch.data ? (webSearch.data.enabled ? 'success' : 'muted') : undefined,
-      onAction: () => { showWebSearch.value = true },
-      onRetry: loadWebSearch,
     },
     {
       id: 'egress-pool',
@@ -526,7 +474,6 @@ onMounted(() => { void loadAll() })
     <ModelTestSettingsModal v-if="showModelTest" @close="showModelTest = false" @saved="loadModelTest" />
     <ModelSyncSettingsModal v-if="showModelSync" @close="showModelSync = false" @saved="loadModelSync" />
     <UpstreamRequestSettingsModal v-if="showUpstream" @close="showUpstream = false" @saved="onUpstreamSaved" />
-    <WebSearchSettingsModal v-if="showWebSearch" @close="showWebSearch = false" @saved="loadWebSearch" />
     <EgressProxyPoolModal
       v-if="showProxyPool"
       @close="showProxyPool = false"

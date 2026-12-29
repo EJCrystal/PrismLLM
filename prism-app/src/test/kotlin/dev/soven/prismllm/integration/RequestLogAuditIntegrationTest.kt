@@ -61,7 +61,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-private const val LATEST_MIGRATION_VERSION = 118
+private const val LATEST_MIGRATION_VERSION = 119
 
 /**
  * 数据面集成测试：真实 PostgreSQL、假上游、Ktor 测试宿主。
@@ -509,6 +509,16 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
             migrateTo(migrationUrl, "55")
 
             DriverManager.getConnection(migrationUrl, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeUpdate(
+                        """
+                        insert into web_search_settings
+                            (id, enabled, provider, api_key_ciphertext, api_key_nonce, max_results,
+                             timeout_ms, max_rounds, max_page_chars, updated_at)
+                        values (1, false, 'exa', 'cipher', 'nonce', 6, 15000, 6, 1500, 1)
+                        """.trimIndent(),
+                    )
+                }
                 connection.prepareStatement("update key_auto_disable_settings set rules = ? where id = 1").use { statement ->
                     statement.setString(1, Json.encodeToString(KeyDisablePolicy.DEFAULT_RULES + KeyDisableRule(
                         id = "activity_disabled",
@@ -576,6 +586,10 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     ).use { result ->
                         assertTrue(result.next())
                         assertEquals(0, result.getInt(1), "V108 应删除请求脱敏三张表")
+                    }
+                    statement.executeQuery("select to_regclass('public.web_search_settings')").use { result ->
+                        assertTrue(result.next())
+                        assertNull(result.getString(1), "V119 应删除旧搜索代理配置和供应商密钥")
                     }
                     statement.executeQuery("select count(*) from channels where egress_proxies <> '[]'").use { result ->
                         assertTrue(result.next())

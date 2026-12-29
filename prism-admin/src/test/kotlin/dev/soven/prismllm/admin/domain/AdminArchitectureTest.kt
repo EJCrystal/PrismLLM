@@ -100,18 +100,6 @@ class AdminArchitectureTest {
             "ArchUnit 未导入智商检测仓储，规则会空跑",
         )
         assertTrue(
-            classes.any { it.name == "dev.soven.prismllm.admin.domain.WebSearchSettingsRecord" },
-            "ArchUnit 未导入 Web 搜索设置记录，规则会空跑",
-        )
-        assertTrue(
-            classes.any { it.name == "dev.soven.prismllm.admin.persistence.WebSearchSettings" },
-            "ArchUnit 未导入 Web 搜索设置表，规则会空跑",
-        )
-        assertTrue(
-            classes.any { it.name == "dev.soven.prismllm.admin.persistence.WebSearchSettingsRepository" },
-            "ArchUnit 未导入 Web 搜索设置仓储，规则会空跑",
-        )
-        assertTrue(
             classes.any { it.name == "dev.soven.prismllm.admin.domain.NotificationEvent" },
             "ArchUnit 未导入通知事件，规则会空跑",
         )

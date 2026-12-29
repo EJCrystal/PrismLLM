@@ -21,7 +21,7 @@ openssl rand -base64 32
 | `DATABASE_USER` | `llm_gateway` | 数据库用户名（Compose 模式下需与 `postgres` 容器配置同步修改） |
 | `DATABASE_PASSWORD` | `llm_gateway` | 数据库密码（Compose 模式下需与 `postgres` 容器配置同步修改） |
 | `DATABASE_POOL_SIZE` | `10` | 每个网关实例的 HikariCP 连接数上限，取值 1 至 1024。最小空闲数为 2，若上限为 1 则保持 1 条空闲连接。调整时为其他应用和运维连接预留 PostgreSQL 容量 |
-| `GATEWAY_MASTER_KEY` | *(无)* | Base64 编码的 32 字节 AES 密钥（必填，用于加密上游密钥、保存的搜索 API 密钥与本地补偿事件；须与数据库及补偿目录配套备份，更换变量不等于轮换） |
+| `GATEWAY_MASTER_KEY` | *(无)* | Base64 编码的 32 字节 AES 密钥（必填，用于加密上游密钥、通知凭据与本地补偿事件；须与数据库及补偿目录配套备份，更换变量不等于轮换） |
 | `ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
 | `ADMIN_PASSWORD` | *(无)* | 首次启动创建的管理员密码（必填；后续修改以数据库为准） |
 | `COOKIE_SECURE` | `false` | 管理面 Session Cookie 是否只走 HTTPS；生产环境必须设为 `true` 并提供 TLS |
@@ -35,7 +35,7 @@ openssl rand -base64 32
 | :--- | :--- | :--- |
 | `SSE_LINE_LIMIT_BYTES` | `4194304` | SSE 单行上限，跨协议仍受原有 1 MiB 事件约束 |
 | `SSE_PREFIX_LIMIT_BYTES` | `2097152` | 首数据行之前暂存的行按 UTF-8 字节累计，每个换行计一字节，不含触发提交的首数据行 |
-| `UPSTREAM_BODY_LIMIT_BYTES` | `33554432` | 普通非流式响应、流式 HTTP 错误体和上游 WebSocket 单条消息的上限。搜索代理单轮仍不超过 8 MiB。上述三项支持 1 至 2147483646 字节，超限不重试 |
+| `UPSTREAM_BODY_LIMIT_BYTES` | `33554432` | 普通非流式响应、流式 HTTP 错误体和上游 WebSocket 单条消息的上限。上述三项支持 1 至 2147483646 字节，超限不重试 |
 | `RESPONSES_WS_MAX_CONNECTIONS` | `128` | 单个网关实例的 Responses WebSocket 连接上限，含空闲连接。支持 1 至 100000，达到上限时握手返回 503 |
 | `RESPONSES_WS_MAX_CONNECTIONS_PER_KEY` | `8` | 单个实例每个调用方密钥的 Responses WebSocket 连接上限，支持 1 至 100000。若密钥设置了更小的并发请求上限，则采用该值。达到上限时握手返回 429 |
 | `REQUEST_BODY_LIMIT_BYTES` | `10485760` | 请求体体积上限（默认 10 MB） |
@@ -105,32 +105,9 @@ openssl rand -base64 32
 
 触发规则、凭据管理、签名协议及重试边界见 [通知指南](notifications.md)。
 
-### Web 搜索代理
+### Web 搜索升级说明
 
-启用搜索代理后，普通模式（`standard`）的 Responses 请求在支持 Chat 且未开启请求透传的渠道上使用网关代理，包括同时支持 Responses 与 Chat 的渠道。网关把内置 `web_search` 改写成函数工具，调用搜索后端，并以 `web_search_call` 返回结果。只支持 Responses 的渠道和开启请求透传的渠道仍由上游处理搜索。
-
-[Ultra 和 Persistent](api.md#推理强度与运行模式) 请求即使走双协议渠道，也会把 `web_search` 交给原生 Responses 上游，搜索能力取决于该上游。网关不会为这两种模式调用配置的搜索后端。
-
-使用网关代理时，网关会把 `filters.allowed_domains` 传给搜索后端并再次过滤结果，保留上游的 `refusal` 作为 Responses 拒绝内容项，并在流式请求中增量发送搜索和文本事件。未启用代理时保留原有协议转换行为。
-
-搜索后端可以在管理台「系统配置 → Web 搜索」中直接编辑，保存后立即生效，无需重启。下面的环境变量是该页面的默认值：管理台保存过设置后以管理台为准；管理台未保存的密钥或地址回退到环境变量。
-
-| 变量 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `WEB_SEARCH_ENABLED` | 配置了 `WEB_SEARCH_API_KEY` 或 SearXNG 地址时为 `true` | 搜索代理默认开关 |
-| `WEB_SEARCH_PROVIDER` | `tavily` | `tavily`、`brave`、`exa`、`deepseek` 或 `searxng` |
-| `WEB_SEARCH_API_KEY` | 空 | 搜索 API 密钥；SearXNG 不需要 |
-| `WEB_SEARCH_BASE_URL` | 空 | 覆盖搜索 API 地址；SearXNG 必填 |
-| `WEB_SEARCH_MAX_RESULTS` | `6` | 每次搜索返回的页面数，范围 1..20 |
-| `WEB_SEARCH_TIMEOUT_MS` | `15000` | 单次搜索超时时间，范围 1000..120000 |
-| `WEB_SEARCH_MAX_ROUNDS` | `6` | 单次请求最多搜索轮数，范围 1..10 |
-| `WEB_SEARCH_MAX_PAGE_CHARS` | `1500` | 每个页面喂给模型的最大字符数，范围 100..10000 |
-
-携带 API 密钥的搜索地址必须使用 HTTPS，本机回环地址（`localhost`、`127.0.0.1`、`::1`）保留 HTTP 例外；SearXNG 不携带密钥，可以使用 HTTP。切换搜索后端时需要重新填写该后端的密钥，网关不会把旧后端的密钥发给新后端。
-
-搜索 API 密钥在数据库中使用 AES-256-GCM 加密，管理台只显示是否已配置，不返回密钥内容。若部署使用的主密钥与现有密文不匹配导致已保存的密钥无法解密，管理台会提示重新填写，不影响页面读取和关闭开关；留空保存其他设置会保留原密文，只有重新填写密钥或勾选清除才会替换或删除。这个局部重新填写行为不是主密钥轮换，不能迁移其它加密凭据。搜索 API 的费用由对应供应商单独计费，网关只把多轮模型调用的 token 用量计入请求日志；搜索查询默认不写入请求日志。
-
-对应接口为 `GET/PUT /admin/api/web-search-settings`，仅管理员会话可访问。
+Responses 的 `web_search` 由原生上游执行，使用该工具的模型需要支持搜索的 Responses 渠道。升级到 V119 时，数据库迁移会删除搜索代理的独立配置表及其中加密保存的供应商密钥。部署环境中的旧 `WEB_SEARCH_*` 变量可一并移除。
 
 ## 管理台系统配置
 
@@ -140,7 +117,6 @@ openssl rand -base64 32
 - **模型目录同步**：定时同步上游模型目录的五段式 cron 表达式，默认 `*/5 * * * *`，保存时校验并按新计划重新排期。
 - **上游请求与系统提示词**：请求头预设、全局覆盖与按出口协议/渠道生效的系统提示词规则。
 - **出口代理池**管理跨渠道共享的出口代理及密钥绑定关系，入池即可使用。
-- **Web 搜索**：内置 `web_search` 的搜索后端、密钥与调用参数。
 - **密钥自动禁用**：渠道密钥失败保护规则。
 - **通知**：多目标 Webhook / 飞书通知、连续失败阈值、测试投递及记录。
 - **请求日志**可设置正文记录与大小上限、日志保留天数、自动清理方式和时区，也可立即清理。
@@ -238,7 +214,7 @@ JAVA_TOOL_OPTIONS=-Dhttp.proxyHost=proxy.example -Dhttp.proxyPort=8080 -Dhttps.p
 - **TLS 与访问面隔离**：生产环境必须通过受控反向代理等入口提供 TLS，并设置 `COOKIE_SECURE=true`；将 `/admin/`、`/admin/api/*` 与 `/metrics` 限制在私网或经过认证的运维入口。默认 Compose 的公开 `8080:8080` 映射不提供 TLS 或访问隔离；Cookie/CSRF 校验不能代替网络边界，`/metrics` 不应直接暴露到公网。只为实际反向代理设置 `TRUSTED_PROXY_CIDRS`。
 - **单实例限制**：管理员会话令牌的 SHA-256 哈希会持久化到 PostgreSQL（`admin_sessions`，重启保留登录态）；调用方 RPM 固定分钟窗口、上游密钥 RPM 令牌桶和并发计数均为进程内状态。共用 PostgreSQL 或简单增加副本不能实现全局 RPM 或全局并发。
 - **数据库与主密钥备份**：备份 PostgreSQL 数据库（包括额度账本、加密凭据和配置）并保留对应版本的 `GATEWAY_MASTER_KEY`，建立配套恢复记录；数据库备份和主密钥应分开安全存储、限制访问，并验证恢复。数据库备份不能代替主密钥备份，丢失匹配密钥将无法解密既有凭据。
-- **不是环境变量轮换**：仅替换 `GATEWAY_MASTER_KEY` 后重启不会重新加密数据库中的密文，不是受支持的主密钥轮换流程，反而会使旧凭据无法解密。需要变更时必须安排受控迁移，保留旧密钥与数据库配套备份并验证恢复，不要把“重新填写某个搜索密钥”等同于迁移所有凭据。
+- **不是环境变量轮换**：仅替换 `GATEWAY_MASTER_KEY` 后重启不会重新加密数据库中的密文，不是受支持的主密钥轮换流程，反而会使旧凭据无法解密。需要变更时必须安排受控迁移，保留旧密钥与数据库配套备份并验证恢复。
 
 ### 优雅停机预算
 

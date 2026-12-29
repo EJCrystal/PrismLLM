@@ -69,8 +69,6 @@ import type {
   NotificationTargetRequest,
   NotificationTargetResponse,
   NotificationTestResponse,
-  WebSearchSettings,
-  WebSearchSettingsRequest,
   PageOptions,
   ProtocolProbeResponse,
   RequestLog,
@@ -349,9 +347,6 @@ export const api = {
     if (targetId) params.set('targetId', targetId)
     return request<NotificationDeliveryPage>('/notification-deliveries?' + params, options)
   },
-  getWebSearchSettings: () => request<WebSearchSettings>('/web-search-settings'),
-  updateWebSearchSettings: (payload: WebSearchSettingsRequest) =>
-    request<WebSearchSettings>('/web-search-settings', { method: 'PUT', body: JSON.stringify(payload) }),
   listEgressProxies: (bindings = false) => requestList<EgressPoolEntry>(bindings ? '/egress-proxies?bindings=true' : '/egress-proxies'),
   saveEgressProxy: (payload: ChannelEgressProxyRequest) =>
     request<EgressPoolEntry>(payload.id ? '/egress-proxies/' + encodeURIComponent(payload.id) : '/egress-proxies', {

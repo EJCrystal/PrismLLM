@@ -71,7 +71,6 @@ describe('系统提示词配置弹窗', () => {
       ModelTestSettingsModal: { render: () => null },
       ModelSyncSettingsModal: { render: () => null },
       UpstreamRequestSettingsModal: upstreamModal,
-      WebSearchSettingsModal: { render: () => null },
       EgressProxyPoolModal: { render: () => null },
       KeyAutoDisableSettingsModal: { render: () => null },
       NotificationSettingsModal: { render: () => null },
@@ -101,7 +100,6 @@ describe('系统提示词配置弹窗', () => {
       const fixtures = {
         '/model-test-settings': { defaultPrompt: 'test', updatedAt: 0 },
         '/upstream-model-sync-settings': { cronExpression: '*/5 * * * *', timeZone: 'Asia/Shanghai', updatedAt: 0 },
-        '/web-search-settings': { enabled: false, provider: 'tavily', apiKeySource: 'none', source: 'settings', maxResults: 3, maxRounds: 2, updatedAt: 0 },
         '/key-auto-disable-settings': { enabled: false, rules: [], updatedAt: 0 },
         '/notification-settings': { enabled: false, consecutiveFailureThreshold: 5, updatedAt: 0 },
         '/request-log-retention': { cleanupEnabled: false, updatedAt: 0 },

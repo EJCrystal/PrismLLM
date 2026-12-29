@@ -61,8 +61,6 @@ data class GatewayConfig(
      */
     val iqTestTimeoutMs: Long? = null,
     val trustedProxyNetworks: List<TrustedProxyNetwork> = emptyList(),
-    /** Responses 内置 web_search 的网关代执行配置。 */
-    val webSearch: WebSearchConfig = WebSearchConfig(),
     val databasePoolSize: Int = 10,
     val sseLineLimitBytes: Int = 4 * 1024 * 1024,
     val ssePrefixLimitBytes: Int = 2 * 1024 * 1024,
@@ -161,38 +159,6 @@ data class GatewayConfig(
                 "MANXUE_API_BASE_URL 必须以 http:// 或 https:// 开头"
             }
 
-            val webSearchProvider = value("WEB_SEARCH_PROVIDER", "tavily").trim().lowercase()
-            val webSearchApiKey = env["WEB_SEARCH_API_KEY"]?.trim()?.takeIf { it.isNotEmpty() }
-            val webSearchBaseUrl = env["WEB_SEARCH_BASE_URL"]?.trim()?.takeIf { it.isNotEmpty() }
-            val webSearchDefaultEnabled = webSearchApiKey != null ||
-                webSearchProvider == "searxng" && webSearchBaseUrl != null
-            val webSearchEnabled = value("WEB_SEARCH_ENABLED", webSearchDefaultEnabled.toString())
-                .toBooleanStrictOrNull()
-                ?: error("WEB_SEARCH_ENABLED 必须是 true 或 false")
-            val webSearchMaxResults = longValue("WEB_SEARCH_MAX_RESULTS", 6).toInt()
-            val webSearchTimeoutMs = longValue("WEB_SEARCH_TIMEOUT_MS", 15_000)
-            val webSearchMaxRounds = longValue("WEB_SEARCH_MAX_ROUNDS", 6).toInt()
-            val webSearchMaxPageChars = longValue("WEB_SEARCH_MAX_PAGE_CHARS", 1_500).toInt()
-            require(webSearchMaxResults in 1..20) { "WEB_SEARCH_MAX_RESULTS 必须在 1..20 之间" }
-            require(webSearchTimeoutMs in 1_000..120_000) { "WEB_SEARCH_TIMEOUT_MS 必须在 1000..120000 之间" }
-            require(webSearchMaxRounds in 1..10) { "WEB_SEARCH_MAX_ROUNDS 必须在 1..10 之间" }
-            require(webSearchMaxPageChars in 100..10_000) { "WEB_SEARCH_MAX_PAGE_CHARS 必须在 100..10000 之间" }
-            if (webSearchEnabled) {
-                require(webSearchProvider in setOf("tavily", "brave", "exa", "deepseek", "searxng")) {
-                    "WEB_SEARCH_PROVIDER 必须是 tavily、brave、exa、deepseek 或 searxng"
-                }
-                if (webSearchProvider == "searxng") {
-                    require(webSearchBaseUrl != null) { "SearXNG 需要配置 WEB_SEARCH_BASE_URL" }
-                } else {
-                    require(webSearchApiKey != null) { "WEB_SEARCH_API_KEY 不能为空" }
-                }
-                webSearchBaseUrlError(
-                    webSearchProvider,
-                    webSearchBaseUrl,
-                    requireHttps = webSearchProvider != "searxng",
-                )?.let { throw IllegalArgumentException("WEB_SEARCH_BASE_URL: $it") }
-            }
-
             return GatewayConfig(
                 port = longValue("PORT", 8080).toInt(),
                 databaseUrl = value("DATABASE_URL", "jdbc:postgresql://localhost:5432/llm_gateway"),
@@ -273,16 +239,6 @@ data class GatewayConfig(
                 iqTestTimeoutMs = iqTestTimeoutMs,
                 trustedProxyNetworks = runCatching { TrustedProxyNetwork.parseList(value("TRUSTED_PROXY_CIDRS", "")) }
                     .getOrElse { cause -> error("TRUSTED_PROXY_CIDRS 配置无效: ${cause.message}") },
-                webSearch = WebSearchConfig(
-                    enabled = webSearchEnabled,
-                    provider = webSearchProvider,
-                    apiKey = webSearchApiKey,
-                    baseUrl = webSearchBaseUrl,
-                    maxResults = webSearchMaxResults,
-                    timeoutMs = webSearchTimeoutMs,
-                    maxRounds = webSearchMaxRounds,
-                    maxPageChars = webSearchMaxPageChars,
-                ),
             )
         }
     }

@@ -1,7 +1,6 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.protocol.ResponsesOutcome
-import dev.soven.prismllm.channel.domain.UpstreamHeaderProfile
 import dev.soven.prismllm.channel.domain.key.KeyRuleRequestAction
 import dev.soven.prismllm.protocol.MAX_PROTOCOL_EVENT_BYTES
 import dev.soven.prismllm.protocol.ProtocolConversion
@@ -11,12 +10,10 @@ import dev.soven.prismllm.protocol.extractReportedModel
 import dev.soven.prismllm.proxy.ChannelProxy
 import dev.soven.prismllm.proxy.applyUpstreamCredential
 import dev.soven.prismllm.proxy.parseRateLimitResetMs
-import dev.soven.prismllm.proxy.search.addUsage
 import dev.soven.prismllm.resilience.CandidateCooldown
 import dev.soven.prismllm.resilience.CooldownPermit
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
 import dev.soven.prismllm.shared.domain.GatewayProtocol
-import dev.soven.prismllm.shared.domain.UpstreamRequestOverrides
 import dev.soven.prismllm.shared.domain.Usage
 import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.client.request.HttpRequestBuilder
@@ -58,7 +55,7 @@ import kotlinx.serialization.json.intOrNull
 internal suspend fun proxyStream(
     app: GatewayApplication,
     call: ApplicationCall,
-    requestJson: JsonObject,
+    prepared: PreparedUpstreamRequest,
     candidate: RouteCandidate,
     permit: CooldownPermit,
     alias: String,
@@ -70,15 +67,7 @@ internal suspend fun proxyStream(
     upstreamProtocol: GatewayProtocol,
     traceparent: String,
     allowUpstreamErrorFailover: Boolean,
-    globalOverrides: UpstreamRequestOverrides,
-    headerProfiles: List<UpstreamHeaderProfile>,
-    clientKeyId: String? = null,
-    preparedInput: PreparedUpstreamRequest? = null,
 ) {
-    val prepared = preparedInput ?: prepareUpstreamRequest(
-        app, call, requestJson, candidate, alias, state, protocol, upstreamProtocol,
-        globalOverrides, headerProfiles, clientKeyId, stream = true,
-    )
     val converter = ProtocolConversion.streamConverter(
         protocol,
         upstreamProtocol,

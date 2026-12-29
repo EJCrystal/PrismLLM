@@ -250,55 +250,6 @@ class GatewayConfigTest {
     }
 
     @Test
-    fun webSearchIsDisabledWithoutAKey() {
-        assertFalse(GatewayConfig.fromEnv(requiredEnv).webSearch.enabled)
-    }
-
-    @Test
-    fun webSearchApiKeyEnablesTavilyByDefault() {
-        val config = GatewayConfig.fromEnv(requiredEnv + ("WEB_SEARCH_API_KEY" to "tvly-test"))
-
-        assertTrue(config.webSearch.enabled)
-        assertEquals("tavily", config.webSearch.provider)
-    }
-
-    @Test
-    fun searxngRequiresABaseUrl() {
-        assertFailsWith<IllegalArgumentException> {
-            GatewayConfig.fromEnv(
-                requiredEnv + mapOf(
-                    "WEB_SEARCH_ENABLED" to "true",
-                    "WEB_SEARCH_PROVIDER" to "searxng",
-                ),
-            )
-        }
-    }
-
-    @Test
-    fun keyBearingSearchBackendsRequireHttps() {
-        assertFailsWith<IllegalArgumentException> {
-            GatewayConfig.fromEnv(
-                requiredEnv + mapOf(
-                    "WEB_SEARCH_ENABLED" to "true",
-                    "WEB_SEARCH_PROVIDER" to "tavily",
-                    "WEB_SEARCH_API_KEY" to "tvly-test",
-                    "WEB_SEARCH_BASE_URL" to "http://search.example.com",
-                ),
-            )
-        }
-
-        val local = GatewayConfig.fromEnv(
-            requiredEnv + mapOf(
-                "WEB_SEARCH_ENABLED" to "true",
-                "WEB_SEARCH_PROVIDER" to "tavily",
-                "WEB_SEARCH_API_KEY" to "tvly-test",
-                "WEB_SEARCH_BASE_URL" to "http://127.0.0.1:8080",
-            ),
-        )
-        assertEquals("http://127.0.0.1:8080", local.webSearch.baseUrl)
-    }
-
-    @Test
     fun iqAndFingerprintTestsDefaultEnabledAndRejectInvalidFlags() {
         val defaults = GatewayConfig.fromEnv(requiredEnv)
         assertTrue(defaults.iqTestEnabled)
