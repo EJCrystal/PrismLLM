@@ -173,6 +173,22 @@ class RequestLogGroupedCostsTest {
     }
 
     @Test
+    fun unassignedLatencyWeightsEachSampleAndIncludesZeroDurationRequests() = runBlocking {
+        val timestamp = now + 4
+        logs.insert(log(null, "0").copy(createdAt = timestamp, totalMs = 0))
+        logs.insert(log(null, "0").copy(createdAt = timestamp, totalMs = 30, firstTokenMs = 10))
+        logs.insert(log("", "0").copy(createdAt = timestamp, totalMs = 90, firstTokenMs = 20))
+
+        val report = logs.report(UsageReportQuery(timestamp, timestamp))
+        val group = report.byClientKey.single()
+        assertEquals(3L, group.requests)
+        assertEquals(40L, group.avgTotalMs)
+        assertEquals(15L, group.avgFirstTokenMs)
+        assertEquals(report.total.avgTotalMs, group.avgTotalMs)
+        assertEquals(report.total.avgFirstTokenMs, group.avgFirstTokenMs)
+    }
+
+    @Test
     fun `unassigned costs from null and blank group ids are summed not overwritten`() = runBlocking {
         logs.insert(log(null, "0.25"))
         logs.insert(log("", "0.75"))

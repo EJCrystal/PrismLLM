@@ -139,7 +139,7 @@ internal class UsageReportReader(
         val failovers = result.getLong("failovers")
         val firstTokenSum = result.getLong("first_token_sum")
         val firstTokenCount = result.getLong("first_token_count")
-        val totalMs = result.getLong("total_ms")
+        val totalMsSum = result.getLong("total_ms_sum")
         val cost: BigDecimal? = result.getBigDecimal("cost_amount")
         val covered = result.getBoolean("covered")
     }
@@ -162,8 +162,8 @@ internal class UsageReportReader(
                 $commonMetrics, $failovers,
                 sum(first_token_ms) as first_token_sum,
                 count(first_token_ms) as first_token_count,
-                sum(total_ms) as total_ms,
-                bool_and($completePrice and coalesce(total_tokens, input_tokens, output_tokens) is not null) as covered
+                sum(total_ms) as total_ms_sum,
+                bool_and($completePrice and $tokenTotal is not null) as covered
             from request_logs where ${filter.sql}
             group by grouping sets ((client_key_id), (channel_id), (upstream_model), (channel_key_id), (protocol))
         """.trimIndent()
@@ -198,7 +198,8 @@ internal class UsageReportReader(
                 totalTokens = grouped.sumOf { it.tokens },
                 failovers = grouped.sumOf { it.failovers },
                 avgFirstTokenMs = if (firstCount > 0) grouped.sumOf { it.firstTokenSum } / firstCount else null,
-                avgTotalMs = grouped.sumOf { it.totalMs } / requests,
+                // V1 起 total_ms 为 NOT NULL，包含 0 毫秒请求，样本数等于合并后的请求数。
+                avgTotalMs = grouped.sumOf { it.totalMsSum } / requests,
                 costUsd = grouped.mapNotNull { it.cost }.reduceOrNull(BigDecimal::add),
                 costCoverageComplete = grouped.all { it.covered },
             )

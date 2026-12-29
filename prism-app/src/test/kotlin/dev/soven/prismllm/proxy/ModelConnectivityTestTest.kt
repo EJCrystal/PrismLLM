@@ -43,6 +43,42 @@ class ModelConnectivityTestTest {
     }
 
     @Test
+    fun adjacentNamedProbeEventsPreserveDeltasAndMultilineCompletionAtEof() {
+        val result = parseResponsesStreamText(
+            """event: response.output_text.delta
+                |data: {"delta":"OK"}
+                |event: response.completed
+                |data: {"response":{"model":"m"},
+                |data: "usage":{"total_tokens":7}}""".trimMargin(),
+        )
+        assertEquals("OK", collectText(result?.get("output_text")))
+        assertEquals("m", result?.get("model")?.jsonPrimitive?.content)
+        assertEquals(7L, extractModelTestUsage(GatewayProtocol.RESPONSES, result)?.total)
+        assertNull(result?.get("stream_truncated"))
+        assertNull(result?.get("error"))
+    }
+
+    @Test
+    fun probeEventNameIsScopedToOneEventAndExplicitJsonTypeTakesPrecedence() {
+        val failure = parseResponsesStreamText(
+            """event: response.completed
+                |
+                |data: {"response":{"model":"ignored"}}
+                |
+                |event: error
+                |data: {"message":"unavailable"}""".trimMargin(),
+        )
+        assertEquals("unavailable", failure?.get("error")?.jsonObject?.get("message")?.jsonPrimitive?.content)
+        assertNull(failure?.get("stream_truncated"))
+        val explicit = parseResponsesStreamText(
+            """event: error
+                |data: {"type":"response.completed","response":{"model":"explicit"}}""".trimMargin(),
+        )
+        assertEquals("explicit", explicit?.get("model")?.jsonPrimitive?.content)
+        assertNull(explicit?.get("error"))
+    }
+
+    @Test
     fun `builds chat body with prompt and no reasoning effort`() {
         val body = Json.parseToJsonElement(
             buildModelTestBody(
@@ -112,6 +148,9 @@ class ModelConnectivityTestTest {
         assertNotNull(body)
         assertEquals("OK", collectText(body?.get("output_text")))
         assertEquals("gpt-6-luna", body?.get("model")?.jsonPrimitive?.content)
+        val usage = extractModelTestUsage(GatewayProtocol.RESPONSES, body)
+        assertEquals(3L, usage?.input)
+        assertEquals(2L, usage?.output)
     }
 
     @Test

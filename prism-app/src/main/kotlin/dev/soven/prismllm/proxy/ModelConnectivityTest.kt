@@ -352,23 +352,33 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
     var terminated = false
     // 探测响应已经读入内存，按同一 SSE 规则处理多行和没有结尾空行的最后一帧。
     val events = SseEventBuffer(Int.MAX_VALUE)
+    var eventName: String? = null
     for (line in body.lineSequence() + "") {
-        // 兼容探测时部分上游省略事件之间的空行，直接发送下一个 event 字段。
-        val frame = if (events.pending && line.startsWith("event:")) events.finish() else events.feed(line)
-        val event = frame?.json ?: continue
-        val type = (event["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val delta = when {
-            type.startsWith("response.output_text.delta") -> (event["delta"] as? JsonPrimitive)?.contentOrNull
-            else -> null
+        val currentName = eventName
+        val frame = if (line.startsWith("event:")) {
+            // 部分上游省略帧间空行。新名字属于下一帧，当前帧仍使用之前的名字。
+            eventName = line.removePrefix("event:").trim().ifEmpty { null }
+            events.finish()
+        } else {
+            val data = events.feed(line)
+            if (line.isEmpty() || data != null) eventName = null
+            data
         }
-        if (delta != null) {
+        val payload = frame?.json ?: continue
+        val payloadType = (payload["type"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val type = payloadType ?: currentName ?: continue
+        if (type.startsWith("response.output_text.delta")) {
+            val delta = (payload["delta"] as? JsonPrimitive)?.contentOrNull ?: continue
             text = (text.orEmpty() + delta).takeIf { it.isNotEmpty() }
+            continue
         }
+        val event = if (payloadType == null) JsonObject(payload + ("type" to JsonPrimitive(type))) else payload
         val outcome = ResponsesOutcome.fromEvent(event) ?: continue
         terminated = true
         val response = event["response"] as? JsonObject ?: event
-        usage = response["usage"] as? JsonObject
+        usage = UsageParser.responsesUsage(event)
         reportedModel = (response["model"] as? JsonPrimitive)?.contentOrNull
+            ?: (event["model"] as? JsonPrimitive)?.contentOrNull
         when (outcome) {
             ResponsesOutcome.FAILED -> failedError = response
             ResponsesOutcome.CANCELLED -> failedError = buildJsonObject { put("message", "上游响应已取消") }
@@ -397,27 +407,18 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
         }
         break
     }
-    // 空流（例如只收到 response.created 就断开）：没有任何聚合字段也没有终止事件，
-    // 同样按截断失败处理，不能返回 null 让调用方误判成功。
-    if (text == null && usage == null && output == null && failedError == null) {
-        if (terminated) return null
-        return buildJsonObject {
-            put("stream_truncated", true)
-            put("error", buildJsonObject { put("message", "上游流式响应未收到终止事件，连接可能中断") })
-        }
-    }
     return buildJsonObject {
         text?.let { put("output_text", it) }
         output?.let { put("output", it) }
         usage?.let { put("usage", it) }
         reportedModel?.let { put("model", it) }
         failedError?.let { failed -> put("error", (failed["error"] as? JsonObject) ?: failed) }
-        // 上游或代理可能中途断流：没有终止事件时直接折叠成 error 形状，调用方按失败处理。
+        // 空流和中途断流都缺少终止事件，调用方按截断失败处理。
         if (!terminated) {
             put("stream_truncated", true)
             put("error", buildJsonObject { put("message", "上游流式响应未收到终止事件，连接可能中断") })
         }
-    }
+    }.takeIf { it.isNotEmpty() }
 }
 
 internal fun collectText(element: JsonElement?): String? = when (element) {

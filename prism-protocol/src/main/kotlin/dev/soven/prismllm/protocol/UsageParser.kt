@@ -39,12 +39,12 @@ object UsageParser {
         return Usage(input = input, output = output, cached = cached, cacheWrite = cacheWrite, reasoning = reasoning, total = total)
     }
 
-    /**
-     * Responses API 的 usage 可能直接在响应对象上，也可能包在流式事件的 `response` 字段里。
-     */
+    /** 部分上游在事件顶层上报 usage，而嵌套 response 仅携带模型等元数据。 */
+    fun responsesUsage(json: JsonObject): JsonObject? =
+        (json["response"] as? JsonObject)?.get("usage") as? JsonObject ?: json["usage"] as? JsonObject
+
     fun fromResponsesJson(json: JsonObject): Usage? {
-        val response = json["response"] as? JsonObject ?: json
-        val usage = response["usage"] as? JsonObject ?: return null
+        val usage = responsesUsage(json) ?: return null
         val input = usage.long("input_tokens")
         val output = usage.long("output_tokens")
         val total = usage.long("total_tokens")
