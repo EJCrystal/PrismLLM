@@ -1,5 +1,6 @@
 package dev.soven.prismllm.requestlog.persistence
 
+import dev.soven.prismllm.requestlog.domain.RetentionPolicy
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -14,11 +15,18 @@ class RetentionSettingsRepository(private val database: Database) {
     @Volatile
     private var cachedRequestBodyLogLimitKiB = DEFAULT_REQUEST_BODY_LOG_LIMIT_KIB
 
-    suspend fun loadCleanupEnabled(): Boolean? = suspendTransaction(database) {
+    suspend fun loadCleanupPolicy(defaults: RetentionPolicy): RetentionPolicy? = suspendTransaction(database) {
         RetentionSettings.selectAll()
             .where { RetentionSettings.id eq SINGLETON_ID }
             .singleOrNull()
-            ?.get(RetentionSettings.cleanupEnabled)
+            ?.let { row ->
+                defaults.withCleanupSettings(
+                    cleanupEnabled = row[RetentionSettings.cleanupEnabled],
+                    retentionDays = row[RetentionSettings.retentionDays],
+                    dailyCleanupTime = row[RetentionSettings.dailyCleanupTime],
+                    dailyCleanupTimezone = row[RetentionSettings.dailyCleanupTimezone],
+                )
+            }
     }
 
     suspend fun loadRequestBodyLoggingEnabled(): Boolean? {
@@ -40,16 +48,21 @@ class RetentionSettingsRepository(private val database: Database) {
     fun requestBodyLogLimitBytes(): Int = cachedRequestBodyLogLimitKiB * 1024
 
     suspend fun saveSettings(
-        cleanupEnabled: Boolean,
+        policy: RetentionPolicy,
         requestBodyLoggingEnabled: Boolean,
         requestBodyLogLimitKiB: Int? = null,
+        updateRetentionDays: Boolean = false,
     ) {
         val limitKiB = requestBodyLogLimitKiB ?: cachedRequestBodyLogLimitKiB
         require(limitKiB in MIN_REQUEST_BODY_LOG_LIMIT_KIB..MAX_REQUEST_BODY_LOG_LIMIT_KIB)
         suspendTransaction(database) {
             RetentionSettings.upsert(RetentionSettings.id) {
                 it[id] = SINGLETON_ID
-                it[RetentionSettings.cleanupEnabled] = cleanupEnabled
+                it[RetentionSettings.cleanupEnabled] = policy.cleanupEnabled
+                // 仅修改开关的客户端不应把环境变量中的默认天数固化到数据库。
+                if (updateRetentionDays) it[RetentionSettings.retentionDays] = policy.retentionDays
+                it[RetentionSettings.dailyCleanupTime] = policy.dailyCleanupTime
+                it[RetentionSettings.dailyCleanupTimezone] = policy.dailyCleanupTimezone
                 it[RetentionSettings.requestBodyLoggingEnabled] = requestBodyLoggingEnabled
                 it[RetentionSettings.requestBodyLogLimitKiB] = limitKiB
                 it[updatedAt] = System.currentTimeMillis()

@@ -3,6 +3,7 @@ package dev.soven.prismllm.requestlog.infra
 import dev.soven.prismllm.requestlog.domain.CleanupResult
 import dev.soven.prismllm.requestlog.domain.RetentionPolicy
 import dev.soven.prismllm.requestlog.domain.retentionCutoff
+import dev.soven.prismllm.shared.domain.nextOccurrenceAfter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -17,25 +18,27 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** 请求日志保留清理。按批次删除，避免一次大事务影响数据面。 */
 class LogRetentionService(
     private val deleteBatch: suspend (Long, Int) -> CleanupResult,
-    val policy: RetentionPolicy,
+    policy: RetentionPolicy,
     private val now: () -> Long = System::currentTimeMillis,
     private val cleanupAuxiliary: suspend (Long) -> Unit = {},
 ) {
     private val logger = LoggerFactory.getLogger(LogRetentionService::class.java)
     private val running = AtomicBoolean(false)
     private val cleanupMutex = Mutex()
-    private val cleanupEnabled = AtomicBoolean(policy.cleanupEnabled)
+    @Volatile
+    private var policy = policy
 
     val scheduledCleanupRunning: Boolean
         get() = running.get()
 
-    fun currentPolicy(): RetentionPolicy = policy.copy(cleanupEnabled = cleanupEnabled.get())
+    fun currentPolicy(): RetentionPolicy = policy
 
-    fun setCleanupEnabled(enabled: Boolean) {
-        cleanupEnabled.set(enabled)
+    fun updatePolicy(policy: RetentionPolicy) {
+        this.policy = policy
     }
 
     suspend fun cleanExpired(): CleanupResult = cleanupMutex.withLock {
+        val policy = currentPolicy()
         val cutoff = retentionCutoff(now(), policy.retentionDays)
         var total = 0L
         try {
@@ -62,10 +65,16 @@ class LogRetentionService(
     }
 
     fun start(scope: CoroutineScope): Job? {
-        if (!cleanupEnabled.get() || !running.compareAndSet(false, true)) return null
+        val schedule = currentPolicy()
+        if (!schedule.cleanupEnabled || !running.compareAndSet(false, true)) return null
         logger.info("request log scheduled cleanup started")
         return scope.launch {
             while (isActive) {
+                // 每日模式在首次启动和改期时都等待下一个时刻，避免保存设置时立即删除日志。
+                schedule.dailyCleanup?.let {
+                    val current = now()
+                    delay(it.nextOccurrenceAfter(current) - current)
+                }
                 try {
                     cleanExpired()
                 } catch (cause: CancellationException) {
@@ -73,7 +82,7 @@ class LogRetentionService(
                 } catch (_: Throwable) {
                     // Retry on the next interval; failures are logged by cleanExpired.
                 }
-                delay(policy.cleanupIntervalMs)
+                if (schedule.dailyCleanup == null) delay(schedule.cleanupIntervalMs)
             }
         }.also { job ->
             // Completion handlers also run when cancellation prevents the body from starting.

@@ -236,6 +236,13 @@ function modelTestSummaryValue(settings: ModelTestSettings): string {
   return disabled.length ? `${promptText} · 已关闭：${disabled.join('、')}` : promptText
 }
 
+function retentionSummary(policy: RetentionPolicy): string {
+  const days = `保留 ${policy.retentionDays} 天`
+  if (!policy.cleanupEnabled) return `${days} · 自动清理已关闭`
+  if (!policy.dailyCleanupTime) return `${days} · 按间隔清理`
+  return `${days} · 每天 ${policy.dailyCleanupTime}（${policy.dailyCleanupTimezone}）清理`
+}
+
 const settingRows = computed<SettingRow[]>(() => {
   const modelTest = cards.modelTest
   const modelSync = cards.modelSync
@@ -404,9 +411,7 @@ const settingRows = computed<SettingRow[]>(() => {
       group: 'ops',
       loading: retention.loading,
       error: retention.error,
-      value: retention.data
-        ? `自动清理${retention.data.cleanupEnabled ? '已开启' : '已关闭'}`
-        : '',
+      value: retention.data ? retentionSummary(retention.data) : '',
       valueTitle: '',
       meta: retention.data
         ? `正文记录${retention.data.requestBodyLoggingEnabled ? '已开启' : '已关闭'} · 保存上限 ${retention.data.requestBodyLogLimitKiB} KiB`

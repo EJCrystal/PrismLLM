@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
 import { formatNumber } from '../utils/format'
@@ -14,6 +14,21 @@ const emit = defineEmits<{
 }>()
 
 const enabled = ref(props.policy.cleanupEnabled)
+const retentionDays = ref(props.policy.retentionDays)
+const daysChanged = computed(() => retentionDays.value !== props.policy.retentionDays)
+const cleanupMode = ref(props.policy.dailyCleanupTime ? 'daily' : 'interval')
+const dailyTime = ref(props.policy.dailyCleanupTime || '03:00')
+const timezone = ref(props.policy.dailyCleanupTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+const timezoneOptions = computed(() => {
+  const supported = (Intl as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? []
+  return [...new Set(['UTC', ...supported, ...(props.policy.dailyCleanupTimezone ? [props.policy.dailyCleanupTimezone] : [])])]
+})
+const intervalLabel = computed(() => {
+  const ms = props.policy.cleanupIntervalMs
+  if (ms % 3_600_000 === 0) return `${ms / 3_600_000} 小时`
+  if (ms % 60_000 === 0) return `${ms / 60_000} 分钟`
+  return `${ms / 1000} 秒`
+})
 const bodyLoggingEnabled = ref(props.policy.requestBodyLoggingEnabled ?? false)
 const bodyLogLimitKiB = ref(props.policy.requestBodyLogLimitKiB ?? 64)
 const bodyLogLimitOptions = [
@@ -29,13 +44,16 @@ const cleaning = ref(false)
 const lastCleanup = ref<number | null>(null)
 
 async function save(): Promise<void> {
-  if (saving.value) return
+  if (saving.value || cleaning.value) return
   saving.value = true
   try {
     await api.updateRetentionPolicy({
       cleanupEnabled: enabled.value,
       requestBodyLoggingEnabled: bodyLoggingEnabled.value,
       requestBodyLogLimitKiB: bodyLogLimitKiB.value,
+      retentionDays: daysChanged.value ? retentionDays.value : undefined,
+      dailyCleanupTime: cleanupMode.value === 'daily' ? dailyTime.value : props.policy.dailyCleanupTime ? '' : undefined,
+      dailyCleanupTimezone: cleanupMode.value === 'daily' ? timezone.value.trim() : undefined,
     })
     notify('请求日志设置已保存')
     emit('saved')
@@ -48,8 +66,8 @@ async function save(): Promise<void> {
 }
 
 async function cleanup(): Promise<void> {
-  if (cleaning.value) return
-  if (!window.confirm('清理超过保留期的请求日志？当天的额度账本不会删除。')) return
+  if (cleaning.value || saving.value || daysChanged.value) return
+  if (!window.confirm(`确定删除超过 ${props.policy.retentionDays} 天的请求日志及正文吗？此操作无法撤销，每日额度账本不受影响。`)) return
   cleaning.value = true
   try {
     const result = await api.cleanupRequestLogs()
@@ -96,20 +114,52 @@ async function cleanup(): Promise<void> {
         <span class="switch"></span>
         <span>
           <strong>自动清理过期请求日志</strong>
-          <small>开启后网关会定期删除超过保留期限的请求日志明细，每日额度账本不受影响。</small>
+          <small>清理时一并删除过期日志及请求正文，每日额度账本不受影响。</small>
         </span>
       </label>
 
-      <div class="callout info">
-        保留期限与清理批次由部署配置决定，保存后立即生效。关闭自动清理不会删除已有日志。
+      <div class="form-grid-two">
+        <label class="field">
+          <span>日志保留天数</span>
+          <input v-model.number="retentionDays" type="number" min="1" max="3650" step="1" required :disabled="saving || cleaning" />
+          <small>可填 1 到 3650 天，手动清理也按此期限执行。</small>
+        </label>
+        <label class="field">
+          <span>自动清理方式</span>
+          <select v-model="cleanupMode" :disabled="saving">
+            <option value="interval">按间隔（每 {{ intervalLabel }}）</option>
+            <option value="daily">每天定时</option>
+          </select>
+          <small v-if="!enabled">自动清理已关闭，开启后才会执行。</small>
+          <small v-else-if="cleanupMode === 'daily'">从下一个指定时刻开始执行。</small>
+          <small v-else>启用时先执行一次，之后按部署间隔清理。</small>
+        </label>
+        <template v-if="cleanupMode === 'daily'">
+          <label class="field">
+            <span>每日清理时间</span>
+            <input v-model="dailyTime" type="time" required :disabled="saving" />
+          </label>
+          <label class="field">
+            <span>清理时区</span>
+            <input v-model="timezone" list="retention-timezones" maxlength="64" required pattern=".*\S.*" :disabled="saving" />
+            <datalist id="retention-timezones">
+              <option v-for="zone in timezoneOptions" :key="zone" :value="zone" />
+            </datalist>
+          </label>
+        </template>
+      </div>
+
+      <div v-if="retentionDays >= 1 && retentionDays < policy.retentionDays" class="callout warning">
+        保留期将从 {{ policy.retentionDays }} 天缩短至 {{ retentionDays }} 天。下次清理会永久删除超过 {{ retentionDays }} 天的日志及正文。
       </div>
 
       <div class="retention-manual">
         <div>
           <strong>立即清理</strong>
-          <small>手动执行一次过期日志清理，可用于释放存储空间。</small>
+          <small v-if="daysChanged">请先保存新的保留天数，再执行清理。</small>
+          <small v-else>删除超过 {{ policy.retentionDays }} 天的日志及正文，无法撤销。</small>
         </div>
-        <button type="button" class="button subtle" :disabled="cleaning || saving" @click="cleanup">
+        <button type="button" class="button subtle" :disabled="cleaning || saving || daysChanged" @click="cleanup">
           <Icon name="trash" :size="14" />
           {{ cleaning ? '清理中…' : '立即清理' }}
         </button>

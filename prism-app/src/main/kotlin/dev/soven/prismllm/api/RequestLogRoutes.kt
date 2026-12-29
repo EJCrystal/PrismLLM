@@ -50,10 +50,16 @@ internal fun Route.requestLogRoutes(app: GatewayApplication) {
         request.requestBodyLogLimitKiB?.let {
             if (it !in 64..2_048) throw badRequest("invalid_request_body_log_limit", "请求正文日志上限必须在 64..2048 KiB 之间")
         }
+        request.retentionDays?.let {
+            if (it !in 1..3650) throw badRequest("invalid_retention_days", "请求日志保留天数必须在 1 到 3650 之间")
+        }
         app.updateLogCleanupEnabled(
-            request.cleanupEnabled,
-            request.requestBodyLoggingEnabled,
-            request.requestBodyLogLimitKiB,
+            enabled = request.cleanupEnabled,
+            requestBodyLoggingEnabled = request.requestBodyLoggingEnabled,
+            requestBodyLogLimitKiB = request.requestBodyLogLimitKiB,
+            retentionDays = request.retentionDays,
+            dailyCleanupTime = request.dailyCleanupTime,
+            dailyCleanupTimezone = request.dailyCleanupTimezone,
         )
         call.respond(
             app.logRetentionService.currentPolicy().toResponse(

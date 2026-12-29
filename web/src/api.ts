@@ -75,6 +75,7 @@ import type {
   ProtocolProbeResponse,
   RequestLog,
   RetentionPolicy,
+  UpdateRetentionPolicy,
   RuntimeOccupancy,
   RuntimeStatus,
   UpstreamRequestOverrides,
@@ -437,7 +438,7 @@ export const api = {
     return request<UsageReport>(`/usage-report?${params}`, options)
   },
   getRetentionPolicy: () => request<RetentionPolicy>('/request-log-retention'),
-  updateRetentionPolicy: (payload: { cleanupEnabled: boolean; requestBodyLoggingEnabled: boolean; requestBodyLogLimitKiB?: number }) =>
+  updateRetentionPolicy: (payload: UpdateRetentionPolicy) =>
     request<RetentionPolicy>('/request-log-retention', { method: 'PUT', body: JSON.stringify(payload) }),
   cleanupRequestLogs: () => request<CleanupResult>('/request-log-retention/cleanup', { method: 'POST' }),
 }

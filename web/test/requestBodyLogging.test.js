@@ -62,7 +62,7 @@ describe('request body logging controls and details', () => {
   })
 
   beforeEach(() => {
-    policy = { cleanupEnabled: false, requestBodyLoggingEnabled: false, requestBodyLogLimitKiB: 64 }
+    policy = { cleanupEnabled: false, requestBodyLoggingEnabled: false, requestBodyLogLimitKiB: 64, retentionDays: 30, cleanupIntervalMs: 3600000 }
     saved = []; emitted = []; bodyCalls = []; failSave = false
     bodyResponse = async () => response({ body: 'saved body' })
     toasts.splice(0)
@@ -117,6 +117,61 @@ describe('request body logging controls and details', () => {
     await submit()
     assert.deepEqual(saved, [{ cleanupEnabled: false, requestBodyLoggingEnabled: true, requestBodyLogLimitKiB: 2048 }])
     assert.deepEqual(emitted, ['saved', 'close'])
+  })
+
+  it('saves daily cleanup and disallows manual cleanup with an unsaved retention period', async () => {
+    await mount(modal, { policy })
+    const form = document.querySelector('#retention-settings-form')
+    const days = form.querySelector('input[type=number]')
+    const mode = form.querySelectorAll('select')[1]
+    assert.equal(days.value, '30')
+    assert.equal(mode.value, 'interval')
+    assert.match(mode.textContent, /每 1 小时/)
+    assert.equal(form.querySelector('input[type=time]'), null)
+    assert.equal(button('立即清理').disabled, false)
+    form.querySelectorAll('input[type=checkbox]')[1].click()
+    mode.value = 'daily'
+    mode.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    const time = form.querySelector('input[type=time]')
+    const zone = form.querySelector('input[list=retention-timezones]')
+    assert.equal(zone.value, Intl.DateTimeFormat().resolvedOptions().timeZone)
+    for (const [input, value] of [[days, '7'], [time, '02:15'], [zone, 'Asia/Shanghai']]) {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await settle()
+    assert.equal(button('立即清理').disabled, true)
+    assert.match(form.textContent, /缩短至 7 天/)
+    assert.equal(form.checkValidity(), true)
+    await submit()
+    assert.deepEqual(saved.at(-1), {
+      cleanupEnabled: true, requestBodyLoggingEnabled: false, requestBodyLogLimitKiB: 64,
+      retentionDays: 7, dailyCleanupTime: '02:15', dailyCleanupTimezone: 'Asia/Shanghai',
+    })
+  })
+
+  it('restores a daily schedule, validates day limits and can switch back to interval cleanup', async () => {
+    Object.assign(policy, { cleanupEnabled: true, dailyCleanupTime: '00:00', dailyCleanupTimezone: 'Asia/Shanghai' })
+    await mount(modal, { policy })
+    const form = document.querySelector('#retention-settings-form')
+    const mode = form.querySelectorAll('select')[1]
+    assert.equal(mode.value, 'daily')
+    assert.equal(form.querySelector('input[type=time]').value, '00:00')
+    assert.equal(form.querySelector('input[list=retention-timezones]').value, 'Asia/Shanghai')
+    const days = form.querySelector('input[type=number]')
+    for (const invalid of ['', '0', '3651', '1.5']) {
+      days.value = invalid
+      assert.equal(form.checkValidity(), false)
+    }
+    days.value = '30'
+    mode.value = 'interval'
+    mode.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    assert.equal(form.querySelector('input[type=time]'), null)
+    await submit()
+    assert.equal(saved.at(-1).dailyCleanupTime, '')
+    assert.equal(saved.at(-1).dailyCleanupTimezone, undefined)
   })
 
   it('failed saves preserve the chosen switches and allow retry', async () => {
