@@ -41,7 +41,8 @@ let copyRequest = 0
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let listRequest = 0
 let detailRequest = 0
-let pendingPage: { query: string; offset: number } | null = null
+type PageRequest = { query: string; offset: number; restoreId?: string }
+let pendingPage: PageRequest | null = null
 
 const selectableChannels = computed(() => {
   const byId = new Map<string, string>()
@@ -66,7 +67,7 @@ const draftIssues = computed(() => unavailableChannels.value.filter(item => pinD
 const fallbackHint = computed(() => {
   if (!unavailableChannels.value.some(item => savedPreferred.value.includes(item.channelId))) return ''
   const next = savedPreferred.value.find(id => selectableChannels.value.some(channel => channel.id === id))
-  if (next) return '按已保存的顺序，当前优先尝试「' + channelLabel(next) + '」。'
+  if (next) return '按已保存的顺序，首个具备可用密钥的渠道是「' + channelLabel(next) + '」。'
   if (selectableChannels.value.length) return '首选渠道均不可用，当前按评分尝试其他渠道。'
   return '此模型暂无可用密钥，恢复后将沿用已保存的顺序。'
 })
@@ -173,11 +174,13 @@ function channelLabel(id: string): string {
     detail.value?.availableCredentials.find(entry => entry.channelId === id)?.channelName ?? id
 }
 
-async function showChannelKeys(channelId: string) {
+async function showCredential(key: ModelRouteCredential) {
   credentialFilter.value = 'unavailable'
   await nextTick()
   const cards = credentialList.value?.querySelectorAll<HTMLElement>('.route-credential')
-  const card = Array.from(cards ?? []).find(item => item.dataset.channelId === channelId)
+  const card = Array.from(cards ?? []).find(item =>
+    item.dataset.channelId === key.channelId && item.dataset.credentialId === key.credentialId,
+  )
   card?.focus({ preventScroll: true })
   card?.scrollIntoView?.({ block: 'nearest' })
 }
@@ -244,9 +247,9 @@ async function loadDetail(modelId: string, preserveDraft = false): Promise<void>
   }
 }
 
-async function loadModels(request = { query: search.value, offset: offset.value }): Promise<void> {
+async function loadModels(request: PageRequest = { query: search.value, offset: offset.value }): Promise<void> {
   const requestId = ++listRequest
-  const { query } = request
+  const { query, restoreId } = request
   let requestedOffset = request.offset
   detailRequest++
   loadingDetail.value = false
@@ -254,7 +257,7 @@ async function loadModels(request = { query: search.value, offset: offset.value 
   error.value = ''
   try {
     while (true) {
-      pendingPage = { query, offset: requestedOffset }
+      pendingPage = { ...request, offset: requestedOffset }
       const page = await api.listModelRoutes({ q: query, offset: requestedOffset, limit })
       if (requestId !== listRequest) return
       const lastOffset = Math.max(0, Math.floor((page.total - 1) / limit) * limit)
@@ -262,12 +265,27 @@ async function loadModels(request = { query: search.value, offset: offset.value 
         requestedOffset = lastOffset
         continue
       }
-      pendingPage = null
+      // 目录搜索包含子串匹配。返回编辑前的模型时只接受完整 ID，避免误选相似模型。
+      const missingTarget = !!restoreId && !page.items.some(item => item.modelId === restoreId)
+      // 服务端按模型 ID 排序，一旦越过目标即可停止。
+      const lastModel = page.items.at(-1)
+      if (missingTarget && lastModel && lastModel.modelId < restoreId && requestedOffset < lastOffset) {
+        requestedOffset += limit
+        continue
+      }
+      pendingPage = missingTarget ? { ...request, offset: 0 } : null
       search.value = query
       offset.value = page.total === 0 ? 0 : requestedOffset
       models.value = page.items
       total.value = page.total
-      if (!models.value.some(model => model.modelId === selectedModelId.value)) {
+      if (missingTarget) {
+        selectedModelId.value = ''
+        mobileDetailOpen.value = false
+        error.value = '原模型已不在路由目录中，请重新选择。'
+      } else if (restoreId) {
+        selectedModelId.value = restoreId
+        mobileDetailOpen.value = true
+      } else if (!models.value.some(model => model.modelId === selectedModelId.value)) {
         selectedModelId.value = models.value[0]?.modelId ?? ''
       }
       const preserveConflictDraft = detail.value?.modelId === selectedModelId.value && pinConflict.value !== null
@@ -322,6 +340,7 @@ function selectModel(modelId: string): void {
     return
   }
   if (loadingModels.value || !confirmDiscardDraft()) return
+  pendingPage = null
   selectedModelId.value = modelId
   mobileDetailOpen.value = true
   clearCopiedModelId()
@@ -494,7 +513,7 @@ onMounted(() => {
     window.addEventListener('beforeunload', warnBeforeUnload)
     onCleanup(() => window.removeEventListener('beforeunload', warnBeforeUnload))
   }, { flush: 'sync' })
-  void loadModels()
+  void loadModels({ query: search.value, offset: 0, restoreId: selectedModelId.value })
 })
 onBeforeUnmount(() => {
   clearTimeout(copyTimer)
@@ -653,7 +672,7 @@ onBeforeUnmount(() => {
                   <p v-if="issue.description">{{ issue.description }}。</p>
                 </div>
               </div>
-              <button v-if="issue.policyOnly" type="button" class="button mini route-issue-action" @click="showChannelKeys(issue.channelId)">查看模型策略</button>
+              <button v-if="issue.policyOnly" type="button" class="button mini route-issue-action" @click="showCredential(issue.keys[0])">查看模型策略</button>
               <button
                 v-else-if="issue.canEdit" type="button" class="button mini route-issue-action"
                 :disabled="savingPin || savingCredentialPolicy || props.pinEditingDisabled"
@@ -670,7 +689,7 @@ onBeforeUnmount(() => {
                       :disabled="savingPin || savingCredentialPolicy || props.pinEditingDisabled"
                       @click="emit('edit-channel', { ...issue.target, section: 'keys', keyId: key.credentialId })"
                     >管理密钥</button>
-                    <button v-if="key.routeDisabled && !issue.policyOnly" type="button" class="button mini ghost" @click="showChannelKeys(issue.channelId)">查看模型策略</button>
+                    <button v-if="key.routeDisabled && (!issue.policyOnly || issue.keys.length > 1)" type="button" class="button mini ghost" @click="showCredential(key)">查看模型策略</button>
                   </li>
                 </ul>
               </details>
@@ -728,7 +747,7 @@ onBeforeUnmount(() => {
                 v-for="credential in filteredCredentials"
                 :key="[credential.channelId, credential.credentialId].join(':')"
                 class="route-credential"
-                :data-channel-id="credential.channelId" tabindex="-1"
+                :data-channel-id="credential.channelId" :data-credential-id="credential.credentialId" tabindex="-1"
                 :class="{ unavailable: !credential.selectable || credential.routeDisabled, pinned: savedPreferred.includes(credential.channelId), 'route-disabled': credential.routeDisabled }"
               >
                 <div class="route-credential-title">

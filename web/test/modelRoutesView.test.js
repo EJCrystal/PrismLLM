@@ -651,7 +651,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.match(text(issue), /渠道 B · 密钥已手动停用/)
     assert.match(text(issue), /渠道已启用，共 4 把密钥，1 把已授权此模型/)
     assert.match(text(issue.querySelector('details')), /key-b/)
-    assert.match(text(host.querySelector('.route-pin-copy')), /已保存.*优先尝试「渠道 C」/)
+    assert.match(text(host.querySelector('.route-pin-copy')), /已保存.*首个具备可用密钥的渠道是「渠道 C」/)
     assert.deepEqual([...host.querySelectorAll('.route-priority select')].map(item => item.value), detail.preferredChannelIds)
     assert.equal(host.querySelector('.route-pin-conflict'), null)
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
@@ -722,10 +722,36 @@ describe('ModelRoutesView automatically generated pools', () => {
 
   it('restores the affected model beyond page one after returning from the key editor', async () => {
     const data = makeFixture()
-    data.list.unshift(...Array.from({ length: 101 }, (_, i) => ({ ...data.list[0], modelId: 'other-' + i })))
+    data.list.unshift(...Array.from({ length: 101 }, (_, i) => ({ ...data.list[0], modelId: 'a' + i + '/' + modelB })))
     await mount(data, { initialModelId: modelB })
+    assert.equal(data.requests.length, 3)
+    assert.match(data.requests[1].path, /offset=100/)
     assert.equal(text(host.querySelector('.route-detail-title-row h2')), modelB)
     assert.ok(host.querySelector('.route-workspace.is-mobile-detail'))
+  })
+
+  it('does not select a substring match if the original model disappears during editing', async () => {
+    const data = makeFixture()
+    data.list = [{ ...data.list[0], modelId: 'other/' + modelB }]
+    await mount(data, { initialModelId: modelB })
+    assert.match(text(host.querySelector('[role="alert"]')), /原模型已不在路由目录/)
+    assert.equal(host.querySelector('.route-model-item.selected'), null)
+    assert.equal(data.requests.length, 1)
+    data.list.push({ ...data.list[0], modelId: modelB })
+    button('重试').click()
+    await settle()
+    assert.equal(text(host.querySelector('.route-detail-title-row h2')), modelB)
+  })
+
+  it('focuses the requested key when two unavailable keys share a channel', async () => {
+    const data = makeFixture()
+    const detail = data.details.get(modelA)
+    detail.preferredChannelIds = ['channel-b']
+    detail.availableCredentials.push({ ...unavailable, credentialId: 'key-z', credentialName: 'key-z', reason: 'route_disabled', routeDisabled: true })
+    await mount(data)
+    button('查看模型策略').click()
+    await settle()
+    assert.equal(document.activeElement.dataset.credentialId, 'key-z')
   })
 
   it('binds copy feedback to the copied model and clears it when detail reloads', async () => {
