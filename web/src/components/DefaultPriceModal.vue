@@ -157,22 +157,21 @@ async function saveBatch() {
     .map(id => buildDefaultPricePayload(form, id))
   if (!payloads.length) return
   if (!window.confirm('确认给以下模型设置相同的默认单价？\n' + payloads.map(item => item.modelId).join('、'))) return
-  // 上次写入可能成功但响应中断。重试前核对最新价格，再逐项提交仍未定价的模型。
-  if (batchErrors.value.length) {
-    const prices = await api.listModelDefaultPrices()
-    completedModels.value = new Set(prices.map(price => price.modelId.trim()))
-  }
+  // 每批只读取一次最新价格，读取之后的并发新增仍由创建接口返回 409。
+  const latestPrices = await api.listModelDefaultPrices()
+  completedModels.value = new Set(latestPrices.map(price => price.modelId.trim()))
+  const pending = availableIds.value
   const failed: typeof batchErrors.value = []
   const completed = new Set<string>()
   let created = 0
   for (const payload of payloads) {
     const id = payload.modelId
-    if (!availableIds.value.has(id)) continue
+    if (!pending.has(id) || !availableIds.value.has(id)) continue
     try {
       await api.createModelDefaultPrice(payload)
       created++
     } catch (cause) {
-      if (!(cause instanceof ApiError && cause.code === 'model_default_price_exists')) {
+      if (!(cause instanceof ApiError && cause.status === 409 && cause.code === 'model_default_price_exists')) {
         failed.push({ id, message: cause instanceof Error ? cause.message : String(cause) })
         continue
       }

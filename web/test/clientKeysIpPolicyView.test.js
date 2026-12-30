@@ -59,7 +59,12 @@ describe('调用方密钥页面 IP 规则交互', () => {
       Icon: empty, CopyButton: empty, ClientKeyAccessFields: empty, ErrorState: empty, TablePlaceholder: empty,
       ResponsesConnections: empty, RoutePreview: empty,
       ActionMenu: { emits: ['select'], setup: (_, { emit }) => () => h('button', { onClick: () => emit('select', 'rotate') }, '轮换密钥') },
-      Modal: { props: ['title'], setup: (props, { slots }) => () => h('section', { role: 'dialog', 'aria-label': props.title }, [slots.default?.(), slots.footer?.()]) },
+      Modal: {
+        props: ['title'], emits: ['close'],
+        setup: (props, { slots, emit }) => () => h('section', { role: 'dialog', 'aria-label': props.title }, [
+          h('button', { onClick: () => emit('close') }, '关闭弹窗'), slots.default?.(), slots.footer?.(),
+        ]),
+      },
     }
     component = { ...loaded, ssrRender: undefined, render: new Function('Vue', code)(runtime), components, setup(props, context) { return { ...loaded.setup(props, context), ...components } } }
   })
@@ -94,7 +99,7 @@ describe('调用方密钥页面 IP 规则交互', () => {
     await settle()
   }
 
-  it('保护生成中的密钥，直到用户明确确认保存', async () => {
+  it('保护生成中的密钥，直到用户明确确认保存', async t => {
     await mount()
     await click('新建密钥')
     await input('input[placeholder="例如 search-service"]', 'service')
@@ -107,13 +112,21 @@ describe('调用方密钥页面 IP 规则交互', () => {
       return previous(url, options)
     }
     await click('创建密钥')
+    await click('关闭弹窗')
+    assert.equal(button('取消').disabled, true)
     assert.equal(view.canLeave(), false)
     assert.equal(window.dispatchEvent(new Event('beforeunload', { cancelable: true })), false)
     reply.resolve(new Response(JSON.stringify({ ...fixture(), key: 'sk-gw-once' }), { status: 201 }))
     await settle()
     assert.equal(view.canLeave(), false)
     assert.equal(document.querySelector('.secret-value code').textContent, 'sk-gw-once')
+    const confirm = t.mock.method(window, 'confirm', () => false)
+    await click('关闭弹窗')
+    assert.equal(confirm.mock.callCount(), 1)
+    assert.equal(view.canLeave(), false)
+    assert.equal(document.querySelector('.secret-value code').textContent, 'sk-gw-once')
     await click('我已保存')
+    assert.equal(confirm.mock.callCount(), 1)
     assert.equal(view.canLeave(), true)
     const leaving = new Event('beforeunload', { cancelable: true })
     assert.equal(window.dispatchEvent(leaving), true)

@@ -2,6 +2,7 @@ package dev.soven.prismllm.quota.infra
 
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaUsage
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
+import dev.soven.prismllm.quota.domain.MinuteUsageSnapshot
 import dev.soven.prismllm.shared.domain.DailyResetSchedule
 import dev.soven.prismllm.quota.domain.RequestRateLimitDecision
 import dev.soven.prismllm.quota.domain.RequestRateLease
@@ -61,14 +62,17 @@ class RequestLimitService(
         clientKeyQuotaService.release(lease.quotaLease)
     }
 
+    suspend fun minuteUsageSnapshot(): MinuteUsageSnapshot = rateLimiter.snapshot()
+
     suspend fun clientKeyUsage(
         clientKeyId: String,
         resetSchedule: DailyResetSchedule = DailyResetSchedule(),
         resetRevision: Long = 0,
-        sampledAt: Long? = null,
+        snapshot: MinuteUsageSnapshot? = null,
     ): ClientKeyQuotaUsage {
-        val usage = clientKeyQuotaService.currentUsage(clientKeyId, resetSchedule, resetRevision, sampledAt)
-        return usage.copy(currentMinuteRequests = rateLimiter.currentKeyUsage(clientKeyId))
+        val usage = clientKeyQuotaService.currentUsage(clientKeyId, resetSchedule, resetRevision, snapshot?.sampledAt)
+        val requests = if (snapshot == null) rateLimiter.currentKeyUsage(clientKeyId) else snapshot.requests[clientKeyId] ?: 0
+        return usage.copy(currentMinuteRequests = requests)
     }
 
     /** 当前各调用方密钥的在途请求数快照，仅用于管理面展示。 */

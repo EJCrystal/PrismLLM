@@ -89,17 +89,35 @@ class ProtocolLineReadTest {
     }
 
     @Test
-    fun metadataAfterDataStaysWithTheFrameUnlessAnotherObjectFollows() = runBlocking {
+    fun lastEventFieldAppliesToCurrentBlockAndResetsAtBlankLine() = runBlocking {
+        val block = "event: response.completed\ndata: {}\nevent: response.failed"
+        val reader = UpstreamSseReader(ByteReadChannel("$block\n\ndata: {}\n\n"), 128, 128)
+        val failed = assertNotNull(reader.next())
+        assertEquals(block, failed.raw)
+        assertEquals(ResponsesOutcome.FAILED, ResponsesOutcome.fromEvent(assertNotNull(failed.event?.typedJson)))
+        assertNull(assertNotNull(reader.next()?.event?.typedJson)["type"])
+        assertNull(reader.next())
+    }
+
+    @Test
+    fun onlyAdjacentObjectsWithoutABlankLineTransferMetadataToTheNextFrame() = runBlocking {
         val data = "data: {}"
         val fields = "id: 8\nevent: update"
-        val normal = UpstreamSseReader(ByteReadChannel("$data\n$fields\n\n"), 64, 64)
-        val complete = assertNotNull(normal.next())
-        assertEquals("$data\n$fields", complete.raw)
-        assertEquals(JsonPrimitive("update"), complete.event?.typedJson?.get("type"))
-        assertNull(normal.next())
-        val missing = UpstreamSseReader(ByteReadChannel("$data\n$fields\n$data"), 64, 64)
-        assertEquals(data, missing.next()?.raw)
-        assertEquals("$fields\n$data", missing.next()?.raw)
+        for (end in listOf("\n\n", "")) {
+            val reader = UpstreamSseReader(ByteReadChannel("$data\n$fields$end"), 64, 64)
+            val complete = assertNotNull(reader.next())
+            assertEquals("$data\n$fields", complete.raw)
+            assertEquals(JsonPrimitive("update"), complete.event?.typedJson?.get("type"))
+            assertNull(reader.next())
+        }
+        val missing = UpstreamSseReader(ByteReadChannel("$data\n$fields\n$data\n$data"), 64, 64)
+        val first = assertNotNull(missing.next())
+        assertEquals(data, first.raw)
+        assertNull(assertNotNull(first.event?.typedJson)["type"])
+        val second = assertNotNull(missing.next())
+        assertEquals("$fields\n$data", second.raw)
+        assertEquals(JsonPrimitive("update"), second.event?.typedJson?.get("type"))
+        assertNull(assertNotNull(missing.next()?.event?.typedJson)["type"])
         assertNull(missing.next())
     }
 

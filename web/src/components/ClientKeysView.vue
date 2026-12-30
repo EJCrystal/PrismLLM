@@ -106,6 +106,10 @@ function acknowledgeMissingSecret() {
   missingSecret.value = null
 }
 
+function closeForm() {
+  if (!saving.value && !protectSecret.value) showForm.value = false
+}
+
 function canLeave() {
   if (!protectSecret.value) return true
   if (missingSecret.value) notify('请先确认密钥轮换提示。', 'error')
@@ -124,8 +128,8 @@ watch(protectSecret, (pending) => {
 }, { flush: 'sync' })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', preventSecretLoss))
 
-function confirmSecretSaved() {
-  if (window.confirm('我已保存新密钥，确认关闭？关闭后无法再次查看。')) closeSecret()
+function confirmSecretSaved(explicit = false) {
+  if (explicit || window.confirm('我已保存新密钥，确认关闭？关闭后无法再次查看。')) closeSecret()
 }
 
 const form = reactive<ClientKeyForm>({
@@ -561,8 +565,8 @@ onMounted(() => {
       </div>
     </div>
 
-    <Modal v-if="showForm" :title="editingId ? '编辑调用方密钥' : '新建调用方密钥'" wide @close="!saving && (showForm = false)">
-      <form class="form-grid" :inert="saving" @submit.prevent="save">
+    <Modal v-if="showForm" :title="editingId ? '编辑调用方密钥' : '新建调用方密钥'" wide @close="closeForm">
+      <form class="form-grid" :inert="saving || protectSecret" @submit.prevent="save">
         <div class="form-grid-two">
           <label class="field">
             <span>名称</span>
@@ -668,8 +672,8 @@ onMounted(() => {
         <span class="access-footer-status" :class="{ 'is-error': emptyAccessScopes.length > 0 }" role="status">
           {{ emptyAccessScopes.length > 0 ? '存在未勾选的空名单，请先完成选择' : '最终可调用的模型与密钥取以上两个维度的交集' }}
         </span>
-        <button type="button" class="button ghost" :disabled="saving" @click="showForm = false">取消</button>
-        <button type="button" class="button primary" :disabled="saving || accessConflicts.length > 0 || emptyAccessScopes.length > 0" @click="save">
+        <button type="button" class="button ghost" :disabled="saving || protectSecret" @click="closeForm">取消</button>
+        <button type="button" class="button primary" :disabled="saving || protectSecret || accessConflicts.length > 0 || emptyAccessScopes.length > 0" @click="save">
           {{ saving ? '保存中…' : editingId ? '保存修改' : '创建密钥' }}
         </button>
       </template>
@@ -687,7 +691,7 @@ onMounted(() => {
     <Modal
       v-else-if="secret"
       :title="secretMode === 'rotate' ? '新密钥只显示这一次' : '密钥只显示这一次'"
-      @close="confirmSecretSaved"
+      @close="confirmSecretSaved()"
     >
       <div class="secret-box">
         <p class="secret-warning">
@@ -703,7 +707,7 @@ onMounted(() => {
         </p>
       </div>
       <template #footer>
-        <button type="button" class="button primary" @click="closeSecret">我已保存</button>
+        <button type="button" class="button primary" @click="confirmSecretSaved(true)">我已保存</button>
       </template>
     </Modal>
   </section>

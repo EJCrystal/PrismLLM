@@ -1265,12 +1265,13 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
             val records = app.clientKeyRepository.list()
-            // 同一次列表响应按同一采样时刻选择各自账期，避免查账期间跨过重置边界。
-            val sampledAt = System.currentTimeMillis()
+            // 列表共用一分钟窗口快照，并以其采样时刻确定每把密钥的每日账期。
+            val snapshot = app.requestLimitService.minuteUsageSnapshot()
+            val sampledAt = snapshot.sampledAt
             val keys = records.map { key ->
                 val schedule = key.quotas.resetSchedule
                 val usage = quotaUsageResponse(app.requestLimitService.clientKeyUsage(
-                    key.id, schedule, key.quotas.resetRevision, sampledAt,
+                    key.id, schedule, key.quotas.resetRevision, snapshot,
                 ))
                 if (!key.quotas.hasDailyLimit) return@map key.toResponse(usage)
                 val start = LocalDate.ofEpochDay(dailyQuotaPeriod(sampledAt, schedule))

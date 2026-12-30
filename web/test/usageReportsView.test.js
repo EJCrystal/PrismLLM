@@ -176,6 +176,75 @@ describe('usage reports layout and contracts', () => {
     }
   })
 
+  it('相同筛选再次提交时，已完成但尚未写入的旧响应也不能发布或触发环比', async t => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    const published = []
+    let state
+    await render(report(), value => { state = value }, { onStateChange: value => published.push(value) })
+    const latest = Promise.withResolvers()
+    const query = t.mock.method(api, 'getUsageReport', async () => report({ requests: 10 }))
+    query.mock.mockImplementationOnce(async () => report({ requests: 20 }))
+    query.mock.mockImplementationOnce(() => latest.promise, 1)
+    // 在守卫完成读取、load 恢复执行之前触发相同条件的第二轮刷新。
+    const run = state.requests.run
+    let next
+    t.mock.method(state.requests, 'run').mock.mockImplementationOnce(async loader => {
+      const result = await run(loader)
+      next = state.load()
+      return result
+    })
+    await state.load()
+    assert.equal(query.mock.callCount(), 2)
+    assert.equal(published.length, 0)
+    assert.equal(state.loading.value, true)
+    latest.resolve(report({ requests: 30 }))
+    await next
+    await flush()
+    assert.equal(published.length, 1)
+    assert.equal(state.report.value.total.requests, 30)
+    assert.equal(state.previousReport.value.total.requests, 10)
+    assert.equal(state.loading.value, false)
+  })
+
+  it('A → B → A 时，仅最后主查询及其环比可提交，过期错误无法覆盖新报表', async t => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    const pending = []
+    t.mock.method(api, 'getUsageReport', options => {
+      const request = Promise.withResolvers()
+      pending.push({ ...request, options })
+      return request.promise
+    })
+    const published = []
+    let state
+    await render(report(), value => { state = value }, { onStateChange: value => published.push(value) })
+    state.filters.value.channelId = 'A'
+    const initial = state.load()
+    pending[0].resolve(report({ requests: 1 }))
+    await initial
+    assert.equal(pending[1].options.summaryOnly, true)
+    const oldA = state.load()
+    state.filters.value.channelId = 'B'
+    const oldB = state.load()
+    state.filters.value.channelId = 'A'
+    const current = state.load()
+    pending[4].resolve(report({ requests: 5 }))
+    await current
+    assert.equal(pending[5].options.channelId, 'A')
+    assert.equal(pending[5].options.summaryOnly, true)
+    pending[5].resolve(report({ requests: 6 }))
+    await flush()
+    pending[1].resolve(report({ requests: 2 }))
+    pending[2].resolve(report({ requests: 3 }))
+    pending[3].reject(new Error('过期错误'))
+    await Promise.all([oldA, oldB])
+    await flush()
+    assert.equal(pending.length, 6)
+    assert.equal(state.error.value, '')
+    assert.equal(state.report.value.total.requests, 5)
+    assert.equal(state.previousReport.value.total.requests, 6)
+    assert.deepEqual(published.map(value => value.channelId), ['A', 'A'])
+  })
+
   it('merges filters and embeds comparison in KPI cards without runtime summary', async () => {
     const document = await render(report(), state => { state.previousReport.value = report({ requests: 80, costUsd: '300' }) })
     assert.equal(document.querySelectorAll('.usage-filter-control').length, 1)

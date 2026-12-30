@@ -88,28 +88,30 @@ class SseEventBuffer(private val limit: Int) {
     fun finishBefore(line: String): SseEvent? {
         if (!endsWithBrace || invalidBoundary || !line.startsWith("data:")) return null
         val value = line.removePrefix("data:").trim()
-        if (!value.startsWith('{') && value != "[DONE]") return null
-        // [DONE] 是独立结束标记，前面的后置 event 属于已读完的 JSON 帧。
-        val trailingName = nameAfterData.takeIf { value == "[DONE]" }
-        val event = pendingEvent(trailingName) ?: return null
+        val adjacentObject = value.startsWith('{')
+        if (!adjacentObject && value != "[DONE]") return null
+        // 仅两个 JSON 对象之间省略空行时，把夹在中间的 event 留给下一帧。[DONE] 本身不需要事件名。
+        val event = pendingEvent(useTrailingName = !adjacentObject) ?: return null
         if (event.json == null) {
             // 畸形帧只尝试一次，避免每行重新解析不断增长的缓冲区。
             invalidBoundary = true
             return null
         }
-        val nextName = if (event.usesTrailingName) null else nameAfterData
+        val nextName = if (adjacentObject) nameAfterData else null
         clear()
         eventName = nextName
         return event
     }
 
-    private fun pendingEvent(trailingName: String?): SseEvent? {
+    private fun pendingEvent(useTrailingName: Boolean = true): SseEvent? {
         val payload = multiline?.toString() ?: first ?: return null
+        val trailingName = nameAfterData.takeIf { useTrailingName }
         return SseEvent(payload, sizeBytes, singleLineJson, trailingName ?: eventName, trailingName != null)
     }
 
+    /** SSE 以空行分发事件，块内最后一个 event 生效，随后清空名称。网关也兼容在 EOF 直接结束的末帧。 */
     fun finish(): SseEvent? {
-        val event = pendingEvent(nameAfterData)
+        val event = pendingEvent()
         clear()
         return event
     }

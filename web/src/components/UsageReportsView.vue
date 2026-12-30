@@ -121,7 +121,6 @@ const loadedFilterSummary = ref('')
 const reportIsCurrent = computed(() => !!report.value && !loading.value && !refreshing.value && !error.value &&
   !rangeError.value && loadedScope.value === reportScope.value)
 const requests = createLatestRequestGuard()
-const comparisonRequests = createLatestRequestGuard()
 const dimension = ref<DimensionId>('clientKey')
 const trendMetric = ref<TrendMetricId>('requests')
 
@@ -577,7 +576,6 @@ async function load({ quiet = false }: { quiet?: boolean } = {}): Promise<void> 
   rangeError.value = validateUsageReportRange(from, to)
   if (rangeError.value) {
     requests.invalidate()
-    comparisonRequests.invalidate()
     loading.value = false
     refreshing.value = false
     return
@@ -590,34 +588,30 @@ async function load({ quiet = false }: { quiet?: boolean } = {}): Promise<void> 
   const scope = reportScope.value
   const filterSummary = filterChips.value.map(chip => chip.label).join(' · ')
   const queryFilters = { ...filters.value, timezoneOffsetMinutes: timezoneOffsetMinutes.value }
-  comparisonRequests.invalidate()
+  // run 每次发起主查询都会递增序号。相同条件重复刷新时，主表和环比也必须属于同一轮。
+  const isCurrent = (request: number) => requests.isLatest(request) && scope === reportScope.value
   try {
-    const result = await requests.run(async () => {
-      return api.getUsageReport({
-        from,
-        to,
-        ...queryFilters,
-      })
-    })
-    if (!result.isLatest || scope !== reportScope.value) return
-    report.value = result.value
+    const { request, value } = await requests.run(() => api.getUsageReport({ from, to, ...queryFilters }))
+    if (!isCurrent(request)) return
+    report.value = value
     loadedOffset.value = queryFilters.timezoneOffsetMinutes
     showAllErrors.value = false
     loadedScope.value = scope
     loadedFilterSummary.value = filterSummary
-    if (props.active) emit('state-change', reportState.value)
     previousReport.value = null
-    void comparisonRequests.run(async () => api.getUsageReport({
+    void api.getUsageReport({
       summaryOnly: true,
       from: previousEnd - (to - from),
       to: previousEnd,
       ...queryFilters,
-    }).catch(() => null)).then((comparison) => {
-      if (comparison.isLatest) previousReport.value = comparison.value
+    }).catch(() => null).then(comparison => {
+      if (isCurrent(request)) previousReport.value = comparison
     })
+    if (props.active) emit('state-change', reportState.value)
   } catch (cause) {
-    const isLatest = !(cause instanceof Error && 'isLatest' in cause) || Boolean(cause.isLatest)
-    if (isLatest && scope === reportScope.value) error.value = errorMessage(cause)
+    if (cause instanceof Error && 'request' in cause && typeof cause.request === 'number' && isCurrent(cause.request)) {
+      error.value = errorMessage(cause)
+    }
   } finally {
     if (!requests.hasActive()) {
       loading.value = false
@@ -662,7 +656,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   requests.invalidate()
-  comparisonRequests.invalidate()
   axisObserver?.disconnect()
   axisObserver = null
 })

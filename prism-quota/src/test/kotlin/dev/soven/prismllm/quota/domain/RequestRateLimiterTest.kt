@@ -7,6 +7,21 @@ import kotlin.test.assertIs
 
 class RequestRateLimiterTest {
     @Test
+    fun minuteSnapshotKeepsOneTimestampAndIndependentCounts() = runBlocking {
+        var now = 119_999L
+        val limiter = RequestRateLimiter { now }
+        limiter.acquire("active", null)
+        limiter.acquire("quiet", null)
+        val snapshot = limiter.snapshot()
+        limiter.acquire("active", null)
+        now = 120_000L
+        limiter.acquire("active", null)
+        assertEquals(119_999L, snapshot.sampledAt)
+        assertEquals(mapOf("active" to 1, "quiet" to 1), snapshot.requests)
+        assertEquals(mapOf("active" to 1), limiter.snapshot().requests)
+    }
+
+    @Test
     fun `key request limit resets on the next UTC minute`(): Unit = runBlocking {
         var now = 120_000L
         val limiter = RequestRateLimiter(now = { now })
