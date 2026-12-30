@@ -1264,8 +1264,10 @@ fun Route.adminRoutes(app: GatewayApplication) {
         get("/client-keys") {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
-            val keys = app.clientKeyRepository.list().map { key ->
-                val sampledAt = System.currentTimeMillis()
+            val records = app.clientKeyRepository.list()
+            // 同一次列表响应按同一采样时刻选择各自账期，避免查账期间跨过重置边界。
+            val sampledAt = System.currentTimeMillis()
+            val keys = records.map { key ->
                 val schedule = key.quotas.resetSchedule
                 val usage = quotaUsageResponse(app.requestLimitService.clientKeyUsage(
                     key.id, schedule, key.quotas.resetRevision, sampledAt,

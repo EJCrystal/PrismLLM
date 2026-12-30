@@ -674,12 +674,21 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("60", createdJson["requestsPerMinute"]!!.jsonPrimitive.content)
             assertNull(createdJson["dailyEurLimit"])
 
+            assertEquals(HttpStatusCode.Created, create("""{"name":"utc","dailyRequestLimit":10}""").status)
             val listed = client.get("/admin/api/client-keys") {
                 header(HttpHeaders.Cookie, sessionCookie)
             }
             assertEquals(HttpStatusCode.OK, listed.status)
-            val listedKey = Json.parseToJsonElement(listed.bodyAsText()).jsonArray.single().jsonObject
-            val usage = listedKey["quotaUsage"]!!.jsonObject
+            val snapshots = Json.parseToJsonElement(listed.bodyAsText()).jsonArray.associate {
+                it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject.getValue("quotaUsage").jsonObject
+            }
+            val usage = snapshots.getValue("bounded")
+            val sampledAt = usage.getValue("sampledAt").jsonPrimitive.content.toLong()
+            assertEquals(sampledAt, snapshots.getValue("utc").getValue("sampledAt").jsonPrimitive.content.toLong())
+            for (snapshot in snapshots.values) {
+                assertTrue(snapshot.getValue("periodStart").jsonPrimitive.content.toLong() <= sampledAt)
+                assertTrue(snapshot.getValue("nextResetAt").jsonPrimitive.content.toLong() > sampledAt)
+            }
             assertEquals("0", usage["dailyTokens"]!!.jsonPrimitive.content)
             assertEquals("0", usage["dailyRequests"]!!.jsonPrimitive.content)
             assertEquals("0", usage["concurrentRequests"]!!.jsonPrimitive.content)
