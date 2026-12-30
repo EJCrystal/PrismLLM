@@ -1,8 +1,9 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { setImmediate as flush } from 'node:timers/promises'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { createSSRApp } from 'vue'
+import { createRenderer, createSSRApp, h, reactive, ssrContextKey } from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import { JSDOM } from 'jsdom'
 
@@ -25,7 +26,7 @@ describe('usage reports layout and contracts', () => {
     byErrorCode: [6, 4].map((requests, index) => ({ ...group, id: 'error-' + index, requests })),
   })
   before(async () => {
-    server = await createServer({ configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true }, appType: 'custom' })
+    server = await createServer({ configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false }, appType: 'custom' })
     component = (await server.ssrLoadModule('/src/components/UsageReportsView.vue')).default
   })
   after(async () => { await server?.close() })
@@ -325,6 +326,45 @@ describe('usage reports layout and contracts', () => {
     assert.equal(table.querySelector('.usage-exact-cost').dataset.exact, '0.00011 USD')
     assert.match(page.querySelector('.usage-error-list').textContent, /chat_failed/)
     assert.equal(page.querySelector('.usage-dimension-table th:last-child').textContent, '费用')
+  })
+
+  it('从筛选报表返回空查询链接时应用默认条件，每次切换只加载一次', async t => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    t.mock.method(api, 'listChannels', async () => [])
+    t.mock.method(api, 'listClientKeys', async () => [])
+    const query = t.mock.method(api, 'getUsageReport', async ({ from, to }) => ({ ...report(), from, to }))
+    const renderer = createRenderer({
+      createComment: () => ({}), insert() {}, remove() {}, parentNode: () => null, nextSibling: () => null,
+    })
+    const events = []
+    const route = reactive({ active: true, initialState: {} })
+    const view = { ...component, render: () => null }
+    const app = renderer.createApp(() => h(view, { ...route, onStateChange: state => events.push(state) }))
+    app.provide(ssrContextKey, { modules: new Set() })
+    app.mount({})
+    t.after(() => app.unmount())
+    await flush()
+    assert.equal(query.mock.callCount(), 2)
+    assert.equal(events[0].preset, 'last7d')
+
+    route.initialState = {
+      from: '1000', to: '2000', channelId: 'provider', model: 'model', clientKeyId: 'caller',
+      protocol: 'gemini', timezoneOffsetMinutes: '345', trendMetric: 'cost', dimension: 'error',
+    }
+    await flush()
+    assert.equal(events.at(-1).channelId, 'provider')
+    route.active = false
+    await flush()
+    route.initialState = {}
+    route.active = true
+    await flush()
+    const current = events.at(-1)
+    assert.deepEqual(current, { ...events[0], from: current.from, to: current.to })
+    assert.equal(Number(current.to) - Number(current.from), 7 * 86_400_000)
+    assert.equal(events.length, 3)
+    assert.deepEqual(query.mock.calls.map(call => [call.arguments[0].channelId, !!call.arguments[0].summaryOnly]), [
+      ['', false], ['', true], ['provider', false], ['provider', true], ['', false], ['', true],
+    ])
   })
 
   it('混合单价曲线只连接完整计费和有总 Token 的时间桶', async () => {

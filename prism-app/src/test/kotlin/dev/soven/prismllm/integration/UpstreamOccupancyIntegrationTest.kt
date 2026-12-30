@@ -40,6 +40,17 @@ class UpstreamOccupancyIntegrationTest : GatewayIntegrationTestBase() {
 
     /** 管理台仅返回当前实例的数值快照，连接池计数由 Hikari 暴露。 */
     @Test
+    fun readinessIsOnlyVisibleToAdministrators() = testApplication {
+        application { app.install(this) }
+        val url = "/admin/api/readiness"
+        assertEquals(HttpStatusCode.Unauthorized, client.get(url).status)
+        val (cookie, _) = client.loginAdmin()
+        val status = client.get(url) { header(HttpHeaders.Cookie, cookie) }
+        assertEquals("no-store", status.headers[HttpHeaders.CacheControl])
+        assertEquals("READY", Json.parseToJsonElement(status.bodyAsText()).jsonObject.getValue("status").jsonPrimitive.content)
+    }
+
+    @Test
     fun runtimeStatusRequiresAdminAndDoesNotExposeStoragePaths() = testApplication {
         application { app.install(this) }
         val url = "/admin/api/runtime-status"

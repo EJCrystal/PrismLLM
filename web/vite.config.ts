@@ -7,7 +7,6 @@ export default defineConfig({
   server: {
     proxy: {
       '/admin/api': 'http://localhost:8080',
-      '/health/ready': 'http://localhost:8080',
     },
   },
 })

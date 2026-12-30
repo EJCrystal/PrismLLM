@@ -193,7 +193,8 @@ if (props.initialState) restoreReportState(props.initialState)
 watch([() => props.active, () => props.initialState], ([active, state], [wasActive]) => {
   if (!active) return
   if (!wasActive) loadFilters()
-  if (state && Object.keys(state).length && Object.entries(reportState.value).some(([key, value]) => value !== (state[key] ?? ''))) {
+  // 裸 #usage-reports 传入空对象，仍须恢复默认时间、筛选与分组。
+  if (state && Object.entries(reportState.value).some(([key, value]) => value !== (state[key] ?? ''))) {
     restoreReportState(state)
     if (loadedScope.value !== reportScope.value || requests.hasActive() || error.value) load({ range: exactRange.value })
   } else if (!report.value && !requests.hasActive()) {

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { api } from '../api'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { adminConnection } from '../utils/adminEvents'
 import InfoPopover from './InfoPopover.vue'
 
-const status = ref('状态未知')
+const labels = { READY: '网关就绪', SHUTTING_DOWN: '网关停机中', DATABASE_UNAVAILABLE: '数据库异常', STORAGE_UNAVAILABLE: '存储异常' }
+const readiness = ref<keyof typeof labels | null>(null)
+const status = computed(() => readiness.value && labels[readiness.value] || '状态未知')
 const checkedAt = ref('')
 const interval = ref(0)
 const connection = computed(() => ({ idle: '未订阅', connecting: '连接中', connected: '已连接' })[adminConnection.value])
@@ -17,14 +20,10 @@ async function check() {
   pending = request
   const timeout = setTimeout(() => request.abort(), 8000)
   try {
-    const response = await fetch('/health/ready', { cache: 'no-store', signal: request.signal })
-    const body = (await response.text()).trim()
-    if (response.ok && body === 'ok') status.value = '网关就绪'
-    else if (body === 'database unavailable') status.value = '数据库异常'
-    else if (body === 'durable storage unavailable') status.value = '存储异常'
-    else status.value = response.status === 503 ? '网关未就绪' : '状态未知'
+    const result = await api.getReadiness({ signal: request.signal })
+    readiness.value = Object.hasOwn(labels, result.status) ? result.status : null
   } catch {
-    status.value = '状态未知'
+    readiness.value = null
   } finally {
     checkedAt.value = new Date().toLocaleTimeString()
     clearTimeout(timeout)
@@ -44,10 +43,10 @@ onBeforeUnmount(() => pending?.abort())
   <div class="runtime-note" :title="detail">
     <InfoPopover label="运行状态">
       <template #trigger>
-        <span class="health-dot" :class="{ ready: status === '网关就绪', unknown: status === '状态未知' }"></span>
+        <span class="health-dot" :class="{ ready: readiness === 'READY', unknown: !readiness }"></span>
         {{ status }}
       </template>
-      <p>{{ status === '网关就绪' ? '网关、数据库和持久化存储就绪' : status }}</p>
+      <p>{{ readiness === 'READY' ? '网关、数据库和持久化存储就绪' : status }}</p>
       <p>实时推送{{ connection }} · 最近检查 {{ checkedAt || '等待响应' }}</p>
     </InfoPopover>
   </div>

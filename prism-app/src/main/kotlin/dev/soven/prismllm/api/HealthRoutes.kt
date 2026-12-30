@@ -6,6 +6,24 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 
+internal enum class Readiness(val description: String) {
+    READY("ok"), SHUTTING_DOWN("shutting down"),
+    STORAGE_UNAVAILABLE("durable storage unavailable"), DATABASE_UNAVAILABLE("database unavailable"),
+}
+
+internal suspend fun GatewayApplication.readiness(): Readiness {
+    val storageReady = durableWriteOutbox.storageReady
+    val databaseReady = !shuttingDown && storageReady && databaseFactory.ping()
+    val stopping = shuttingDown
+    if (stopping || storageReady) metrics.databaseReady(databaseReady && !stopping)
+    return when {
+        stopping -> Readiness.SHUTTING_DOWN
+        !storageReady || !durableWriteOutbox.storageReady -> Readiness.STORAGE_UNAVAILABLE
+        !databaseReady -> Readiness.DATABASE_UNAVAILABLE
+        else -> Readiness.READY
+    }
+}
+
 /**
  * 健康检查与 Prometheus 指标端点。
  *
@@ -17,17 +35,9 @@ fun Route.healthRoutes(app: GatewayApplication) {
         call.respondText("ok")
     }
     get("/health/ready") {
-        val storageReady = app.durableWriteOutbox.storageReady
-        val databaseReady = !app.shuttingDown && storageReady && app.databaseFactory.ping()
-        val shuttingDown = app.shuttingDown
-        if (shuttingDown || storageReady) app.metrics.databaseReady(databaseReady && !shuttingDown)
-        when {
-            shuttingDown -> call.respondText("shutting down", status = HttpStatusCode.ServiceUnavailable)
-            !storageReady || !app.durableWriteOutbox.storageReady ->
-                call.respondText("durable storage unavailable", status = HttpStatusCode.ServiceUnavailable)
-            !databaseReady -> call.respondText("database unavailable", status = HttpStatusCode.ServiceUnavailable)
-            else -> call.respondText("ok")
-        }
+        val readiness = app.readiness()
+        val status = if (readiness == Readiness.READY) HttpStatusCode.OK else HttpStatusCode.ServiceUnavailable
+        call.respondText(readiness.description, status = status)
     }
     get("/metrics") {
         call.respondText(app.metrics.scrape(), ContentType.parse("text/plain; version=0.0.4"))

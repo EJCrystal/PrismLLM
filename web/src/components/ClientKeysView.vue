@@ -39,7 +39,9 @@ interface ClientKeyForm {
   ipDenylist: string
 }
 
+const props = defineProps<{ loggingOut?: boolean }>()
 const keys = ref<ClientKey[]>([])
+const forecasts = computed(() => new Map(keys.value.map(key => [key.id, quotaForecast(key)])))
 let listRevision = 0
 const togglingKeyIds = reactive(new Set<string>())
 const loading = ref(true)
@@ -75,7 +77,8 @@ const { pendingKeyId, pendingAction, rotate, revoke } = useClientKeyActions({
   showSecret,
 })
 
-const protectSecret = computed(() => Boolean(secret.value) || pendingAction.value === 'rotate' || (saving.value && !editingId.value))
+const creating = ref(false)
+const protectSecret = computed(() => Boolean(secret.value) || pendingAction.value === 'rotate' || creating.value)
 
 function canLeave() {
   if (!protectSecret.value) return true
@@ -161,10 +164,11 @@ async function load() {
 }
 
 function keyBusy(key: ClientKey): boolean {
-  return protectSecret.value || pendingKeyId.value != null || togglingKeyIds.has(key.id)
+  return Boolean(props.loggingOut) || protectSecret.value || pendingKeyId.value != null || togglingKeyIds.has(key.id)
 }
 
 function openCreate() {
+  if (props.loggingOut || protectSecret.value || saving.value) return
   editingId.value = null
   editingConfigVersion.value = null
   Object.assign(form, {
@@ -208,7 +212,7 @@ function openEdit(key: ClientKey) {
 }
 
 async function save() {
-  if (saving.value || protectSecret.value) return
+  if (props.loggingOut || saving.value || protectSecret.value) return
   if (!form.name.trim()) {
     notify('请填写密钥名称', 'error')
     return
@@ -235,8 +239,12 @@ async function save() {
       })
       notify('调用方密钥已更新')
     } else {
-      const created = await api.createClientKey(payload)
-      showSecret(created, 'create')
+      creating.value = true
+      try {
+        showSecret(await api.createClientKey(payload), 'create')
+      } finally {
+        creating.value = false
+      }
       notify('调用方密钥已创建')
     }
     showForm.value = false
@@ -329,7 +337,7 @@ onMounted(() => {
         <div v-if="revokedCount"><dt>已撤销</dt><dd class="text-danger">{{ revokedCount }}</dd></div>
       </dl>
       <div class="section-head-actions channel-page-actions">
-        <button type="button" class="button primary" :disabled="protectSecret" @click="openCreate">
+        <button type="button" class="button primary" :disabled="loggingOut || protectSecret || saving" @click="openCreate">
           <Icon name="plus" :size="17" />
           新建密钥
         </button>
@@ -412,7 +420,7 @@ onMounted(() => {
               </td>
               <td class="muted small">
                 <div>{{ quotaSummary(key) }}</div>
-                <div v-if="quotaForecast(key)" class="text-warning">{{ quotaForecast(key) }}</div>
+                <div v-if="forecasts.get(key.id)" class="text-warning">{{ forecasts.get(key.id) }}</div>
                 <div v-if="dailyResetSummary(key)" class="client-key-reset-summary">{{ dailyResetSummary(key) }}</div>
                 <div class="client-key-occupancy" :class="{ 'is-active': keyConcurrent(key.id) > 0 }">
                   <span class="client-key-occupancy-dot" aria-hidden="true"></span>
@@ -489,7 +497,7 @@ onMounted(() => {
             <div class="client-key-mobile-metric">
               <span class="client-key-mobile-label">额度 / 限流</span>
               <span class="small">{{ quotaSummary(key) }}</span>
-              <span v-if="quotaForecast(key)" class="small text-warning">{{ quotaForecast(key) }}</span>
+              <span v-if="forecasts.get(key.id)" class="small text-warning">{{ forecasts.get(key.id) }}</span>
               <span v-if="dailyResetSummary(key)" class="muted small client-key-reset-summary">{{ dailyResetSummary(key) }}</span>
               <span class="client-key-occupancy small" :class="{ 'is-active': keyConcurrent(key.id) > 0 }">
                 <span class="client-key-occupancy-dot" aria-hidden="true"></span>

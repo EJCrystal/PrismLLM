@@ -608,6 +608,33 @@ watch([selected, wideLayout], async ([value, wide], _previous, onCleanup) => {
   if (selected.value && !wideLayout.value && detailDialog.value && !detailDialog.value.contains(document.activeElement)) detailDialog.value.focus()
 })
 
+async function loadInitialLogs(resume?: LogPosition) {
+  const target = resume ? resume.selected : healthScope.value?.logId
+  const original = appliedFilters.value
+  const originalPageSize = pageSize.value
+  const current = () => !disposed && original === appliedFilters.value && originalPageSize === pageSize.value
+  if (!await load()) return
+
+  // 离开期间新增的日志可能将选中项挤到后页。恢复原有记录数后仅再向旧 ID 查两页，避免清理过的记录触发全表翻页。
+  let extraPages = 2
+  while (resume && current() && hasMore.value && !selected.value) {
+    const cursor = logs.value.at(-1)?.id
+    if (cursor == null) break
+    if (logs.value.length >= resume.count) {
+      if (target == null || cursor <= target || extraPages === 0) break
+      extraPages--
+    }
+    if (!await loadMore() || (logs.value.at(-1)?.id ?? cursor) >= cursor) break
+  }
+  if (!current() || selected.value) return
+  if (target) selected.value = logs.value.find(log => log.id === target) ?? null
+  await nextTick()
+  if (resume && current()) {
+    tableScroll.value?.scrollTo({ top: resume.top })
+    cardScroll.value?.scrollTo({ top: resume.top })
+  }
+}
+
 function updateLayout() { wideLayout.value = mediaQuery?.matches ?? false }
 onMounted(() => {
   mediaQuery = window.matchMedia('(min-width: 1200px)')
@@ -615,23 +642,7 @@ onMounted(() => {
   mediaQuery.addEventListener('change', updateLayout)
   applyInitialQuery(props.initialQuery)
   void refreshOptions()
-  const resume = props.resume
-  const target = resume ? resume.selected : healthScope.value?.logId
-  const original = appliedFilters.value
-  void load().then(async loaded => {
-    if (!loaded || original !== appliedFilters.value) return
-    while (!disposed && resume && logs.value.length < resume.count && hasMore.value) {
-      const count = logs.value.length
-      if (!await loadMore() || original !== appliedFilters.value || logs.value.length === count) break
-    }
-    if (disposed || original !== appliedFilters.value) return
-    if (target) selected.value = logs.value.find(log => log.id === target) ?? null
-    await nextTick()
-    if (resume && original === appliedFilters.value) {
-      tableScroll.value?.scrollTo({ top: resume.top })
-      cardScroll.value?.scrollTo({ top: resume.top })
-    }
-  }).finally(() => { restoring = false })
+  void loadInitialLogs(props.resume).finally(() => { restoring = false })
 })
 onBeforeUnmount(() => {
   disposed = true

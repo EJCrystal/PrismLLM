@@ -239,6 +239,8 @@ async function logout() {
 }
 
 function handleUnauthorized() {
+  // 首次从查询链接进入时保留导航目标，等待登录成功后挂载对应页面。
+  if (!user.value) return
   user.value = null
   accountOpen.value = false
   reset()
@@ -289,7 +291,7 @@ onBeforeUnmount(() => {
 
   <LoginView v-else-if="!user" @authenticated="onAuthenticated" />
 
-  <div v-else class="app-shell">
+  <div v-else class="app-shell" :inert="loggingOut || undefined">
     <aside ref="sidebarEl" class="sidebar" :class="{ 'is-open': navOpen, 'is-compact': collapsed || narrow }">
       <div class="brand">
         <div class="brand-mark">
@@ -390,7 +392,7 @@ onBeforeUnmount(() => {
         <ChannelsView v-if="view === 'channels'" ref="channelsView" :initial-health-id="healthId" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" @health-logs="showHealthLogs" />
         <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" :pin-editing-disabled="loggingOut" @open-live-routing="selectView('live-routing')" />
         <ModelRouteLiveView v-else-if="view === 'live-routing'" @request-logs="selectView('logs', { requestId: $event, preset: 'all' })" />
-        <ClientKeysView v-else-if="view === 'client-keys'" ref="clientKeysView" />
+        <ClientKeysView v-else-if="view === 'client-keys'" ref="clientKeysView" :logging-out="loggingOut" />
         <LogsView v-else-if="view === 'logs'" :key="navigation" :initial-state="initialState" :resume="resume" @remember="rememberLogs" @state-change="saveState('logs', $event)" @channel-health="showChannelHealth" />
         <AdminAuditLogsView v-else-if="view === 'audit-logs'" />
         <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />

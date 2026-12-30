@@ -99,8 +99,13 @@ describe('调用方密钥页面 IP 规则交互', () => {
     await click('新建密钥')
     await input('input[placeholder="例如 search-service"]', 'service')
     const reply = Promise.withResolvers()
+    const refresh = Promise.withResolvers()
     const previous = globalThis.fetch
-    globalThis.fetch = (url, options) => options?.method === 'POST' ? reply.promise : previous(url, options)
+    globalThis.fetch = (url, options) => {
+      if (options?.method === 'POST') return reply.promise
+      if (url === '/admin/api/client-keys') return refresh.promise
+      return previous(url, options)
+    }
     await click('创建密钥')
     assert.equal(view.canLeave(), false)
     assert.equal(window.dispatchEvent(new Event('beforeunload', { cancelable: true })), false)
@@ -113,6 +118,8 @@ describe('调用方密钥页面 IP 规则交互', () => {
     const leaving = new Event('beforeunload', { cancelable: true })
     assert.equal(window.dispatchEvent(leaving), true)
     assert.equal(leaving.defaultPrevented, false)
+    refresh.resolve(new Response(JSON.stringify([fixture()])))
+    await settle()
   })
 
   it('编辑时逐行回显并完整提交两份名单', async () => {

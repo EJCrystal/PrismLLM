@@ -16,6 +16,8 @@ function deferred() {
 describe('clientKeyActions: 调用方密钥交互状态', () => {
   it('轮换期间阻止第二次请求，成功后展示新密钥并释放锁', async () => {
     const pending = deferred()
+    const refreshing = deferred()
+    const loaded = deferred()
     const calls = []
     const notifications = []
     let revealed = null
@@ -28,7 +30,7 @@ describe('clientKeyActions: 调用方密钥交互状态', () => {
       },
       revokeRequest: async () => {},
       notify: (message, type) => notifications.push({ message, type }),
-      reload: async () => { reloads += 1 },
+      reload: async () => { reloads += 1; refreshing.resolve(); await loaded.promise },
       showSecret: (record, mode) => { revealed = { record, mode } },
     })
     const key = { id: 'key-1', name: 'search', revokedAt: null }
@@ -40,6 +42,10 @@ describe('clientKeyActions: 调用方密钥交互状态', () => {
     assert.deepEqual(calls, ['key-1'])
 
     pending.resolve({ id: 'key-1', key: 'gw-new' })
+    await refreshing.promise
+    assert.equal(actions.pendingAction.value, null)
+    assert.equal(await actions.rotate(key), false)
+    loaded.resolve()
     assert.equal(await first, true)
     assert.deepEqual(revealed, {
       record: { id: 'key-1', key: 'gw-new' },

@@ -29,6 +29,8 @@ export function useClientKeyActions({
     try {
       const rotated = await rotateRequest(key.id)
       showSecret(rotated, 'rotate')
+      // 明文弹窗接管离开保护，刷新列表期间仍用 pendingKeyId 防止重复操作。
+      pendingAction.value = null
       notify('调用方密钥已轮换，旧密钥已失效')
       await reload()
       return true

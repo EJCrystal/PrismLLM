@@ -41,7 +41,8 @@ const unpricedModels = computed(() => {
     const names = new Set(props.unpriced?.get(channel.id)?.unpriced)
     return { name: channel.name, models: [...names], modelMappings: channel.modelMappings?.filter(item => names.has(item.upstreamModel)) }
   })
-  return defaultPriceModelOptions(missing, props.prices)
+  // priceSummaries 已按实际计价规则精确排除已定价项，大小写不同的模型需独立补价。
+  return defaultPriceModelOptions(missing)
 })
 const batch = computed(() => selectedModels.value.length > 0)
 watch(unpricedModels, options => {

@@ -12,6 +12,19 @@ describe('clientKeyQuota: 调用方密钥额度配置', () => {
     assert.equal(quotaForecast({ ...key, quotaUsage: { ...quotaUsage, sampledAt: 5000 } }), '')
     assert.equal(quotaForecast({ ...key, quotaUsage: { ...quotaUsage, nextResetAt: 4500000 } }), '')
   })
+
+  it('费用相差最小计价单位时保留未耗尽状态，实际达到上限才提示已用尽', () => {
+    const quotaUsage = { periodStart: 0, sampledAt: 3_600_000, nextResetAt: 7_200_000 }
+    const forecast = dailyUsdCost => quotaForecast({
+      enabled: true, dailyUsdLimit: '9999999999.99999999', quotaUsage: { ...quotaUsage, dailyUsdCost },
+    })
+    assert.match(forecast('9999999999.99999998'), /^费用已用 >99\.9%，按本期均速预计 /)
+    assert.equal(forecast('9999999999.99999999'), '费用额度已用尽')
+    assert.equal(forecast('10000000000'), '费用额度已用尽')
+    assert.equal(forecast(undefined), '')
+    assert.equal(forecast('bad'), '')
+  })
+
   it('空限额不提交为 0，保持不限制语义', () => {
     const payload = buildClientKeyPayload({
       name: ' search-service ',

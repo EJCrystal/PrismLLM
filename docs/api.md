@@ -459,6 +459,8 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 - 调用方密钥计数从请求通过鉴权与额度检查开始，到响应结束、失败或客户端断开后释放。
 - 计数只保存在单实例进程内存中，进程重启或切换实例后归零，不做跨实例聚合。
 
+`GET /admin/api/readiness` 需管理员会话，复用网关健康检查。响应字段 `status` 为 `READY`、`SHUTTING_DOWN`、`DATABASE_UNAVAILABLE` 或 `STORAGE_UNAVAILABLE`。
+
 `GET /admin/api/runtime-status` 需管理员会话，返回当前实例的运行快照并设置 `Cache-Control: no-store`。在管理台「系统设置」展开「网关运行状态」或点击刷新时读取。响应不包含数据库地址、磁盘路径或补偿内容。
 
 | 字段 | 语义 |

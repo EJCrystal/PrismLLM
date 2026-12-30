@@ -1,5 +1,5 @@
 import type { ClientKey, ClientKeyRequest } from '../types/api'
-import { normalizeDecimalText } from './decimalInput'
+import { normalizeDecimalText, usdUnits } from './decimalInput'
 import { formatTime, formatTokensCompact } from './format'
 
 export interface ClientKeyFormDraft {
@@ -61,19 +61,21 @@ export function quotaForecast(key: ClientKey): string {
   const budgets = [
     { label: 'Token', used: usage.dailyTokens, limit: key.dailyTokenLimit },
     { label: '请求', used: usage.dailyRequests, limit: key.dailyRequestLimit },
-    { label: '费用', used: Number(usage.dailyUsdCost), limit: key.dailyUsdLimit },
+    { label: '费用', used: usdUnits(usage.dailyUsdCost), limit: usdUnits(key.dailyUsdLimit) },
   ]
   let earliest = Math.min(nextResetAt, key.expiresAt ?? nextResetAt)
   let hint = ''
   for (const { label, used, limit } of budgets) {
-    if (limit == null || !Number.isFinite(used)) continue
-    if (used >= Number(limit)) return label + '额度已用尽'
+    if (limit == null || used == null || (typeof used === 'number' && !Number.isFinite(used))) continue
+    if (used >= limit) return label + '额度已用尽'
     if (used <= 0 || elapsed < 60_000) continue
-    const fraction = used / Number(limit)
+    // 金额按整数单位比较后，再用近似比例估算时间。临界值舍入到 1 时仍有剩余额度。
+    const fraction = Number(used) / Number(limit)
     const projected = periodStart + elapsed / fraction
     if (projected < earliest) {
       earliest = projected
-      hint = label + '已用 ' + (fraction * 100).toFixed(1) + '%，按本期均速预计 ' + formatTime(projected) + ' 用尽'
+      const percent = fraction > 0.999 ? '>99.9%' : (fraction * 100).toFixed(1) + '%'
+      hint = label + '已用 ' + percent + '，按本期均速预计 ' + formatTime(projected) + ' 用尽'
     }
   }
   return hint

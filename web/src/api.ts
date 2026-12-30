@@ -223,6 +223,7 @@ export const api = {
   getRoutingLive: (options: RequestOptions = {}) => request<RoutingLiveSnapshot>('/routing/live', options),
 
   listChannels: (options: RequestOptions = {}) => requestList<Channel>('/channels', options),
+  getReadiness: (options: RequestOptions = {}) => request<{ status: 'READY' | 'SHUTTING_DOWN' | 'DATABASE_UNAVAILABLE' | 'STORAGE_UNAVAILABLE' }>('/readiness', options),
   getRuntimeStatus: (options: RequestOptions = {}) => request<RuntimeStatus>('/runtime-status', options),
   getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),
   getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}, mode?: 'compact' | 'refresh') => {

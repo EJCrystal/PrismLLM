@@ -16,6 +16,8 @@ export function useAdminNavigation<T extends string>(views: Record<T, unknown>, 
   const currentLink = ref('')
   const scroll = new Map<T, number>()
   let current = ''
+  let position = 0
+  let reverting = false
 
   function change(id: T, state: ViewState) {
     if (current) scroll.set(view.value, window.scrollY)
@@ -35,28 +37,40 @@ export function useAdminNavigation<T extends string>(views: Record<T, unknown>, 
       onNavigate()
       return
     }
-    if (!canLeave()) return
+    if (reverting || !canLeave()) return
     change(id, state ?? states.get(id) ?? {})
-    window.history.pushState(null, '', current)
+    window.history.pushState({ prismIndex: ++position }, '', current)
   }
 
   function saveState(id: T, state: ViewState) {
-    if (view.value !== id) return
+    if (view.value !== id || reverting) return
     states.set(id, state)
     const next = fragment(id, state)
     if (next === current) return
     current = next
-    window.history.replaceState(null, '', current)
+    window.history.replaceState({ prismIndex: position }, '', current)
     currentLink.value = window.location.href
   }
 
   function restore() {
     const hash = window.location?.hash || '#' + home
-    if (hash === current) return
-    if (current && !canLeave()) {
-      window.history.pushState(null, '', current)
+    const saved = window.history?.state?.prismIndex
+    // 浏览器直接修改片段时也会新增一条同文档历史记录。
+    const next = Number.isSafeInteger(saved) ? saved : current ? position + 1 : 0
+    if (reverting && next === position) {
+      reverting = false
       return
     }
+    if (current && hash !== current && !canLeave()) {
+      // 回到原位置，保留本次后退之前的前进历史。
+      reverting = true
+      window.history.go(position - next)
+      return
+    }
+    reverting = false
+    position = next
+    if (saved !== position) window.history?.replaceState({ prismIndex: position }, '')
+    if (hash === current) return
     const [name, query] = hash.slice(1).split('?')
     const id = Object.hasOwn(views, name) ? name as T : home
     const params = id === 'logs' || id === 'usage-reports' ? Object.fromEntries(new URLSearchParams(query)) : {}
@@ -67,8 +81,9 @@ export function useAdminNavigation<T extends string>(views: Record<T, unknown>, 
     states.clear()
     scroll.clear()
     current = ''
+    reverting = false
     change(home, {})
-    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    window.history.replaceState({ prismIndex: position }, '', window.location.pathname + window.location.search)
   }
 
   onMounted(() => {
