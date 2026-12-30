@@ -350,6 +350,39 @@ class ProxyAttemptLoggingIntegrationTest {
     }
 
     @Test
+    fun nonSuccessHttpResponsesApplyFailoverAndFailFastForJsonAndStreams() = runBlocking {
+        val rules = listOf(
+            KeyDisableRule(
+                id = "retry_400", name = "参数错误切换", statusCodes = listOf(400),
+                requestAction = KeyRuleRequestAction.FAILOVER, action = KeyDisableAction.NONE,
+            ),
+            KeyDisableRule(
+                id = "stop_500", name = "上游错误直接返回", statusCodes = listOf(500),
+                requestAction = KeyRuleRequestAction.FAIL_FAST, action = KeyDisableAction.NONE,
+            ),
+        )
+        app.keyAutoDisableRepository.saveSettings(KeyDisablePolicy(rules = rules))
+        testApplication {
+            application { app.install(this) }
+            for (stream in listOf(false, true)) {
+                for (scenario in listOf("standard-400", "500")) {
+                    val modelId = "http-rule-$scenario-$stream"
+                    createChannel(modelId, "${fake.baseUrl}/$scenario/v1")
+                    createChannel(modelId, "${fake.baseUrl}/ok/v1", namePrefix = "2")
+                    val requestId = UUID.randomUUID().toString()
+                    val response = client.sendRequest(modelId, stream, requestId)
+                    val failover = scenario == "standard-400"
+                    assertEquals(if (failover) HttpStatusCode.OK else HttpStatusCode.BadGateway, response.status, response.bodyAsText())
+                    val attempts = awaitRequestLog(requestId).attempts
+                    assertEquals(if (failover) listOf(400, 200) else listOf(500), attempts.map { it.statusCode })
+                    assertEquals(failover, attempts.first().retryable)
+                    assertFalse(attempts.first().committed)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `custom rule fails over on http 200 stream error without disabling key and respects fail fast`() = runBlocking {
         app.keyAutoDisableRepository.saveSettings(
             KeyDisablePolicy(

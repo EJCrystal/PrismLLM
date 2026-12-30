@@ -113,6 +113,28 @@ describe('request log hierarchy', () => {
     })
   }
 
+  it('从健康详情进入时其他筛选与失败尝试范围取交集，明确移除后才清空该范围', async t => {
+    const requests = []
+    t.mock.method(api, 'listRequestLogs', async filters => { requests.push(filters); return [] })
+    t.mock.method(api, 'listRequestLogFilterOptions', async () => ({ channels: [], models: [], statuses: [] }))
+    await render([], null, undefined, async state => {
+      state.healthScope.value = { channelId: 'channel-a', code: '429', model: 'vendor', keyId: 'provider-key', logId: 42 }
+      state.modelFilter.value = 'public'
+      state.query.value = 'error'
+      await state.applyFilters()
+      assert.equal(requests[0].failedAttemptChannel, 'channel-a')
+      assert.equal(requests[0].attemptError, '429')
+      assert.equal(requests[0].attemptKeyId, 'provider-key')
+      assert.equal(requests[0].attemptModel, 'vendor')
+      assert.equal(requests[0].logId, 42)
+      assert.equal(requests[0].model, 'public')
+      assert.equal(requests[0].q, 'error')
+      state.healthScope.value = null
+      await state.applyFilters()
+      assert.equal(requests[1].failedAttemptChannel, undefined)
+    })
+  })
+
   it('renews rolling ranges on every filter query and keeps custom ranges fixed', async (context) => {
     let now = 1_800_000_000_000
     context.mock.method(Date, 'now', () => now)

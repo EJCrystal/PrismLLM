@@ -1,8 +1,11 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.protocol.MAX_PROTOCOL_EVENT_BYTES
+import dev.soven.prismllm.protocol.ProtocolConversion
 import dev.soven.prismllm.protocol.ResponsesOutcome
 import dev.soven.prismllm.protocol.UsageParser
+import dev.soven.prismllm.proxy.parseResponsesStreamText
+import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.ByteReadChannel
@@ -19,6 +22,33 @@ import kotlin.test.assertTrue
 
 @Tag("unit")
 class ProtocolLineReadTest {
+    @Test
+    fun trailingEventNameSurvivesEofAndAdjacentDoneAcrossProxyProbeAndConverter() = runBlocking {
+        val delta = """data: {"type":"response.output_text.delta","delta":"partial"}"""
+        val failure = """data: {"response":{"error":{"message":"failed"},"usage":{"total_tokens":9}}}""" + "\nevent: response.failed"
+        for (separator in listOf("\n\n", "\n")) for (ending in listOf("", "\n\ndata: [DONE]", "\ndata: [DONE]")) {
+            val stream = delta + separator + failure + ending
+            val reader = UpstreamSseReader(ByteReadChannel(stream), 256, 256)
+            assertEquals(delta, reader.next()?.raw)
+            val terminal = assertNotNull(reader.next())
+            assertEquals(failure, terminal.raw)
+            val event = assertNotNull(terminal.event?.typedJson)
+            assertEquals(ResponsesOutcome.FAILED, ResponsesOutcome.fromEvent(event))
+            assertEquals(9L, UsageParser.fromResponsesJson(event)?.total)
+            if (ending.isNotEmpty()) assertEquals("data: [DONE]", reader.next()?.raw)
+            assertNull(reader.next())
+
+            val probe = assertNotNull(parseResponsesStreamText(stream))
+            assertNull(probe["stream_truncated"])
+            assertNotNull(probe["error"])
+            val converter = ProtocolConversion.streamConverter(GatewayProtocol.MESSAGES, GatewayProtocol.RESPONSES, "m")!!
+            val output = stream.lines().flatMap { converter.feed(it) } + converter.finish()
+            assertTrue(converter.failed)
+            assertEquals(1, output.count { it == "event: error" })
+            assertFalse(output.contains("event: message_stop"))
+        }
+    }
+
     @Test
     fun namedAdjacentEventsKeepIndependentTypesAndRawData() = runBlocking {
         val first = "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}"

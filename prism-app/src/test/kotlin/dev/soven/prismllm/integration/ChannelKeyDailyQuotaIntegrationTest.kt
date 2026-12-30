@@ -1144,6 +1144,9 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
     fun namedFailureFollowedByDoneIsFree() = assertResponsesBilling("named-failed", true, "responses_failed", "0.00000000")
 
     @Test
+    fun trailingFailureBeforeAdjacentDoneIsFree() = assertResponsesBilling("trailing-failed", true, "responses_failed", "0.00000000")
+
+    @Test
     fun namedCompletionIsBilledPerRequest() = assertResponsesBilling("named-completed", true, null, "0.05000000")
 
     @Test
@@ -1184,6 +1187,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             val body = response.bodyAsText()
             assertEquals(200, response.status.value, body)
             val expectedBody = when (scenario) {
+                "trailing-failed" -> "\nevent: response.failed\n\n"
                 "named-failed" -> "event: response.failed\ndata: {\"response\":"
                 "named-completed" -> "event: response.completed\ndata: {\"response\":"
                 "turn-state-failed" -> "upstream echoed private input"
@@ -1210,7 +1214,7 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             val period = dailyQuotaPeriod(System.currentTimeMillis(), caller.quotas.resetSchedule)
             val expectedCost = BigDecimal(expected)
             val expectedTokens = when (scenario) {
-                "named-failed", "named-completed" -> 7L
+                "named-failed", "named-completed", "trailing-failed" -> 7L
                 "responses-done" -> 13L
                 "responses-done-failed" -> 9L
                 else -> 0L

@@ -386,7 +386,7 @@ class RequestLogRepository(
     private val outcomeSql = """
         case
           when status_code = 499 or error_code in (${requestCancellationCodes.joinToString { "'$it'" }}) then 'cancelled'
-          when status_code >= 400 or coalesce(error_code, '') <> '' or coalesce(upstream_error_code, '') <> '' then 'failed'
+          when $REPORT_FAILED_SQL then 'failed'
           when status_code not between 200 and 299 then 'other'
           when coalesce(upstream_attempts, 0) > 1 or exists (
             select 1 from jsonb_array_elements((case

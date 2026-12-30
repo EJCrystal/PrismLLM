@@ -100,7 +100,7 @@ const meta = {
 
 const booting = ref(true)
 const user = ref<MeResponse | null>(null)
-const { view, initialState, navigation, currentLink, selectView, saveState, reset } = useAdminNavigation<keyof typeof meta>(meta, 'channels', canLeaveCurrentView, () => {
+const { view, initialState, navigation, currentLink, limitedLink, selectView, saveState, reset } = useAdminNavigation<keyof typeof meta>(meta, 'channels', canLeaveCurrentView, () => {
   pendingBinding.value = null
   healthId.value = ''
   closeNav()
@@ -360,7 +360,9 @@ onBeforeUnmount(() => {
                   <p v-if="view === 'logs'" class="page-help-copy">{{ retentionText }}</p>
                 </InfoPopover>
               </div>
-              <CopyButton v-if="view === 'logs' || view === 'usage-reports'" :text="currentLink" title="复制当前查询链接" :size="15" />
+              <CopyButton v-if="view === 'logs' || view === 'usage-reports'" :text="currentLink" :size="15"
+                :title="limitedLink ? '复制链接，仅含可分享的筛选条件' : '复制当前查询链接'"
+                :success-tip="limitedLink ? '已复制链接，搜索内容、请求与密钥标识仅在当前页面保留' : '查询链接已复制'" />
             </div>
             <p v-if="view !== 'logs'" class="page-desc">{{ currentMeta.desc }}</p>
           </div>

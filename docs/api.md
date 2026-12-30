@@ -485,7 +485,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 | `q` | 不区分大小写的字面子串，最长 2000 字符；覆盖请求与追踪 ID、模型、渠道与密钥名称、错误信息、IP 和 User-Agent；`%` / `_` 不作为通配符 |
 | `channelId` / `model` | 渠道 ID 与请求模型精确匹配；`channelId=__unrouted__` 仅查询未路由请求 |
 | `clientKeyId` / `upstreamModel` / `protocol` | 依次按调用方密钥 ID、上游模型与入站协议精确筛选，与用量报表维度对应 |
-| `errorCode` | 按报表错误分组精确筛选。仅统计 HTTP 400 及以上或带错误码的请求，缺少错误码时使用 HTTP 状态码 |
+| `errorCode` | 按用量报表 `byErrorCode` 的分组 ID 精确筛选，包含失败和取消请求 |
 | `httpStatus` | 精确 HTTP 状态码、`2xx` 或 `4xx_5xx` |
 | `outcome` | `success`、`recovered`、`failed`、`cancelled`、`other` 或 `abnormal`（失败与取消） |
 
@@ -514,7 +514,9 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 管理台的错误率为每个时间桶的错误数 / 请求数，无请求桶显示为空并断线；错误分布百分比以全部错误数为分母，前六类以外合并为“其他”。费用仍按 USD 返回原始十进制字符串；界面舍入不改变 API 或 CSV 精度，悬停、聚焦或点按金额可查看原始值。
 
-完整报表的 `byErrorCode` 按请求的 `error_code` 分组，无错误码时回退到 HTTP 状态码。空白错误码归为 `unknown_error`。失败记录与总计使用相同规则，即 `status_code >= 400 or error_code is not null`。各组包含实际用量、故障转移次数、平均耗时与已知 USD 费用。组内所有金额均缺失时，`costUsd` 为空。
+报表的错误总数、趋势和 `byErrorCode` 分组均统计 HTTP 400 及以上、网关错误码非空或上游错误码非空的请求。日志中单列为 `cancelled` 的请求（包括 HTTP 499）也计入报表错误，对应日志筛选 `outcome=abnormal`。
+
+分组 ID 优先使用去除首尾空白的网关错误码。网关错误码为 `NULL` 或空串时，HTTP 400 及以上使用状态码，仅有上游错误码的其他请求归为 `unknown_error`。只含空格的网关错误码沿用日志的非空判定，归为 `unknown_error`。各组包含实际用量、故障转移次数、平均耗时与已知 USD 费用。组内所有金额均缺失时，`costUsd` 为空。
 
 分组和趋势点的 `costCoverageComplete` 仅当组内每条请求均有 USD 费用和总 Token 数时为 `true`。管理台为覆盖完整且总 Token 数大于零的渠道、模型和趋势点计算每百万 Token 混合单价。选择单一上游模型并查看渠道维度时，至少有两个可比渠道才估算差额，未路由请求不参与。差额按各渠道历史用量乘以其单价与最低可比单价之差再求和。输入、输出和缓存占比会影响混合单价，该数值只供回顾历史费用。
 

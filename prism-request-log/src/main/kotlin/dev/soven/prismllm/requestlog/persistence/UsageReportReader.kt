@@ -14,9 +14,12 @@ import java.math.RoundingMode
 import java.sql.ResultSet
 
 internal const val UNASSIGNED_CHANNEL = "__unrouted__"
-internal const val REPORT_FAILED_SQL = "status_code >= 400 or error_code is not null"
+// 与 requestOutcome 的 isNullOrEmpty 对齐。日志单列取消，报表将其计入错误总数。
+internal const val REPORT_FAILED_SQL =
+    "status_code >= 400 or coalesce(error_code, '') <> '' or coalesce(upstream_error_code, '') <> ''"
 internal const val REPORT_ERROR_CODE_SQL =
-    "case when error_code is null then status_code::text else coalesce(nullif(btrim(error_code), ''), 'unknown_error') end"
+    "case when status_code >= 400 and coalesce(error_code, '') = '' then status_code::text " +
+        "else coalesce(nullif(btrim(error_code, E' \\t\\n\\r\\f\\013'), ''), 'unknown_error') end"
 
 /** 报表只读取当前事务的快照。所有统计共享时间闭区间及维度筛选。 */
 internal class UsageReportReader(
@@ -70,10 +73,7 @@ internal class UsageReportReader(
         (cost_amount is null or partial_cost) and (upstream_attempts > 0 or
             (upstream_attempts is null and (usage_known or upstream_error_code is not null)))
     """.trimIndent()
-    private val latencySample = """
-        status_code between 200 and 299 and coalesce(error_code, '') = ''
-        and coalesce(upstream_error_code, '') = '' and total_ms >= 0
-    """.trimIndent()
+    private val latencySample = "status_code between 200 and 299 and not ($REPORT_FAILED_SQL) and total_ms >= 0"
 
     private fun totals(summaryOnly: Boolean): UsageTotal {
         // 分位数与去重需要排序，只在各自的查询中执行，避免为每个维度重复排序。

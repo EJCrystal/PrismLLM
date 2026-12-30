@@ -127,6 +127,22 @@ describe('App navigation protects model route pin drafts', () => {
     assert.equal(window.location.hash, '')
   })
 
+  it('keeps search text and key identifiers in memory across back and forward navigation', async () => {
+    await mount('/#logs?q=private&clientKeyId=caller&requestId=secret&protocol=gemini')
+    assert.equal(window.location.hash, '#logs?protocol=gemini')
+    button(host, '筛选日志').click()
+    await settle()
+    assert.equal(window.location.hash, '#logs?protocol=gemini')
+    assert.doesNotMatch(JSON.stringify(window.history.state), /private|caller|secret/)
+    button(host.querySelector('nav'), '提供商').click()
+    await settle()
+    const returned = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+    window.history.back()
+    await returned
+    await settle()
+    assert.equal(button(host, '筛选日志').title, 'private')
+  })
+
   it('restores shared navigation and page filters from the query hash', async () => {
     await mount('/#usage-reports?from=1799990000000&to=1800000000000&protocol=gemini')
     assert.equal(text(host.querySelector('h1')), '用量报表')
@@ -186,7 +202,13 @@ describe('App navigation protects model route pin drafts', () => {
       ModelRoutesView: routeComponent,
       ModelRouteLiveView: liveRoutingStub,
       ClientKeysView: inert,
-      LogsView: inert,
+      LogsView: {
+        props: ['initialState'],
+        setup: (props, { emit }) => () => h('button', {
+          title: props.initialState.q,
+          onClick: () => emit('state-change', { protocol: 'gemini', q: 'private', clientKeyId: 'caller', requestId: 'secret' }),
+        }, '筛选日志'),
+      },
       UsageReportsView: inert,
       AdminAuditLogsView: inert,
       SystemSettingsView: inert,

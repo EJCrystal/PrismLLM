@@ -15,6 +15,25 @@ import kotlin.test.assertEquals
 @Tag("component")
 class HealthRoutesTest {
     @Test
+    fun `storage readiness is sampled once after the database probe`() = testApplication {
+        val app = mockk<GatewayApplication>(relaxed = true)
+        var storage = false
+        every { app.shuttingDown } returns false
+        every { app.durableWriteOutbox.storageReady } answers { storage }
+        coEvery { app.databaseFactory.ping() } coAnswers {
+            storage = !storage
+            true
+        }
+        routing { healthRoutes(app) }
+        assertEquals(HttpStatusCode.OK, client.get("/health/ready").status)
+        val response = client.get("/health/ready")
+        assertEquals(HttpStatusCode.ServiceUnavailable, response.status)
+        assertEquals("durable storage unavailable", response.bodyAsText())
+        verify(exactly = 2) { app.durableWriteOutbox.storageReady }
+        verify(exactly = 2) { app.metrics.databaseReady(true) }
+    }
+
+    @Test
     fun `shutdown during a database probe takes precedence over either result`() {
         for (pingResult in listOf(true, false)) {
             testApplication {

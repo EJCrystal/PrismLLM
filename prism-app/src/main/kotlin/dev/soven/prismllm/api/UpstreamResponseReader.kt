@@ -94,10 +94,14 @@ internal class UpstreamSseReader(
         try {
             while (!line.isNullOrEmpty()) {
                 if (line.startsWith("data:")) {
-                    // 在追加新行前判断边界。缺少空行时，帧间字段和预读行归下一帧，留待下次消费。
+                    // 预读行归下一帧，帧间字段跟随解析后的事件名归属。
                     val previous = data.finishBefore(line)
                     if (previous != null) {
-                        pendingFields = fields
+                        if (previous.usesTrailingName && fields != null) {
+                            raw.add(fields.toString())
+                        } else {
+                            pendingFields = fields
+                        }
                         pendingDataLine = line
                         return Frame(raw.toString(), previous)
                     }

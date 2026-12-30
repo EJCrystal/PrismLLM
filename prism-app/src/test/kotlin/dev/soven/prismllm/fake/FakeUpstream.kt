@@ -572,12 +572,13 @@ class FakeUpstream {
         var completed = false
         try {
             call.respondBytesWriter(ContentType.Text.EventStream) {
-                if (scenario == "named-completed" || scenario == "named-failed") {
-                    val status = if (scenario == "named-failed") "failed" else "completed"
+                if (scenario == "named-completed" || scenario == "named-failed" || scenario == "trailing-failed") {
+                    val status = if (scenario == "named-completed") "completed" else "failed"
                     val error = if (status == "failed") """{"message":"upstream failed"}""" else "null"
                     val terminal = """{"response":{"status":"$status","error":$error,"usage":{"total_tokens":7}}}"""
-                    val stream = "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n" +
-                        "event: response.$status\ndata: $terminal\n\ndata: [DONE]\n\n"
+                    val finalFrame = if (scenario == "trailing-failed") "data: $terminal\nevent: response.failed\n"
+                        else "event: response.$status\ndata: $terminal\n\n"
+                    val stream = "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n" + finalFrame + "data: [DONE]\n\n"
                     writeFully(stream.toByteArray())
                     flush()
                     completed = true

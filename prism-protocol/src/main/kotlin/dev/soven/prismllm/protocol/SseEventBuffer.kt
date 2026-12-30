@@ -10,6 +10,8 @@ class SseEvent internal constructor(
     internal val sizeBytes: Int,
     parsed: JsonObject?,
     eventName: String?,
+    /** 原生转发时，data 后的字段是否已用于当前事件。 */
+    val usesTrailingName: Boolean,
 ) {
     val json: JsonObject? = parsed ?: if (payload == "[DONE]") null else try {
         Json.parseToJsonElement(payload) as? JsonObject
@@ -87,25 +89,27 @@ class SseEventBuffer(private val limit: Int) {
         if (!endsWithBrace || invalidBoundary || !line.startsWith("data:")) return null
         val value = line.removePrefix("data:").trim()
         if (!value.startsWith('{') && value != "[DONE]") return null
-        val event = pendingEvent(eventName) ?: return null
+        // [DONE] 是独立结束标记，前面的后置 event 属于已读完的 JSON 帧。
+        val trailingName = nameAfterData.takeIf { value == "[DONE]" }
+        val event = pendingEvent(trailingName) ?: return null
         if (event.json == null) {
             // 畸形帧只尝试一次，避免每行重新解析不断增长的缓冲区。
             invalidBoundary = true
             return null
         }
-        val nextName = nameAfterData
+        val nextName = if (event.usesTrailingName) null else nameAfterData
         clear()
         eventName = nextName
         return event
     }
 
-    private fun pendingEvent(name: String?): SseEvent? {
+    private fun pendingEvent(trailingName: String?): SseEvent? {
         val payload = multiline?.toString() ?: first ?: return null
-        return SseEvent(payload, sizeBytes, singleLineJson, name)
+        return SseEvent(payload, sizeBytes, singleLineJson, trailingName ?: eventName, trailingName != null)
     }
 
     fun finish(): SseEvent? {
-        val event = pendingEvent(nameAfterData ?: eventName)
+        val event = pendingEvent(nameAfterData)
         clear()
         return event
     }

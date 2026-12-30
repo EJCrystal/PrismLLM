@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
 const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true })
-for (const name of ['window', 'document', 'Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'SVGElement', 'Event', 'MutationObserver']) {
+for (const name of ['window', 'document', 'Document', 'Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'SVGElement', 'Event', 'MutationObserver']) {
   globalThis[name] = dom.window[name]
 }
 globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window)
@@ -58,7 +58,7 @@ describe('调用方密钥页面 IP 规则交互', () => {
     const components = {
       Icon: empty, CopyButton: empty, ClientKeyAccessFields: empty, ErrorState: empty, TablePlaceholder: empty,
       ResponsesConnections: empty, RoutePreview: empty,
-      ActionMenu: { setup: (_, { slots }) => () => h('div', slots.default?.()) },
+      ActionMenu: { emits: ['select'], setup: (_, { emit }) => () => h('button', { onClick: () => emit('select', 'rotate') }, '轮换密钥') },
       Modal: { props: ['title'], setup: (props, { slots }) => () => h('section', { role: 'dialog', 'aria-label': props.title }, [slots.default?.(), slots.footer?.()]) },
     }
     component = { ...loaded, ssrRender: undefined, render: new Function('Vue', code)(runtime), components, setup(props, context) { return { ...loaded.setup(props, context), ...components } } }
@@ -121,6 +121,33 @@ describe('调用方密钥页面 IP 规则交互', () => {
     refresh.resolve(new Response(JSON.stringify([fixture()])))
     await settle()
   })
+
+  for (const rotation of [false, true]) {
+    it((rotation ? '轮换成功但 JSON 无效' : '创建成功但缺少明文') + '时保留离开保护直到用户确认轮换提示', async t => {
+      await mount()
+      const baseFetch = globalThis.fetch
+      globalThis.fetch = async (url, options) => options?.method === 'POST'
+        ? new Response(rotation ? '{' : JSON.stringify(fixture()), { status: rotation ? 200 : 201 })
+        : baseFetch(url, options)
+      if (rotation) {
+        t.mock.method(window, 'confirm', () => true)
+        await click('轮换密钥')
+      } else {
+        await click('新建密钥')
+        await input('input[placeholder="例如 search-service"]', 'scoped-client')
+        await click('创建密钥')
+      }
+      assert.equal(document.querySelector('.secret-value'), null)
+      assert.match(document.querySelector('[role="dialog"] [role="alert"]').textContent, /scoped-client.*轮换密钥/)
+      assert.equal(view.canLeave(), false)
+      assert.equal(window.dispatchEvent(new Event('beforeunload', { cancelable: true })), false)
+      assert.equal(button('新建密钥').disabled, true)
+      await click('我已知晓，返回列表')
+      assert.equal(view.canLeave(), true)
+      assert.equal(window.dispatchEvent(new Event('beforeunload', { cancelable: true })), true)
+      assert.equal(document.querySelector('input[type="search"]').value, rotation ? 'key-1' : 'scoped-client')
+    })
+  }
 
   it('编辑时逐行回显并完整提交两份名单', async () => {
     await mount()

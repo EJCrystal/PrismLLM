@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
-import type { ClientKey, ClientKeyAccessPolicy, RuntimeOccupancy } from '../types/api'
+import type { ClientKey, ClientKeyAccessPolicy, ClientKeyRequest, RuntimeOccupancy } from '../types/api'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
 import CopyButton from './CopyButton.vue'
 import Icon from './Icon.vue'
@@ -18,7 +18,7 @@ import { formatTime } from '../utils/format'
 import { errorMessage } from '../utils/errorMessage'
 import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaForecast, quotaSummary } from '../utils/clientKeyQuota'
 import { useClientKeyActions } from '../utils/clientKeyActions'
-import { useSecretReveal } from '../utils/secretReveal'
+import { revealIssuedSecret, useSecretReveal } from '../utils/secretReveal'
 import { clientKeyAccessSummary, conflictingClientKeyAccessKeys, createUnrestrictedAccessPolicy, normalizeClientKeyAccessPolicy } from '../utils/clientKeyAccess'
 import { emptyAccessDimensionLabels } from '../utils/clientKeyAccessTree'
 import { buildClientKeyIpPolicy, clientKeyIpPolicySummary } from '../utils/clientKeyIpPolicy'
@@ -68,6 +68,7 @@ const saving = ref(false)
 const editingId = ref<string | null>(null)
 const editingConfigVersion = ref<number | null>(null)
 const { secret, secretMode, showSecret, closeSecret } = useSecretReveal()
+const missingSecret = ref<{ name: string; id?: string } | null>(null)
 const { pendingKeyId, pendingAction, rotate, revoke } = useClientKeyActions({
   confirmAction: (message) => window.confirm(message),
   rotateRequest: (id) => api.rotateClientKey(id),
@@ -75,14 +76,40 @@ const { pendingKeyId, pendingAction, rotate, revoke } = useClientKeyActions({
   notify,
   reload: load,
   showSecret,
+  onMissingSecret: key => requireRotation(key.name, key.id),
 })
 
 const creating = ref(false)
-const protectSecret = computed(() => Boolean(secret.value) || pendingAction.value === 'rotate' || creating.value)
+const protectSecret = computed(() => Boolean(secret.value || missingSecret.value) || pendingAction.value === 'rotate' || creating.value)
+
+function requireRotation(name: string, id?: string) {
+  missingSecret.value = { name, id }
+  closeSecret()
+}
+
+async function createKey(payload: ClientKeyRequest) {
+  creating.value = true
+  try {
+    const revealed = await revealIssuedSecret(api.createClientKey(payload), record => showSecret(record, 'create'))
+    if (!revealed) requireRotation(payload.name)
+    showForm.value = false
+    if (revealed) notify('调用方密钥已创建')
+  } finally {
+    creating.value = false
+  }
+}
+
+function acknowledgeMissingSecret() {
+  if (!missingSecret.value) return
+  keyQuery.value = missingSecret.value.id || missingSecret.value.name
+  keyStatusFilter.value = 'all'
+  missingSecret.value = null
+}
 
 function canLeave() {
   if (!protectSecret.value) return true
-  notify(secret.value ? '请先保存新密钥并确认。' : '正在生成新密钥，请稍候。', 'error')
+  if (missingSecret.value) notify('请先确认密钥轮换提示。', 'error')
+  else notify(secret.value ? '请先保存新密钥并确认。' : '正在生成新密钥，请稍候。', 'error')
   return false
 }
 defineExpose({ canLeave })
@@ -238,16 +265,10 @@ async function save() {
         ...(editingConfigVersion.value != null ? { configVersion: editingConfigVersion.value } : {}),
       })
       notify('调用方密钥已更新')
+      showForm.value = false
     } else {
-      creating.value = true
-      try {
-        showSecret(await api.createClientKey(payload), 'create')
-      } finally {
-        creating.value = false
-      }
-      notify('调用方密钥已创建')
+      await createKey(payload)
     }
-    showForm.value = false
     await load()
   } catch (cause) {
     if (isUpdateConflict(cause)) {
@@ -541,7 +562,7 @@ onMounted(() => {
     </div>
 
     <Modal v-if="showForm" :title="editingId ? '编辑调用方密钥' : '新建调用方密钥'" wide @close="!saving && (showForm = false)">
-      <form class="form-grid" @submit.prevent="save">
+      <form class="form-grid" :inert="saving" @submit.prevent="save">
         <div class="form-grid-two">
           <label class="field">
             <span>名称</span>
@@ -654,8 +675,17 @@ onMounted(() => {
       </template>
     </Modal>
 
+    <Modal v-if="missingSecret" title="密钥明文显示失败" @close="canLeave">
+      <p role="alert">
+        {{ missingSecret.id ? '密钥已轮换，旧密钥已失效。' : '密钥已创建。' }}
+        请在列表中核对「{{ missingSecret.name }}」，通过「更多操作」中的「轮换密钥」获取新明文。
+      </p>
+      <template #footer>
+        <button type="button" class="button primary" @click="acknowledgeMissingSecret">我已知晓，返回列表</button>
+      </template>
+    </Modal>
     <Modal
-      v-if="secret"
+      v-else-if="secret"
       :title="secretMode === 'rotate' ? '新密钥只显示这一次' : '密钥只显示这一次'"
       @close="confirmSecretSaved"
     >

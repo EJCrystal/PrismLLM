@@ -122,6 +122,7 @@ internal suspend fun proxyStream(
                     if (!response.status.isSuccess()) {
                         val errorText = readBoundedBody(response.bodyAsChannel(), app.config.upstreamBodyLimitBytes)
                         firstDataReady()
+                        // 原始上游错误统一抛给 runAttempt 的外层处理，由它只执行一次密钥规则判定。
                         throw upstreamException(
                             response.status,
                             // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。

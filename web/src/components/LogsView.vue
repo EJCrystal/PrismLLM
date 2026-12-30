@@ -81,8 +81,7 @@ const reportFilters = ref({ clientKeyId: initial.filters.clientKeyId, upstreamMo
   protocol: initial.filters.protocol, errorCode: initial.filters.errorCode })
 const reportLabels = { clientKeyId: '调用方密钥', upstreamModel: '上游模型', protocol: '协议', errorCode: '错误码' }
 const hasReportFilters = computed(() => Object.values(reportFilters.value).some(Boolean))
-function attemptFilters(): RequestLogPageOptions {
-  const scope = healthScope.value
+function healthAttemptFilters(scope: HealthLogFilter | null): RequestLogPageOptions {
   if (!scope) return {}
   return { failedAttemptChannel: scope.channelId, attemptError: scope.code, attemptKeyId: scope.keyId,
     attemptModel: scope.model, logId: scope.logId }
@@ -90,7 +89,7 @@ function attemptFilters(): RequestLogPageOptions {
 const initialRange = props.healthFilter
   ? { from: props.healthFilter.from, to: props.healthFilter.to }
   : { from: initial.filters.from, to: initial.filters.to }
-const appliedFilters = ref<RequestLogPageOptions>({ ...initial.filters, ...initialRange, ...attemptFilters() })
+const appliedFilters = ref<RequestLogPageOptions>({ ...initial.filters, ...initialRange, ...healthAttemptFilters(healthScope.value) })
 const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadMore, setPageSize } = createCursorPager<RequestLog>({
   pageSize: props.resume?.pageSize,
   fetchPage: (options) => api.listRequestLogs({ ...appliedFilters.value, ...options }),
@@ -181,8 +180,17 @@ async function applyFilters() {
   clearTimeout(searchTimer)
   closeDetail()
   renewRange()
-  appliedFilters.value = { ...attemptFilters(), ...reportFilters.value, from: appliedFilters.value.from, to: appliedFilters.value.to, [searchField.value]: query.value.trim(), channelId: channelFilter.value,
-    model: modelFilter.value, httpStatus: statusFilter.value, outcome: outcomeFilter.value }
+  appliedFilters.value = {
+    ...healthAttemptFilters(healthScope.value),
+    ...reportFilters.value,
+    from: appliedFilters.value.from,
+    to: appliedFilters.value.to,
+    [searchField.value]: query.value.trim(),
+    channelId: channelFilter.value,
+    model: modelFilter.value,
+    httpStatus: statusFilter.value,
+    outcome: outcomeFilter.value,
+  }
   currentState = logViewState(appliedFilters.value, timePreset.value, healthScope.value?.channelName)
   emit('state-change', currentState)
   logs.value = []
