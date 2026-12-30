@@ -12,6 +12,7 @@ export interface ModelRouteIdentity {
 export interface ModelRouteCredential extends ModelRouteIdentity {
   channelName: string
   credentialName: string
+  credentialState?: ChannelKeyState | null
   upstreamModels: string[]
   protocols: string[]
   selectable: boolean
@@ -42,12 +43,28 @@ export interface ModelRoutePage {
   limit: number
 }
 
+export interface PreferredChannelInfo {
+  channelId: string
+  channelName: string
+  enabled: boolean
+  totalKeys: number
+  reason?: string | null
+}
+
+export interface ModelRouteEditTarget {
+  channelId: string
+  keyId?: string
+  section: 'keys' | 'routing' | 'models' | 'protocols'
+  modelId: string
+}
+
 export interface ModelRouteDetail {
   modelId: string
   revision: number
   effectiveRevision?: number | null
   pinnedChannelId?: string | null
   preferredChannelIds?: string[]
+  preferredChannels?: PreferredChannelInfo[]
   availableCredentials: ModelRouteCredential[]
 }
 

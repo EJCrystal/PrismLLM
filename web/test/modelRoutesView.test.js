@@ -168,7 +168,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.ok(found, 'Expected button ' + label)
     return found
   }
-  async function mount(initialFixture = makeFixture()) {
+  async function mount(initialFixture = makeFixture(), props = {}) {
     fixture = initialFixture
     confirmations = []
     window.confirm = message => {
@@ -179,7 +179,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     host = document.createElement('div')
     document.body.append(host)
     viewRef = ref(null)
-    app = createApp({ render: () => h(component, { ref: viewRef }) })
+    app = createApp({ render: () => h(component, { ref: viewRef, ...props }) })
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(host)
     await settle()
@@ -636,6 +636,96 @@ describe('ModelRoutesView automatically generated pools', () => {
     const key = host.querySelector('.route-credential.pinned.unavailable')
     assert.match(text(key), /首选渠道/)
     assert.match(text(key), /密钥已停用/)
+    assert.equal(host.querySelector('.route-issue'), null)
+  })
+
+  it('explains the first unavailable saved preference, preserves its order and links to its only authorized key', async () => {
+    const pinned = makeFixture()
+    const detail = pinned.details.get(modelA)
+    detail.preferredChannelIds = ['channel-b', 'channel-c', 'channel-a']
+    detail.preferredChannels = [{ channelId: 'channel-b', channelName: '渠道 B', enabled: true, totalKeys: 4 }]
+    detail.availableCredentials[1].credentialState = 'MANUAL_DISABLED'
+    let target
+    await mount(pinned, { onEditChannel: value => { target = value } })
+    const issue = host.querySelector('.route-issue')
+    assert.match(text(issue), /渠道 B · 密钥已手动停用/)
+    assert.match(text(issue), /渠道已启用，共 4 把密钥，1 把已授权此模型/)
+    assert.match(text(issue.querySelector('details')), /key-b/)
+    assert.match(text(host.querySelector('.route-pin-copy')), /已保存.*优先尝试「渠道 C」/)
+    assert.deepEqual([...host.querySelectorAll('.route-priority select')].map(item => item.value), detail.preferredChannelIds)
+    assert.equal(host.querySelector('.route-pin-conflict'), null)
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+    button('管理密钥').click()
+    assert.deepEqual(target, { modelId: modelA, channelId: 'channel-b', keyId: 'key-b', section: 'keys' })
+    assert.deepEqual(fixture.pinWrites, [])
+    assert.deepEqual(fixture.policyWrites, [])
+  })
+
+  it('keeps saved channel names and separates missing mappings, grants and disabled channels with no candidates', async () => {
+    const pinned = makeFixture()
+    const detail = pinned.details.get(modelA)
+    detail.preferredChannelIds = ['x', 'y', 'z']
+    detail.preferredChannels = [
+      { channelId: 'x', channelName: '旧映射', enabled: true, totalKeys: 1, reason: 'model_unmapped' },
+      { channelId: 'y', channelName: '未授权', enabled: true, totalKeys: 2, reason: 'model_unsupported' },
+      { channelId: 'z', channelName: '备用', enabled: false, totalKeys: 0, reason: 'channel_disabled' },
+    ]
+    const edits = []
+    await mount(pinned, { onEditChannel: value => edits.push(value) })
+    assert.match(text(host.querySelector('.route-detail-badges')), /旧映射 → 未授权 → 备用/)
+    assert.match(text(host.querySelector('.route-pin-copy')), /按评分尝试其他渠道/)
+    assert.deepEqual([...host.querySelectorAll('.route-issue strong')].map(text), [
+      '旧映射 · 无有效模型映射', '未授权 · 密钥未授权此模型', '备用 · 渠道已停用',
+    ])
+    for (const action of host.querySelectorAll('.route-issue-action')) action.click()
+    assert.deepEqual(edits.map(({ channelId, section }) => [channelId, section]), [['x', 'models'], ['y', 'keys'], ['z', 'routing']])
+    assert.equal(host.querySelector('.route-pin-conflict'), null)
+  })
+
+  it('shows each disabled key state, only warns about a draft after editing and restores the saved order', async () => {
+    const pinned = makeFixture()
+    const detail = pinned.details.get(modelA)
+    detail.preferredChannelIds = ['channel-b']
+    detail.availableCredentials[1].credentialState = 'AUTO_TEMPORARY'
+    detail.availableCredentials.push({ ...unavailable, credentialId: 'permanent', credentialState: 'AUTO_PERMANENT' })
+    await mount(pinned)
+    const summary = text(host.querySelector('.route-issue'))
+    assert.match(summary, /密钥已临时停用/)
+    assert.match(summary, /密钥已自动永久停用/)
+    const second = host.querySelector('[aria-label="第二优先渠道"]')
+    second.value = 'channel-c'
+    second.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.match(text(host.querySelector('.route-pin-conflict')), /草稿渠道已不可用/)
+    assert.equal(button('保存首选渠道').disabled, true)
+    button('还原').click()
+    await nextTick()
+    assert.equal(host.querySelector('.route-pin-conflict'), null)
+    assert.equal(second.value, '')
+  })
+
+  it('locates a model-only override in the pool and clears the warning when restored', async () => {
+    const pinned = makeFixture()
+    const detail = pinned.details.get(modelA)
+    detail.preferredChannelIds = ['channel-b']
+    detail.availableCredentials = [{ ...unavailable, reason: 'route_disabled', routeDisabled: true }]
+    await mount(pinned)
+    assert.match(text(host.querySelector('.route-pin-copy')), /暂无可用密钥/)
+    button('查看模型策略').click()
+    await settle()
+    assert.equal(document.activeElement.dataset.channelId, 'channel-b')
+    button('恢复此模型使用').click()
+    await settle()
+    assert.equal(host.querySelector('.route-issue'), null)
+    assert.equal(fixture.pinWrites.length, 0)
+  })
+
+  it('restores the affected model beyond page one after returning from the key editor', async () => {
+    const data = makeFixture()
+    data.list.unshift(...Array.from({ length: 101 }, (_, i) => ({ ...data.list[0], modelId: 'other-' + i })))
+    await mount(data, { initialModelId: modelB })
+    assert.equal(text(host.querySelector('.route-detail-title-row h2')), modelB)
+    assert.ok(host.querySelector('.route-workspace.is-mobile-detail'))
   })
 
   it('binds copy feedback to the copied model and clears it when detail reloads', async () => {

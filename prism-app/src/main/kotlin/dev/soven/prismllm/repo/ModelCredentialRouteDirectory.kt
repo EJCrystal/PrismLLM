@@ -26,6 +26,15 @@ internal data class ModelRouteCredentialMetadata(
     val reason: String?,
     val routeWeight: Int = 100,
     val routeDisabled: Boolean = false,
+    val credentialState: String? = null,
+)
+
+internal data class ModelRoutePreferredChannelMetadata(
+    val channelId: String,
+    val channelName: String,
+    val enabled: Boolean,
+    val totalKeys: Int,
+    val reason: String?,
 )
 
 internal data class ModelRouteChannel(
@@ -46,6 +55,7 @@ internal data class ModelRouteChannel(
 internal data class ModelRouteCredential(
     val identity: CredentialRouteIdentity,
     val name: String,
+    val state: ChannelKeyState,
     val routable: Boolean,
     val models: Set<String>,
 ) {
@@ -63,6 +73,29 @@ internal class ModelCredentialRouteDirectorySnapshot(
         .map { identity -> metadata(modelId, identity, overrides[identity]) }
         .filter { it.upstreamModels.isNotEmpty() }
         .sortedWith(compareBy({ it.channelName }, { it.credentialName }, { it.identity.credentialType.value }, { it.identity.credentialId }))
+
+    /** 保留失去模型授权的首选渠道。已入池的密钥各自报告停用状态和路由策略。 */
+    fun preferredChannels(
+        modelId: String,
+        preferredChannelIds: List<String>,
+        candidates: List<ModelRouteCredentialMetadata>,
+    ): List<ModelRoutePreferredChannelMetadata> {
+        if (preferredChannelIds.isEmpty()) return emptyList()
+        val keyCounts = credentials.keys.groupingBy { it.channelId }.eachCount()
+        val candidateChannels = candidates.mapTo(HashSet()) { it.identity.channelId }
+        return preferredChannelIds.map { id ->
+            val channel = channels.getValue(id)
+            val totalKeys = keyCounts[id] ?: 0
+            val reason = when {
+                !channel.enabled -> "channel_disabled"
+                channel.mappings[modelId].isNullOrEmpty() -> "model_unmapped"
+                totalKeys == 0 -> "credential_missing"
+                id !in candidateChannels -> "model_unsupported"
+                else -> null
+            }
+            ModelRoutePreferredChannelMetadata(id, channel.name, channel.enabled, totalKeys, reason)
+        }
+    }
 
     private fun metadata(modelId: String, identity: CredentialRouteIdentity, override: dev.soven.prismllm.routing.readmodel.ModelRouteCredentialOverride?): ModelRouteCredentialMetadata {
         val channel = channels[identity.channelId]
@@ -95,6 +128,7 @@ internal class ModelCredentialRouteDirectorySnapshot(
             reason = reason,
             routeWeight = override?.weight ?: 100,
             routeDisabled = routeDisabled,
+            credentialState = credential?.state?.value,
         )
     }
 }
@@ -143,6 +177,7 @@ internal class ModelCredentialRouteDirectory(private val database: Database) {
                 ModelRouteCredential(
                     identity = CredentialRouteIdentity(row[ChannelKeys.channelId], CredentialRouteType.STATIC, id),
                     name = row[ChannelKeys.name],
+                    state = state,
                     routable = state.isRoutableAt(row[ChannelKeys.autoDisableUntil], row[ChannelKeys.probeUntil], now),
                     models = keyModels[id].orEmpty().map { it[ChannelKeyModels.upstreamModel] }.toSet(),
                 )

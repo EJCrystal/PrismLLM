@@ -1,20 +1,26 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { copyText } from '../clipboard'
 import { ApiError } from '../types/api'
-import type { ModelRouteCredential, ModelRouteDetail, ModelRouteSummary } from '../types/api'
+import type { ModelRouteCredential, ModelRouteDetail, ModelRouteEditTarget, ModelRouteSummary } from '../types/api'
+import { isRouteAvailable, preferredChannelIssue, reasonLabel } from '../utils/modelRouteAvailability'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ pinEditingDisabled?: boolean }>()
-const emit = defineEmits<{ (event: 'open-live-routing'): void }>()
+const props = defineProps<{ pinEditingDisabled?: boolean; initialModelId?: string }>()
+const emit = defineEmits<{
+  'open-live-routing': []
+  'edit-channel': [target: ModelRouteEditTarget]
+  'model-restored': []
+}>()
 
 const models = ref<ModelRouteSummary[]>([])
-const selectedModelId = ref('')
+const selectedModelId = ref(props.initialModelId ?? '')
 const detail = ref<ModelRouteDetail | null>(null)
 const pinDraft = ref<string[]>([])
-const searchDraft = ref('')
-const search = ref('')
+// 从密钥编辑返回时直接定位原模型，即使它位于目录的后续页。
+const searchDraft = ref(props.initialModelId ?? '')
+const search = ref(searchDraft.value)
 const loadingModels = ref(true)
 const loadingDetail = ref(false)
 const savingPin = ref(false)
@@ -25,7 +31,8 @@ const pinConflict = ref<'refresh' | 'review' | null>(null)
 const offset = ref(0)
 const total = ref(0)
 const limit = 100
-const mobileDetailOpen = ref(false)
+const mobileDetailOpen = ref(Boolean(props.initialModelId))
+const credentialList = ref<HTMLElement | null>(null)
 const copiedModelId = ref('')
 type CredentialFilter = 'all' | 'available' | 'unavailable'
 const credentialFilter = ref<CredentialFilter>('all')
@@ -39,39 +46,52 @@ let pendingPage: { query: string; offset: number } | null = null
 const selectableChannels = computed(() => {
   const byId = new Map<string, string>()
   for (const credential of detail.value?.availableCredentials ?? []) {
-    if (credential.selectable && !credential.routeDisabled) byId.set(credential.channelId, credential.channelName)
+    if (isRouteAvailable(credential)) byId.set(credential.channelId, credential.channelName)
   }
   return Array.from(byId, ([id, name]) => ({ id, name })).sort((left, right) =>
     left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
   )
 })
 const savedPreferred = computed<string[]>(() => detailPreferred(detail.value))
+const unavailableChannels = computed(() => {
+  const current = detail.value
+  if (!current) return []
+  const available = new Set(selectableChannels.value.map(item => item.id))
+  return [...new Set([...savedPreferred.value, ...pinDraft.value])]
+    .filter(id => id && !available.has(id))
+    .map(id => preferredChannelIssue(current, id))
+})
+const draftIssues = computed(() => unavailableChannels.value.filter(item => pinDraft.value.includes(item.channelId))
+  .sort((a, b) => pinDraft.value.indexOf(a.channelId) - pinDraft.value.indexOf(b.channelId)))
+const fallbackHint = computed(() => {
+  if (!unavailableChannels.value.some(item => savedPreferred.value.includes(item.channelId))) return ''
+  const next = savedPreferred.value.find(id => selectableChannels.value.some(channel => channel.id === id))
+  if (next) return '按已保存的顺序，当前优先尝试「' + channelLabel(next) + '」。'
+  if (selectableChannels.value.length) return '首选渠道均不可用，当前按评分尝试其他渠道。'
+  return '此模型暂无可用密钥，恢复后将沿用已保存的顺序。'
+})
 const preferredChannelOptions = computed(() => {
-  const options = selectableChannels.value.map(channel => ({ ...channel, selectable: true }))
-  const known = new Set(options.map(channel => channel.id))
-  for (const id of [...savedPreferred.value, ...pinDraft.value]) {
-    if (!id || known.has(id)) continue
-    known.add(id)
-    options.push({ id, name: channelLabel(id), selectable: false })
-  }
-  return options
+  return [
+    ...selectableChannels.value.map(channel => ({ ...channel, selectable: true })),
+    ...unavailableChannels.value.map(item => ({ id: item.channelId, name: item.name + '（' + item.shortLabel + '）', selectable: false })),
+  ]
 })
 const pinChanged = computed(() => JSON.stringify(pinDraft.value) !== JSON.stringify(savedPreferred.value))
-const unavailableDraft = computed(() => pinDraft.value.some(id => !selectableChannels.value.some(channel => channel.id === id)))
+const unavailableDraft = computed(() => draftIssues.value.length > 0)
 const canSavePin = computed(() => pinChanged.value && !unavailableDraft.value && pinConflict.value !== 'refresh' &&
   !loadingModels.value && !loadingDetail.value && !savingPin.value && !savingCredentialPolicy.value && !props.pinEditingDisabled)
 const savedPinLabel = computed(() => {
   return savedPreferred.value.length ? savedPreferred.value.map(channelLabel).join(' → ') : '未固定渠道'
 })
-const availableCount = computed(() => detail.value?.availableCredentials.filter(item => item.selectable && !item.routeDisabled).length ?? 0)
+const availableCount = computed(() => detail.value?.availableCredentials.filter(isRouteAvailable).length ?? 0)
 const unavailableCount = computed(() => Math.max(0, (detail.value?.availableCredentials.length ?? 0) - availableCount.value))
 function compareCredentials(
   left: ModelRouteCredential,
   right: ModelRouteCredential,
   pinnedChannelIds: string[],
 ): number {
-  const leftAvailable = left.selectable && !left.routeDisabled
-  const rightAvailable = right.selectable && !right.routeDisabled
+  const leftAvailable = isRouteAvailable(left)
+  const rightAvailable = isRouteAvailable(right)
   if (leftAvailable !== rightAvailable) return leftAvailable ? -1 : 1
   const leftRank = pinnedChannelIds.indexOf(left.channelId)
   const rightRank = pinnedChannelIds.indexOf(right.channelId)
@@ -90,8 +110,8 @@ const sortedCredentials = computed(() => {
   )
 })
 const filteredCredentials = computed(() => {
-  if (credentialFilter.value === 'available') return sortedCredentials.value.filter(item => item.selectable && !item.routeDisabled)
-  if (credentialFilter.value === 'unavailable') return sortedCredentials.value.filter(item => !item.selectable || item.routeDisabled)
+  if (credentialFilter.value === 'available') return sortedCredentials.value.filter(isRouteAvailable)
+  if (credentialFilter.value === 'unavailable') return sortedCredentials.value.filter(item => !isRouteAvailable(item))
   return sortedCredentials.value
 })
 const pinnedOnPageCount = computed(() => models.value.filter(hasPreferredChannels).length)
@@ -149,21 +169,17 @@ async function copyModelId(): Promise<void> {
 }
 
 function channelLabel(id: string): string {
-  return detail.value?.availableCredentials.find(entry => entry.channelId === id)?.channelName ?? id
+  return detail.value?.preferredChannels?.find(entry => entry.channelId === id)?.channelName ??
+    detail.value?.availableCredentials.find(entry => entry.channelId === id)?.channelName ?? id
 }
 
-function reasonLabel(credential: ModelRouteCredential): string {
-  if (credential.selectable) return '可参与路由'
-  const labels: Record<string, string> = {
-    channel_missing: '渠道不存在',
-    credential_missing: '密钥不存在',
-    channel_disabled: '渠道已停用',
-    credential_disabled: '密钥已停用',
-    model_unsupported: '密钥未授权此模型',
-    protocol_unsupported: '没有可用协议',
-    route_disabled: '仅当前模型禁用',
-  }
-  return labels[credential.reason ?? ''] ?? '当前不可用'
+async function showChannelKeys(channelId: string) {
+  credentialFilter.value = 'unavailable'
+  await nextTick()
+  const cards = credentialList.value?.querySelectorAll<HTMLElement>('.route-credential')
+  const card = Array.from(cards ?? []).find(item => item.dataset.channelId === channelId)
+  card?.focus({ preventScroll: true })
+  card?.scrollIntoView?.({ block: 'nearest' })
 }
 
 function showError(cause: unknown): string {
@@ -177,7 +193,7 @@ function updatePinSummary(result: ModelRouteDetail): void {
       ...models.value[index],
       pinnedChannelId: result.pinnedChannelId ?? null,
       preferredChannelIds: result.preferredChannelIds ?? [],
-      availableCount: result.availableCredentials.filter(item => item.selectable && !item.routeDisabled).length,
+      availableCount: result.availableCredentials.filter(isRouteAvailable).length,
       totalCount: result.availableCredentials.length,
       revision: result.revision,
     }
@@ -468,6 +484,7 @@ function pageBy(delta: number): void {
 
 defineExpose({ canLeave: () => !savingPin.value && !savingCredentialPolicy.value, hasUnsavedChanges: () => pinChanged.value })
 onMounted(() => {
+  if (props.initialModelId) emit('model-restored')
   watch(() => pinChanged.value || savingPin.value || savingCredentialPolicy.value, (shouldWarn, _previous, onCleanup) => {
     if (!shouldWarn) return
     const warnBeforeUnload = (event: BeforeUnloadEvent): void => {
@@ -601,33 +618,62 @@ onBeforeUnmount(() => {
               <div class="route-pin-heading">
                 <h3 id="pin-title">首选渠道</h3>
                 <span v-if="pinChanged" class="badge warning route-pin-state-badge">未保存修改</span>
-                <span v-else-if="savedPreferred.length" class="badge info route-pin-state-badge">已生效</span>
+                <span v-else-if="savedPreferred.length" class="badge info route-pin-state-badge">已保存</span>
               </div>
-              <p>按顺序优先尝试最多 3 个渠道；不可用或失败时自动继续后续候选。</p>
+              <p>{{ fallbackHint || '最多设置 3 个首选渠道，按顺序尝试。' }}</p>
             </div>
-            <div class="route-pin-control">
-              <div class="route-preferred-channels">
-                <select aria-label="首选渠道" :value="pinDraft[0] ?? ''" :disabled="savingPin || savingCredentialPolicy || loadingModels || props.pinEditingDisabled" @change="updatePreferredChannel(0, $event)">
-                  <option value="">不固定渠道，全部候选按评分排序</option>
-                  <option v-for="channel in preferredChannelOptions" :key="channel.id" :value="channel.id" :disabled="!channel.selectable && pinDraft[0] !== channel.id">{{ channel.name }}{{ channel.selectable ? '' : '（当前不可用）' }}</option>
+            <div class="route-pin-buttons">
+              <button v-if="pinChanged && !savingPin && !savingCredentialPolicy && pinConflict !== 'refresh'" class="button ghost" type="button" @click="resetPinDraft">还原</button>
+              <button class="button primary" type="button" :disabled="!canSavePin" @click="savePin">
+                {{ savingPin ? '保存中…' : '保存首选渠道' }}
+              </button>
+            </div>
+            <div class="route-preferred-channels">
+              <label v-for="(slotName, slot) in ['首选渠道', '第二优先渠道', '第三优先渠道']" :key="slotName" class="route-priority">
+                <span aria-hidden="true">{{ slot + 1 }}</span>
+                <select
+                  :aria-label="slotName" :value="pinDraft[slot] ?? ''"
+                  :class="{ 'has-issue': draftIssues.some(issue => issue.channelId === pinDraft[slot]) }"
+                  :disabled="savingPin || savingCredentialPolicy || loadingModels || props.pinEditingDisabled || (slot > 0 && !pinDraft[slot - 1])"
+                  @change="updatePreferredChannel(slot, $event)"
+                >
+                  <option value="">{{ slot === 0 ? '不固定渠道，全部候选按评分排序' : slot === 1 ? '第二优先（可选）' : '第三优先（可选）' }}</option>
+                  <option v-for="channel in preferredChannelOptions" :key="channel.id" :value="channel.id" :disabled="pinDraft[slot] !== channel.id && (!channel.selectable || (slot > 0 && pinDraft.includes(channel.id)))">{{ channel.name }}</option>
                 </select>
-                <select v-for="slot in [1, 2]" :key="slot" :value="pinDraft[slot] ?? ''" :aria-label="slot === 1 ? '第二优先渠道' : '第三优先渠道'" :disabled="savingPin || savingCredentialPolicy || loadingModels || props.pinEditingDisabled || !pinDraft[slot - 1]" @change="updatePreferredChannel(slot, $event)">
-                  <option value="">{{ slot === 1 ? '第二优先（可选）' : '第三优先（可选）' }}</option>
-                  <option v-for="channel in preferredChannelOptions" :key="channel.id" :value="channel.id" :disabled="(!channel.selectable && pinDraft[slot] !== channel.id) || (pinDraft.includes(channel.id) && pinDraft[slot] !== channel.id)">{{ channel.name }}{{ channel.selectable ? '' : '（当前不可用）' }}</option>
-                </select>
-              </div>
-              <div class="route-pin-buttons">
-                <button v-if="pinChanged && !savingPin && !savingCredentialPolicy && pinConflict !== 'refresh'" class="button ghost" type="button" @click="resetPinDraft">还原</button>
-                <button class="button primary" type="button" :disabled="!canSavePin" @click="savePin">
-                  {{ savingPin ? '保存中…' : '保存首选渠道' }}
-                </button>
-              </div>
+              </label>
             </div>
-            <div v-if="pinConflict === 'review'" class="route-message error route-pin-conflict" role="alert">
-              <span>首选渠道已变更。当前保存值：{{ savedPinLabel }}。<template v-if="unavailableDraft">草稿渠道已不可用，请重新选择。</template></span>
+            <div v-if="pinConflict === 'review' || (pinChanged && unavailableDraft)" class="route-message error route-pin-conflict" role="alert">
+              <span><template v-if="pinConflict === 'review'">首选渠道已变更。当前保存值：{{ savedPinLabel }}。</template><template v-if="pinChanged && unavailableDraft">草稿渠道已不可用，请移除或更换后再保存。</template></span>
             </div>
-            <div v-else-if="unavailableDraft" class="route-message error route-pin-conflict" role="alert">
-              <span>草稿渠道已不可用，请移除或更换后再保存。</span>
+            <div v-for="issue in draftIssues" :key="detail.modelId + ':' + issue.channelId" class="route-issue">
+              <div class="route-issue-info">
+                <Icon name="info" :size="16" />
+                <div>
+                  <strong>{{ issue.name }} · {{ issue.label }}</strong>
+                  <p v-if="issue.description">{{ issue.description }}。</p>
+                </div>
+              </div>
+              <button v-if="issue.policyOnly" type="button" class="button mini route-issue-action" @click="showChannelKeys(issue.channelId)">查看模型策略</button>
+              <button
+                v-else-if="issue.canEdit" type="button" class="button mini route-issue-action"
+                :disabled="savingPin || savingCredentialPolicy || props.pinEditingDisabled"
+                @click="emit('edit-channel', issue.target)"
+              >{{ issue.action.label }}<Icon name="arrow" :size="14" /></button>
+              <details v-if="issue.keys.length" class="route-issue-keys">
+                <summary>查看原因<Icon name="chevron" :size="14" /></summary>
+                <ul>
+                  <li v-for="key in issue.keys" :key="key.credentialId">
+                    <span>{{ key.credentialName }}</span>
+                    <span>{{ reasonLabel(key) }}<template v-if="key.routeDisabled && key.reason !== 'route_disabled'">，此模型也已禁用</template></span>
+                    <button
+                      v-if="key.reason === 'credential_disabled' && issue.keys.length > 1" type="button" class="button mini ghost"
+                      :disabled="savingPin || savingCredentialPolicy || props.pinEditingDisabled"
+                      @click="emit('edit-channel', { ...issue.target, section: 'keys', keyId: key.credentialId })"
+                    >管理密钥</button>
+                    <button v-if="key.routeDisabled && !issue.policyOnly" type="button" class="button mini ghost" @click="showChannelKeys(issue.channelId)">查看模型策略</button>
+                  </li>
+                </ul>
+              </details>
             </div>
           </section>
 
@@ -677,11 +723,12 @@ onBeforeUnmount(() => {
               <span>当前筛选条件下没有候选密钥。</span>
               <button type="button" class="button ghost mini" @click="credentialFilter = 'all'">查看全部</button>
             </div>
-            <div v-else class="route-credential-list">
+            <div v-else ref="credentialList" class="route-credential-list">
               <article
                 v-for="credential in filteredCredentials"
                 :key="[credential.channelId, credential.credentialId].join(':')"
                 class="route-credential"
+                :data-channel-id="credential.channelId" tabindex="-1"
                 :class="{ unavailable: !credential.selectable || credential.routeDisabled, pinned: savedPreferred.includes(credential.channelId), 'route-disabled': credential.routeDisabled }"
               >
                 <div class="route-credential-title">
@@ -745,7 +792,6 @@ onBeforeUnmount(() => {
 .route-search { display: flex; flex: 0 0 auto; gap: 8px; min-width: 0; }
 .route-search-box { flex: 1 1 auto; width: auto; min-width: 0; }
 .route-search .button { flex: 0 0 auto; min-height: 38px; padding: 0 12px; }
-.route-pin-control select { min-width: 0; width: 100%; }
 .route-model-items { display: grid; flex: 1 1 auto; align-content: start; gap: 6px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
 .route-model-item { display: grid; justify-items: stretch; gap: 6px; width: 100%; padding: 10px 12px; border: 1px solid transparent; border-radius: 11px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease; }
 .route-model-item:hover { border-color: var(--glass-line); background: var(--glass-field); }
@@ -773,10 +819,39 @@ onBeforeUnmount(() => {
 .route-detail-head h2 { margin: 0; min-width: 0; color: var(--ink); font-size: 20px; letter-spacing: -0.025em; overflow-wrap: anywhere; }
 .route-copy-btn { width: 28px; height: 28px; flex: 0 0 28px; border-radius: 8px; }
 .route-detail-head p { margin: 5px 0 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.route-detail-badges { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
-.route-pin-section { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 1fr); align-items: end; gap: 14px; margin-top: 16px; padding: 15px 16px; border: 1px solid var(--glass-line); border-radius: var(--radius-md); background: var(--glass-field); box-shadow: var(--glass-inset); }
+.route-detail-badges { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; justify-content: flex-end; gap: 6px; }
+.route-detail-badges .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; border-radius: 10px; }
+.route-pin-copy { overflow-wrap: anywhere; }
+.route-pin-section { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; margin-top: 16px; padding: 15px 16px; border: 1px solid var(--glass-line); border-radius: var(--radius-md); background: var(--glass-field); box-shadow: var(--glass-inset); container-type: inline-size; }
 .route-pin-section.is-pinned { border-color: color-mix(in srgb, var(--brand) 32%, var(--glass-border)); background: color-mix(in srgb, var(--brand) 5%, var(--glass-field)); }
-.route-preferred-channels { display: grid; gap: 6px; }
+.route-preferred-channels { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.route-priority { position: relative; display: flex; min-width: 0; align-items: center; }
+.route-priority > span { position: absolute; left: 10px; color: var(--muted); font-size: 12px; font-weight: 650; pointer-events: none; }
+.route-priority select { min-width: 0; width: 100%; padding-left: 28px; text-overflow: ellipsis; }
+.route-priority select.has-issue { color: var(--warning); border-color: color-mix(in srgb, var(--warning-fill) 65%, var(--glass-line)); }
+.route-issue { grid-column: 1 / -1; display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; background: var(--warning-soft); border-radius: 10px; padding: 12px 14px; font-size: 13px; color: var(--ink); }
+.route-issue-info { display: flex; gap: 8px; align-items: start; overflow-wrap: anywhere; }
+.route-issue-info > svg { flex: none; margin-top: 2px; color: var(--warning); }
+.route-issue-info strong { color: var(--warning); font-weight: 650; }
+.route-issue .route-issue-action { background: var(--glass-field-strong); border: 1px solid var(--glass-line); color: var(--ink); min-height: 34px; }
+.route-issue-action:hover { border-color: var(--warning-fill); }
+.route-issue-keys { grid-column: 1 / -1; margin-left: 24px; min-width: 0; }
+.route-issue-keys summary { display: flex; width: max-content; min-height: 24px; gap: 4px; align-items: center; font-size: 12px; font-weight: 600; cursor: pointer; color: var(--warning); }
+.route-issue-keys summary::-webkit-details-marker { display: none; }
+.route-issue-keys[open] summary svg { transform: rotate(180deg); }
+.route-issue-keys ul { list-style: none; padding: 0; margin: 6px 0 0; }
+.route-issue-keys li { display: flex; gap: 5px 12px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; padding: 6px 0; border-top: 1px solid var(--glass-line); font-size: 12px; }
+.route-issue-keys li span:first-child { margin-right: auto; }
+.route-credential:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+@container (max-width: 665px) {
+  .route-preferred-channels { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 435px) {
+  .route-issue { grid-template-columns: minmax(0, 1fr); padding: 10px; gap: 8px; }
+  .route-issue .route-issue-action { min-height: 40px; }
+  .route-issue-keys { margin-left: 0; }
+  .route-issue-keys summary { min-height: 32px; }
+}
 .route-key-policy { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--glass-line); }
 .route-key-policy label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
 .route-key-policy input { width: 4.25rem; min-height: 30px; border: 1px solid var(--glass-line); border-radius: 8px; padding: 2px 6px; background: var(--glass-field-strong); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
@@ -789,9 +864,8 @@ onBeforeUnmount(() => {
 .route-pin-state-badge { padding: 1px 7px; font-size: 10px; }
 .route-pin-section h3, .route-section-head h3 { margin: 0; color: var(--ink); font-size: 14px; font-weight: 650; }
 .route-pin-section p, .route-section-head p { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.route-pin-control { display: flex; align-items: center; gap: 8px; }
 .route-pin-buttons { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
-.route-pin-control .button { flex: 0 0 auto; min-height: 38px; }
+.route-pin-buttons .button { flex: 0 0 auto; min-height: 38px; }
 .route-pin-conflict { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .route-pool-section { display: grid; gap: 12px; padding-top: 18px; }
 .route-section-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
@@ -838,9 +912,6 @@ onBeforeUnmount(() => {
 .route-message { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border: 1px solid var(--glass-line); border-radius: 10px; font-size: 12.5px; }
 .route-message.error { border-color: color-mix(in srgb, var(--danger) 24%, var(--glass-line)); background: var(--danger-soft); color: var(--danger); }
 .route-message.success { border-color: color-mix(in srgb, var(--success) 24%, var(--glass-line)); background: var(--success-soft); color: var(--success); }
-@media (max-width: 1120px) {
-  .route-pin-section { grid-template-columns: 1fr; align-items: stretch; }
-}
 @media (max-width: 850px) {
   .model-routes-view { flex: 0 0 auto; height: auto; }
   .route-workspace { flex: 0 0 auto; grid-template-columns: 1fr; }
@@ -855,12 +926,11 @@ onBeforeUnmount(() => {
   .route-search-box input { min-height: 42px; font-size: 16px; }
   .route-search .button { min-height: 42px; }
   .route-list-footer .button { min-height: 36px; }
-  .route-pin-section { padding: 13px; }
-  .route-pin-control { align-items: stretch; flex-direction: column; }
-  .route-pin-buttons { display: flex; gap: 8px; width: 100%; }
+  .route-pin-section { grid-template-columns: minmax(0, 1fr); padding: 13px; }
+  .route-pin-buttons { order: 1; display: flex; gap: 8px; width: 100%; }
   .route-pin-buttons .button.primary { flex: 1 1 auto; }
-  .route-pin-control select { min-height: 44px; font-size: 16px; }
-  .route-pin-control .button { min-height: 44px; }
+  .route-priority select { min-height: 44px; font-size: 16px; }
+  .route-pin-buttons .button { min-height: 44px; }
   .route-key-policy { justify-content: space-between; }
   .route-key-policy input { width: 5rem; min-height: 38px; font-size: 16px; }
   .route-key-policy .button { min-height: 38px; }

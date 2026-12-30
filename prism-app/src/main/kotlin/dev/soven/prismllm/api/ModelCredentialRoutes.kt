@@ -247,13 +247,15 @@ private fun modelRouteDetail(
     directory: ModelCredentialRouteDirectorySnapshot,
 ) = run {
     val preferredChannelIds = normalizedPreferredChannels(pin, directory.channelIds)
+    val candidates = directory.available(modelId, pin?.credentialOverrides.orEmpty())
     ModelRouteDetailResponse(
         modelId = modelId,
         revision = pin?.revision ?: 0,
         effectiveRevision = resolved?.routeFingerprint,
         pinnedChannelId = preferredChannelIds.firstOrNull(),
         preferredChannelIds = preferredChannelIds,
-        availableCredentials = directory.available(modelId, pin?.credentialOverrides.orEmpty()).map { it.toResponse() },
+        availableCredentials = candidates.map { it.toResponse() },
+        preferredChannels = directory.preferredChannels(modelId, preferredChannelIds, candidates).map { it.toResponse() },
     )
 }
 

@@ -312,11 +312,13 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 | --- | --- |
 | GET /admin/api/model-routes?q=&offset=&limit= | 搜索与分页有模型映射或仍设有首选渠道的对外模型，包括当前离线的模型。q 为模型 ID 子串，最长 200 字符；offset 默认 0，limit 默认 100、范围 1..500。返回 {items,total,offset,limit}；每项含 modelId、preferredChannelIds、pinnedChannelId（首个首选渠道）、availableCount、totalCount、revision。 |
 | GET /admin/api/model-routes/options | 调用方访问范围编辑器使用的自动池目录。返回 models[]，每项含 modelId、revision 与 entries[]，候选项仅含 channelId、credentialType、credentialId、selectable 和 reason。 |
-| GET /admin/api/model-routes/detail?modelId= | 精确读取模型自动池。返回 modelId、revision、effectiveRevision、preferredChannelIds、pinnedChannelId、availableCredentials；凭据项包含只读渠道/密钥名称、upstreamModels、protocols、selectable、不可用原因、routeWeight 与 routeDisabled。 |
+| GET /admin/api/model-routes/detail?modelId= | 精确读取模型自动池。返回 modelId、revision、effectiveRevision、preferredChannelIds、preferredChannels、pinnedChannelId、availableCredentials。凭据项包含只读渠道和密钥名称、credentialState、upstreamModels、protocols、selectable、reason、routeWeight 与 routeDisabled。 |
 | PUT /admin/api/model-routes | 设置或清除有序首选渠道。管理员会话与 CSRF 必需；请求为 {modelId,preferredChannelIds,expectedRevision}，preferredChannelIds 最多 3 个且不能重复，清除时传 []。兼容旧字段 pinnedChannelId：未提供 preferredChannelIds 时按单个首选渠道处理，传 null 清除。成功返回同一快照的详情并递增 revision。 |
 | PUT /admin/api/model-routes/credential-policy | 调整单个密钥在当前模型的权重或禁用状态。请求为 {modelId,channelId,credentialType,credentialId,weight,disabled,expectedRevision}；weight 范围 1..100（默认 100），disabled 为布尔值。仅影响指定模型，不影响该密钥支持的其他模型。成功返回同一快照的详情并递增 revision。 |
 
 模型 ID 在查询参数或 JSON 字段中传递，不作为路径段。expectedRevision 使用详情 revision；新模型初始为 0。版本冲突返回 HTTP 409 model_route_pin_revision_changed。首选渠道被删除时，数据库会从 preferredChannelIds 中移除该渠道、把 pinnedChannelId 更新为剩余列表的首个渠道（无剩余时为空）并递增 revision。模型离线或失去映射时仍可清除已有首选渠道，没有可用渠道映射时 effectiveRevision 为空。模型既无映射也未设首选时返回 404 model_route_not_found；指定渠道当前没有可用模型密钥时返回 400 invalid_model_route_pin；密钥不属于模型候选池、权重无效或类型不支持时返回 400 invalid_model_route_policy。池成员来自渠道有效映射与密钥模型授权，不返回密钥明文或密文。availableCount 统计当前可选且未被该模型禁用的密钥，totalCount 包含池中不可用密钥。
+
+详情及两个 PUT 成功响应中的 `preferredChannels` 按已保存的首选顺序返回 `channelId`、`channelName`、`enabled`、`totalKeys`（渠道全部密钥数）和可选的 `reason`。当首选渠道不可用时，按顺序检查渠道停用（`channel_disabled`）、模型无有效映射（`model_unmapped`）、渠道没有密钥（`credential_missing`）、没有密钥获授权使用映射中的上游模型（`model_unsupported`）。已启用且存在候选的渠道省略 `reason`。逐项查看 `availableCredentials` 中的 `selectable` 和 `reason` 即可判断密钥可用性。`credentialState` 记录密钥的存储状态（`ACTIVE`、`MANUAL_DISABLED`、`AUTO_TEMPORARY` 或 `AUTO_PERMANENT`），临时停用及探测租约到期后密钥即可恢复参与路由。
 
 示例：{ "modelId": "team/chat", "preferredChannelIds": ["channel-a", "channel-b", "channel-c"], "expectedRevision": 0 }。清除首选渠道时提交 "preferredChannelIds": []；旧客户端也可提交 "pinnedChannelId": null。
 
