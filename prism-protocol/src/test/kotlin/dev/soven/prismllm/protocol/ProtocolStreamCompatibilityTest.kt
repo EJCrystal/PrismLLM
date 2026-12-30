@@ -6,7 +6,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class ProtocolStreamCompatibilityTest {
@@ -277,6 +279,43 @@ class ProtocolStreamCompatibilityTest {
                 assertEquals("reply", finalResponse.string("id"))
                 assertTrue(converter.finish().isEmpty())
             }
+        }
+    }
+
+    @Test
+    fun repeatedEventFieldsConsumeUtf8BytesAndFollowTheirAdjacentObject() {
+        val field = "event: 界"
+        val bytes = (field + "\n").toByteArray().size
+        val buffer = SseEventBuffer(bytes * 2 + 2)
+        buffer.feed("data: {}")
+        repeat(2) { buffer.feed(field) }
+        assertEquals(2L, assertNotNull(buffer.finishBefore("data: {}")).sizeBytes)
+        buffer.feed("data: {}")
+        val event = assertNotNull(buffer.finish())
+        assertEquals(bytes * 2 + 2L, event.sizeBytes)
+        assertEquals("界", event.typedJson?.string("type"))
+
+        val oversized = SseEventBuffer(bytes * 2 + 1)
+        oversized.feed("data: {}")
+        repeat(2) { oversized.feed(field) }
+        assertNotNull(oversized.finishBefore("data: {}"))
+        assertFailsWith<SseEventTooLargeException> { oversized.feed("data: {}") }
+        val fieldsOnly = SseEventBuffer(bytes)
+        fieldsOnly.feed(field)
+        assertFailsWith<SseEventTooLargeException> { fieldsOnly.feed("event:") }
+    }
+
+    @Test
+    fun trailingFieldOverBudgetEmitsOneFailureForBlankLineEofAndAdjacentDone() {
+        for (end in listOf("", null, "data: [DONE]")) {
+            val converter = ResponsesToChatCompletion.streamConverter("public")
+            converter.feed("data: {}")
+            converter.feed("event: " + "x".repeat(MAX_PROTOCOL_EVENT_BYTES - 9))
+            val output = if (end == null) converter.finish() else converter.feed(end)
+            assertTrue(converter.failed)
+            assertEquals(1, output.count { it == "event: response.failed" })
+            assertTrue(output.any { it.contains(SSE_EVENT_TOO_LARGE) })
+            assertTrue(converter.finish().isEmpty())
         }
     }
 

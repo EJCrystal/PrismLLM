@@ -103,6 +103,7 @@ const protocolOptions = [
 ]
 const initialRange = usageReportPresetRange('last7d')
 const preset = ref('last7d')
+const rangeStep = computed(() => preset.value ? 60 : 0.001)
 const rangeDraft = ref<RangeDraft>(createRangeDraft(initialRange))
 const rangeError = ref('')
 const maxDatetimeLocal = ref(toDatetimeLocalValue(Date.now(), true))
@@ -528,9 +529,11 @@ const comparisonTitle = computed(() => comparison.value
   : '上一周期无可用对比数据')
 
 function createRangeDraft({ from, to }: ExactRange): RangeDraft {
+  // 自定义范围包含钻取后的闭区间，结束时间可能恰为下一桶的前 1 毫秒。
+  const precise = !preset.value
   return {
-    from: toDatetimeLocalValue(from, false, timezoneOffsetMinutes.value),
-    to: toDatetimeLocalValue(to, false, timezoneOffsetMinutes.value),
+    from: toDatetimeLocalValue(from, precise, timezoneOffsetMinutes.value),
+    to: toDatetimeLocalValue(to, precise, timezoneOffsetMinutes.value),
   }
 }
 
@@ -565,8 +568,12 @@ function refresh() {
 }
 
 function onRangeInput(boundary: keyof ExactRange) {
-  // 手动修改时间后退出快捷项高亮，提交时再统一校验。
-  preset.value = ''
+  // 退出预设时恢复未编辑端的完整显示，始终只解析用户编辑的端点。
+  if (preset.value) {
+    preset.value = ''
+    const other = boundary === 'from' ? 'to' : 'from'
+    rangeDraft.value[other] = toDatetimeLocalValue(exactRange.value[other], true, timezoneOffsetMinutes.value)
+  }
   exactRange.value = { ...exactRange.value, [boundary]: fromDatetimeLocalValue(rangeDraft.value[boundary], timezoneOffsetMinutes.value) }
 }
 
@@ -696,12 +703,12 @@ onBeforeUnmount(() => {
         <FilterSelect label="账单时区" :model-value="String(timezoneOffsetMinutes)" :options="timezoneOptions" :clearable="false" searchable @update:model-value="changeTimezone" />
         <label class="report-range-field">
           <span>开始</span>
-          <input v-model="rangeDraft.from" type="datetime-local" step="60" :max="rangeDraft.to" @input="onRangeInput('from')" @change="load()" />
+          <input v-model="rangeDraft.from" type="datetime-local" :step="rangeStep" :max="rangeDraft.to" @input="onRangeInput('from')" @change="load()" />
         </label>
         <span class="report-range-sep">—</span>
         <label class="report-range-field">
           <span>结束</span>
-          <input v-model="rangeDraft.to" type="datetime-local" step="60" :min="rangeDraft.from" :max="maxDatetimeLocal" @input="onRangeInput('to')" @change="load()" />
+          <input v-model="rangeDraft.to" type="datetime-local" :step="rangeStep" :min="rangeDraft.from" :max="maxDatetimeLocal" @input="onRangeInput('to')" @change="load()" />
         </label>
       </div>
       <div class="report-range-hint">
@@ -915,3 +922,9 @@ onBeforeUnmount(() => {
     </template>
   </section>
 </template>
+
+<style scoped>
+@media (min-width: 641px) {
+  .report-range-field input[step="0.001"] { width: 246px; max-width: 100%; }
+}
+</style>

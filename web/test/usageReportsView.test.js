@@ -284,6 +284,46 @@ describe('usage reports layout and contracts', () => {
     })
   }
 
+  for (const [offset, granularity] of [[345, 'hour'], [-210, 'day']]) {
+    for (const boundary of ['from', 'to']) {
+      it('以偏移 ' + offset + ' 分钟钻取 ' + granularity + ' 桶，编辑 ' + boundary + ' 保留另一端毫秒', async t => {
+        const { api } = await server.ssrLoadModule('/src/api.ts')
+        const midnight = Date.UTC(2026, 0, 5) - offset * 60_000
+        const width = granularity === 'hour' ? 3_600_000 : 86_400_000
+        const from = midnight + 31_123
+        const to = midnight + 3 * width - 1
+        const query = t.mock.method(api, 'getUsageReport', async options => ({ ...report(), granularity, from: options.from, to: options.to }))
+        const published = []
+        const initialState = { from: String(from), to: String(to), timezoneOffsetMinutes: String(offset) }
+        let state
+        await render(report(), value => { state = value }, { initialState, onStateChange: value => published.push(value) })
+        await state.load()
+        state.chartIndex.value = 0
+        state.selectChartBucket()
+        await flush()
+        const end = midnight + width - 1
+        assert.deepEqual(state.exactRange.value, { from, to: end })
+        assert.deepEqual(state.rangeDraft.value, {
+          from: '2026-01-05T00:00:31.123',
+          to: granularity === 'hour' ? '2026-01-05T00:59:59.999' : '2026-01-05T23:59:59.999',
+        })
+        const restored = await render(state.report.value, () => {}, { initialState: published.at(-1) })
+        const inputs = [...restored.querySelectorAll('input[type="datetime-local"]')]
+        assert.deepEqual(inputs.map(input => input.value), [state.rangeDraft.value.from, state.rangeDraft.value.to])
+        assert.ok(inputs.every(input => input.step === '0.001' && !input.validity.stepMismatch))
+        state.rangeDraft.value[boundary] = '2026-01-05T00:15:42.789'
+        state.onRangeInput(boundary)
+        await state.load()
+        const expected = { from, to: end, [boundary]: midnight + 15 * 60_000 + 42_789 }
+        assert.deepEqual(state.exactRange.value, expected)
+        const main = query.mock.calls.filter(call => !call.arguments[0].summaryOnly).at(-1).arguments[0]
+        assert.deepEqual({ from: main.from, to: main.to }, expected)
+        assert.equal(published.at(-1).from, String(expected.from))
+        assert.equal(published.at(-1).to, String(expected.to))
+      })
+    }
+  }
+
   it('切换预设后共享链接、筛选、日志和下钻均沿用本次查询的毫秒区间', async t => {
     const { api } = await server.ssrLoadModule('/src/api.ts')
     const events = []
@@ -327,7 +367,7 @@ describe('usage reports layout and contracts', () => {
     assert.equal(events.at(-1).preset, '')
     assert.equal(events.at(-1).from, String(range.from))
     assert.equal(events.at(-1).to, String(Date.UTC(2026, 0, 4, 11) - 1))
-    assert.equal(state.rangeDraft.value.to, '2026-01-04T10:59')
+    assert.equal(state.rangeDraft.value.to, '2026-01-04T10:59:59.999')
   })
 
   it('预设并发与失败保持已发布链接，重试复用失败区间，主动刷新才滚动', async t => {

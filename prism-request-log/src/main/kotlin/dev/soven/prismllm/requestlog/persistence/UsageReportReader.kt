@@ -157,7 +157,8 @@ internal class UsageReportReader(
                 when grouping(upstream_model) = 0 then 'MODEL'
                 when grouping(channel_key_id) = 0 then 'CHANNEL_KEY'
                 when grouping(protocol) = 0 then 'PROTOCOL'
-                else 'ERROR' end as dimension,
+                when grouping(report_error) = 0 then 'ERROR'
+            end as dimension,
                 coalesce(client_key_id, channel_id, upstream_model, channel_key_id, protocol, report_error) as group_id,
                 case
                     when grouping(client_key_id) = 0 then any_value(nullif(client_key_name, ''))
@@ -175,7 +176,7 @@ internal class UsageReportReader(
                 from request_logs where ${filter.sql}
             ) as filtered
             group by grouping sets ((client_key_id), (channel_id), (upstream_model), (channel_key_id), (protocol), (report_error))
-            having grouping(report_error) = 1 or report_error is not null
+            having not (grouping(report_error) = 0 and report_error is null)
         """.trimIndent()
         val rows = mutableMapOf<Dimension, MutableList<DimensionRow>>()
         transaction.exec(sql, filter.args) { result ->

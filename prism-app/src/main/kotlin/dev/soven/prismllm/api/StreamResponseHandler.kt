@@ -252,7 +252,7 @@ internal suspend fun proxyStream(
                                                 } ?: break
                                                 val frame = StreamFrame(next, upstreamProtocol, retryAfter)
                                                 frame.recordMetadata(state)
-                                                if (upstreamProtocol == GatewayProtocol.CHAT_COMPLETIONS) {
+                                                if (upstreamProtocol == GatewayProtocol.CHAT_COMPLETIONS && state.streamError == null) {
                                                     frame.error?.let(state::markChatFailed)
                                                 }
                                                 if (!forward(frame)) break
@@ -412,12 +412,15 @@ private suspend fun UpstreamSseReader.captureChatTail(
             } catch (_: IOException) {
                 break
             } ?: break
-            frame.event?.json?.let { state.recordStreamMetadata(it, GatewayProtocol.CHAT_COMPLETIONS) }
             remainingBytes -= frame.raw.utf8Size() + if (frame.separator) 2 else 1
             if (remainingBytes < 0) break
             body?.appendLine(frame.raw)
             if (frame.separator) body?.appendLine()
-            if (frame.event?.payload == "[DONE]") break
+            val event = frame.event ?: continue
+            if (event.payload == "[DONE]") break
+            // Chat 失败已确定。后续错误或完成帧仅采纳其上报的 usage，不覆盖原始错误、模型或客户端结果。
+            val usage = event.json?.let(UsageParser::fromJson) ?: continue
+            state.recordStreamUsage(usage, GatewayProtocol.CHAT_COMPLETIONS)
         }
     }
 }
@@ -430,10 +433,12 @@ private fun ProxyState.recordStreamMetadata(json: JsonObject, protocol: GatewayP
         GatewayProtocol.MESSAGES -> UsageParser.fromAnthropicJson(json)
         GatewayProtocol.GEMINI -> UsageParser.fromGeminiJson(json)
     }
-    if (reported != null) {
-        attemptUsage = attemptUsage?.mergeWith(reported, protocol) ?: reported
-        liveTrace?.updateUsage(addUsage(usage, attemptUsage))
-    }
+    if (reported != null) recordStreamUsage(reported, protocol)
+}
+
+private fun ProxyState.recordStreamUsage(reported: Usage, protocol: GatewayProtocol) {
+    attemptUsage = attemptUsage?.mergeWith(reported, protocol) ?: reported
+    liveTrace?.updateUsage(addUsage(usage, attemptUsage))
 }
 
 /** 元数据与终态按完整事件判断，原生转发使用原文。 */

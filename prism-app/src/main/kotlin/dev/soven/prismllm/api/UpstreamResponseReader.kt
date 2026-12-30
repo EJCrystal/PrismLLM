@@ -75,8 +75,8 @@ internal class UpstreamSseReader(
     private val lineLimit: Int,
     private val eventLimit: Int,
 ) {
-    private val data = SseEventBuffer(eventLimit)
     private val rawLimit = eventLimit.toLong() + lineLimit
+    private val data = SseEventBuffer(eventLimit, rawLimit)
     private var pendingDataLine: String? = null
     private var pendingFields: RawLines? = null
 
@@ -124,12 +124,12 @@ internal class UpstreamSseReader(
                 }
                 line = readLine(idleTimeoutMs)
             }
+            if (fields != null) raw.add(fields.toString())
+            val complete = data.finish()
+            return Frame(raw.toString(), complete, separator = line != null || complete != null)
         } catch (_: SseEventTooLargeException) {
             throw eventTooLarge()
         }
-        if (fields != null) raw.add(fields.toString())
-        val complete = data.finish()
-        return Frame(raw.toString(), complete, separator = line != null || complete != null)
     }
 
     /** 单行事件复用原字符串，多行事件按 UTF-8 字节计入字段名与换行。 */

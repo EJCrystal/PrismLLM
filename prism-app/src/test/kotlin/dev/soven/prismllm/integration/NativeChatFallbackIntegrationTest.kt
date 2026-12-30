@@ -11,6 +11,7 @@ import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.fake.FakeUpstream
 import dev.soven.prismllm.pricing.domain.PricingMode
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
+import dev.soven.prismllm.resilience.FailureKind
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
 import io.ktor.client.HttpClient
@@ -46,8 +47,14 @@ class NativeChatFallbackIntegrationTest : GatewayIntegrationTestBase() {
     @Test
     fun messagesConversionSettlesTrailingUsageAfterCommittedError() = checkConvertedChatError(afterContent = true)
 
-    private fun checkConvertedChatError(afterContent: Boolean) = runBlocking {
-        val scenario = if (afterContent) "chat-error-with-usage-after-content" else "chat-error-with-usage"
+    @Test
+    fun convertedChatErrorKeepsFirstFailureAndOnlyTakesUsageBeforeDone() =
+        checkConvertedChatError(afterContent = false, scenario = "chat-error-mixed-tail")
+
+    private fun checkConvertedChatError(
+        afterContent: Boolean,
+        scenario: String = if (afterContent) "chat-error-with-usage-after-content" else "chat-error-with-usage",
+    ) = runBlocking {
         val primary = dailyChannel("primary", scenario, requestLimit = 10)
         if (afterContent) pinModelChannels("m1", primary, dailyChannel("backup", "ok", requestLimit = 10))
         createPrice(primary, "m1", input = "10", output = "20")
@@ -63,6 +70,8 @@ class NativeChatFallbackIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, response.status, body)
             assertEquals(afterContent, body.contains("Hel"), body)
             assertEquals(1, body.lineSequence().count { it == "event: error" }, body)
+            assertTrue(body.contains("upstream down"), body)
+            assertFalse(body.contains("rate limited") || body.contains("response.completed"), body)
             assertFalse(body.contains("message_stop"), body)
             assertFalse(body.contains("[DONE]"), body)
             assertEquals(listOf(scenario), fake.requests.map { it.scenario })
@@ -71,7 +80,10 @@ class NativeChatFallbackIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("chat_failed", log.errorCode)
             assertEquals(9L, log.totalTokens)
             assertEquals(cost, log.costAmount)
-            assertEquals(9L, log.attempts.single().billing?.totalTokens)
+            val attempt = log.attempts.single()
+            assertEquals("upstream_down", attempt.upstreamErrorCode)
+            assertNull(attempt.upstreamReportedModel)
+            assertEquals(9L, attempt.billing?.totalTokens)
             assertSingleCharge(primary, cost)
         }
     }
@@ -195,6 +207,33 @@ class NativeChatFallbackIntegrationTest : GatewayIntegrationTestBase() {
             val log = awaitRequestLog()
             assertEquals(9L, log.totalTokens)
             assertFalse(log.attempts.single().committed)
+        }
+    }
+
+    @Test
+    fun cooldownFallbackFailureSupersedesTheBufferedChatResponse() = runBlocking {
+        // 保留一次尝试预算，覆盖两个候选池自然耗尽的分支。
+        app.close()
+        app = GatewayApplication(config(maxAttempts = 3))
+        val primary = createChannel("primary", "chat-error-with-usage")
+        val cooled = createChannel("cooled", "429-retry-after")
+        pinModelChannels("m1", primary, cooled)
+        val permit = app.candidateCooldown.forceAcquire(cooled.id, cooled.keys.single().id, "m1")
+        app.candidateCooldown.recordFailure(permit, FailureKind.RATE_LIMITED, retryAfterMs = 60_000)
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.chat(key, stream = true)
+            val body = response.bodyAsText()
+            assertEquals(HttpStatusCode.TooManyRequests, response.status, body)
+            assertEquals("1", response.headers[HttpHeaders.RetryAfter])
+            assertFalse(body.contains("vendor_marker"))
+            assertEquals(listOf("chat-error-with-usage", "429-retry-after"), fake.requests.map { it.scenario })
+            val log = awaitRequestLog()
+            assertEquals(cooled.id, log.channelId)
+            assertEquals(listOf(200, 429), log.attempts.map { it.statusCode })
+            assertEquals("rate_limit_exceeded", log.attempts.last().upstreamErrorCode)
+            assertEquals(9L, log.totalTokens)
         }
     }
 

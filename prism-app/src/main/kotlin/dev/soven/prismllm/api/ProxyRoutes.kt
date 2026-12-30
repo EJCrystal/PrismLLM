@@ -897,17 +897,18 @@ internal suspend fun handleProxyRequest(
             trace.configureCooldownFallback(fallbackCandidates, fullSchedule.scores, scoreSampledAt, availability.preferredChannelIds)
             if (tryCandidates(fallbackCandidates, failOpen = true)) return
         }
-        // 备用候选可能全在本地被跳过。此时只补交最后一次真实调用的原生响应，不重复结算。
-        val chatBody = state.retryChatBody
-        val chatError = lastError
-        if (chatBody != null && chatError != null && !state.committed && !call.response.isCommitted) {
+        // 只有与最后一次异常对应的响应正文可交付，本地跳过保留它，后续上游错误必须替换它。
+        val finalError = lastError
+        if (finalError != null) {
+            val chatBody = state.pendingChatResponse?.takeIf { it.error === finalError }?.body
+            if (chatBody == null || state.committed || call.response.isCommitted) throw finalError
             currentCoroutineContext().ensureActive()
             val attempt = checkNotNull(lastAttempt)
             statusCode = checkNotNull(attempt.statusCode)
             val contentType = if (stream) ContentType.Text.EventStream else ContentType.Application.Json
             try {
                 withTimeout(remainingMs(deadlineNanos)) {
-                    state.markChatFailed(chatError)
+                    state.markChatFailed(finalError)
                     state.committed = true
                     call.respondText(chatBody, contentType, HttpStatusCode.fromValue(statusCode))
                     if (stream) state.liveTrace?.streamProgress(chatBody.utf8Size())
@@ -922,17 +923,13 @@ internal suspend fun handleProxyRequest(
             state.liveTrace?.attemptFinished(delivered, state.usage)
             return
         }
-        if (lastError == null && keyOutcomePending) {
+        if (keyOutcomePending) {
             throw serviceUnavailable("key_outcome_pending", "密钥结果待确认，请稍后重试", 1000)
         }
-        if (lastError == null && quotaSettlementPending) {
+        if (quotaSettlementPending) {
             throw serviceUnavailable("quota_settlement_pending", "用量结算正在恢复，请稍后重试")
         }
-        if (
-            lastError == null &&
-            rateLimitRetryAfterMs != null &&
-            rateLimitedCandidates.containsAll(candidates)
-        ) {
+        if (rateLimitRetryAfterMs != null && rateLimitedCandidates.containsAll(candidates)) {
             throw GatewayError(
                 HttpStatusCode.TooManyRequests,
                 "upstream_key_rate_limit_exceeded",
@@ -947,7 +944,7 @@ internal suspend fun handleProxyRequest(
                 retryAfterMs = rateLimitRetryAfterMs,
             )
         }
-        throw lastError ?: conversionError?.let { e ->
+        throw conversionError?.let { e ->
             badRequest("protocol_conversion_unsupported", "${e.field}: ${e.message}")
         } ?: GatewayError(
             HttpStatusCode.BadGateway,
@@ -1270,6 +1267,9 @@ private val QUOTA_REJECTION_CODES = setOf(
     "key_rate_limit_exceeded",
 )
 
+/** 候选耗尽时仅交付与最终异常对应的原生响应。正文不进入日志。 */
+internal class PendingChatResponse(val error: GatewayError, val body: String)
+
 internal class ProxyState {
     var systemPromptSettings = SystemPromptSettingsRecord()
     var committed = false
@@ -1285,8 +1285,7 @@ internal class ProxyState {
     /** 本次尝试的上游响应自报模型。 */
     var upstreamReportedModel: String? = null
     var upstreamCallStarted = false
-    /** 仅供当前请求在候选耗尽时交付，不能作为诊断正文写入日志。 */
-    var retryChatBody: String? = null
+    var pendingChatResponse: PendingChatResponse? = null
 
     var streamError: GatewayError? = null
     var hasResponsesJsonOutcome = false
@@ -1302,7 +1301,7 @@ internal class ProxyState {
     fun beginUpstreamCall(candidate: RouteCandidate, protocol: GatewayProtocol) {
         upstreamCallStarted = true
         // 仅在实际发出下一次请求时丢弃上一次的响应，本地预检失败仍可交付。
-        retryChatBody = null
+        pendingChatResponse = null
         liveTrace?.attemptStarted(candidate, protocol.value, usage)
     }
 }

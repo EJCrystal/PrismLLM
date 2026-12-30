@@ -510,11 +510,12 @@ class ChannelRepository(
         write: (UpdateBuilder<*>) -> Unit = {},
     ): Long {
         val revision = locked[Channels.modelMappingRevision] + if (changed) 1L else 0L
-        Channels.update({ Channels.id eq locked[Channels.id] }) {
+        val updated = Channels.update({ (Channels.id eq locked[Channels.id]) and Channels.isCustom() }) {
             write(it)
             if (changed) it[modelMappingRevision] = revision
             it[updatedAt] = now
         }
+        check(updated == 1) { "Expected to update one locked custom channel" }
         return revision
     }
 

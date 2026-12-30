@@ -221,6 +221,13 @@ class FakeUpstream {
                 }
                 return
             }
+            "chat-error-mixed-tail" -> {
+                val tail = "data: $ERROR_500\n\ndata: $ERROR_429\n\n" +
+                    "data: {\"type\":\"response.completed\",\"model\":\"late-model\",\"usage\":$CHAT_USAGE}\n\n" +
+                    "data: [DONE]\n\ndata: {\"usage\":{\"total_tokens\":99}}\n\n"
+                call.respondText(tail, ContentType.Text.EventStream)
+                return
+            }
             "chat-throttled" -> {
                 call.response.header(HttpHeaders.RetryAfter, "20")
                 call.respondBytesWriter(ContentType.Text.EventStream) {
