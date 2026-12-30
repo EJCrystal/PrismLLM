@@ -1,6 +1,6 @@
 import type { ClientKey, ClientKeyRequest } from '../types/api'
-import { normalizeDecimalText } from './decimalInput'
-import { formatTokensCompact } from './format'
+import { normalizeDecimalText, usdUnits } from './decimalInput'
+import { formatTime, formatTokensCompact } from './format'
 
 export interface ClientKeyFormDraft {
   name: string
@@ -49,6 +49,36 @@ export function quotaSummary(key: ClientKey): string {
     quotas.push(`${key.quotaUsage?.currentMinuteRequests ?? 0} / ${key.requestsPerMinute} 次/分钟`)
   }
   return quotas.length ? quotas.join(' · ') : '未设置限额'
+}
+
+/** 基于当前账期已消耗的比例作线性估算，跨夏令时按实际重置时间截断。 */
+export function quotaForecast(key: ClientKey): string {
+  const usage = key.quotaUsage
+  if (!key.enabled || key.revokedAt != null || !usage) return ''
+  const { sampledAt, periodStart, nextResetAt } = usage
+  if (sampledAt == null || periodStart == null || nextResetAt == null || sampledAt >= nextResetAt) return ''
+  const elapsed = sampledAt - periodStart
+  const budgets = [
+    { label: 'Token', used: usage.dailyTokens, limit: key.dailyTokenLimit },
+    { label: '请求', used: usage.dailyRequests, limit: key.dailyRequestLimit },
+    { label: '费用', used: usdUnits(usage.dailyUsdCost), limit: usdUnits(key.dailyUsdLimit) },
+  ]
+  let earliest = Math.min(nextResetAt, key.expiresAt ?? nextResetAt)
+  let hint = ''
+  for (const { label, used, limit } of budgets) {
+    if (limit == null || used == null || (typeof used === 'number' && !Number.isFinite(used))) continue
+    if (used >= limit) return label + '额度已用尽'
+    if (used <= 0 || elapsed < 60_000) continue
+    // 金额按整数单位比较后，再用近似比例估算时间。临界值舍入到 1 时仍有剩余额度。
+    const fraction = Number(used) / Number(limit)
+    const projected = periodStart + elapsed / fraction
+    if (projected < earliest) {
+      earliest = projected
+      const percent = fraction > 0.999 ? '>99.9%' : (fraction * 100).toFixed(1) + '%'
+      hint = label + '已用 ' + percent + '，按本期均速预计 ' + formatTime(projected) + ' 用尽'
+    }
+  }
+  return hint
 }
 
 /** 每日额度重置规则；仅在设置了至少一项每日上限时展示。 */

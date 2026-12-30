@@ -13,6 +13,8 @@ import ProtocolEndpoints from './ProtocolEndpoints.vue'
 import ProtocolIcon from './ProtocolIcon.vue'
 import { vScrollHint } from '../directives/scrollHint'
 import TablePlaceholder from './TablePlaceholder.vue'
+import TableColumnSettings from './TableColumnSettings.vue'
+import { useTableColumns } from '../composables/useTableColumns'
 import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
 import { useAnchoredPanel } from '../composables/useAnchoredPanel'
@@ -42,7 +44,7 @@ import {
   summarizeAttemptTimings,
   summarizeRouteTrace,
 } from '../utils/requestLogDisplay'
-import { requestLogCustomRange, requestLogPresetRange, requestLogTimePresets, shouldOpenRequestLog } from '../utils/requestLogQuery'
+import { logViewState, readLogViewState, requestLogCustomRange, requestLogPresetRange, requestLogTimePresets, shouldOpenRequestLog, type LogPosition } from '../utils/requestLogQuery'
 import { toDatetimeLocalValue } from '../utils/usageReport'
 import {
   formatTime,
@@ -58,40 +60,63 @@ import {
 const props = withDefaults(defineProps<{
   healthFilter?: HealthLogFilter | null
   initialQuery?: string
+  initialState?: Record<string, string>
+  resume?: LogPosition
 }>(), {
   initialQuery: '',
 })
 const emit = defineEmits<{
   'initial-query-applied': []
+  'state-change': [state: Record<string, string>]
+  'channel-health': [channelId: string]
+  'remember': [position: LogPosition]
 }>()
 
-const healthScope = ref(props.healthFilter)
-function attemptFilters(): RequestLogPageOptions {
-  const scope = healthScope.value
-  if (!scope) return {}
-  return { failedAttemptChannel: scope.channelId, attemptError: scope.code, attemptKeyId: scope.keyId,
-    attemptModel: scope.model, logId: scope.logId }
-}
+let currentState = props.initialState ?? {}
+let restoring = Boolean(props.resume || props.healthFilter?.logId || props.initialState?.logId)
+let disposed = false
+const initial = readLogViewState(props.initialState)
+const healthScope = ref(props.healthFilter ?? initial.health ?? null)
+const reportFilters = ref({ clientKeyId: initial.filters.clientKeyId, upstreamModel: initial.filters.upstreamModel,
+  protocol: initial.filters.protocol, errorCode: initial.filters.errorCode })
+const reportLabels = { clientKeyId: '调用方密钥', upstreamModel: '上游模型', protocol: '协议', errorCode: '错误码' }
+const hasReportFilters = computed(() => Object.values(reportFilters.value).some(Boolean))
 const initialRange = props.healthFilter
   ? { from: props.healthFilter.from, to: props.healthFilter.to }
-  : requestLogPresetRange('last24h')
-const appliedFilters = ref<RequestLogPageOptions>({ ...initialRange, ...attemptFilters() })
-const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadMore, setPageSize } = createCursorPager<RequestLog>({
-  fetchPage: (options) => api.listRequestLogs({ ...appliedFilters.value, ...options }),
+  : { from: initial.filters.from, to: initial.filters.to }
+const appliedFilters = ref<RequestLogPageOptions>({ ...initial.filters, ...initialRange })
+// 失败尝试属于历史路径，不能由最终渠道和请求模型的筛选框覆盖。首页、翻页和链接共用同一查询。
+const pageQuery = computed<RequestLogPageOptions>(() => {
+  const attempt = healthScope.value
+  if (!attempt) return appliedFilters.value
+  return {
+    ...appliedFilters.value,
+    failedAttemptChannel: attempt.channelId,
+    attemptModel: attempt.model,
+    attemptKeyId: attempt.keyId,
+    attemptError: attempt.code,
+    logId: attempt.logId,
+  }
 })
-const query = ref('')
-const searchField = ref<'q' | 'requestId' | 'traceId'>('q')
+const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadMore, setPageSize } = createCursorPager<RequestLog>({
+  pageSize: props.resume?.pageSize,
+  fetchPage: (options) => api.listRequestLogs({ ...pageQuery.value, ...options }),
+})
+const query = ref(initial.filters[initial.field] || '')
+const searchField = ref<'q' | 'requestId' | 'traceId'>(initial.field)
 const searchPlaceholders = {
-  q: '搜索请求 ID、推理模式、错误信息、IP、UA 等',
+  q: '请求 ID、模型或错误',
   requestId: '输入完整请求 ID',
   traceId: '输入完整 Trace ID',
 }
-const channelFilter = ref('')
-const modelFilter = ref('')
-const statusFilter = ref('')
-const outcomeFilter = ref<NonNullable<RequestLogPageOptions['outcome']>>('')
-const timePreset = ref(props.healthFilter ? 'custom' : 'last24h')
-const rangeDraft = ref({ from: toDatetimeLocalValue(initialRange.from!), to: toDatetimeLocalValue(initialRange.to!) })
+const channelFilter = ref(initial.filters.channelId || '')
+const modelFilter = ref(initial.filters.model || '')
+const statusFilter = ref(initial.filters.httpStatus || '')
+const outcomeFilter = ref<NonNullable<RequestLogPageOptions['outcome']>>(initial.filters.outcome || '')
+const timePreset = ref(props.healthFilter ? 'custom' : initial.preset)
+const rangeDraft = ref({ from: toDatetimeLocalValue(initialRange.from ?? Date.now() - 86_400_000), to: toDatetimeLocalValue((initialRange.to ?? Date.now()) - 1) })
+const mobileFilters = ref(false)
+const activeFilterCount = computed(() => [channelFilter.value, modelFilter.value, statusFilter.value, outcomeFilter.value].filter(Boolean).length)
 const rangeError = ref('')
 const filterOptions = ref<RequestLogFilterOptions>({ channels: [], models: [], statuses: [] })
 const optionsError = ref('')
@@ -163,8 +188,18 @@ async function applyFilters() {
   clearTimeout(searchTimer)
   closeDetail()
   renewRange()
-  appliedFilters.value = { ...attemptFilters(), from: appliedFilters.value.from, to: appliedFilters.value.to, [searchField.value]: query.value.trim(), channelId: channelFilter.value,
-    model: modelFilter.value, httpStatus: statusFilter.value, outcome: outcomeFilter.value }
+  appliedFilters.value = {
+    ...reportFilters.value,
+    from: appliedFilters.value.from,
+    to: appliedFilters.value.to,
+    [searchField.value]: query.value.trim(),
+    channelId: channelFilter.value,
+    model: modelFilter.value,
+    httpStatus: statusFilter.value,
+    outcome: outcomeFilter.value,
+  }
+  currentState = logViewState(pageQuery.value, timePreset.value, healthScope.value?.channelName)
+  emit('state-change', currentState)
   logs.value = []
   hasMore.value = false
   void refreshOptions()
@@ -210,9 +245,10 @@ const { connected: realtimeConnected, active: realtimeActive } = useAdminEvents(
 const listRefreshMs = computed(() => realtimeEnabled.value ? (realtimeActive.value ? (realtimeConnected.value ? 30_000 : 5_000) : 0) : autoRefreshInterval.value)
 const autoRefreshing = ref(false)
 const { anchor: refreshMenuAnchor, panelStyle: refreshMenuStyle, place: placeRefreshMenu } = useAnchoredPanel(220, 300)
-const hasFilters = computed(() => Boolean(healthScope.value || searchField.value !== 'q' || query.value || channelFilter.value || modelFilter.value || statusFilter.value || outcomeFilter.value || timePreset.value !== 'last24h'))
+const hasFilters = computed(() => Boolean(healthScope.value || hasReportFilters.value || searchField.value !== 'q' || query.value || activeFilterCount.value || timePreset.value !== 'last24h'))
 function clearFilters() {
   healthScope.value = null
+  reportFilters.value = { clientKeyId: undefined, upstreamModel: undefined, protocol: undefined, errorCode: undefined }
   searchField.value = 'q'
   query.value = ''
   channelFilter.value = ''
@@ -225,43 +261,26 @@ function clearFilters() {
   clearTimeout(filterTimer)
   filterTimer = setTimeout(() => { void applyFilters() }, 0)
 }
-type LogColumnId = 'time' | 'request' | 'model' | 'channel' | 'clientIp' | 'clientUa' | 'status' | 'latency' | 'usage' | 'cost'
-const logColumns: Array<{ id: LogColumnId; label: string }> = [
-  { id: 'time', label: '时间' },
-  { id: 'request', label: '请求 ID' },
-  { id: 'model', label: '请求模型' },
-  { id: 'channel', label: '渠道与上游模型' },
-  { id: 'clientIp', label: '来源 IP' },
-  { id: 'clientUa', label: 'User-Agent' },
-  { id: 'status', label: '状态与错误' },
-  { id: 'latency', label: '耗时' },
-  { id: 'usage', label: 'Token 用量' },
-  { id: 'cost', label: '费用' },
-]
-const defaultLogColumns: Record<LogColumnId, boolean> = { time: true, request: true, model: true, channel: true, clientIp: false, clientUa: false, status: true, latency: true, usage: true, cost: true }
-function readLogColumns(): Record<LogColumnId, boolean> {
-  try {
-    const raw = localStorage.getItem('prism-llm.logs.columns') ?? localStorage.getItem('llm-gateway.logs.columns')
-    const parsed = JSON.parse(raw || '{}')
-    return Object.fromEntries(logColumns.map(({ id }) => [id, typeof parsed[id] === 'boolean' ? parsed[id] : defaultLogColumns[id]])) as Record<LogColumnId, boolean>
-  } catch {
-    return { ...defaultLogColumns }
-  }
-}
+const logColumns = useTableColumns('prism-llm.logs', [
+  { id: 'time', label: '时间', width: 104, min: 88, max: 240 },
+  { id: 'request', label: '请求 ID', width: 124, min: 96 },
+  { id: 'model', label: '请求模型', width: 156, min: 144 },
+  { id: 'channel', label: '渠道与上游模型', width: 158, min: 120 },
+  { id: 'clientIp', label: '来源 IP', width: 132, min: 96, hidden: true },
+  { id: 'clientUa', label: 'User-Agent', width: 180, min: 104, hidden: true },
+  { id: 'status', label: '状态与错误', width: 116, min: 112 },
+  { id: 'latency', label: '耗时', width: 110, min: 110 },
+  { id: 'usage', label: 'Token 用量', width: 170, min: 150 },
+  { id: 'cost', label: '费用', width: 80 },
+], 64, 'llm-gateway.logs.columns')
+const visibleColumns = logColumns.visibility
 function readLogDensity(): 'comfortable' | 'compact' {
   try {
     const raw = localStorage.getItem('prism-llm.logs.density') ?? localStorage.getItem('llm-gateway.logs.density')
     return raw === 'compact' ? 'compact' : 'comfortable'
   } catch { return 'comfortable' }
 }
-const visibleLogColumns = ref<Record<LogColumnId, boolean>>(readLogColumns())
 const logDensity = ref<'comfortable' | 'compact'>(readLogDensity())
-function logColumnVisible(id: LogColumnId): boolean { return visibleLogColumns.value[id] }
-function toggleLogColumn(id: LogColumnId): void {
-  if (visibleLogColumns.value[id] && Object.values(visibleLogColumns.value).filter(Boolean).length <= 1) return
-  visibleLogColumns.value[id] = !visibleLogColumns.value[id]
-  try { localStorage.setItem('prism-llm.logs.columns', JSON.stringify(visibleLogColumns.value)) } catch { /* ignore storage failures */ }
-}
 function setLogDensity(value: 'comfortable' | 'compact'): void {
   logDensity.value = value
   try { localStorage.setItem('prism-llm.logs.density', value) } catch { /* ignore storage failures */ }
@@ -405,11 +424,11 @@ const averageLatency = computed(() => {
   return formatDuration(total / logs.value.length)
 })
 
-async function reloadCurrentRange(refreshOptionsAfterLoad = true, forceOptions = false): Promise<boolean> {
+async function reloadCurrentRange(refreshOptionsAfterLoad = true, forceOptions = false, background = false): Promise<boolean> {
   const previousFilters = appliedFilters.value
   renewRange()
   const requestedFilters = appliedFilters.value
-  const loaded = await load()
+  const loaded = await load(background ? () => !logReadingPaused() : undefined)
   if (appliedFilters.value !== requestedFilters) return false
   if (!loaded) appliedFilters.value = previousFilters
   else if (refreshOptionsAfterLoad) await refreshOptions(forceOptions)
@@ -429,37 +448,22 @@ async function refresh() {
 async function autoRefresh(): Promise<void> {
   autoRefreshing.value = true
   try {
-    await reloadCurrentRange()
+    await reloadCurrentRange(true, false, true)
   } finally {
     autoRefreshing.value = false
   }
 }
 
 function logReadingPaused(): boolean {
-  return Boolean(selected.value) || logs.value.length > pageSize.value || (tableScroll.value?.scrollTop ?? 0) > 0 || (cardScroll.value?.scrollTop ?? 0) > 0
+  return restoring || disposed || Boolean(selected.value) || logs.value.length > pageSize.value || (tableScroll.value?.scrollTop ?? 0) > 0 || (cardScroll.value?.scrollTop ?? 0) > 0
 }
 
 async function flushRealtimeLogs(): Promise<void> {
   if (!pendingLogs.value || !realtimeEnabled.value || document.hidden || loading.value || loadingMore.value || autoRefreshing.value || logReadingPaused()) return
-  const previousFilters = appliedFilters.value
-  const previousLogs = logs.value
-  const previousHasMore = hasMore.value
-  const previousError = error.value
   pendingLogs.value = false
   autoRefreshing.value = true
   try {
-    const loaded = await reloadCurrentRange(false)
-    if (!loaded) {
-      pendingLogs.value = true
-      return
-    }
-    if (logReadingPaused()) {
-      appliedFilters.value = previousFilters
-      logs.value = previousLogs
-      hasMore.value = previousHasMore
-      error.value = previousError
-      pendingLogs.value = true
-    }
+    if (!await reloadCurrentRange(false, false, true)) pendingLogs.value = true
   } finally {
     autoRefreshing.value = false
   }
@@ -619,6 +623,33 @@ watch([selected, wideLayout], async ([value, wide], _previous, onCleanup) => {
   if (selected.value && !wideLayout.value && detailDialog.value && !detailDialog.value.contains(document.activeElement)) detailDialog.value.focus()
 })
 
+async function loadInitialLogs(resume?: LogPosition) {
+  const target = resume ? resume.selected : healthScope.value?.logId
+  const original = appliedFilters.value
+  const originalPageSize = pageSize.value
+  const current = () => !disposed && original === appliedFilters.value && originalPageSize === pageSize.value
+  if (!await load()) return
+
+  // 离开期间新增的日志可能将选中项挤到后页。恢复原有记录数后仅再向旧 ID 查两页，避免清理过的记录触发全表翻页。
+  let extraPages = 2
+  while (resume && current() && hasMore.value && !selected.value) {
+    const cursor = logs.value.at(-1)?.id
+    if (cursor == null) break
+    if (logs.value.length >= resume.count) {
+      if (target == null || cursor <= target || extraPages === 0) break
+      extraPages--
+    }
+    if (!await loadMore() || (logs.value.at(-1)?.id ?? cursor) >= cursor) break
+  }
+  if (!current() || selected.value) return
+  if (target) selected.value = logs.value.find(log => log.id === target) ?? null
+  await nextTick()
+  if (resume && current()) {
+    tableScroll.value?.scrollTo({ top: resume.top })
+    cardScroll.value?.scrollTo({ top: resume.top })
+  }
+}
+
 function updateLayout() { wideLayout.value = mediaQuery?.matches ?? false }
 onMounted(() => {
   mediaQuery = window.matchMedia('(min-width: 1200px)')
@@ -626,12 +657,12 @@ onMounted(() => {
   mediaQuery.addEventListener('change', updateLayout)
   applyInitialQuery(props.initialQuery)
   void refreshOptions()
-  const target = healthScope.value?.logId
-  void load().then(() => {
-    if (target && target === healthScope.value?.logId && logs.value[0]?.id === target) selected.value = logs.value[0]
-  })
+  void loadInitialLogs(props.resume).finally(() => { restoring = false })
 })
 onBeforeUnmount(() => {
+  disposed = true
+  emit('remember', { state: currentState, top: Math.max(tableScroll.value?.scrollTop ?? 0, cardScroll.value?.scrollTop ?? 0),
+    count: logs.value.length, pageSize: pageSize.value, selected: selected.value?.id })
   clearTimeout(searchTimer)
   clearTimeout(filterTimer)
   optionsGeneration++
@@ -652,8 +683,8 @@ function forwardingLabel(mode: string) {
     <div class="logs-overview">
       <dl class="list-summary logs-summary" aria-label="当前查询已加载日志统计">
         <div><dt>已加载</dt><dd>{{ logs.length }}</dd></div>
-        <div><dt>异常响应</dt><dd><button type="button" class="log-summary-filter" :class="errorCount ? 'text-danger' : 'text-success'" :aria-pressed="outcomeFilter === 'abnormal'" title="筛选失败、取消或断开的请求，包含 HTTP 200 流式失败" @click="outcomeFilter = outcomeFilter === 'abnormal' ? '' : 'abnormal'">{{ errorCount }}</button></dd></div>
-        <div><dt>平均总耗时</dt><dd title="当前已加载记录的简单平均">{{ averageLatency }}</dd></div>
+        <div><dt>异常<span class="logs-wide-label">响应</span></dt><dd><button type="button" class="log-summary-filter" :class="errorCount ? 'text-danger' : 'text-success'" :aria-pressed="outcomeFilter === 'abnormal'" title="筛选失败、取消或断开的请求，包含 HTTP 200 流式失败" @click="outcomeFilter = outcomeFilter === 'abnormal' ? '' : 'abnormal'">{{ errorCount }}</button></dd></div>
+        <div><dt>平均<span class="logs-wide-label">总耗时</span></dt><dd title="当前已加载记录的简单平均">{{ averageLatency }}</dd></div>
       </dl>
       <div class="logs-toolbar-meta logs-page-actions">
         <Menu as="div" class="logs-refresh-menu">
@@ -680,21 +711,16 @@ function forwardingLabel(mode: string) {
             </MenuItems>
           </Teleport>
         </Menu>
-        <button v-if="pendingLogs && realtimeEnabled" type="button" class="button ghost" :disabled="loading || loadingMore" @click="refresh">有新日志，点击刷新</button>
+        <button v-if="pendingLogs && realtimeEnabled" type="button" class="button ghost logs-new" :disabled="loading || loadingMore" @click="refresh">有新日志<span class="logs-wide-label">，点击刷新</span></button>
         <span v-if="selected && autoRefreshInterval" class="logs-refresh-paused muted small" role="status">查看详情时暂停自动刷新</span>
-        <details class="table-view-menu logs-table-settings" v-if="!selected">
-          <summary class="button ghost"><Icon name="sliders" :size="16" /> 表格视图</summary>
-          <div class="table-view-popover">
-            <strong>显示列</strong>
-            <label v-for="column in logColumns" :key="column.id"><input type="checkbox" :checked="logColumnVisible(column.id)" @change="toggleLogColumn(column.id)" /> {{ column.label }}</label>
-            <div class="table-view-divider"></div>
-            <strong>行密度</strong>
-            <div class="density-switch" role="group" aria-label="日志行密度">
-              <button type="button" :class="{ active: logDensity === 'comfortable' }" @click="setLogDensity('comfortable')">舒适</button>
-              <button type="button" :class="{ active: logDensity === 'compact' }" @click="setLogDensity('compact')">紧凑</button>
-            </div>
+        <TableColumnSettings v-if="!selected" class="logs-table-settings" :settings="logColumns">
+          <div class="table-view-divider"></div>
+          <strong>行密度</strong>
+          <div class="density-switch" role="group" aria-label="日志行密度">
+            <button type="button" :class="{ active: logDensity === 'comfortable' }" :aria-pressed="logDensity === 'comfortable'" @click="setLogDensity('comfortable')">舒适</button>
+            <button type="button" :class="{ active: logDensity === 'compact' }" :aria-pressed="logDensity === 'compact'" @click="setLogDensity('compact')">紧凑</button>
           </div>
-        </details>
+        </TableColumnSettings>
       </div>
     </div>
 
@@ -703,7 +729,7 @@ function forwardingLabel(mode: string) {
 
     <div class="logs-workspace" :class="{ 'has-detail': selected }">
     <div class="panel table-panel">
-      <div class="table-toolbar logs-toolbar">
+      <div class="table-toolbar logs-toolbar" :class="{ 'filters-open': mobileFilters }">
         <div class="logs-search-group">
           <select v-model="searchField" class="logs-search-field" aria-label="日志搜索方式">
             <option value="q">关键词</option>
@@ -727,9 +753,20 @@ function forwardingLabel(mode: string) {
           失败尝试 · {{ [healthScope.channelName, healthScope.model, healthScope.code, healthScope.keyId, healthScope.logId].filter(Boolean).join(' / ') }}
           <span aria-label="移除尝试筛选">×</span>
         </button>
+        <div v-if="hasReportFilters" class="log-report-chips">
+          <template v-for="(label, key) in reportLabels" :key="key">
+            <button v-if="reportFilters[key]" type="button" class="button ghost mini" @click="reportFilters[key] = undefined; applyFilters()">
+              {{ label }} · {{ reportFilters[key] }} <span :aria-label="'移除' + label + '筛选'">×</span>
+            </button>
+          </template>
+        </div>
         <div class="logs-filter-controls" role="group" aria-label="请求日志筛选">
           <span class="logs-filter-label" aria-hidden="true">筛选</span>
-          <FilterSelect v-model="timePreset" label="时间范围" default-value="__none__" :clearable="false" :options="requestLogTimePresets" />
+          <FilterSelect v-model="timePreset" class="logs-time-filter" label="时间范围" default-value="__none__" :clearable="false" :options="requestLogTimePresets" @update:model-value="mobileFilters = $event === 'custom'" />
+          <button type="button" class="button ghost logs-mobile-tool" :aria-pressed="outcomeFilter === 'abnormal'" @click="outcomeFilter = outcomeFilter === 'abnormal' ? '' : 'abnormal'">只看异常</button>
+          <button type="button" class="button ghost logs-mobile-tool logs-filter-toggle" :aria-expanded="mobileFilters" @click="mobileFilters = !mobileFilters">
+            <Icon name="sliders" :size="15" />{{ mobileFilters ? '收起' : '筛选' }}<span v-if="activeFilterCount">{{ activeFilterCount }}</span>
+          </button>
           <FilterSelect v-model="outcomeFilter" label="请求结果" :options="[{ value: '', label: '全部请求结果' }, { value: 'success', label: '成功（无重试）' }, { value: 'recovered', label: '重试成功' }, { value: 'failed', label: '失败' }, { value: 'cancelled', label: '取消或断开' }, { value: 'other', label: '其他结果' }, { value: 'abnormal', label: '异常（失败＋取消）' }]" />
           <FilterSelect v-model="channelFilter" label="渠道" searchable :options="[{ value: '', label: '全部渠道' }, ...channelOptions]" />
           <FilterSelect v-model="modelFilter" label="请求模型" searchable :options="[{ value: '', label: '全部请求模型' }, ...modelOptions]" />
@@ -747,7 +784,7 @@ function forwardingLabel(mode: string) {
       </div>
 
       <TablePlaceholder
-        v-if="(loading && !autoRefreshing) || logs.length === 0"
+        v-if="!error && ((loading && !autoRefreshing) || logs.length === 0)"
         :loading="loading"
         loading-text="正在读取请求日志…"
         :empty="logs.length === 0"
@@ -756,45 +793,49 @@ function forwardingLabel(mode: string) {
         desc="尝试扩大时间范围、清除筛选，或通过网关发起请求。"
       />
       <TablePlaceholder
-        v-else-if="filtered.length === 0"
+        v-else-if="!error && filtered.length === 0"
         :empty="true"
         compact
         title="没有匹配的请求"
         desc="调整关键词或筛选条件，或加载更多记录后重试。"
       />
-      <div v-else ref="tableScroll" v-scroll-hint class="table-scroll table-scroll-paged">
-        <table class="data-table logs-table" :class="`logs-density-${logDensity}`">
+      <div v-else-if="logs.length" ref="tableScroll" v-scroll-hint class="table-scroll table-scroll-paged">
+        <table class="data-table logs-table" :class="`logs-density-${logDensity}`" :style="logColumns.tableStyle">
+          <colgroup>
+            <col v-for="column in logColumns.visibleColumns" :key="column.id" :style="{ width: logColumns.sizes[column.id] + 'px' }" />
+            <col :style="{ width: logColumns.actionsWidth + 'px' }" />
+          </colgroup>
           <thead>
             <tr>
-              <th v-if="logColumnVisible('time')" class="time-col log-col-time">时间</th>
-              <th v-if="logColumnVisible('request')" class="log-col-request">请求 ID</th>
-              <th v-if="logColumnVisible('model')" class="log-col-model">请求模型 / 协议 / 模式</th>
-              <th v-if="logColumnVisible('channel')" class="log-col-channel">渠道 / 上游模型</th>
-              <th v-if="logColumnVisible('clientIp')" class="log-col-client-ip">来源 IP</th>
-              <th v-if="logColumnVisible('clientUa')" class="log-col-client-ua">User-Agent</th>
-              <th v-if="logColumnVisible('status')" class="log-col-status">状态 / 错误</th>
-              <th v-if="logColumnVisible('latency')" class="log-col-latency">总耗时 / 首 token</th>
-              <th v-if="logColumnVisible('usage')" class="log-col-usage">Token 用量</th>
-              <th v-if="logColumnVisible('cost')" class="log-col-cost">费用</th>
+              <th v-if="visibleColumns.time" class="time-col log-col-time">时间</th>
+              <th v-if="visibleColumns.request" class="log-col-request">请求 ID</th>
+              <th v-if="visibleColumns.model" class="log-col-model">请求模型 / 协议 / 模式</th>
+              <th v-if="visibleColumns.channel" class="log-col-channel">渠道 / 上游模型</th>
+              <th v-if="visibleColumns.clientIp" class="log-col-client-ip">来源 IP</th>
+              <th v-if="visibleColumns.clientUa" class="log-col-client-ua">User-Agent</th>
+              <th v-if="visibleColumns.status" class="log-col-status">状态 / 错误</th>
+              <th v-if="visibleColumns.latency" class="log-col-latency">总耗时 / 首 token</th>
+              <th v-if="visibleColumns.usage" class="log-col-usage">Token 用量</th>
+              <th v-if="visibleColumns.cost" class="log-col-cost">费用</th>
               <th class="actions-col"></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="log in filtered" :key="log.requestId" :data-request-id="log.requestId" :class="[requestLogTone(log) ? 'log-row-' + requestLogTone(log) : '', { 'is-selected': selected?.id === log.id }]"
               tabindex="0" :aria-label="log.alias + '，HTTP ' + log.statusCode" @click="openRow(log, $event)" @keydown="openRow(log, $event)">
-              <td v-if="logColumnVisible('time')" class="time-col log-col-time nowrap">
+              <td v-if="visibleColumns.time" class="time-col log-col-time nowrap">
                 <div class="time-cell">
                   <span class="time-clock">{{ formatTime(log.createdAt, { style: 'timeOnly' }) }}</span>
                   <span class="time-date">{{ formatTime(log.createdAt, { style: 'dateOnly' }) }}</span>
                 </div>
               </td>
-              <td v-if="logColumnVisible('request')" class="log-col-request">
+              <td v-if="visibleColumns.request" class="log-col-request">
                 <div class="request-id-cell">
                   <code class="request-id" :title="log.requestId">{{ log.requestId.slice(0, 10) }}…</code>
                   <CopyButton :text="log.requestId" title="复制请求 ID" variant="list" :size="13" />
                 </div>
               </td>
-              <td v-if="logColumnVisible('model')" class="log-col-model">
+              <td v-if="visibleColumns.model" class="log-col-model">
                 <div class="stacked-cell">
                   <strong class="log-model-name" :title="log.alias">{{ log.alias }}</strong>
                   <div class="request-meta request-mode-row log-model-meta">
@@ -814,7 +855,7 @@ function forwardingLabel(mode: string) {
                   </div>
                 </div>
               </td>
-              <td v-if="logColumnVisible('channel')" class="log-col-channel">
+              <td v-if="visibleColumns.channel" class="log-col-channel">
                 <div class="stacked-cell channel-cell">
                   <div class="log-channel-heading">
                     <div class="channel-name-cell" :title="log.channelName || log.channelId || ''">{{ log.channelName || (log.channelId ? log.channelId.slice(0, 8) : '—') }}</div>
@@ -845,14 +886,14 @@ function forwardingLabel(mode: string) {
                   </div>
                 </div>
               </td>
-              <td v-if="logColumnVisible('clientIp')" class="log-col-client-ip">
+              <td v-if="visibleColumns.clientIp" class="log-col-client-ip">
                 <div class="mono small client-ip-line" :title="log.clientIp || '未记录 IP'">{{ log.clientIp || '—' }}</div>
               </td>
-              <td v-if="logColumnVisible('clientUa')" class="log-col-client-ua">
+              <td v-if="visibleColumns.clientUa" class="log-col-client-ua">
                 <div v-if="log.clientUserAgent" class="muted small client-ua-line" :title="log.clientUserAgent">{{ log.clientUserAgent }}</div>
                 <div v-else class="muted small">—</div>
               </td>
-              <td v-if="logColumnVisible('status')" class="log-col-status">
+              <td v-if="visibleColumns.status" class="log-col-status">
                 <div class="stacked-cell">
                   <div class="status-head">
                     <span class="badge" :class="requestLogTone(log) === 'danger' ? 'danger' : requestLogTone(log) === 'warning' ? 'warning' : statusClass(log.statusCode)">{{ log.statusCode }}</span>
@@ -863,7 +904,7 @@ function forwardingLabel(mode: string) {
                   <span v-if="log.errorCode && log.failureStage" class="log-failure-stage">{{ stageLabel(log.failureStage) }}阶段</span>
                 </div>
               </td>
-              <td v-if="logColumnVisible('latency')" class="nowrap log-col-latency">
+              <td v-if="visibleColumns.latency" class="nowrap log-col-latency">
                 <div class="duration-cell">
                   <span class="duration-row is-total">
                     <span class="duration-label">总</span>
@@ -875,7 +916,7 @@ function forwardingLabel(mode: string) {
                   </span>
                 </div>
               </td>
-              <td v-if="logColumnVisible('usage')" class="usage-cell log-col-usage" :class="usageStateClass(log)">
+              <td v-if="visibleColumns.usage" class="usage-cell log-col-usage" :class="usageStateClass(log)">
                 <div class="usage-cell-body">
                   <template v-if="log.usageKnown">
                     <span class="usage-tokens" :title="`总 ${formatTokens(log.totalTokens)} · ${usageDetailTitle(log)}`">
@@ -894,7 +935,7 @@ function forwardingLabel(mode: string) {
                   <span v-else class="usage-state-label">{{ tokenUsageLabel(log) }}</span>
                 </div>
               </td>
-              <td v-if="logColumnVisible('cost')" class="nowrap log-col-cost" :title="costTitle(log)">
+              <td v-if="visibleColumns.cost" class="nowrap log-col-cost" :title="costTitle(log)">
                 <span v-if="log.costAmount != null" class="cost-line log-cost">
                   <span class="cost-amount">{{ formatCostAmount(log) }}</span>
                 </span>
@@ -1072,6 +1113,7 @@ function forwardingLabel(mode: string) {
             </section>
             <section class="detail-card" aria-labelledby="request-route-title">
               <h3 id="request-route-title" class="detail-card-title">路由与渠道</h3>
+              <button v-if="selected.channelId" class="button ghost mini" type="button" @click="emit('channel-health', selected.channelId)">查看提供商健康与冷却</button>
               <div class="detail-grid">
               <div v-if="selected.channelKeyName" class="detail-item">
                 <span>上游密钥</span>

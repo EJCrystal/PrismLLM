@@ -126,6 +126,10 @@ data class RoutingLiveSkipResponse(
 @Serializable
 data class RoutingLiveScoreResponse(
     val total: Double,
+    val quality: Double,
+    val routeWeight: Int,
+    val preferredRank: Int?,
+    val affinityPromoted: Boolean,
     val success: Double,
     val latency: Double,
     val load: Double,

@@ -32,6 +32,32 @@ import java.util.concurrent.atomic.AtomicReference
 @Tag("component")
 class ModelConnectivityTestTest {
     @Test
+    fun adjacentDoneStopsProbeBeforeLateCompletion() {
+        val result = parseResponsesStreamText(
+            """data: {"type":"response.output_text.delta","delta":"partial"}
+                |data: [DONE]
+                |data: {"type":"response.completed","response":{"model":"late","usage":{"total_tokens":99}}}""".trimMargin(),
+        )
+        assertEquals("partial", collectText(result?.get("output_text")))
+        assertEquals(true, result?.get("stream_truncated")?.jsonPrimitive?.boolean)
+        assertNull(result?.get("model"))
+        assertNull(result?.get("usage"))
+    }
+
+    @Test
+    fun firstProbeFailureKeepsItsUsageBeforeAdjacentDoneAndLateSuccess() {
+        val result = parseResponsesStreamText(
+            """event: response.failed
+                |data: {"response":{"error":{"message":"failed"},"usage":{"total_tokens":7}}}
+                |data: [DONE]
+                |data: {"type":"response.completed","response":{"usage":{"total_tokens":99}}}""".trimMargin(),
+        )
+        assertEquals("failed", result?.get("error")?.jsonObject?.get("message")?.jsonPrimitive?.content)
+        assertEquals(7L, extractModelTestUsage(GatewayProtocol.RESPONSES, result)?.total)
+        assertNull(result?.get("stream_truncated"))
+    }
+
+    @Test
     fun consecutiveProbeDataLinesPreserveCompletionAtEof() {
         val result = parseResponsesStreamText(
             """data: {"type":"response.output_text.delta","delta":"OK"}

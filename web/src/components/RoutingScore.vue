@@ -27,9 +27,13 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
       <span v-if="!score.applied" class="routing-score-hint">未参与排序</span>
     </summary>
     <div v-if="expanded" class="routing-score-detail">
-      <p class="routing-score-caption">{{ decision ? '固定为请求调度时的分数，不随刷新改变。' : '按当前指标与在途情况重新采样；仅供比较。' }}</p>
-      <p v-if="score.phase === 'cooldown_fallback'" class="routing-score-note">按完整候选池计算；兜底仅尝试因冷却跳过的候选。</p>
-      <p v-if="!decision" class="routing-score-note">采用管理员全局候选池、最近请求的协议与流式类型；具体调用方的授权范围可能更小。</p>
+      <p v-if="score.quality != null && score.routeWeight != null" class="routing-score-caption">
+        基础分 {{ points(score.quality) }} × 密钥权重 {{ score.routeWeight }}% ≈ {{ points(score.total) }} 分
+      </p>
+      <p v-if="score.preferredRank != null" class="routing-score-note">首选渠道第 {{ score.preferredRank }} 位，同一首选渠道内按加权分排序。</p>
+      <p v-if="decision && score.affinityPromoted" class="routing-score-note">加权分与空闲度均相同，缓存亲和将此密钥提前到首位。</p>
+      <p v-if="score.phase === 'cooldown_fallback'" class="routing-score-note">按完整候选池计算，兜底仅尝试因冷却跳过的候选。</p>
+      <p v-if="!decision" class="routing-score-note">按全局候选池与最近请求的协议、流式类型采样，调用方的授权范围可能更小。</p>
       <div class="routing-score-context">
         <span>{{ score.stream ? '流式 · 首 token 延迟' : '非流式 · 总耗时' }} · {{ score.protocol }}</span>
       </div>
@@ -52,8 +56,8 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
       </dl>
       <p class="routing-score-meta">成功率：{{ sourceLabel(score.successSource) }} · 延迟：{{ sourceLabel(score.latencySource) }}</p>
       <p class="routing-score-meta">历史样本 {{ score.samples }} · 实时样本 {{ score.liveSamples }}<template v-if="score.groupSize > 1"> · {{ score.groupSize }} 个别名取均值，样本数为组内最小值</template></p>
-      <p v-if="score.reason === 'cold_start'" class="routing-score-callout">样本不足：成功率和延迟使用中性值；空闲度仅在质量分相同时用于排序。</p>
-      <p class="routing-score-note">综合评分由成功率和延迟决定，并按该模型的密钥权重缩放；空闲度仅在质量分相同时打破平局。失败后继续尝试下一个可用密钥，已设首选渠道按配置顺序排在前面。</p>
+      <p v-if="score.reason === 'cold_start'" class="routing-score-callout">样本不足，成功率和延迟使用中性值。</p>
+      <p class="routing-score-note">综合评分由成功率和延迟决定，各占 4/7 和 3/7。贡献分已乘密钥权重，同分时优先选择更空闲的密钥。</p>
       <time class="routing-score-time" :datetime="new Date(score.sampledAt).toISOString()">{{ decision ? '决策采样' : '更新于' }} {{ sampledTime(score.sampledAt) }}</time>
     </div>
   </details>

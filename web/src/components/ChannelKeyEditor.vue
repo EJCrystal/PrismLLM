@@ -13,6 +13,7 @@ import type { ChannelEgressProxy, QuotaProvider } from '../types/api'
 
 const props = defineProps<{
   channelKey: ChannelKeyEditorDraft
+  lastKey?: boolean
   modelSyncBlocked?: string
   modelSyncing?: boolean
   concurrent: number
@@ -108,7 +109,7 @@ function addManualModels(): void {
     <div class="channel-key-editor-head">
       <label class="field">
         <span>密钥名称</span>
-        <input v-model="channelKey.name" placeholder="例如 primary" autocomplete="off" />
+        <input :id="'channel-key-name-' + channelKey.localId" v-model="channelKey.name" placeholder="例如 primary" autocomplete="off" />
       </label>
       <div class="channel-key-editor-status">
         <span>状态</span>
@@ -137,6 +138,7 @@ function addManualModels(): void {
     <label class="field">
       <span>上游凭据</span>
       <SecretInput
+        :id="'channel-key-credential-' + channelKey.localId"
         v-model="channelKey.credential"
         :placeholder="channelKey.id ? '留空保持当前凭据' : '输入上游凭据（Bearer Token 或 Anthropic API key）'"
         autocomplete="new-password"
@@ -297,7 +299,8 @@ function addManualModels(): void {
       </div>
     </div>
 
-    <div class="channel-key-editor-danger">
+    <p v-if="lastKey" class="muted small">渠道需保留至少一把密钥。可在上方替换凭据，或在「路由」中停用渠道。</p>
+    <div v-else class="channel-key-editor-danger">
       <button type="button" class="button ghost mini channel-key-delete" @click="emit('remove')">删除密钥</button>
     </div>
   </div>

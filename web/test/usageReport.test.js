@@ -10,6 +10,7 @@ import {
   formatUsageCost,
   usageErrorRate,
   usageErrorDistribution,
+  knownCostShare,
   buildTrendSegments,
   usageDeltaTone,
   usageReportPresetRange,
@@ -43,6 +44,15 @@ describe('usageReport: 用量报表展示', () => {
     assert.equal(formatUsageCost(null), '—')
     assert.equal(formatUsageCost(undefined), '—')
     assert.equal(formatUsageCost('invalid'), '—')
+  })
+
+  it('按已知费用计算占比，不对零费用或未知分母编造比例', () => {
+    assert.equal(knownCostShare('0.25', '0.5'), '50.0%')
+    assert.equal(knownCostShare('0.00001', '1'), '<0.1%')
+    assert.equal(knownCostShare('0', '1'), '0.0%')
+    assert.equal(knownCostShare(null, '1'), '—')
+    assert.equal(knownCostShare('1', null), '—')
+    assert.equal(knownCostShare('1', '0'), '—')
   })
 
   it('无请求桶没有错误率，有请求且无错误才是 0%', () => {
@@ -130,6 +140,17 @@ describe('usageReport: 用量报表展示', () => {
     const exactLocal = toDatetimeLocalValue(exactTimestamp, true)
     assert.equal(exactLocal, '2026-10-29T09:05:31.123')
     assert.equal(fromDatetimeLocalValue(exactLocal), exactTimestamp)
+  })
+
+  it('固定 UTC 偏移时间区间在选择器、自然日与查询时间戳间保持一致', () => {
+    const midnight = Date.UTC(2026, 0, 1) - 8 * 3_600_000
+    const now = midnight + 12 * 3_600_000
+    assert.deepEqual(usageReportPresetRange('today', now, 480), { from: midnight, to: now })
+    assert.deepEqual(usageReportPresetRange('yesterday', now, 480), { from: midnight - 86_400_000, to: midnight - 1 })
+    const time = midnight + 9 * 3_600_000 + 5 * 60_000 + 31_000
+    const localInput = toDatetimeLocalValue(time, true, 480)
+    assert.equal(localInput, '2026-01-01T09:05:31')
+    assert.equal(fromDatetimeLocalValue(localInput, 480), time)
   })
 
   it('趋势钻取保留报表范围与桶范围交集的精确时间戳', () => {

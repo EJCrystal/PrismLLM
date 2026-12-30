@@ -36,7 +36,7 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
   afterEach(() => { Object.assign(api, originalApi) })
   after(async () => { Object.assign(globalThis, originals); await server?.close(); dom.window.close() })
 
-  async function setup() {
+  async function setup(initialProps = {}) {
     api.listQuotaProviders = async () => []
     api.listEgressProxies = async () => []
     await renderToString(createSSRApp({
@@ -45,7 +45,7 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
         state = component.setup(props, context)
         return state
       },
-    }))
+    }, initialProps))
     return state
   }
 
@@ -270,14 +270,65 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
     assert.equal(state.form.protocolBaseUrls.gemini, 'https://anyrouter.top/v1beta')
   })
 
-  it('行内启停不提交协议基础地址，避免旧列表覆盖服务端配置', async () => {
+  it('从日志进入时只打开一次目标提供商健康详情', async () => {
+    const saved = savedChannel()
+    await setup({ initialHealthId: saved.id })
+    mockSaveApis(saved)
+    await state.load('initial')
+    assert.equal(state.healthTarget.value.id, saved.id)
+    state.onCloseHealthModal()
+    await state.load('poll')
+    assert.equal(state.healthTarget.value, null)
+  })
+
+  it('最后一把密钥无法删除，空草稿无法提交并定位到密钥分区', async () => {
     await setup()
-    const saved = savedChannel({ enabled: true })
+    const saved = savedChannel()
+    state.openEdit(saved)
+    state.removeSelectedKey()
+    state.removeKey(0)
+    assert.equal(state.channelKeys.value[0].id, 'key-1')
+    state.addKey()
+    state.removeKey(1)
+    assert.equal(state.channelKeys.value.length, 1)
+    state.channelKeys.value = []
+    let called = false
+    api.updateChannel = async () => { called = true; return saved }
+    state.overrideEditor.value = { getValue: () => ({}), getSnapshot: () => '' }
+    await state.save()
+    assert.equal(called, false)
+    assert.equal(state.activeFormSection.value, 'keys')
+    assert.equal(state.showForm.value, true)
+  })
+
+  it('未保存时切换页面须确认，保存中不能关闭表单', async () => {
+    await setup()
+    state.openEdit(savedChannel())
+    const originalConfirm = window.confirm
+    try {
+      assert.equal(state.canLeave(), true)
+      state.form.name = 'modified'
+      window.confirm = () => false
+      assert.equal(state.canLeave(), false)
+      window.confirm = () => true
+      assert.equal(state.canLeave(), true)
+      state.saving.value = true
+      assert.equal(state.canLeave(), false)
+      state.closeChannelForm()
+      assert.equal(state.showForm.value, true)
+    } finally {
+      window.confirm = originalConfirm
+    }
+  })
+
+  it('行内启停不回传旧列表的地址、协议和鉴权字段', async () => {
+    await setup()
+    const saved = savedChannel({ enabled: true, modelMappingRevision: 9 })
     state.channels.value = [saved]
     state.openEdit(saved)
     await nextTick()
     let request = null
-    api.updateChannel = async (id, body) => {
+    api.updateChannelEnabled = async (id, body) => {
       request = { id, body }
       return { ...saved, enabled: false }
     }
@@ -287,7 +338,6 @@ describe('渠道编辑：按协议覆盖基础地址', () => {
 
     assert.ok(request)
     assert.equal(request.id, 'anyrouter')
-    assert.equal(request.body.enabled, false)
-    assert.equal('protocolBaseUrls' in request.body, false)
+    assert.deepEqual(request.body, { enabled: false, expectedModelMappingRevision: 9 })
   })
 })

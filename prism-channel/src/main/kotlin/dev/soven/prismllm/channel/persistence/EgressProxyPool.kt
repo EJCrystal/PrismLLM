@@ -92,37 +92,55 @@ internal fun lockProxyUrls(ids: Set<String>): Map<String, String> {
     return urls
 }
 
-internal fun saveLegacyProxies(channelId: String, proxies: List<ChannelEgressProxy>, creating: Boolean): Map<String, String> {
+internal data class LegacyProxyChanges(val ids: Map<String, String>, val changed: Boolean)
+
+internal fun saveLegacyProxies(channelId: String, proxies: List<ChannelEgressProxy>, creating: Boolean): LegacyProxyChanges {
+    var changed = false
     val imported = proxies.sortedBy { it.id }.associate { proxy ->
         val current = ChannelEgressProxies.selectAll().where { ChannelEgressProxies.id eq proxy.id }.forUpdate().singleOrNull()
         val id = when {
-            current == null && proxy.id.matches(Regex("[a-zA-Z0-9_-]+")) && insertProxy(proxy, channelId) -> proxy.id
+            current == null && proxy.id.matches(Regex("[a-zA-Z0-9_-]+")) && insertProxy(proxy, channelId) -> {
+                changed = true
+                proxy.id
+            }
             creating || current == null -> {
                 val newId = UUID.randomUUID().toString()
                 val auth = proxy.authentication?.copy(passwordAadId = proxy.authentication.passwordAadId ?: proxy.id)
                 check(insertProxy(proxy.copy(id = newId, authentication = auth), channelId))
+                changed = true
                 newId
+            }
+            current[ChannelEgressProxies.originChannelId] != channelId -> {
+                // 归属只决定旧版配置的编辑权。新绑定由 saveKeys 写入，不能转移共享代理的归属。
+                // 旧客户端首次引用池内代理时可能没有版本号，只允许复用内容一致的记录。
+                val stored = current.toProxy()
+                if (proxy.copy(revision = stored.revision) != stored) {
+                    throw ChannelEgressConfigurationException("共享代理请在系统配置的出口代理池中修改")
+                }
+                proxy.id
             }
             current.toProxy() == proxy -> proxy.id
             else -> {
-                if (current[ChannelEgressProxies.originChannelId] != channelId || current[ChannelEgressProxies.revision] != proxy.revision ||
+                if (current[ChannelEgressProxies.revision] != proxy.revision ||
                     !ChannelKeys.select(ChannelKeys.id).where { (ChannelKeys.egressProxyId eq proxy.id) and (ChannelKeys.channelId neq channelId) }.empty()
                 ) throw ChannelEgressConfigurationException("共享代理请在系统配置的出口代理池中修改")
                 ChannelEgressProxies.update({ ChannelEgressProxies.id eq proxy.id }) {
                     it.writeProxy(proxy)
                     it[revision] = proxy.revision + 1
                 }
+                changed = true
                 proxy.id
             }
         }
         proxy.id to id
     }
     if (!creating) {
-        ChannelEgressProxies.update({
+        val removed = ChannelEgressProxies.update({
             (ChannelEgressProxies.originChannelId eq channelId) and (ChannelEgressProxies.id notInList imported.values)
         }) { it[originChannelId] = null }
+        if (removed > 0) changed = true
     }
-    return imported
+    return LegacyProxyChanges(imported, changed)
 }
 
 private fun insertProxy(proxy: ChannelEgressProxy, origin: String?): Boolean = ChannelEgressProxies.insertIgnore {

@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { api } from '../src/api'
-import { requestLogCustomRange, requestLogPresetRange, shouldOpenRequestLog } from '../src/utils/requestLogQuery'
+import { logViewState, readLogViewState, requestLogCustomRange, requestLogPresetRange, shouldOpenRequestLog } from '../src/utils/requestLogQuery'
 import { requestLogOutcome } from '../src/utils/requestLogDisplay'
 
 describe('request log server queries', () => {
@@ -12,6 +12,15 @@ describe('request log server queries', () => {
     assert.deepEqual(requestLogPresetRange('last15m', now), { from: now - 900_000, to: now })
     assert.deepEqual(requestLogPresetRange('last1h', now), { from: now - 3_600_000, to: now })
     assert.deepEqual(requestLogPresetRange('all', now), {})
+  })
+
+  it('保留报表的精确边界、协议和模型，并忽略链接中的游标与未知参数', () => {
+    const filters = { from: 1234, to: 59999, protocol: 'gemini', clientKeyId: 'test', upstreamModel: 'private', errorCode: '502' }
+    const encoded = logViewState(filters, 'custom')
+    const restored = readLogViewState({ ...encoded, limit: '1000', beforeId: '500', ignored: 'x' })
+    assert.deepEqual(restored.filters, { ...filters, outcome: undefined })
+    assert.deepEqual(logViewState(filters, 'last24h').from, undefined)
+    assert.equal(readLogViewState({ preset: 'custom', from: 'invalid', to: '8' }).preset, 'last24h')
   })
 
   it('includes the complete selected ending minute and rejects invalid ranges', () => {

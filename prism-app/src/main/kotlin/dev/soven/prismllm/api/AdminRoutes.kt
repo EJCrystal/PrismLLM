@@ -68,6 +68,9 @@ import dev.soven.prismllm.quota.domain.ClientKeyAccessPolicy
 import dev.soven.prismllm.quota.domain.ClientKeyIpPolicy
 import dev.soven.prismllm.shared.domain.parseDailyCostLimit
 import dev.soven.prismllm.shared.domain.parseDailyResetSchedule
+import dev.soven.prismllm.shared.domain.dailyQuotaPeriod
+import dev.soven.prismllm.shared.domain.nextDailyQuotaReset
+import java.time.LocalDate
 import dev.soven.prismllm.requestlog.domain.ChannelCooldownSummary
 import dev.soven.prismllm.requestlog.domain.healthWindows
 import dev.soven.prismllm.resilience.CandidateCooldown
@@ -1102,6 +1105,19 @@ fun Route.adminRoutes(app: GatewayApplication) {
             call.respond(HttpStatusCode.Created, channelResponse(app, record))
         }
 
+        put("/channels/{id}/enabled") {
+            call.requireAdmin(app)
+            val id = call.requiredParam("id", "缺少渠道 id")
+            val request = call.receive<ChannelEnabledRequest>()
+            if (request.expectedModelMappingRevision < 0) throw badRequest("invalid_channel", "版本不能为负数")
+            val updated = channelUpdateMutex.withLock {
+                app.channelRepository.updateEnabled(id, request.enabled, request.expectedModelMappingRevision)
+                    ?: throw notFound("channel_not_found", "渠道不存在")
+            }
+            call.markAdminAuditDetails(buildJsonObject { put("enabled", updated.enabled) })
+            call.respond(channelResponse(app, updated))
+        }
+
         put("/channels/{id}") {
             call.requireAdmin(app)
             val id = call.requiredParam("id", "缺少渠道 id")
@@ -1248,14 +1264,23 @@ fun Route.adminRoutes(app: GatewayApplication) {
         get("/client-keys") {
             call.requireAdmin(app)
             call.response.headers.append("Cache-Control", "no-store")
-            val keys = app.clientKeyRepository.list().map { key ->
-                key.toResponse(
-                    quotaUsageResponse(
-                        app.requestLimitService.clientKeyUsage(
-                            key.id, key.quotas.resetSchedule, key.quotas.resetRevision,
-                        ),
-                    ),
-                )
+            val records = app.clientKeyRepository.list()
+            // 列表共用一分钟窗口快照，并以其采样时刻确定每把密钥的每日账期。
+            val snapshot = app.requestLimitService.minuteUsageSnapshot()
+            val sampledAt = snapshot.sampledAt
+            val keys = records.map { key ->
+                val schedule = key.quotas.resetSchedule
+                val usage = quotaUsageResponse(app.requestLimitService.clientKeyUsage(
+                    key.id, schedule, key.quotas.resetRevision, snapshot,
+                ))
+                if (!key.quotas.hasDailyLimit) return@map key.toResponse(usage)
+                val start = LocalDate.ofEpochDay(dailyQuotaPeriod(sampledAt, schedule))
+                    .atTime(schedule.time).atZone(schedule.timezone).toInstant().toEpochMilli()
+                key.toResponse(usage.copy(
+                    sampledAt = sampledAt,
+                    periodStart = maxOf(start, key.createdAt),
+                    nextResetAt = nextDailyQuotaReset(sampledAt, schedule),
+                ))
             }
             call.respond(keys)
         }
@@ -1997,7 +2022,7 @@ private fun normalizeNewKeys(
     modelMappings: List<ChannelModelRecord>,
 ): List<NewChannelKey> {
     val channelModels = modelMappings.map { it.upstreamModel }.toSet()
-    if (request.keys.isNullOrEmpty()) {
+    if (request.keys == null) {
         val credential = request.credential?.takeIf { it.isNotBlank() } ?: return emptyList()
         return listOf(
             NewChannelKey(
@@ -2102,6 +2127,12 @@ private fun normalizeUpdatedKeys(
     }
     if (existing.keys.size != 1) throw badRequest("invalid_channel", "渠道已配置多个密钥，请显式提交 keys")
     val current = existing.keys.single()
+    // 旧管理台删除最后一把密钥会省略 keys，提交空的映射。不能让自动同步随后重新授权原凭据。
+    if (modelMappings?.isEmpty() == true && encryptedCredential == null &&
+        (current.autoSyncModels || request.expectedModelMappingRevision != null)
+    ) {
+        throw badRequest("invalid_channel", "清空模型目录时请显式提交密钥配置。如需停用，请使用渠道开关")
+    }
     return listOf(
         ChannelKeyUpdate(
             id = current.id,

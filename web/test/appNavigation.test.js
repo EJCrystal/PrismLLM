@@ -41,6 +41,8 @@ function createFetch(fixture) {
   return async (input, init = {}) => {
     const url = new URL(String(input), window.location.origin)
     const method = init.method || 'GET'
+    if (url.pathname === '/admin/api/me' && fixture.signedOut) return new Response('{}', { status: 401 })
+    if (url.pathname === '/admin/api/request-log-retention') return new Response('{"requestBodyLoggingEnabled":false}')
     if (url.pathname === '/admin/api/me' && method === 'GET') return new Response(JSON.stringify({ username: 'admin', avatarDataUrl: null }))
     if (url.pathname === '/admin/api/logout' && method === 'POST') {
       fixture.logoutCalls++
@@ -90,8 +92,10 @@ describe('App navigation protects model route pin drafts', () => {
     assert.ok(found, 'Expected button ' + label)
     return found
   }
-  async function mount() {
+  async function mount(url = '/', signedOut = false) {
+    window.history.replaceState(null, '', url)
     fixture = makeFixture()
+    fixture.signedOut = signedOut
     confirmResult = false
     confirmCalls = []
     channelsCanLeave = true
@@ -103,12 +107,82 @@ describe('App navigation protects model route pin drafts', () => {
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(host)
     await settle()
+    if (url !== '/') return
     assert.equal(text(host.querySelector('h1')), '提供商')
     button(host.querySelector('nav'), '模型路由').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '模型路由')
     assert.ok(host.querySelector('.route-pin-section'))
   }
+
+  it('keeps a shared report while the first session check asks for login', async () => {
+    await mount('/#usage-reports?protocol=gemini', true)
+    assert.equal(host.querySelector('h1'), null)
+    button(host, '登录').click()
+    await settle()
+    assert.equal(text(host.querySelector('h1')), '用量报表')
+    assert.equal(window.location.hash, '#usage-reports?protocol=gemini')
+    window.dispatchEvent(new CustomEvent('gateway:unauthorized'))
+    await settle()
+    assert.equal(window.location.hash, '')
+  })
+
+  it('keeps search text and key identifiers in memory across back and forward navigation', async () => {
+    await mount('/#logs?q=private&clientKeyId=caller&requestId=secret&protocol=gemini&traceId=traced&errorCode=bad%0Atext&model=' + 'a'.repeat(201))
+    assert.equal(window.location.hash, '#logs?protocol=gemini')
+    button(host, '筛选日志').click()
+    await settle()
+    assert.equal(window.location.hash, '#logs?protocol=gemini')
+    assert.doesNotMatch(JSON.stringify(window.history.state), /private|caller|secret/)
+    button(host.querySelector('nav'), '提供商').click()
+    await settle()
+    const returned = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+    window.history.back()
+    await returned
+    await settle()
+    assert.equal(button(host, '筛选日志').title, 'private')
+  })
+
+  it('round-trips structured log links and drops filters without their parent channel', async () => {
+    await mount('/#logs?attemptKeyId=k&attemptError=bad&model=vendor%2Fmodel&upstreamModel=provider%3A1&outcome=failed')
+    const shared = new URLSearchParams(window.location.hash.split('?')[1])
+    assert.deepEqual(Object.fromEntries(shared), { model: 'vendor/model', upstreamModel: 'provider:1', outcome: 'failed' })
+  })
+
+  it('restores shared navigation and page filters from the query hash', async () => {
+    await mount('/#usage-reports?from=1799990000000&to=1800000000000&protocol=gemini')
+    assert.equal(text(host.querySelector('h1')), '用量报表')
+    button(host.querySelector('nav'), '请求日志').click()
+    await settle()
+    assert.equal(text(host.querySelector('h1')), '请求日志')
+    const returned = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+    window.history.back()
+    await returned
+    await nextTick()
+    assert.equal(text(host.querySelector('h1')), '用量报表')
+    assert.match(window.location.hash, /protocol=gemini/)
+  })
+
+  it('does not discard forward history when a dirty form cancels a back action', async () => {
+    const popped = () => new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+    await mount()
+    button(host.querySelector('nav'), '请求日志').click()
+    await settle()
+    window.history.back()
+    await popped()
+    await settle()
+    makeDraft()
+    window.history.back()
+    await popped()
+    await popped()
+    assert.equal(confirmCalls.length, 1)
+    assert.equal(window.location.hash, '#model-routes')
+    confirmResult = true
+    window.history.forward()
+    await popped()
+    await settle()
+    assert.equal(text(host.querySelector('h1')), '请求日志')
+  })
   function makeDraft() {
     const select = host.querySelector('select[aria-label="首选渠道"]')
     select.value = 'channel-a'
@@ -127,12 +201,20 @@ describe('App navigation protects model route pin drafts', () => {
     const components = {
       Icon: icon,
       ToastStack: inert,
-      LoginView: inert,
+      GatewayStatus: inert,
+      CopyButton: inert,
+      LoginView: { setup: (_, { emit }) => () => h('button', { onClick: () => emit('authenticated', { username: 'admin' }) }, '登录') },
       ChannelsView: channelsStub,
       ModelRoutesView: routeComponent,
       ModelRouteLiveView: liveRoutingStub,
       ClientKeysView: inert,
-      LogsView: inert,
+      LogsView: {
+        props: ['initialState'],
+        setup: (props, { emit }) => () => h('button', {
+          title: props.initialState.q,
+          onClick: () => emit('state-change', { protocol: 'gemini', q: 'private', clientKeyId: 'caller', requestId: 'secret' }),
+        }, '筛选日志'),
+      },
       UsageReportsView: inert,
       AdminAuditLogsView: inert,
       SystemSettingsView: inert,
@@ -243,6 +325,7 @@ describe('App navigation protects model route pin drafts', () => {
     button(host, '退出登录').click()
     await settle()
     assert.equal(fixture.logoutCalls, 1)
+    assert.equal(host.querySelector('.app-shell').hasAttribute('inert'), true)
     assert.equal(confirmCalls.length, 0)
     assert.equal(host.querySelector('select[aria-label="首选渠道"]').disabled, true)
     assert.equal(button(host, '保存首选渠道').disabled, true)

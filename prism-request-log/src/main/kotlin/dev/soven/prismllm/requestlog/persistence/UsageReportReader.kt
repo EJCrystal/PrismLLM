@@ -14,6 +14,12 @@ import java.math.RoundingMode
 import java.sql.ResultSet
 
 internal const val UNASSIGNED_CHANNEL = "__unrouted__"
+// 与 requestOutcome 的 isNullOrEmpty 对齐。日志单列取消，报表将其计入错误总数。
+internal const val REPORT_FAILED_SQL =
+    "status_code >= 400 or coalesce(error_code, '') <> '' or coalesce(upstream_error_code, '') <> ''"
+internal const val REPORT_ERROR_CODE_SQL =
+    "case when status_code >= 400 and coalesce(error_code, '') = '' then status_code::text " +
+        "else coalesce(nullif(btrim(error_code, E' \\t\\n\\r\\f\\013'), ''), 'unknown_error') end"
 
 /** 报表只读取当前事务的快照。所有统计共享时间闭区间及维度筛选。 */
 internal class UsageReportReader(
@@ -42,17 +48,16 @@ internal class UsageReportReader(
             byModel = groups(rows, Dimension.MODEL),
             byChannelKey = groups(rows, Dimension.CHANNEL_KEY),
             byProtocol = groups(rows, Dimension.PROTOCOL),
-            byErrorCode = errors(),
+            byErrorCode = groups(rows, Dimension.ERROR),
         )
     }
 
-    private val failed = "status_code >= 400 or error_code is not null"
     private val completePrice = "cost_amount is not null and not partial_cost"
     // 历史日志可能没有 total。显式 0 仍是已上报值，三者皆空才表示未知。
     private val tokenTotal = "coalesce(total_tokens, input_tokens + output_tokens, input_tokens, output_tokens)"
     private val commonMetrics = """
         count(*) as requests,
-        count(*) filter (where $failed) as errors,
+        count(*) filter (where $REPORT_FAILED_SQL) as errors,
         sum(input_tokens) as input_tokens,
         sum(output_tokens) as output_tokens,
         sum(cached_tokens) as cached_tokens,
@@ -68,10 +73,7 @@ internal class UsageReportReader(
         (cost_amount is null or partial_cost) and (upstream_attempts > 0 or
             (upstream_attempts is null and (usage_known or upstream_error_code is not null)))
     """.trimIndent()
-    private val latencySample = """
-        status_code between 200 and 299 and coalesce(error_code, '') = ''
-        and coalesce(upstream_error_code, '') = '' and total_ms >= 0
-    """.trimIndent()
+    private val latencySample = "status_code between 200 and 299 and not ($REPORT_FAILED_SQL) and total_ms >= 0"
 
     private fun totals(summaryOnly: Boolean): UsageTotal {
         // 分位数与去重需要排序，只在各自的查询中执行，避免为每个维度重复排序。
@@ -123,6 +125,7 @@ internal class UsageReportReader(
         MODEL("__unresolved_model__"),
         CHANNEL_KEY("__unassigned_channel_key__", RequestLogNameKind.CHANNEL_KEY),
         PROTOCOL("__unknown_protocol__"),
+        ERROR("unknown_error"),
     }
 
     private class DimensionRow(result: ResultSet) {
@@ -145,7 +148,7 @@ internal class UsageReportReader(
         val covered = result.getBoolean("covered")
     }
 
-    /** 只按五个原始 ID 分组，避免历史改名和时间桶导致高基数排序。 */
+    /** 错误码与其他维度共享聚合口径，成功请求不进入错误分组。 */
     private fun dimensions(): Map<Dimension, List<DimensionRow>> {
         val sql = """
             select case
@@ -153,21 +156,27 @@ internal class UsageReportReader(
                 when grouping(channel_id) = 0 then 'CHANNEL'
                 when grouping(upstream_model) = 0 then 'MODEL'
                 when grouping(channel_key_id) = 0 then 'CHANNEL_KEY'
-                else 'PROTOCOL' end as dimension,
-                coalesce(client_key_id, channel_id, upstream_model, channel_key_id, protocol) as group_id,
+                when grouping(protocol) = 0 then 'PROTOCOL'
+                when grouping(report_error) = 0 then 'ERROR'
+            end as dimension,
+                coalesce(client_key_id, channel_id, upstream_model, channel_key_id, protocol, report_error) as group_id,
                 case
                     when grouping(client_key_id) = 0 then any_value(nullif(client_key_name, ''))
                     when grouping(channel_id) = 0 then any_value(nullif(channel_name, ''))
                     when grouping(channel_key_id) = 0 then any_value(nullif(channel_key_name, ''))
-                    else coalesce(upstream_model, protocol) end as group_name,
+                    else coalesce(upstream_model, protocol, report_error) end as group_name,
                 $commonMetrics, $failovers,
                 sum(first_token_ms) as first_token_sum,
                 count(first_token_ms) as first_token_count,
                 sum(total_ms) as total_ms_sum,
                 count(total_ms) as total_ms_count,
                 bool_and($completePrice and $tokenTotal is not null) as covered
-            from request_logs where ${filter.sql}
-            group by grouping sets ((client_key_id), (channel_id), (upstream_model), (channel_key_id), (protocol))
+            from (
+                select *, case when $REPORT_FAILED_SQL then $REPORT_ERROR_CODE_SQL end as report_error
+                from request_logs where ${filter.sql}
+            ) as filtered
+            group by grouping sets ((client_key_id), (channel_id), (upstream_model), (channel_key_id), (protocol), (report_error))
+            having not (grouping(report_error) = 0 and report_error is null)
         """.trimIndent()
         val rows = mutableMapOf<Dimension, MutableList<DimensionRow>>()
         transaction.exec(sql, filter.args) { result ->
@@ -205,7 +214,7 @@ internal class UsageReportReader(
                 costUsd = grouped.mapNotNull { it.cost }.reduceOrNull(BigDecimal::add),
                 costCoverageComplete = grouped.all { it.covered },
             )
-        }.sortedByDescending { it.totalTokens }
+        }.sortedByDescending { if (dimension == Dimension.ERROR) it.requests else it.totalTokens }
     }
 
     private fun trend(): List<UsageTrendPoint> {
@@ -218,7 +227,8 @@ internal class UsageReportReader(
         val sql = """
             select (created_at + ?) / ? as bucket,
                 $commonMetrics,
-                count(*) filter (where $missingCost) as missing_costs
+                count(*) filter (where $missingCost) as missing_costs,
+                bool_and($completePrice and $tokenTotal is not null) as covered
             from request_logs where ${filter.sql}
             group by bucket order by bucket
         """.trimIndent()
@@ -238,26 +248,7 @@ internal class UsageReportReader(
                         totalTokens = result.getLong("total_tokens"),
                         costUsd = result.getBigDecimal("cost_amount"),
                         missingCosts = result.getLong("missing_costs"),
-                    ))
-                }
-            }
-        }.orEmpty()
-    }
-
-    private fun errors(): List<UsageGroup> {
-        val sql = """
-            select coalesce(error_code, status_code::text) as code, count(*) as requests
-            from request_logs where ${filter.sql} and ($failed)
-            group by code order by requests desc
-        """.trimIndent()
-        return transaction.exec(sql, filter.args) { result ->
-            buildList {
-                while (result.next()) {
-                    val code = result.getString("code")?.takeIf(String::isNotBlank) ?: "unknown_error"
-                    val requests = result.getLong("requests")
-                    add(UsageGroup(
-                        id = code, name = code, requests = requests, errors = requests,
-                        inputTokens = 0, outputTokens = 0, totalTokens = 0, costUsd = null,
+                        costCoverageComplete = result.getBoolean("covered"),
                     ))
                 }
             }

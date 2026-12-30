@@ -209,14 +209,30 @@ class FakeUpstream {
         if (respondKeyHealth(call, scenario)) return
 
         when (scenario) {
-            "chat-error-with-usage" -> {
+            "chat-error-with-usage", "chat-error-with-usage-after-content" -> {
                 if (stream) {
                     call.respondBytesWriter(ContentType.Text.EventStream) {
+                        if (scenario == "chat-error-with-usage-after-content") writeEvent(CHUNK_HEL)
                         writeFully(CHAT_ERROR_WITH_USAGE_SSE.toByteArray())
                         flush()
                     }
                 } else {
                     call.respondText(CHAT_ERROR_WITH_USAGE_JSON, ContentType.Application.Json)
+                }
+                return
+            }
+            "chat-error-mixed-tail" -> {
+                val tail = "data: $ERROR_500\n\ndata: $ERROR_429\n\n" +
+                    "data: {\"type\":\"response.completed\",\"model\":\"late-model\",\"usage\":$CHAT_USAGE}\n\n" +
+                    "data: [DONE]\n\ndata: {\"usage\":{\"total_tokens\":99}}\n\n"
+                call.respondText(tail, ContentType.Text.EventStream)
+                return
+            }
+            "chat-throttled" -> {
+                call.response.header(HttpHeaders.RetryAfter, "20")
+                call.respondBytesWriter(ContentType.Text.EventStream) {
+                    writeEvent(ERROR_429)
+                    writeDone()
                 }
                 return
             }
@@ -563,6 +579,18 @@ class FakeUpstream {
         var completed = false
         try {
             call.respondBytesWriter(ContentType.Text.EventStream) {
+                if (scenario == "named-completed" || scenario == "named-failed" || scenario == "trailing-failed") {
+                    val status = if (scenario == "named-completed") "completed" else "failed"
+                    val error = if (status == "failed") """{"message":"upstream failed"}""" else "null"
+                    val terminal = """{"response":{"status":"$status","error":$error,"usage":{"total_tokens":7}}}"""
+                    val finalFrame = if (scenario == "trailing-failed") "data: $terminal\nevent: response.failed\n"
+                        else "event: response.$status\ndata: $terminal\n\n"
+                    val stream = "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n" + finalFrame + "data: [DONE]\n\n"
+                    writeFully(stream.toByteArray())
+                    flush()
+                    completed = true
+                    return@respondBytesWriter
+                }
                 if (scenario == "adjacent-events") {
                     val delta = """data: {"type":"response.output_text.delta","delta":"Hi"}"""
                     val terminal = """data: {"type":"response.completed","response":{"model":"m1"},"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}"""

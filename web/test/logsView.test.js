@@ -53,6 +53,95 @@ describe('request log hierarchy', () => {
     return new JSDOM(html + (context.teleports?.body || '')).window.document
   }
 
+  it('返回时补读被新请求推到后一页的详情，并恢复桌面和移动滚动位置', async t => {
+    const requests = []
+    t.mock.method(api, 'listRequestLogs', async ({ beforeId = 106, limit }) => {
+      requests.push(beforeId)
+      return Array.from({ length: limit }, (_, i) => ({ id: beforeId - i - 1 }))
+    })
+    await render([], null, undefined, async state => {
+      const positions = []
+      state.tableScroll.value = { scrollTo: ({ top }) => positions.push(['desktop', top]) }
+      state.cardScroll.value = { scrollTo: ({ top }) => positions.push(['mobile', top]) }
+      await state.loadInitialLogs({ count: 50, pageSize: 50, top: 240, selected: 51 })
+      assert.deepEqual(requests, [106, 56])
+      assert.equal(state.selected.value.id, 51)
+      assert.deepEqual(positions, [['desktop', 240], ['mobile', 240]])
+    })
+  })
+
+  it('已越过、已清理或未选中的记录不会导致无界补页', async t => {
+    const requests = []
+    t.mock.method(api, 'listRequestLogs', async ({ beforeId = 1002, limit }) => {
+      requests.push(beforeId)
+      return Array.from({ length: limit }, (_, i) => ({ id: beforeId - (i + 1) * 2 }))
+    })
+    for (const [target, count, expected] of [
+      [901, 50, [1002, 902]],
+      [1, 100, [1002, 902, 802, 702]],
+      [undefined, 100, [1002, 902]],
+      [909, 50, [1002]],
+    ]) {
+      requests.length = 0
+      await render([], null, undefined, async state => {
+        await state.loadInitialLogs({ count, pageSize: 50, top: 0, selected: target })
+        assert.deepEqual(requests, expected)
+        assert.equal(state.selected.value, null)
+      })
+    }
+  })
+
+  for (const reason of ['筛选变化', '读取失败', '游标不再前进']) {
+    it('日志详情恢复遇到' + reason + '停止补页', async t => {
+      await render([], null, undefined, async state => {
+        let calls = 0
+        const page = Array.from({ length: 51 }, (_, i) => ({ id: 200 - i }))
+        t.mock.method(api, 'listRequestLogs', async () => {
+          calls++
+          if (calls === 1) return page
+          if (reason === '读取失败') throw new Error('offline')
+          if (reason === '筛选变化') {
+            state.appliedFilters.value = { channelId: 'other' }
+            return [{ id: 150 }]
+          }
+          return page
+        })
+        await state.loadInitialLogs({ count: 50, pageSize: 50, top: 0, selected: 150 })
+        assert.equal(calls, 2)
+        assert.equal(state.selected.value, null)
+      })
+    })
+  }
+
+  it('从健康详情进入时其他筛选与失败尝试范围取交集，明确移除后才清空该范围', async t => {
+    const requests = []
+    t.mock.method(api, 'listRequestLogs', async filters => { requests.push(filters); return [] })
+    t.mock.method(api, 'listRequestLogFilterOptions', async () => ({ channels: [], models: [], statuses: [] }))
+    await render([], null, undefined, async state => {
+      state.healthScope.value = { channelId: 'channel-a', code: '429', model: 'vendor', keyId: 'provider-key', logId: 42 }
+      state.modelFilter.value = 'public'
+      state.query.value = 'error'
+      await state.applyFilters()
+      assert.equal(requests[0].failedAttemptChannel, 'channel-a')
+      assert.equal(requests[0].attemptError, '429')
+      assert.equal(requests[0].attemptKeyId, 'provider-key')
+      assert.equal(requests[0].attemptModel, 'vendor')
+      assert.equal(requests[0].logId, 42)
+      assert.equal(requests[0].model, 'public')
+      assert.equal(requests[0].q, 'error')
+      state.logs.value = [fixture({ id: 42 })]
+      state.hasMore.value = true
+      await state.loadMore()
+      assert.equal(requests[1].beforeId, 42)
+      assert.equal(requests[1].failedAttemptChannel, 'channel-a')
+      assert.equal(requests[1].attemptModel, 'vendor')
+      assert.equal(requests[1].attemptKeyId, 'provider-key')
+      state.healthScope.value = null
+      await state.applyFilters()
+      assert.equal(requests[2].failedAttemptChannel, undefined)
+    })
+  })
+
   it('renews rolling ranges on every filter query and keeps custom ranges fixed', async (context) => {
     let now = 1_800_000_000_000
     context.mock.method(Date, 'now', () => now)

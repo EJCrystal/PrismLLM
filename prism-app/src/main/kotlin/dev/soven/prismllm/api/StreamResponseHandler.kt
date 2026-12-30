@@ -122,7 +122,8 @@ internal suspend fun proxyStream(
                     if (!response.status.isSuccess()) {
                         val errorText = readBoundedBody(response.bodyAsChannel(), app.config.upstreamBodyLimitBytes)
                         firstDataReady()
-                        val rawError = upstreamException(
+                        // 原始上游错误统一抛给 runAttempt 的外层处理，由它只执行一次密钥规则判定。
+                        throw upstreamException(
                             response.status,
                             // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
                             errorText,
@@ -130,7 +131,6 @@ internal suspend fun proxyStream(
                             upstreamProtocol,
                             allowNativeMessagesError = protocol == upstreamProtocol,
                         )
-                        throw applyRequestRuleAction(app, candidate, rawError, state)
                     }
                     val upstream = response.bodyAsChannel()
                     // 为 "data: " 预留 6 字节。转换器单独检查去掉前缀后的 1 MiB 正文上限。
@@ -159,7 +159,14 @@ internal suspend fun proxyStream(
                     }
                     firstDataReady()
                     firstData.checkBeforeCommit(app, candidate, state, allowUpstreamErrorFailover) { preserveBody ->
-                        reader.captureChatError(prefix, firstData.source, state, deadlineNanos, preserveBody && converter == null)
+                        val body = if (preserveBody && converter == null) {
+                            StringBuilder(": connected\n").apply {
+                                prefix.lines.forEach { appendLine(it) }
+                                appendLine(firstData.source.raw).appendLine()
+                            }
+                        } else null
+                        reader.captureChatTail(state, deadlineNanos, body)
+                        body?.toString()
                     }
                     state.committed = true
                     state.statusCode = HttpStatusCode.OK.value
@@ -245,11 +252,17 @@ internal suspend fun proxyStream(
                                                 } ?: break
                                                 val frame = StreamFrame(next, upstreamProtocol, retryAfter)
                                                 frame.recordMetadata(state)
-                                                frame.chatError?.let { handleChatError(app, candidate, state, it, canFailOver = false) }
+                                                if (upstreamProtocol == GatewayProtocol.CHAT_COMPLETIONS && state.streamError == null) {
+                                                    frame.error?.let(state::markChatFailed)
+                                                }
                                                 if (!forward(frame)) break
                                             }
                                         }
                                         converter?.finish()?.forEach { writeRawLine(it) }
+                                        if (converter?.failed == true && state.errorCode == "chat_failed") {
+                                            // 转换器已向调用方发出终止错误，只读取尾部用量，不能继续转发或重试。
+                                            reader.captureChatTail(state, deadlineNanos)
+                                        }
                                         if (converter?.failed == true && state.errorCode == null) {
                                             state.errorCode = "protocol_conversion_failed"
                                         }
@@ -380,19 +393,12 @@ private fun recordFirstToken(
     }
 }
 
-/** 首个错误事件已完整读取。只短暂收取随后的用量和结束帧，避免心跳流拖住下一候选。 */
-private suspend fun UpstreamSseReader.captureChatError(
-    prefix: SsePrefix,
-    first: UpstreamSseReader.Frame,
+/** 错误事件已完整读取。只短暂收取随后的用量和结束帧，避免心跳流拖住结算或下一候选。 */
+private suspend fun UpstreamSseReader.captureChatTail(
     state: ProxyState,
     deadlineNanos: Long,
-    preserveBody: Boolean,
-): String? {
-    val body = if (preserveBody) StringBuilder(": connected\n") else null
-    if (body != null) {
-        prefix.lines.forEach { body.appendLine(it) }
-        body.appendLine(first.raw).appendLine()
-    }
+    body: StringBuilder? = null,
+) {
     // 至多使用剩余预算的一成。心跳和空行只占用字节、时间预算，不挤占用量事件。
     withTimeoutOrNull(minOf(100L, remainingMs(deadlineNanos) / 10)) {
         var remainingBytes = 64 * 1024L
@@ -406,15 +412,17 @@ private suspend fun UpstreamSseReader.captureChatError(
             } catch (_: IOException) {
                 break
             } ?: break
-            frame.event?.json?.let { state.recordStreamMetadata(it, GatewayProtocol.CHAT_COMPLETIONS) }
             remainingBytes -= frame.raw.utf8Size() + if (frame.separator) 2 else 1
             if (remainingBytes < 0) break
             body?.appendLine(frame.raw)
             if (frame.separator) body?.appendLine()
-            if (frame.event?.payload == "[DONE]") break
+            val event = frame.event ?: continue
+            if (event.payload == "[DONE]") break
+            // Chat 失败已确定。后续错误或完成帧仅采纳其上报的 usage，不覆盖原始错误、模型或客户端结果。
+            val usage = event.json?.let(UsageParser::fromJson) ?: continue
+            state.recordStreamUsage(usage, GatewayProtocol.CHAT_COMPLETIONS)
         }
     }
-    return body?.toString()
 }
 
 private fun ProxyState.recordStreamMetadata(json: JsonObject, protocol: GatewayProtocol) {
@@ -425,27 +433,31 @@ private fun ProxyState.recordStreamMetadata(json: JsonObject, protocol: GatewayP
         GatewayProtocol.MESSAGES -> UsageParser.fromAnthropicJson(json)
         GatewayProtocol.GEMINI -> UsageParser.fromGeminiJson(json)
     }
-    if (reported != null) {
-        attemptUsage = attemptUsage?.mergeWith(reported, protocol) ?: reported
-        liveTrace?.updateUsage(addUsage(usage, attemptUsage))
-    }
+    if (reported != null) recordStreamUsage(reported, protocol)
+}
+
+private fun ProxyState.recordStreamUsage(reported: Usage, protocol: GatewayProtocol) {
+    attemptUsage = attemptUsage?.mergeWith(reported, protocol) ?: reported
+    liveTrace?.updateUsage(addUsage(usage, attemptUsage))
 }
 
 /** 元数据与终态按完整事件判断，原生转发使用原文。 */
 private class StreamFrame(
     val source: UpstreamSseReader.Frame,
     private val protocol: GatewayProtocol,
-    private val retryAfterMs: Long?,
+    retryAfterMs: Long?,
 ) {
     val payload = source.event?.payload
-    val json = source.event?.json
-    val chatError = if (protocol == GatewayProtocol.CHAT_COMPLETIONS && json != null && payload != null) {
-        chatEnvelopeError(json, retryAfterMs, payload)
-    } else null
+    val json = source.event?.typedJson
     val type = (json?.get("type") as? JsonPrimitive)?.contentOrNull
     val outcome = if (protocol == GatewayProtocol.RESPONSES) json?.let(ResponsesOutcome::fromEvent) else null
     val responsesFailed get() = outcome != null && outcome != ResponsesOutcome.COMPLETED
-    val geminiError get() = json?.get("error") is JsonObject
+    val error = when (protocol) {
+        GatewayProtocol.CHAT_COMPLETIONS -> if (json != null && payload != null) chatEnvelopeError(json, retryAfterMs, payload) else null
+        GatewayProtocol.RESPONSES -> responsesStreamException(this, retryAfterMs)
+        GatewayProtocol.MESSAGES -> if (type == "error") anthropicStreamException(this, retryAfterMs) else null
+        GatewayProtocol.GEMINI -> if (json?.get("error") is JsonObject) geminiStreamException(this, retryAfterMs) else null
+    }
     val done = payload == "[DONE]" || when (protocol) {
         GatewayProtocol.CHAT_COMPLETIONS -> false
         GatewayProtocol.RESPONSES -> outcome != null
@@ -475,14 +487,10 @@ private class StreamFrame(
         canFailOver: Boolean,
         onChatRetry: suspend (preserveBody: Boolean) -> String?,
     ) {
-        val raw = when (protocol) {
-            GatewayProtocol.CHAT_COMPLETIONS -> {
-                chatError?.let { handleChatError(app, candidate, state, it, canFailOver, onRetry = onChatRetry) }
-                return
-            }
-            GatewayProtocol.RESPONSES -> responsesStreamPreCommitException(this, retryAfterMs) ?: return
-            GatewayProtocol.MESSAGES -> if (type == "error") anthropicStreamException(this) else return
-            GatewayProtocol.GEMINI -> if (geminiError) geminiStreamException(this) else return
+        val raw = error ?: return
+        if (protocol == GatewayProtocol.CHAT_COMPLETIONS) {
+            handleChatError(app, candidate, state, raw, canFailOver, onRetry = onChatRetry)
+            return
         }
         val (error, action) = resolveRequestRuleAction(app, candidate, raw, state)
         state.streamError = error
@@ -496,6 +504,8 @@ private class StreamFrame(
     }
 
     fun markTerminalFailure(state: ProxyState) {
+        // 首帧已应用请求级规则，后续失败帧仅供诊断与冷却，不再触发候选切换。
+        if (state.streamError == null) state.streamError = error
         when (protocol) {
             GatewayProtocol.CHAT_COMPLETIONS -> Unit
             GatewayProtocol.RESPONSES -> if (outcome != null && json != null && payload != null) {
@@ -504,18 +514,16 @@ private class StreamFrame(
             GatewayProtocol.MESSAGES -> if (type == "error") {
                 state.errorCode = "messages_failed"
                 state.upstreamErrorBody = payload
-                state.streamError = anthropicStreamException(this)
             }
-            GatewayProtocol.GEMINI -> if (geminiError) {
+            GatewayProtocol.GEMINI -> if (error != null) {
                 state.errorCode = "gemini_failed"
                 state.upstreamErrorBody = payload
-                state.streamError = geminiStreamException(this)
             }
         }
     }
 }
 
-private fun anthropicStreamException(frame: StreamFrame): GatewayError {
+private fun anthropicStreamException(frame: StreamFrame, retryAfterMs: Long?): GatewayError {
     val payload = frame.payload.orEmpty()
     val type = ((frame.json?.get("error") as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
     val status = when (type) {
@@ -527,10 +535,10 @@ private fun anthropicStreamException(frame: StreamFrame): GatewayError {
         "overloaded_error" -> HttpStatusCode(529, "Overloaded")
         else -> HttpStatusCode.InternalServerError
     }
-    return upstreamException(status, payload, retryAfterMs = null, protocol = GatewayProtocol.MESSAGES)
+    return upstreamException(status, payload, retryAfterMs, GatewayProtocol.MESSAGES)
 }
 
-private fun responsesStreamPreCommitException(frame: StreamFrame, retryAfterMs: Long?): GatewayError? {
+private fun responsesStreamException(frame: StreamFrame, retryAfterMs: Long?): GatewayError? {
     if (frame.outcome != ResponsesOutcome.FAILED) return null
     val payload = frame.payload ?: return null
     val root = frame.json ?: return null
@@ -618,8 +626,8 @@ private fun isGeminiStreamTerminal(json: JsonObject): Boolean {
     }
 }
 
-private fun geminiStreamException(frame: StreamFrame): GatewayError {
+private fun geminiStreamException(frame: StreamFrame, retryAfterMs: Long?): GatewayError {
     val status = ((frame.json?.get("error") as? JsonObject)?.get("code") as? JsonPrimitive)
         ?.intOrNull?.takeIf { it in 400..599 } ?: 500
-    return upstreamException(HttpStatusCode.fromValue(status), frame.payload.orEmpty(), null, GatewayProtocol.GEMINI)
+    return upstreamException(HttpStatusCode.fromValue(status), frame.payload.orEmpty(), retryAfterMs, GatewayProtocol.GEMINI)
 }

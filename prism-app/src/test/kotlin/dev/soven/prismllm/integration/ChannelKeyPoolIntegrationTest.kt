@@ -101,12 +101,23 @@ class ChannelKeyPoolIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(plain.rateLimit, assertNotNull(repo.findQuotaTarget(channel.id, plain.id)).rateLimit)
         assertNull(repo.findQuotaTarget("another-channel", daily.id))
 
-        // 模拟历史订阅渠道仍留有带每日限额的密钥，额度查询应与常规渠道查询保持一致。
+        // 历史订阅渠道即使保留有密钥，常规渠道的额度查询和写入也应跳过它。
         DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
             connection.prepareStatement("update channels set kind = 'provider', provider = 'chatgpt' where id = ?")
                 .use { statement ->
                     statement.setString(1, channel.id)
                     assertEquals(1, statement.executeUpdate())
+                }
+            assertNull(app.channelRepository.updateQuota(channel.id, channel.quota.copy(providerId = "test")))
+            connection.prepareStatement("select quota_settings, model_mapping_revision, updated_at from channels where id = ?")
+                .use { statement ->
+                    statement.setString(1, channel.id)
+                    statement.executeQuery().use { row ->
+                        assertTrue(row.next())
+                        assertEquals(Json.encodeToString(channel.quota), row.getString("quota_settings"))
+                        assertEquals(channel.modelMappingRevision, row.getLong("model_mapping_revision"))
+                        assertEquals(channel.updatedAt, row.getLong("updated_at"))
+                    }
                 }
         }
         assertNull(app.channelRepository.find(channel.id))

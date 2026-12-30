@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import type { ClientKey, ClientKeyCreated } from '../types/api'
+import { revealIssuedSecret } from './secretReveal'
 
 export interface ClientKeyActionsOptions {
   confirmAction: (message: string) => boolean
@@ -8,6 +9,7 @@ export interface ClientKeyActionsOptions {
   notify: (message: string, type?: string) => void
   reload: () => Promise<void>
   showSecret: (record: ClientKeyCreated, mode: 'rotate') => void
+  onMissingSecret: (key: Pick<ClientKey, 'id' | 'name'>) => void
 }
 
 export function useClientKeyActions({
@@ -17,6 +19,7 @@ export function useClientKeyActions({
   notify,
   reload,
   showSecret,
+  onMissingSecret,
 }: ClientKeyActionsOptions) {
   const pendingKeyId = ref<string | null>(null)
   const pendingAction = ref<'rotate' | 'revoke' | null>(null)
@@ -27,11 +30,13 @@ export function useClientKeyActions({
     pendingKeyId.value = key.id
     pendingAction.value = 'rotate'
     try {
-      const rotated = await rotateRequest(key.id)
-      showSecret(rotated, 'rotate')
-      notify('调用方密钥已轮换，旧密钥已失效')
+      const revealed = await revealIssuedSecret(rotateRequest(key.id), record => showSecret(record, 'rotate'))
+      if (!revealed) onMissingSecret(key)
+      // 明文或恢复提示先接管离开保护，刷新列表期间仍用 pendingKeyId 防止重复操作。
+      pendingAction.value = null
+      if (revealed) notify('调用方密钥已轮换，旧密钥已失效')
       await reload()
-      return true
+      return revealed
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : String(cause), 'error')
       return false

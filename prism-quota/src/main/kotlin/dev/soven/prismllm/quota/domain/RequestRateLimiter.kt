@@ -45,6 +45,13 @@ class RequestRateLimiter(
         keyWindows[clientKeyId]?.requests ?: 0
     }
 
+    /** 在同一临界区读取时间与计数，供密钥列表在跨分钟、跨日时复用。 */
+    suspend fun snapshot(): MinuteUsageSnapshot = mutex.withLock {
+        val sampledAt = now()
+        pruneExpiredWindows(currentMinute(sampledAt))
+        MinuteUsageSnapshot(sampledAt, keyWindows.mapValues { it.value.requests })
+    }
+
     private fun pruneExpiredWindows(minute: Long) {
         if (lastPrunedMinute == minute) return
         keyWindows.entries.removeIf { it.value.minute != minute }
@@ -61,5 +68,7 @@ data class RequestRateLease(
     val clientKeyId: String,
     val minute: Long,
 )
+
+data class MinuteUsageSnapshot(val sampledAt: Long, val requests: Map<String, Int>)
 
 fun currentMinute(now: Long): Long = now / 60_000L

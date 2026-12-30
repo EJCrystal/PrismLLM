@@ -1,6 +1,7 @@
 package dev.soven.prismllm.proxy
 
 import dev.soven.prismllm.protocol.ResponsesOutcome
+import dev.soven.prismllm.protocol.SseEvent
 import dev.soven.prismllm.protocol.SseEventBuffer
 import dev.soven.prismllm.protocol.UsageParser
 import dev.soven.prismllm.protocol.extractReportedModel
@@ -338,9 +339,19 @@ private fun userMessages(prompt: String) = buildJsonArray {
 private fun parseJsonObject(body: String): JsonObject? =
     runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
 
+/** 先交付上一个完整事件，再消费触发分帧的当前行。当前行也可能立即生成 [DONE]。 */
+private fun probeEvents(body: String): Sequence<SseEvent> = sequence {
+    val buffer = SseEventBuffer(Int.MAX_VALUE)
+    for (line in body.lineSequence()) {
+        buffer.finishBefore(line)?.let { yield(it) }
+        buffer.feed(line)?.let { yield(it) }
+    }
+    buffer.finish()?.let { yield(it) }
+}
+
 /**
  * 把 Responses 的 SSE 流（`data: {json}` 行）折成非流式形状：`output_text` 聚合文本，
- * `output` 保留数组原样，usage 与 reported model 取自最后的完成事件；流以
+ * `output` 保留数组原样，usage 与 reported model 取自首个终态事件；流以
  * `response.failed` 终止时记录终止状态与上游错误，供调用方把 2xx 流判为失败。
  */
 internal fun parseResponsesStreamText(body: String): JsonObject? {
@@ -350,30 +361,16 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
     var reportedModel: String? = null
     var failedError: JsonObject? = null
     var terminated = false
-    // 探测响应已经读入内存，按同一 SSE 规则处理多行和没有结尾空行的最后一帧。
-    val events = SseEventBuffer(Int.MAX_VALUE)
-    var eventName: String? = null
-    for (line in body.lineSequence() + "") {
-        val currentName = eventName
-        val frame = if (line.startsWith("event:")) {
-            // 部分上游省略帧间空行。新名字属于下一帧，当前帧仍使用之前的名字。
-            eventName = line.removePrefix("event:").trim().ifEmpty { null }
-            events.finish()
-        } else {
-            val previous = events.finishBefore(line)
-            val current = events.feed(line)
-            if (line.isEmpty() || previous != null || current != null) eventName = null
-            previous ?: current
-        }
-        val payload = frame?.json ?: continue
-        val payloadType = (payload["type"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        val type = payloadType ?: currentName ?: continue
+    for (frame in probeEvents(body)) {
+        // [DONE] 截止读取，缺少 Responses 业务终态时仍按截断处理。
+        if (frame.payload == "[DONE]") break
+        val event = frame.typedJson ?: continue
+        val type = (event["type"] as? JsonPrimitive)?.contentOrNull ?: continue
         if (type.startsWith("response.output_text.delta")) {
-            val delta = (payload["delta"] as? JsonPrimitive)?.contentOrNull ?: continue
+            val delta = (event["delta"] as? JsonPrimitive)?.contentOrNull ?: continue
             text = (text.orEmpty() + delta).takeIf { it.isNotEmpty() }
             continue
         }
-        val event = if (payloadType == null) JsonObject(payload + ("type" to JsonPrimitive(type))) else payload
         val outcome = ResponsesOutcome.fromEvent(event) ?: continue
         terminated = true
         val response = event["response"] as? JsonObject ?: event

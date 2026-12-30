@@ -588,6 +588,84 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun legacyProxyEditsIncrementChannelRevisionOnlyWhenChanged() = runBlocking {
+        val proxy = ChannelEgressProxy("local", "出口", "http://localhost:7897")
+        val original = channel(listOf(proxy), listOf(proxy.id))
+        suspend fun save(value: ChannelEgressProxy) = app.channelRepository.update(
+            id = original.id, name = original.name, baseUrl = original.baseUrl, authType = original.authType,
+            enabled = true, egressProxies = listOf(value),
+        )!!
+        assertEquals(original.modelMappingRevision, save(proxy).modelMappingRevision)
+        val edited = save(proxy.copy(name = "备用出口"))
+        assertEquals(original.modelMappingRevision + 1, edited.modelMappingRevision)
+        assertEquals(edited.modelMappingRevision, save(edited.egressProxies.single()).modelMappingRevision)
+    }
+
+    @Test
+    fun `legacy channel updates bind shared proxies by key without taking ownership`() = runBlocking {
+        val legacy = ChannelEgressProxy("legacy", "渠道出口", "http://localhost:7897")
+        val original = app.channelRepository.create(
+            name = "owner", baseUrl = "${fake.baseUrl}/ok/v1", authType = "bearer", enabled = true,
+            keys = listOf(NewChannelKey("owner-key", app.credentialCipher.encrypt("test"), egressProxyId = legacy.id)),
+            egressProxies = listOf(legacy),
+        )
+        val pool = ChannelEgressProxy("pool", "共享出口", "http://localhost:7898")
+        assertTrue(app.egressProxyPool.create(pool.copy(name = "旧名称")))
+        assertTrue(app.egressProxyPool.update(pool))
+        val shared = channel(emptyList(), listOf(null, null))
+        val proxies = listOf(legacy, pool)
+        val request = ChannelRequest(
+            name = shared.name, baseUrl = shared.baseUrl,
+            keys = shared.keys.zip(proxies) { key, proxy ->
+                ChannelKeyRequest(key.id, key.name, models = key.models, egressProxyId = proxy.id)
+            },
+            egressProxies = proxies.map { ChannelEgressProxyRequest(it.id, it.name, it.url) },
+        )
+        val session = app.sessions.create("admin")
+        testApplication {
+            application { app.install(this) }
+            suspend fun save(update: ChannelRequest, expected: HttpStatusCode) {
+                val response = client.put("/admin/api/channels/${shared.id}") {
+                    header(HttpHeaders.Cookie, "gw_session=${session.token}")
+                    header("X-CSRF-Token", session.session.csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody(Json.encodeToString(update))
+                }
+                assertEquals(expected, response.status, response.bodyAsText())
+            }
+            save(request, HttpStatusCode.OK)
+            val assigned = app.channelRepository.find(shared.id)!!
+            save(request.copy(keys = null), HttpStatusCode.OK)
+            assertEquals(assigned.modelMappingRevision, app.channelRepository.find(shared.id)!!.modelMappingRevision)
+            val retained = request.keys!!.map { it.copy(egressProxyId = null) }
+            save(request.copy(keys = retained), HttpStatusCode.OK)
+            val bound = app.channelRepository.find(shared.id)!!
+            assertEquals(listOf(legacy, pool.copy(revision = 1)), bound.egressProxies)
+            val bindings = app.egressProxyPool.bindings()
+            for ((key, proxy) in shared.keys.zip(proxies)) {
+                assertEquals(proxy.id, bound.keys.single { it.id == key.id }.egressProxyId)
+                assertEquals(key.id, bindings.getValue(proxy.id).single { it.channelId == shared.id }.keyId)
+            }
+            for (target in proxies) {
+                val renamed = request.egressProxies!!.map { if (it.id == target.id) it.copy(name = "改名") else it }
+                save(request.copy(egressProxies = renamed), HttpStatusCode.BadRequest)
+            }
+            val cleared = retained.map { it.copy(clearEgressProxy = true) }
+            save(request.copy(keys = cleared, egressProxies = null), HttpStatusCode.OK)
+            assertTrue(app.channelRepository.find(shared.id)!!.egressProxies.isEmpty())
+            val remaining = app.egressProxyPool.bindings()
+            assertEquals(original.id, remaining.getValue(legacy.id).single().channelId)
+            assertFalse(pool.id in remaining)
+            assertEquals(pool.copy(revision = 1), app.egressProxyPool.find(pool.id))
+            val ownerEdit = app.channelRepository.update(
+                id = original.id, name = original.name, baseUrl = original.baseUrl, authType = original.authType,
+                enabled = true, egressProxies = listOf(legacy.copy(name = "新出口")),
+            )!!
+            assertEquals("新出口", ownerEdit.egressProxies.single().name)
+        }
+    }
+
+    @Test
     fun `legacy proxy survives deletion of its original channel and rejects shared edits`() = runBlocking {
         val proxy = ChannelEgressProxy("local", "出口", "http://localhost:7897")
         val original = channel(listOf(proxy), listOf(proxy.id))

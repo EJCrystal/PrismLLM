@@ -4,6 +4,7 @@ import dev.soven.prismllm.api.syncUpstreamModelsOnce
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
+import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.client.request.header
@@ -17,6 +18,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -33,6 +36,80 @@ import kotlin.test.assertTrue
 @Tag("shard-4")
 @Tag("channel")
 class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
+    @Test
+    fun concurrentKeyOnlyUpdatesAdvanceChannelRevisionOnceWithoutMappingsOrProtocols() = runBlocking {
+        val repository = app.channelRepository
+        val channel = repository.create(
+            name = "key-only", baseUrl = fake.baseUrl, authType = "bearer", enabled = true,
+            keys = listOf(NewChannelKey("original", app.credentialCipher.encrypt("initial"), models = listOf("m1"))),
+            modelMappings = listOf(ChannelModelRecord("m1")),
+        )
+        val key = channel.keys.single()
+        val writes = listOf("first", "second").map { name ->
+            async {
+                try {
+                    repository.update(
+                        id = channel.id, name = channel.name, baseUrl = channel.baseUrl, enabled = true,
+                        authType = null, protocols = null, modelMappings = null,
+                        keys = listOf(ChannelKeyUpdate(id = key.id, name = name, models = key.models)),
+                        expectedModelMappingRevision = channel.modelMappingRevision,
+                    ) ?: error("channel missing")
+                } catch (_: ChannelModelsChangedException) {
+                    null
+                }
+            }
+        }.awaitAll()
+        val saved = writes.filterNotNull().single()
+        assertEquals(channel.modelMappingRevision + 1, saved.modelMappingRevision)
+        assertEquals(channel.modelMappings, saved.modelMappings)
+        assertEquals(channel.protocols, saved.protocols)
+        assertEquals(saved, repository.find(channel.id))
+    }
+
+    @Test
+    fun rejectsAmbiguousLastKeyRemovalAndHonorsVersionedDisable() = testApplication {
+        application { app.install(this) }
+        val session = app.sessions.create("admin")
+        val url = "${fake.baseUrl}/single-sync/v1"
+        val channel = app.channelRepository.create(
+            name = "single-sync", baseUrl = url, authType = "bearer", enabled = true,
+            keys = listOf(NewChannelKey("follow", app.credentialCipher.encrypt("sync-key"), models = listOf("m1"), autoSyncModels = true)),
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS), modelMappings = listOf(ChannelModelRecord("m1")),
+        )
+        suspend fun putChannel(body: String, suffix: String = "") = client.put("/admin/api/channels/${channel.id}$suffix") {
+            header(HttpHeaders.Cookie, "gw_session=${session.token}")
+            header("X-CSRF-Token", session.session.csrf)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+        val revision = channel.modelMappingRevision
+        val fields = """"name":"single-sync","baseUrl":"$url","credential":null,"modelMappings":[]"""
+        for (extra in listOf("", ""","keys":[]""", ""","expectedModelMappingRevision":$revision""")) {
+            val failed = putChannel("{$fields$extra}")
+            assertEquals(HttpStatusCode.BadRequest, failed.status, failed.bodyAsText())
+            assertTrue(failed.bodyAsText().contains("invalid_channel"))
+            assertEquals(channel, app.channelRepository.find(channel.id))
+        }
+
+        val edit = putChannel("""{"name":"renamed","baseUrl":"${fake.baseUrl}/changed/v1","protocols":["messages"],"authType":"anthropic"}""")
+        assertEquals(HttpStatusCode.OK, edit.status, edit.bodyAsText())
+        val edited = assertNotNull(app.channelRepository.find(channel.id))
+        assertEquals(revision + 1, edited.modelMappingRevision)
+        suspend fun disable(expected: Long) = putChannel("""{"enabled":false,"expectedModelMappingRevision":$expected}""", "/enabled")
+        assertEquals(HttpStatusCode.Conflict, disable(revision).status)
+        assertEquals(edited, app.channelRepository.find(channel.id))
+
+        val disabled = disable(edited.modelMappingRevision)
+        assertEquals(HttpStatusCode.OK, disabled.status, disabled.bodyAsText())
+        val saved = assertNotNull(app.channelRepository.find(channel.id))
+        assertEquals(edited.copy(enabled = false, updatedAt = saved.updatedAt, modelMappingRevision = revision + 2), saved)
+        val stale = putChannel("""{"name":"renamed","baseUrl":"$url","enabled":true,"expectedModelMappingRevision":${edited.modelMappingRevision}}""")
+        assertEquals(HttpStatusCode.Conflict, stale.status)
+        syncUpstreamModelsOnce(app)
+        assertTrue(fake.modelRequests.isEmpty())
+        assertTrue(app.modelCatalog.findCandidates("m1", GatewayProtocol.MESSAGES).isEmpty())
+    }
+
     @Test
     fun syncChangesOnlyTheOptedInKeyAndRebuildsAutomaticPools() = runBlocking {
         val channel = app.channelRepository.create(
@@ -197,6 +274,14 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
         val saved = assertNotNull(app.channelRepository.find(id))
         assertFalse(saved.keys.single().autoSyncModels)
         assertTrue(saved.keys.single().models.isEmpty())
+        // 只提交密钥池，不传协议和模型目录，也会使旧表单失效，避免重新开启同步。
+        assertEquals(channel.modelMappingRevision + 1, saved.modelMappingRevision)
+        val stale = update(
+            """{"name":"empty-catalog","baseUrl":"$baseUrl","keys":[{"id":"${key.id}","name":"follow","models":[],"autoSyncModels":true}],"expectedModelMappingRevision":${channel.modelMappingRevision}}""",
+        )
+        assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
+        assertTrue(stale.bodyAsText().contains("channel_models_changed"))
+        assertEquals(saved, app.channelRepository.find(id))
 
         // 新建的手动密钥仍必须授权至少一个模型。
         val rejected = update(

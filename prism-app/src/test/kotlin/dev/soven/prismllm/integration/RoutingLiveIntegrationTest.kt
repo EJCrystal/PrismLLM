@@ -10,6 +10,8 @@ import dev.soven.prismllm.resilience.CooldownKey
 import dev.soven.prismllm.resilience.CooldownStateSnapshot
 import dev.soven.prismllm.resilience.FailureKind
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
+import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.crypto.ClientKeyHasher
 import io.ktor.client.request.get
@@ -198,6 +200,17 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             } finally {
                 app.upstreamOccupancy.end(slot)
             }
+            app.modelRoutePinRepository.saveCredentialPolicy(
+                "score-model", CredentialRouteIdentity(firstCandidate.channel.id, CredentialRouteType.STATIC, firstCandidate.credential.id),
+                weight = 50, disabled = false, expectedRevision = 0,
+            )
+            app.adminEvents.providersChanged()
+            val changed = live()
+            val weighted = current(changed, firstCandidate.credential.id).getValue("score").jsonObject
+            assertEquals(50, weighted.getValue("routeWeight").jsonPrimitive.int)
+            assertEquals(weighted.getValue("quality").jsonPrimitive.double * 0.5, weighted.getValue("total").jsonPrimitive.double, 1e-9)
+            assertEquals(100, frozen.jsonArray.first().jsonObject.getValue("score").jsonObject.getValue("routeWeight").jsonPrimitive.int)
+            assertEquals(frozen, frozenCandidates(changed))
             val remainingCandidate = candidates.single { it != firstCandidate }
             exposeAsModel("score-model", remainingCandidate.channel to "m1")
             authorizeModelKeysFor("score-model", remainingCandidate.channel to remainingCandidate.credential)
@@ -258,6 +271,9 @@ class RoutingLiveIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(listOf(0, 1), entries("fallbackCandidates").map { it.getValue("order").jsonPrimitive.int })
             val regular = score("candidates", 1)
             val fallback = score("fallbackCandidates", 0)
+            assertEquals(1, regular.getValue("preferredRank").jsonPrimitive.int)
+            assertEquals(1, fallback.getValue("preferredRank").jsonPrimitive.int)
+            assertEquals("false", fallback.getValue("affinityPromoted").jsonPrimitive.content)
             assertEquals("regular", regular.getValue("phase").jsonPrimitive.content)
             assertEquals("cooldown_fallback", fallback.getValue("phase").jsonPrimitive.content)
             assertEquals(regularLateScore.total, regular.getValue("total").jsonPrimitive.double, 1e-9)

@@ -38,5 +38,7 @@ internal fun ApplicationCall.requestLogQuery(): RequestLogQuery {
         attemptModel = identifier("attemptModel", 200), attemptKeyId = identifier("attemptKeyId", 36),
         from = from, to = to, keyword = keyword, channelId = value("channelId"), model = value("model"),
         httpStatus = httpStatus, outcome = outcome, requestId = identifier("requestId", 64), traceId = identifier("traceId", 32),
+        clientKeyId = identifier("clientKeyId", 36), upstreamModel = identifier("upstreamModel", 200),
+        protocol = identifier("protocol", 64), errorCode = identifier("errorCode", 100),
     )
 }

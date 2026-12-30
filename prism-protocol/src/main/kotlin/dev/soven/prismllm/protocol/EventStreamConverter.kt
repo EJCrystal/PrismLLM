@@ -21,9 +21,10 @@ internal class EventStreamConverter(
 
     override fun feed(line: String, parsed: JsonObject?): List<String> {
         if (finished) return emptyList()
-        val previous = data.finishBefore(line)?.let(::feedEvent).orEmpty()
-        if (finished) return previous
+        var previous = emptyList<String>()
         val event = try {
+            previous = data.finishBefore(line)?.let(::feedEvent).orEmpty()
+            if (finished) return previous
             data.feed(line, parsed)
         } catch (_: SseEventTooLargeException) {
             return previous + fail(SSE_EVENT_TOO_LARGE)
@@ -35,7 +36,12 @@ internal class EventStreamConverter(
 
     override fun finish(): List<String> {
         if (finished) return emptyList()
-        val lines = data.finish()?.let(::feedEvent).orEmpty().toMutableList()
+        val event = try {
+            data.finish()
+        } catch (_: SseEventTooLargeException) {
+            return fail(SSE_EVENT_TOO_LARGE)
+        }
+        val lines = event?.let(::feedEvent).orEmpty().toMutableList()
         if (!finished) {
             pendingFinish?.let { lines += complete(it) }
             finished = true
@@ -47,7 +53,7 @@ internal class EventStreamConverter(
         if (finished) return emptyList()
         if (event.sizeBytes > MAX_PROTOCOL_EVENT_BYTES) return fail(SSE_EVENT_TOO_LARGE)
         if (event.payload == "[DONE]") return complete(pendingFinish ?: StreamEvent(lastId, finishReason = FinishReason.STOP))
-        val json = event.json ?: return fail("上游流返回了无法解析的 JSON 帧")
+        val json = event.typedJson ?: return fail("上游流返回了无法解析的 JSON 帧")
         return decoder.decode(json).flatMap { raw ->
             if (finished) return@flatMap emptyList()
             val event = carrySealedReasoning(raw)

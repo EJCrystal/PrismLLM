@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from './api'
-import type { HealthLogFilter, MeResponse, ProxyBinding } from './types/api'
+import type { HealthLogFilter, MeResponse, ProxyBinding, RetentionPolicy } from './types/api'
+import { useAdminNavigation, type ViewState } from './composables/useAdminNavigation'
+import { logViewState, type LogPosition } from './utils/requestLogQuery'
+import GatewayStatus from './components/GatewayStatus.vue'
+import CopyButton from './components/CopyButton.vue'
 import Icon from './components/Icon.vue'
 import ToastStack from './components/ToastStack.vue'
 import LoginView from './components/LoginView.vue'
@@ -78,7 +82,7 @@ const meta = {
   },
   logs: {
     title: '请求日志',
-    desc: '查看请求元数据、路由、用量与失败详情。日志不保存 Prompt 与成功响应正文；失败正文会截断脱敏保存。',
+    desc: '查看请求元数据、路由、用量与失败详情。失败正文会截断脱敏保存。',
   },
   'usage-reports': {
     title: '用量报表',
@@ -96,7 +100,19 @@ const meta = {
 
 const booting = ref(true)
 const user = ref<MeResponse | null>(null)
-const view = ref<keyof typeof meta>('channels')
+const { view, initialState, navigation, currentLink, limitedLink, selectView, saveState, reset } = useAdminNavigation<keyof typeof meta>(meta, 'channels', canLeaveCurrentView, () => {
+  pendingBinding.value = null
+  healthId.value = ''
+  closeNav()
+})
+const collapsed = ref(false)
+const narrow = ref(false)
+let narrowScreen: MediaQueryList | undefined
+function syncWidth() { narrow.value = Boolean(narrowScreen?.matches) }
+function toggleSidebar() {
+  collapsed.value = !collapsed.value
+  try { localStorage.setItem('prism-llm.sidebar.collapsed', String(collapsed.value)) } catch { /* 会话内生效 */ }
+}
 const navOpen = ref(false)
 const sidebarEl = ref<HTMLElement | null>(null)
 let navTriggerEl: HTMLElement | null = null
@@ -104,12 +120,50 @@ const accountOpen = ref(false)
 const loggingOut = ref(false)
 const modelRoutesView = ref<InstanceType<typeof ModelRoutesView> | null>(null)
 const channelsView = ref<InstanceType<typeof ChannelsView> | null>(null)
+const clientKeysView = ref<InstanceType<typeof ClientKeysView> | null>(null)
 const pendingBinding = ref<ProxyBinding | null>(null)
-const pendingLogQuery = ref('')
-const healthLogs = ref<HealthLogFilter | null>(null)
+const healthId = ref('')
+let lastLogs: LogPosition | undefined
+const resume = computed(() => {
+  const state = initialState.value
+  if (!lastLogs) return
+  const previous = lastLogs.state
+  if (Object.keys(state).length === Object.keys(previous).length && Object.entries(state).every(([key, value]) => previous[key] === value)) return lastLogs
+})
+function rememberLogs(position: LogPosition) {
+  if (user.value) lastLogs = position
+}
+watch(user, account => { if (!account) lastLogs = undefined })
+const reportState = ref<ViewState | null>(null)
+watch([view, initialState, user], ([page, state, account]) => {
+  if (!account) reportState.value = null
+  else if (page === 'usage-reports') reportState.value = state
+})
+const retention = ref<RetentionPolicy | null>(null)
+watch([view, user], ([page, account], _, onCleanup) => {
+  retention.value = null
+  if (!account || page !== 'logs') return
+  let current = true
+  onCleanup(() => { current = false })
+  void api.getRetentionPolicy().then(policy => { if (current) retention.value = policy }).catch(() => {})
+})
+const retentionText = computed(() => {
+  const policy = retention.value
+  if (policy?.requestBodyLoggingEnabled == null) return '请求正文留存状态未知。'
+  return policy.requestBodyLoggingEnabled ? '已启用请求正文留存，单条上限 ' + policy.requestBodyLogLimitKiB + ' KiB。' : '请求正文留存已关闭。'
+})
+
 function showHealthLogs(query: HealthLogFilter) {
-  healthLogs.value = query
-  selectView('logs')
+  selectView('logs', logViewState({ from: query.from, to: query.to, failedAttemptChannel: query.channelId,
+    attemptModel: query.model, attemptKeyId: query.keyId, attemptError: query.code, logId: query.logId }, 'custom', query.channelName))
+}
+function showReportLogs(query: { from: number; to: number; model?: string; channelId?: string; clientKeyId?: string; protocol?: string; errorCode?: string }) {
+  const { model, ...filters } = query
+  selectView('logs', logViewState({ ...filters, upstreamModel: model }, 'custom'))
+}
+function showChannelHealth(id: string) {
+  selectView('channels')
+  healthId.value = id
 }
 const currentMeta = computed(() => meta[view.value] || meta.channels)
 const isDataView = computed(() => view.value === 'channels' || view.value === 'model-routes' || view.value === 'live-routing' || view.value === 'logs' || view.value === 'audit-logs')
@@ -138,12 +192,12 @@ function canLeaveCurrentView(): boolean {
     }
   }
   if (view.value === 'channels' && channelsView.value?.canLeave() === false) return false
+  if (view.value === 'client-keys' && clientKeysView.value?.canLeave?.() === false) return false
   return true
 }
 
 function onAuthenticated(authenticatedUser: MeResponse) {
   user.value = authenticatedUser
-  view.value = 'channels'
   accountOpen.value = false
 }
 
@@ -165,17 +219,6 @@ function closeNav(restoreFocus = false) {
   }
 }
 
-function selectView(id: keyof typeof meta) {
-  if (id !== view.value && !canLeaveCurrentView()) return
-  pendingBinding.value = null
-  if (id !== 'logs') {
-    pendingLogQuery.value = ''
-    healthLogs.value = null
-  }
-  view.value = id
-  closeNav()
-}
-
 function editProxyBinding(binding: ProxyBinding) {
   selectView('channels')
   pendingBinding.value = binding
@@ -190,13 +233,17 @@ async function logout() {
     // 会话已经失效时也直接回到登录页。
   } finally {
     user.value = null
+    reset()
     loggingOut.value = false
   }
 }
 
 function handleUnauthorized() {
+  // 首次从查询链接进入时保留导航目标，等待登录成功后挂载对应页面。
+  if (!user.value) return
   user.value = null
   accountOpen.value = false
+  reset()
 }
 
 function onAvatarUpdated(updatedUser: MeResponse) {
@@ -204,8 +251,7 @@ function onAvatarUpdated(updatedUser: MeResponse) {
 }
 
 function onPasswordChanged() {
-  accountOpen.value = false
-  user.value = null
+  handleUnauthorized()
 }
 
 const isMoreTabActive = computed(() => navOpen.value || secondaryMobileViews.has(view.value))
@@ -217,6 +263,10 @@ function onGlobalKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  try { collapsed.value = localStorage.getItem('prism-llm.sidebar.collapsed') === 'true' } catch { /* 使用默认值 */ }
+  narrowScreen = window.matchMedia?.('(min-width: 901px) and (max-width: 1199px)')
+  syncWidth()
+  narrowScreen?.addEventListener('change', syncWidth)
   void restoreSession()
   // 只预加载首页模块，登录确认后才挂载并请求数据。预加载失败时由组件按需重试。
   channelsPreload = preloadChannelsView()
@@ -225,6 +275,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  narrowScreen?.removeEventListener('change', syncWidth)
   window.removeEventListener('gateway:unauthorized', handleUnauthorized)
   window.removeEventListener('keydown', onGlobalKeydown)
 })
@@ -240,8 +291,8 @@ onBeforeUnmount(() => {
 
   <LoginView v-else-if="!user" @authenticated="onAuthenticated" />
 
-  <div v-else class="app-shell">
-    <aside ref="sidebarEl" class="sidebar" :class="{ 'is-open': navOpen }">
+  <div v-else class="app-shell" :inert="loggingOut || undefined">
+    <aside ref="sidebarEl" class="sidebar" :class="{ 'is-open': navOpen, 'is-compact': collapsed || narrow }">
       <div class="brand">
         <div class="brand-mark">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -280,10 +331,10 @@ onBeforeUnmount(() => {
       </nav>
 
       <div class="sidebar-foot">
-        <div class="runtime-note">
-          <span class="pulse"></span>
-          <span>数据面运行中</span>
-        </div>
+        <GatewayStatus />
+        <button type="button" class="logout-button sidebar-toggle" :aria-expanded="!collapsed" @click="toggleSidebar">
+          <Icon name="menu" :size="16" /> {{ collapsed ? '展开导航' : '收起导航' }}
+        </button>
         <button type="button" class="logout-button" :disabled="loggingOut" @click="logout">
           <Icon name="logout" :size="17" />
           退出登录
@@ -306,8 +357,12 @@ onBeforeUnmount(() => {
                 <InfoPopover :key="view" :label="currentMeta.title + '说明'">
                   <template #trigger><Icon name="info" :size="16" /></template>
                   <p class="page-help-copy">{{ currentMeta.desc }}</p>
+                  <p v-if="view === 'logs'" class="page-help-copy">{{ retentionText }}</p>
                 </InfoPopover>
               </div>
+              <CopyButton v-if="view === 'logs' || view === 'usage-reports'" :text="currentLink" :size="15"
+                :title="limitedLink ? '复制链接，仅含可分享的筛选条件' : '复制当前查询链接'"
+                :success-tip="limitedLink ? '已复制链接，搜索内容、请求与密钥标识仅在当前页面保留' : '查询链接已复制'" />
             </div>
             <p v-if="view !== 'logs'" class="page-desc">{{ currentMeta.desc }}</p>
           </div>
@@ -320,7 +375,7 @@ onBeforeUnmount(() => {
             aria-label="打开账户设置"
             aria-haspopup="dialog"
             :aria-expanded="accountOpen"
-            @click="accountOpen = true"
+            @click="accountOpen = view !== 'client-keys' || canLeaveCurrentView()"
           >
             <span class="avatar">
               <img v-if="user.avatarDataUrl" :src="user.avatarDataUrl" alt="" />
@@ -336,14 +391,14 @@ onBeforeUnmount(() => {
       </header>
 
       <main class="content" :class="{ 'content-data': isDataView, 'content-fill': isListView }">
-        <ChannelsView v-if="view === 'channels'" ref="channelsView" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" @health-logs="showHealthLogs" />
+        <ChannelsView v-if="view === 'channels'" ref="channelsView" :initial-health-id="healthId" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" @health-logs="showHealthLogs" />
         <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" :pin-editing-disabled="loggingOut" @open-live-routing="selectView('live-routing')" />
-        <ModelRouteLiveView v-else-if="view === 'live-routing'" />
-        <ClientKeysView v-else-if="view === 'client-keys'" />
-        <LogsView v-else-if="view === 'logs'" :initial-query="pendingLogQuery" :health-filter="healthLogs" @initial-query-applied="pendingLogQuery = ''" />
-        <UsageReportsView v-else-if="view === 'usage-reports'" />
+        <ModelRouteLiveView v-else-if="view === 'live-routing'" @request-logs="selectView('logs', { requestId: $event, preset: 'all' })" />
+        <ClientKeysView v-else-if="view === 'client-keys'" ref="clientKeysView" :logging-out="loggingOut" />
+        <LogsView v-else-if="view === 'logs'" :key="navigation" :initial-state="initialState" :resume="resume" @remember="rememberLogs" @state-change="saveState('logs', $event)" @channel-health="showChannelHealth" />
         <AdminAuditLogsView v-else-if="view === 'audit-logs'" />
         <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />
+        <UsageReportsView v-if="reportState" v-show="view === 'usage-reports'" :active="view === 'usage-reports'" :initial-state="reportState" @state-change="saveState('usage-reports', $event)" @open-logs="showReportLogs" />
       </main>
     </div>
 

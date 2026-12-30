@@ -9,6 +9,7 @@ describe('提供商和日志实时刷新', () => {
   let server
   let channels
   let logs
+  let audit
   let api
   let originalApi
   const originalDocument = globalThis.document
@@ -18,6 +19,7 @@ describe('提供商和日志实时刷新', () => {
     server = await createServer({ configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true }, appType: 'custom' })
     channels = (await server.ssrLoadModule('/src/components/ChannelsView.vue')).default
     logs = (await server.ssrLoadModule('/src/components/LogsView.vue')).default
+    audit = (await server.ssrLoadModule('/src/components/AdminAuditLogsView.vue')).default
     api = (await server.ssrLoadModule('/src/api.ts')).api
     originalApi = { ...api }
   })
@@ -56,6 +58,50 @@ describe('提供商和日志实时刷新', () => {
       assert.equal(state.realtimeEnabled.value, false)
       assert.equal(state.listRefreshMs.value, 0)
     }
+  })
+
+  it('审计筛选失败时保留上次成功的条件和记录，冻结翻页且重试新条件首页', async () => {
+    const state = await setup(audit)
+    const requests = []
+    api.listAuditLogs = async options => {
+      requests.push(options)
+      if (requests.length === 1) return Array.from({ length: 51 }, (_, i) => ({ id: 100 - i }))
+      if (requests.length === 2) throw new Error('retry')
+      return [{ id: 110 }, { id: 105 }]
+    }
+    await state.load()
+    assert.equal(state.hasMore.value, true)
+    const previous = state.logs.value
+    state.toggleEntryDetails(94)
+    state.filterDraft.value.actor = 'other'
+    await state.applyFilters()
+    assert.equal(state.logs.value, previous)
+    assert.equal(state.isEntryExpanded(94), true)
+    assert.equal(state.appliedFilters.value.actor, undefined)
+    assert.equal(await state.loadMore(), false)
+    await state.refresh()
+    assert.equal(requests.length, 3)
+    assert.equal(requests[2].actor, 'other')
+    assert.equal(requests[2].beforeId, undefined)
+    assert.equal(state.appliedFilters.value.actor, 'other')
+    assert.equal(state.isEntryExpanded(94), false)
+    assert.deepEqual(state.logs.value.map(item => item.id), [110, 105])
+  })
+
+  it('连续筛选审计时只提交最后一次成功的首页，旧请求完成后不覆盖新页', async () => {
+    const state = await setup(audit)
+    const older = Promise.withResolvers()
+    api.listAuditLogs = async ({ actor }) => actor === 'older' ? older.promise : [{ id: 3 }]
+    const first = state.changeFilters({ actor: 'older' })
+    await state.changeFilters({ actor: 'latest' })
+    older.resolve([{ id: 2 }])
+    await first
+    assert.equal(state.appliedFilters.value.actor, 'latest')
+    assert.deepEqual(state.logs.value, [{ id: 3 }])
+    api.listAuditLogs = async () => { throw new Error('offline') }
+    await state.refresh()
+    assert.equal(state.appliedFilters.value.actor, 'latest')
+    assert.deepEqual(state.logs.value, [{ id: 3 }])
   })
 
   it('合并连续日志事件并在五秒后保留尾部刷新，手动刷新跳过缓存', async t => {
@@ -136,6 +182,22 @@ describe('提供商和日志实时刷新', () => {
     await state.flushRealtimeLogs()
     assert.deepEqual(state.appliedFilters.value, previous)
     assert.equal(state.pendingLogs.value, true)
+  })
+
+  it('轮询期间开始滚动时保留原列表和查询边界', async () => {
+    const state = await setup(logs)
+    const page = Promise.withResolvers()
+    api.listRequestLogs = () => page.promise
+    state.loading.value = false
+    const old = [{ id: 5 }]
+    state.logs.value = old
+    const range = state.appliedFilters.value
+    const request = state.autoRefresh()
+    state.cardScroll.value = { scrollTop: 120 }
+    page.resolve([{ id: 6 }])
+    await request
+    assert.equal(state.logs.value, old)
+    assert.equal(state.appliedFilters.value, range)
   })
 
   it('实时请求返回前用户开始阅读时保留旧列表', async () => {

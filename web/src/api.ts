@@ -223,6 +223,7 @@ export const api = {
   getRoutingLive: (options: RequestOptions = {}) => request<RoutingLiveSnapshot>('/routing/live', options),
 
   listChannels: (options: RequestOptions = {}) => requestList<Channel>('/channels', options),
+  getReadiness: (options: RequestOptions = {}) => request<{ status: 'READY' | 'SHUTTING_DOWN' | 'DATABASE_UNAVAILABLE' | 'STORAGE_UNAVAILABLE' }>('/readiness', options),
   getRuntimeStatus: (options: RequestOptions = {}) => request<RuntimeStatus>('/runtime-status', options),
   getOccupancy: (options: RequestOptions = {}) => request<RuntimeOccupancy>('/occupancy', options),
   getChannelHealth: (window: HealthWindow = '24h', options: RequestOptions = {}, mode?: 'compact' | 'refresh') => {
@@ -245,6 +246,8 @@ export const api = {
   createChannel: (payload: ChannelRequest) => request<Channel>('/channels', { method: 'POST', body: JSON.stringify(payload) }),
   updateChannel: (id: string, payload: ChannelRequest) =>
     request<Channel>(`/channels/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  updateChannelEnabled: (id: string, payload: { enabled: boolean; expectedModelMappingRevision: number }) =>
+    request<Channel>(`/channels/${encodeURIComponent(id)}/enabled`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteChannel: (id: string) => request<null>(`/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listChannelModels: (id: string) => request<ChannelModelsResponse>(`/channels/${encodeURIComponent(id)}/models`),
   discoverChannelModels: (payload: ModelDiscoveryRequest) =>

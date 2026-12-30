@@ -335,21 +335,26 @@ describe('提供商列表实时在途与近期路由排序', () => {
   })
 
   it('桌面列表和手机卡片都能打开在途请求明细', async () => {
-    const html = await renderToString(createSSRApp({
-      ...component,
-      setup(props, context) {
-        const state = component.setup(props, context)
-        const custom = createChannels()[2]
-        state.loading.value = false
-        state.channels.value = [{ ...custom, id: 'custom-z', name: 'Zeta API' }]
-        state.occupancy.value = snapshot({ 'custom-z': 3 })
-        return state
-      },
-    }))
-    assert.equal(html.match(/在途 3/g)?.length, 2)
-    assert.ok(!html.includes('等待'))
-    assert.equal(html.match(/aria-haspopup="dialog"/g)?.length, 2)
-    assert.equal(html.match(/aria-label="Zeta API的在途请求明细"/g)?.length, 2)
+    for (const mobile of [false, true]) {
+      const html = await renderToString(createSSRApp({
+        ...component,
+        setup(props, context) {
+          const state = component.setup(props, context)
+          const custom = createChannels()[2]
+          state.isMobile.value = mobile
+          state.loading.value = false
+          state.channels.value = [{ ...custom, id: 'custom-z', name: 'Zeta API' }]
+          state.occupancy.value = snapshot({ 'custom-z': 3 })
+          return state
+        },
+      }))
+      assert.equal(html.includes('channel-mobile-card'), mobile)
+      assert.equal(html.includes('channel-table-view'), !mobile)
+      assert.equal(html.match(/在途 3/g)?.length, 1)
+      assert.ok(!html.includes('等待'))
+      assert.equal(html.match(/aria-haspopup="dialog"/g)?.length, 1)
+      assert.equal(html.match(/aria-label="Zeta API的在途请求明细"/g)?.length, 1)
+    }
   })
 
 

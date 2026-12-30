@@ -261,6 +261,28 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     assert.equal(host.querySelector('.live-flight:not(.is-return)'), flight)
   })
 
+  it('按当次快照展示评分权重、首选顺位和实际亲和改序', async () => {
+    snapshot.routes[0].candidates[0].score = makeScore({ total: 0.70, quality: 0.70, routeWeight: 100 })
+    snapshot.traces[0].candidates[0].score = makeScore({
+      total: 0.35, quality: 0.70, routeWeight: 50, preferredRank: 2, affinityPromoted: true,
+    })
+    await mount()
+    host.querySelector('.live-trace-button').click()
+    await settle()
+    const current = host.querySelector('.routing-score[data-kind="current"]')
+    const decision = host.querySelector('.routing-score[data-kind="decision"]')
+    for (const score of [current, decision]) {
+      score.open = true
+      score.dispatchEvent(new Event('toggle'))
+    }
+    await settle()
+    assert.match(text(current), /基础分 70.0 × 密钥权重 100% ≈ 70.0 分/)
+    assert.doesNotMatch(text(current), /缓存亲和|首选渠道第/)
+    assert.match(text(decision), /基础分 70.0 × 密钥权重 50% ≈ 35.0 分/)
+    assert.match(text(decision), /首选渠道第 2 位/)
+    assert.match(text(decision), /缓存亲和将此密钥提前到首位/)
+  })
+
   it('区分冷却兜底参考分、全池兜底决策分与常规决策分', async () => {
     const [, initiallyCooled] = snapshot.traces[0].candidates
     const lateCooled = snapshot.traces[0].candidates[0]
@@ -302,6 +324,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     assert.match(text(scores[0]), /未参与排序/)
     assert.match(text(scores[0]), /样本不足/)
+    assert.doesNotMatch(text(scores[0]), /基础分|密钥权重 \d+%|缓存亲和|首选渠道第/)
     assert.match(text(scores[0]), /中性值/)
     assert.match(text(scores[0]), /非流式 · 总耗时/)
     assert.match(text(scores[1]), /空闲度（同分参考）20.0/)

@@ -23,12 +23,25 @@ type AuditDisplayRow =
 
 const filterDraft = ref({ from: '', to: '', actor: '', action: '', result: '' })
 const appliedFilters = ref<AppliedAuditFilters>({})
+const requestedFilters = ref<AppliedAuditFilters | null>(null)
 const filterError = ref('')
 const hasAppliedFilters = computed(() => Object.values(appliedFilters.value).some((value) => value != null && value !== ''))
 
-const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadMore, setPageSize } = createCursorPager<AdminAuditLog>({
-  fetchPage: (options) => api.listAuditLogs({ ...options, ...appliedFilters.value }),
+const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadMore: nextPage, setPageSize } = createCursorPager<AdminAuditLog>({
+  fetchPage: (options) => api.listAuditLogs({ ...options, ...(requestedFilters.value ?? appliedFilters.value) }),
 })
+
+// 记录和游标属于上一次成功的查询。新查询失败时仍显示旧页，重试从新条件首页开始。
+async function changeFilters(next: AppliedAuditFilters) {
+  requestedFilters.value = next
+  filterError.value = ''
+  await refresh()
+}
+
+async function loadMore() {
+  if (requestedFilters.value) return false
+  return nextPage()
+}
 
 const filterChips = computed(() => {
   const result: { key: 'time' | 'actor' | 'action' | 'result'; label: string }[] = []
@@ -41,14 +54,12 @@ const filterChips = computed(() => {
 })
 async function removeFilter(key: 'time' | 'actor' | 'action' | 'result') {
   if (key === 'time') {
-    filterDraft.value.from = ''; filterDraft.value.to = ''
-    appliedFilters.value = { ...appliedFilters.value, from: null, to: null }
-  } else {
-    filterDraft.value[key] = ''
-    appliedFilters.value = { ...appliedFilters.value, [key]: null }
+    filterDraft.value.from = ''
+    filterDraft.value.to = ''
+    return changeFilters({ ...appliedFilters.value, from: null, to: null })
   }
-  filterError.value = ''
-  await refresh()
+  filterDraft.value[key] = ''
+  await changeFilters({ ...appliedFilters.value, [key]: null })
 }
 function selectAuditPreset(id: string) {
   const range = usageReportPresetRange(id)
@@ -118,7 +129,13 @@ function toggleEntryDetails(id: number): void {
 }
 
 async function refresh() {
-  await load()
+  const next = requestedFilters.value
+  if (!await load() || next !== requestedFilters.value) return
+  if (next) {
+    appliedFilters.value = next
+    requestedFilters.value = null
+    expandedEntryIds.value = []
+  }
   await nextTick()
   tableScroll.value?.scrollTo({ top: 0 })
 }
@@ -142,23 +159,18 @@ async function applyFilters() {
     filterError.value = '开始时间必须早于结束时间。'
     return
   }
-  appliedFilters.value = {
+  await changeFilters({
     from,
     to,
     actor: filterDraft.value.actor.trim() || null,
     action: filterDraft.value.action || null,
     result: (filterDraft.value.result || null) as AppliedAuditFilters['result'],
-  }
-  expandedEntryIds.value = []
-  await refresh()
+  })
 }
 
 async function clearFilters() {
   filterDraft.value = { from: '', to: '', actor: '', action: '', result: '' }
-  appliedFilters.value = {}
-  filterError.value = ''
-  expandedEntryIds.value = []
-  await refresh()
+  await changeFilters({})
 }
 
 watch(pageSize, async () => {
@@ -203,7 +215,7 @@ onMounted(load)
       <FilterSelect v-model="filterDraft.result" label="结果" :disabled="loading || loadingMore" :options="[{ value: '', label: '全部结果' }, { value: 'success', label: '成功' }, { value: 'failure', label: '失败' }]" />
       <div class="audit-filter-actions">
         <button type="submit" class="button primary mini" :disabled="loading || loadingMore">筛选</button>
-        <button type="button" class="button ghost mini" :disabled="loading || loadingMore || !hasAppliedFilters" @click="clearFilters">清除</button>
+        <button type="button" class="button ghost mini" :disabled="loading || loadingMore || (!hasAppliedFilters && !requestedFilters)" @click="clearFilters">清除</button>
       </div>
     </form>
     <template #chips>
@@ -212,11 +224,11 @@ onMounted(load)
     </FilterPanel>
     <div v-if="filterError" class="callout warning">{{ filterError }}</div>
 
-    <ErrorState v-if="error" :message="error" :busy="loading || loadingMore" @retry="refresh" />
+    <ErrorState v-if="error" :title="logs.length ? '读取失败，仍显示上次查询结果' : '读取失败'" :message="error" :busy="loading || loadingMore" @retry="refresh" />
 
     <div class="panel table-panel">
       <TablePlaceholder
-        v-if="loading || logs.length === 0"
+        v-if="!error && logs.length === 0"
         :loading="loading"
         loading-text="正在读取管理操作审计…"
         :empty="logs.length === 0"
@@ -224,7 +236,7 @@ onMounted(load)
         :title="hasAppliedFilters ? '没有符合条件的审计记录' : '还没有管理操作记录'"
         :desc="hasAppliedFilters ? '调整时间范围或其他筛选条件后重试。' : '登录、配置变更和密钥生命周期操作会出现在这里。'"
       />
-      <div v-else ref="tableScroll" v-scroll-hint class="table-scroll table-scroll-paged audit-table-view">
+      <div v-else-if="logs.length" ref="tableScroll" v-scroll-hint class="table-scroll table-scroll-paged audit-table-view">
         <table class="data-table audit-table">
           <thead>
             <tr>
@@ -308,7 +320,7 @@ onMounted(load)
           </tbody>
         </table>
       </div>
-      <div v-if="!loading && logs.length" class="audit-mobile-list" aria-label="操作审计列表">
+      <div v-if="logs.length" class="audit-mobile-list" aria-label="操作审计列表">
         <template v-for="row in auditRows" :key="'m-' + row.key">
           <div v-if="row.kind === 'day'" class="audit-mobile-day">
             <span class="audit-day-marker"></span>{{ row.label }}
@@ -367,6 +379,7 @@ onMounted(load)
         </template>
       </div>
       <CursorLoadMore
+        v-if="!requestedFilters"
         :loaded="logs.length"
         :has-more="hasMore"
         :loading="loading"

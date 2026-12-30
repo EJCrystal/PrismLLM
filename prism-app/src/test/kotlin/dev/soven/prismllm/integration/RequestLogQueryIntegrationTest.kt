@@ -116,6 +116,33 @@ class RequestLogQueryIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun reportDrillDownUsesUpstreamModelAndIncludesStreamErrors() = runBlocking {
+        val failed = requestLog("stream", 1100).copy(
+            clientKeyId = "client", alias = "public", upstreamModel = "private", errorCode = "chat_failed",
+        )
+        app.requestLogRepository.insert(failed)
+        app.requestLogRepository.insert(failed.copy(requestId = "different", upstreamModel = "other"))
+        app.requestLogRepository.insert(failed.copy(requestId = "other-key", clientKeyId = "another"))
+        app.requestLogRepository.insert(failed.copy(requestId = "gateway", errorCode = null, statusCode = 502))
+        app.requestLogRepository.insert(failed.copy(requestId = "ok", errorCode = null))
+        testApplication {
+            application { app.install(this) }
+            val client = jsonClient()
+            val (cookie, _) = client.loginAdmin()
+            suspend fun ids(error: String, protocol: String = failed.protocol.value): List<String> {
+                val query = "from=1100&to=1101&clientKeyId=client&upstreamModel=private&protocol=$protocol&errorCode=$error"
+                val result = client.get("/admin/api/request-logs?$query") { header(HttpHeaders.Cookie, cookie) }
+                assertEquals(HttpStatusCode.OK, result.status)
+                return Json.parseToJsonElement(result.bodyAsText()).jsonArray.map { it.jsonObject["requestId"]!!.jsonPrimitive.content }
+            }
+            assertEquals(listOf("stream"), ids("chat_failed"))
+            assertEquals(listOf("gateway"), ids("502"))
+            assertTrue(ids("200").isEmpty())
+            assertTrue(ids("chat_failed", "other").isEmpty())
+        }
+    }
+
+    @Test
     fun exactIdentifiersAreCaseSensitiveAndComposeWithOtherFilters() = runBlocking {
         val trace = "a".repeat(32)
         val base = requestLog("req-A", 1000).copy(traceId = trace)

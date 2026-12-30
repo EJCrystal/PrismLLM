@@ -1,8 +1,30 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaSummary } from '../src/utils/clientKeyQuota'
+import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaForecast, quotaSummary } from '../src/utils/clientKeyQuota'
 
 describe('clientKeyQuota: 调用方密钥额度配置', () => {
+  it('按实际重置边界预测最先耗尽的额度，隐藏本期不会用完或样本不足的估算', () => {
+    const quotaUsage = { dailyUsdCost: '8', dailyTokens: 60, periodStart: 0, sampledAt: 3600000, nextResetAt: 7200000 }
+    const key = { enabled: true, dailyUsdLimit: '10', dailyTokenLimit: 100, quotaUsage }
+    assert.match(quotaForecast(key), /^费用已用 80.0%.*用尽$/)
+    assert.equal(quotaForecast({ ...key, dailyTokenLimit: 60 }), 'Token额度已用尽')
+    assert.equal(quotaForecast({ ...key, expiresAt: 3900000 }), '')
+    assert.equal(quotaForecast({ ...key, quotaUsage: { ...quotaUsage, sampledAt: 5000 } }), '')
+    assert.equal(quotaForecast({ ...key, quotaUsage: { ...quotaUsage, nextResetAt: 4500000 } }), '')
+  })
+
+  it('费用相差最小计价单位时保留未耗尽状态，实际达到上限才提示已用尽', () => {
+    const quotaUsage = { periodStart: 0, sampledAt: 3_600_000, nextResetAt: 7_200_000 }
+    const forecast = dailyUsdCost => quotaForecast({
+      enabled: true, dailyUsdLimit: '9999999999.99999999', quotaUsage: { ...quotaUsage, dailyUsdCost },
+    })
+    assert.match(forecast('9999999999.99999998'), /^费用已用 >99\.9%，按本期均速预计 /)
+    assert.equal(forecast('9999999999.99999999'), '费用额度已用尽')
+    assert.equal(forecast('10000000000'), '费用额度已用尽')
+    assert.equal(forecast(undefined), '')
+    assert.equal(forecast('bad'), '')
+  })
+
   it('空限额不提交为 0，保持不限制语义', () => {
     const payload = buildClientKeyPayload({
       name: ' search-service ',

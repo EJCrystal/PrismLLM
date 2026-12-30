@@ -1,3 +1,10 @@
+/** 将非负 USD 金额转换成 10⁻⁸ 美元的整数单位，保留账单和限额的完整精度。 */
+export function usdUnits(value: string | null | undefined): bigint | null {
+  const match = /^(\d{1,20})(?:\.(\d{1,8}))?$/.exec(value?.trim() ?? '')
+  if (!match) return null
+  return BigInt(match[1] + (match[2] ?? '').padEnd(8, '0'))
+}
+
 /**
  * 将数字输入框产生的科学计数法文本规范为普通十进制字符串，
  * 避免 0.00000001 被 JS Number 序列化为 1e-8 后被小数校验误拒绝。

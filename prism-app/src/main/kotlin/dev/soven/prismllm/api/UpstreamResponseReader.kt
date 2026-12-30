@@ -75,8 +75,8 @@ internal class UpstreamSseReader(
     private val lineLimit: Int,
     private val eventLimit: Int,
 ) {
-    private val data = SseEventBuffer(eventLimit)
     private val rawLimit = eventLimit.toLong() + lineLimit
+    private val data = SseEventBuffer(eventLimit, rawLimit)
     private var pendingDataLine: String? = null
     private var pendingFields: RawLines? = null
 
@@ -94,10 +94,14 @@ internal class UpstreamSseReader(
         try {
             while (!line.isNullOrEmpty()) {
                 if (line.startsWith("data:")) {
-                    // 在追加新行前判断边界。缺少空行时，帧间字段和预读行归下一帧，留待下次消费。
+                    // 预读行归下一帧，帧间字段跟随解析后的事件名归属。
                     val previous = data.finishBefore(line)
                     if (previous != null) {
-                        pendingFields = fields
+                        if (previous.usesTrailingName && fields != null) {
+                            raw.add(fields.toString())
+                        } else {
+                            pendingFields = fields
+                        }
                         pendingDataLine = line
                         return Frame(raw.toString(), previous)
                     }
@@ -108,21 +112,24 @@ internal class UpstreamSseReader(
                     raw.add(line)
                     val event = data.feed(line)
                     if (event != null) return Frame(raw.toString(), event)
-                } else if (data.pending) {
-                    // data 后的 id、event 和注释可能属于下一帧，暂按独立的字节上限缓冲。
-                    if (fields == null) fields = RawLines()
-                    fields.add(line)
                 } else {
-                    raw.add(line)
+                    data.feed(line)
+                    if (data.pending) {
+                        // data 后的 id、event 和注释可能属于下一帧，暂按独立的字节上限缓冲。
+                        if (fields == null) fields = RawLines()
+                        fields.add(line)
+                    } else {
+                        raw.add(line)
+                    }
                 }
                 line = readLine(idleTimeoutMs)
             }
+            if (fields != null) raw.add(fields.toString())
+            val complete = data.finish()
+            return Frame(raw.toString(), complete, separator = line != null || complete != null)
         } catch (_: SseEventTooLargeException) {
             throw eventTooLarge()
         }
-        if (fields != null) raw.add(fields.toString())
-        val complete = data.finish()
-        return Frame(raw.toString(), complete, separator = line != null || complete != null)
     }
 
     /** 单行事件复用原字符串，多行事件按 UTF-8 字节计入字段名与换行。 */

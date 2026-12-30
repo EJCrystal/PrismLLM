@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { useClientKeyActions } from '../src/utils/clientKeyActions'
-import { useSecretReveal } from '../src/utils/secretReveal'
+import { revealIssuedSecret, useSecretReveal } from '../src/utils/secretReveal'
 
 function deferred() {
   let resolve
@@ -16,6 +16,8 @@ function deferred() {
 describe('clientKeyActions: 调用方密钥交互状态', () => {
   it('轮换期间阻止第二次请求，成功后展示新密钥并释放锁', async () => {
     const pending = deferred()
+    const refreshing = deferred()
+    const loaded = deferred()
     const calls = []
     const notifications = []
     let revealed = null
@@ -28,7 +30,7 @@ describe('clientKeyActions: 调用方密钥交互状态', () => {
       },
       revokeRequest: async () => {},
       notify: (message, type) => notifications.push({ message, type }),
-      reload: async () => { reloads += 1 },
+      reload: async () => { reloads += 1; refreshing.resolve(); await loaded.promise },
       showSecret: (record, mode) => { revealed = { record, mode } },
     })
     const key = { id: 'key-1', name: 'search', revokedAt: null }
@@ -40,6 +42,10 @@ describe('clientKeyActions: 调用方密钥交互状态', () => {
     assert.deepEqual(calls, ['key-1'])
 
     pending.resolve({ id: 'key-1', key: 'gw-new' })
+    await refreshing.promise
+    assert.equal(actions.pendingAction.value, null)
+    assert.equal(await actions.rotate(key), false)
+    loaded.resolve()
     assert.equal(await first, true)
     assert.deepEqual(revealed, {
       record: { id: 'key-1', key: 'gw-new' },
@@ -113,6 +119,15 @@ describe('clientKeyActions: 调用方密钥交互状态', () => {
 })
 
 describe('secretReveal: 单次密钥弹窗状态', () => {
+  it('展示失败和无明文的成功响应触发恢复提示，普通写入错误仍交给调用方', async () => {
+    const fail = () => { throw new Error('render failed') }
+    assert.equal(await revealIssuedSecret(Promise.resolve({ key: 'gw-once' }), fail), false)
+    for (const record of [null, {}, { key: '   ' }, { key: 123 }]) {
+      assert.equal(await revealIssuedSecret(Promise.resolve(record), () => {}), false)
+    }
+    await assert.rejects(revealIssuedSecret(Promise.reject(new Error('conflict')), fail), /conflict/)
+  })
+
   it('展示后关闭会清空明文并恢复创建模式', () => {
     const reveal = useSecretReveal()
     reveal.showSecret({ key: 'gw-once' }, 'rotate')

@@ -80,7 +80,7 @@ data class ChannelKeyUpdate(
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
 class ChannelKeyConfigChangedException : RuntimeException("密钥配置已变化，请重新打开渠道编辑页面后再保存")
-class ChannelModelsChangedException : RuntimeException("渠道模型或透传策略已变化，请重新打开渠道编辑页面后再保存")
+class ChannelModelsChangedException : RuntimeException("渠道配置已变化，请刷新后重新操作")
 class ChannelModelProtocolsInvalidException(message: String) : RuntimeException(message)
 
 /**
@@ -204,11 +204,12 @@ class ChannelRepository(
             it[Channels.responsesWebSocket] = responsesWebSocket
             it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clear = false)
+            if (modelMappings.isNotEmpty()) it[modelMappingRevision] = 1L
             it[createdAt] = now
             it[updatedAt] = now
         }
-        val imported = saveLegacyProxies(id, egressProxies, creating = true)
-        saveModels(id, modelMappings, now)
+        val imported = saveLegacyProxies(id, egressProxies, creating = true).ids
+        saveModels(id, emptyList(), modelMappings, now)
         saveKeys(id, keys.map { key ->
             ChannelKeyUpdate(
                 name = key.name,
@@ -224,6 +225,17 @@ class ChannelRepository(
             )
         }, now)
         Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
+    }
+
+    /** 行内开关只写渠道状态和版本。校验及更新共享完整表单、模型同步使用的父行锁。 */
+    suspend fun updateEnabled(id: String, enabled: Boolean, expectedRevision: Long): ChannelRecord? = suspendTransaction(database) {
+        val row = channelRows().andWhere { Channels.id eq id }.forUpdate().singleOrNull()
+            ?: return@suspendTransaction null
+        if (row[Channels.modelMappingRevision] != expectedRevision) throw ChannelModelsChangedException()
+        if (row[Channels.enabled] == enabled) return@suspendTransaction toRecordWithRelations(row)
+        val now = nowMs()
+        val revision = updateLockedChannel(row, now, changed = true) { it[Channels.enabled] = enabled }
+        toRecordWithRelations(row).copy(enabled = enabled, modelMappingRevision = revision, updatedAt = now)
     }
 
     suspend fun update(
@@ -255,25 +267,28 @@ class ChannelRepository(
         if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
             throw ChannelModelsChangedException()
         }
-        // 完整表单会回传三项授权。与模型共用行锁和版本，避免旧表单撤销其他管理员的变更。
-        val policyChanged = (requestPassthrough != null && requestPassthrough != existingChannel[Channels.requestPassthrough]) ||
-            (responsesWebSocket != null && responsesWebSocket != existingChannel[Channels.responsesWebSocket]) ||
-            (requestPassthroughHeaders != null && requestPassthroughHeaders !=
-                Json.decodeFromString<List<String>>(existingChannel[Channels.requestPassthroughHeaders]))
         val storedProtocols = protocols?.distinct()
         if (storedProtocols != null) require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
-        val effectiveProtocols = storedProtocols ?: GatewayProtocol.parse(existingChannel[Channels.protocols])
-        val currentMappingsForProtocols = if (modelMappings == null && storedProtocols != null) {
-            modelsForInTransaction(id)
-        } else {
-            emptyList()
+        val current = toRecord(existingChannel)
+        val effectiveProtocols = storedProtocols ?: current.protocols
+        val channelChanged = enabled != current.enabled || name != current.name || baseUrl != current.baseUrl ||
+            current.quotaChanged(quota, quotaCredential, clearQuotaCredential) ||
+            effectiveProtocols != current.protocols || (authType != null && authType != current.authType) ||
+            (protocolAuthTypes != null && protocolAuthTypes != current.protocolAuthTypes) ||
+            (protocolBaseUrls != null && protocolBaseUrls != current.protocolBaseUrls) ||
+            (requestOverrides != null && requestOverrides != current.requestOverrides) ||
+            (requestPassthrough != null && requestPassthrough != current.requestPassthrough) ||
+            (responsesWebSocket != null && responsesWebSocket != current.responsesWebSocket) ||
+            (requestPassthroughHeaders != null && requestPassthroughHeaders != current.requestPassthroughHeaders)
+        val previousMappings = if (modelMappings != null || storedProtocols != null) modelsForInTransaction(id) else null
+        val desiredMappings = previousMappings?.let { previous ->
+            val submitted = modelMappings ?: previous
+            validateModelProtocols(submitted.filter { it.catalogActive }, effectiveProtocols)
+            // 提交的映射优先，其余休眠映射继续保留并裁去已经关闭的协议。
+            val mappings = if (modelMappings == null) previous else submitted + previous.filterNot { it.catalogActive }
+            mappings.map { if (it.catalogActive) it else pruneDormantProtocols(it, effectiveProtocols) }
         }
-        if (modelMappings != null) {
-            validateModelProtocols(modelMappings.filter { it.catalogActive }, effectiveProtocols)
-        } else if (storedProtocols != null) {
-            validateModelProtocols(currentMappingsForProtocols.filter { it.catalogActive }, effectiveProtocols)
-        }
-        val imported = if (egressProxies == null) emptyMap() else {
+        val imported = egressProxies?.let {
             val existingBindings = ChannelKeys.select(ChannelKeys.id, ChannelKeys.egressProxyId)
                 .where { ChannelKeys.channelId eq id }
                 .associate { it[ChannelKeys.id] to it[ChannelKeys.egressProxyId] }
@@ -283,7 +298,17 @@ class ChannelRepository(
             validateChannelEgress(egressProxies, assignments)
             saveLegacyProxies(id, egressProxies, creating = false)
         }
-        val updated = Channels.update({ Channels.id eq id }) {
+        val mappingsChanged = desiredMappings != null && saveModels(id, previousMappings.orEmpty(), desiredMappings, now)
+        var advanceRevision = channelChanged || mappingsChanged || imported?.changed == true
+        if (keys != null) {
+            val updates = if (imported == null) keys else keys.map { key ->
+                imported.ids[key.egressProxyId]?.let { key.copy(egressProxyId = it) } ?: key
+            }
+            saveKeys(id, updates, now)
+            // 即使未提交协议和模型映射，保存密钥池也必须使其他管理员的旧表单失效。
+            advanceRevision = true
+        }
+        updateLockedChannel(existingChannel, now, changed = advanceRevision) {
             it[Channels.name] = name
             it[Channels.baseUrl] = baseUrl
             if (authType != null) it[Channels.authType] = authType
@@ -299,35 +324,8 @@ class ChannelRepository(
             if (responsesWebSocket != null) it[Channels.responsesWebSocket] = responsesWebSocket
             if (quota != null) it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clearQuotaCredential)
-            it[updatedAt] = now
         }
-        if (updated == 0) {
-            null
-        } else {
-            if (modelMappings != null) {
-                val preparedMappings = modelMappings.map { mapping ->
-                    if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
-                }
-                val submitted = preparedMappings.map { it.upstreamModel }.toSet()
-                val dormant = modelsForInTransaction(id)
-                    .filter { !it.catalogActive && it.upstreamModel !in submitted }
-                    .map { pruneDormantProtocols(it, effectiveProtocols) }
-                saveModels(id, preparedMappings + dormant, now, forceRevision = policyChanged)
-            } else if (storedProtocols != null) {
-                val pruned = currentMappingsForProtocols.map { mapping ->
-                    if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
-                }
-                if (policyChanged || pruned != currentMappingsForProtocols) {
-                    saveModels(id, pruned, now, forceRevision = policyChanged)
-                }
-            } else if (policyChanged) {
-                advanceRevision(id, now)
-            }
-            if (keys != null) saveKeys(id, keys.map { key ->
-                imported[key.egressProxyId]?.let { key.copy(egressProxyId = it) } ?: key
-            }, now)
-            Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
-        }
+        Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
     }
 
     fun syncKeyModelsInTransaction(
@@ -337,8 +335,8 @@ class ChannelRepository(
     ): Boolean {
         requireTransaction()
         require(fetchedModels.isNotEmpty())
-        val channel = channelRows().andWhere { Channels.id eq source.id }.forUpdate().singleOrNull()
-            ?.let(::toRecordWithRelations) ?: return false
+        val locked = channelRows().andWhere { Channels.id eq source.id }.forUpdate().singleOrNull() ?: return false
+        val channel = toRecordWithRelations(locked)
         if (!channel.enabled || channel.baseUrl != source.baseUrl ||
             channel.protocols != source.protocols || channel.authType != source.authType ||
             channel.protocolAuthTypes != source.protocolAuthTypes || channel.protocolBaseUrls != source.protocolBaseUrls ||
@@ -365,7 +363,8 @@ class ChannelRepository(
                     else -> null
                 }
             } + (fetchedModels - previous.keys).map { ChannelModelRecord(it) }
-            saveModels(channel.id, mappings, now, forceRevision = true)
+            saveModels(channel.id, channel.modelMappings, mappings, now)
+            updateLockedChannel(locked, now, changed = true)
             replaceKeyModels(key.id, fetchedModels, now)
         }
         ChannelKeys.update({ ChannelKeys.id eq key.id }) { it[modelsSyncedAt] = now }
@@ -375,7 +374,8 @@ class ChannelRepository(
     suspend fun replaceModels(id: String, modelMappings: List<ChannelModelRecord>): Boolean = suspendTransaction(database) {
         val channel = channelRows().andWhere { Channels.id eq id }.forUpdate().singleOrNull()
             ?: return@suspendTransaction false
-        saveModels(id, modelMappings, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        if (saveModels(id, modelsForInTransaction(id), modelMappings, now)) updateLockedChannel(channel, now, changed = true)
         true
     }
 
@@ -389,12 +389,20 @@ class ChannelRepository(
         credential: EncryptedCredential? = null,
         clearCredential: Boolean = false,
     ): ChannelRecord? = suspendTransaction(database) {
-        val changed = Channels.update({ (Channels.id eq id) and Channels.isCustom() }) {
-            it[quotaSettings] = Json.encodeToString(settings)
+        val locked = Channels.select(channelReadColumns)
+            .where { (Channels.id eq id) and Channels.isCustom() }
+            .forUpdate().singleOrNull() ?: return@suspendTransaction null
+        val channel = toRecordWithRelations(locked)
+        val now = System.currentTimeMillis()
+        val changed = channel.quotaChanged(settings, credential, clearCredential)
+        val revision = updateLockedChannel(locked, now, changed) {
+            it[Channels.quotaSettings] = Json.encodeToString(settings)
             it.setQuotaCredential(credential, clearCredential)
-            it[updatedAt] = System.currentTimeMillis()
         }
-        if (changed == 0) null else Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
+        channel.copy(
+            quota = settings, quotaCredential = if (clearCredential) null else credential ?: channel.quotaCredential,
+            modelMappingRevision = revision, updatedAt = now,
+        )
     }
 
     suspend fun modelsFor(channelId: String): Set<String> = suspendTransaction(database) {
@@ -418,9 +426,9 @@ class ChannelRepository(
         ChannelKeys.selectAll().where { (ChannelKeys.id eq keyId) and (ChannelKeys.channelId eq channelId) }
             .forUpdate().singleOrNull() ?: return@suspendTransaction null
         val now = System.currentTimeMillis()
-        saveKeyQuota(keyId, settings, credential, clearCredential, now)
-        Channels.update({ Channels.id eq channelId }) { it[updatedAt] = now }
-        toRecordWithRelations(channel).copy(updatedAt = now)
+        val changed = saveKeyQuota(keyId, settings, credential, clearCredential, now)
+        val revision = updateLockedChannel(channel, now, changed)
+        toRecordWithRelations(channel).copy(updatedAt = now, modelMappingRevision = revision)
     }
 
     private fun saveKeyQuota(
@@ -429,12 +437,14 @@ class ChannelRepository(
         credential: EncryptedCredential?,
         clearCredential: Boolean,
         now: Long,
-    ) {
+    ): Boolean {
         require(credential == null || !clearCredential)
         val previous = ChannelKeyQuotaSettings.selectAll().where { ChannelKeyQuotaSettings.keyId eq keyId }.singleOrNull()
-        val providerChanged = previous?.let {
-            Json.decodeFromString<ChannelQuotaSettings>(it[ChannelKeyQuotaSettings.settings]).providerId != settings.providerId
-        } == true
+        val before = previous?.let { Json.decodeFromString<ChannelQuotaSettings>(it[ChannelKeyQuotaSettings.settings]) }
+        val providerChanged = before != null && before.providerId != settings.providerId
+        val beforeCredential = previous?.keyQuotaCredential()
+        val changed = settings != before || (credential != null && credential != beforeCredential) ||
+            (clearCredential && beforeCredential != null)
         fun UpdateBuilder<*>.setValues() {
             this[ChannelKeyQuotaSettings.settings] = Json.encodeToString(settings)
             this[ChannelKeyQuotaSettings.updatedAt] = now
@@ -448,18 +458,18 @@ class ChannelRepository(
             it[ChannelKeyQuotaSettings.keyId] = keyId
             it.setValues()
         } else ChannelKeyQuotaSettings.update({ ChannelKeyQuotaSettings.keyId eq keyId }) { it.setValues() }
+        return changed
     }
 
     private fun saveModels(
         channelId: String,
+        previousMappings: List<ChannelModelRecord>,
         modelMappings: List<ChannelModelRecord>,
         now: Long,
-        forceRevision: Boolean = false,
-    ) {
-        val previous = modelsForInTransaction(channelId).associateBy { it.upstreamModel }
+    ): Boolean {
+        val previous = previousMappings.associateBy { it.upstreamModel }
         val desired = modelMappings.distinctBy { it.upstreamModel }.associateBy { it.upstreamModel }
-        val mappingsChanged = previous != desired
-        if (!mappingsChanged && !forceRevision) return
+        if (previous == desired) return false
         (previous.keys - desired.keys).forEach { model ->
             ChannelModels.deleteWhere {
                 (ChannelModels.channelId eq channelId) and (ChannelModels.upstreamModel eq model)
@@ -489,16 +499,25 @@ class ChannelRepository(
                 }
             }
         }
-        advanceRevision(channelId, now)
-        if (mappingsChanged) pruneKeyModels(channelId, desired.values.filter { it.catalogActive }.map { it.upstreamModel }.toSet())
+        pruneKeyModels(channelId, desired.values.filter { it.catalogActive }.map { it.upstreamModel }.toSet())
+        return true
     }
 
-    private fun advanceRevision(channelId: String, now: Long) {
-        val revision = Channels.select(Channels.modelMappingRevision).where { Channels.id eq channelId }.single()[Channels.modelMappingRevision]
-        Channels.update({ Channels.id eq channelId }) {
-            it[modelMappingRevision] = revision + 1
+    /** 调用方已锁定渠道行。一次事务中任何配置变化都只在这里递增一次版本。 */
+    private fun updateLockedChannel(
+        locked: ResultRow,
+        now: Long,
+        changed: Boolean,
+        write: (UpdateBuilder<*>) -> Unit = {},
+    ): Long {
+        val revision = locked[Channels.modelMappingRevision] + if (changed) 1L else 0L
+        val updated = Channels.update({ (Channels.id eq locked[Channels.id]) and Channels.isCustom() }) {
+            write(it)
+            if (changed) it[modelMappingRevision] = revision
             it[updatedAt] = now
         }
+        check(updated == 1) { "Expected to update one locked custom channel" }
+        return revision
     }
 
     /** 渠道目录收缩时同步清理密钥上已不存在的模型引用。 */
@@ -719,6 +738,10 @@ class ChannelRepository(
         modelMappingRevision = row[Channels.modelMappingRevision],
     )
 
+    private fun ChannelRecord.quotaChanged(settings: ChannelQuotaSettings?, credential: EncryptedCredential?, clear: Boolean) =
+        (settings != null && settings != quota) || (credential != null && credential != quotaCredential) ||
+            (clear && quotaCredential != null)
+
     private fun UpdateBuilder<*>.setQuotaCredential(credential: EncryptedCredential?, clear: Boolean) {
         require(credential == null || !clear) { "cannot replace and clear quota credential together" }
         if (credential != null || clear) {
@@ -765,6 +788,11 @@ internal fun ResultRow.toRateLimitPolicy(resetRevision: Long) = ChannelKeyRateLi
     ),
     resetRevision = resetRevision,
 )
+
+private fun ResultRow.keyQuotaCredential(): EncryptedCredential? =
+    this[ChannelKeyQuotaSettings.credentialCiphertext].takeIf { it.isNotEmpty() }?.let { ciphertext ->
+        EncryptedCredential(ciphertext, this[ChannelKeyQuotaSettings.credentialNonce], this[ChannelKeyQuotaSettings.credentialKeyVersion])
+    }
 
 /** Batch-loads channel keys and their model sets inside the caller's transaction. */
 internal fun loadChannelKeysInTransaction(
@@ -845,11 +873,7 @@ internal fun loadChannelKeysInTransaction(
                 probeUntil = row[ChannelKeys.probeUntil],
                 configVersion = row.getOrNull(ChannelKeys.configVersion) ?: 0,
                 quota = quotaRow?.let { Json.decodeFromString<ChannelQuotaSettings>(it[ChannelKeyQuotaSettings.settings]) },
-                quotaCredential = quotaRow?.let { entry ->
-                    entry[ChannelKeyQuotaSettings.credentialCiphertext].takeIf { it.isNotEmpty() }?.let { ciphertext ->
-                        EncryptedCredential(ciphertext, entry[ChannelKeyQuotaSettings.credentialNonce], entry[ChannelKeyQuotaSettings.credentialKeyVersion])
-                    }
-                },
+                quotaCredential = quotaRow?.keyQuotaCredential(),
             )
         }
     }

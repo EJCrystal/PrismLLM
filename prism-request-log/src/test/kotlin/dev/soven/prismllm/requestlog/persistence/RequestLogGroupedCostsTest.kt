@@ -1,7 +1,9 @@
 package dev.soven.prismllm.requestlog.persistence
 
+import dev.soven.prismllm.requestlog.domain.RequestLogQuery
 import dev.soven.prismllm.requestlog.domain.RequestLogRecord
 import dev.soven.prismllm.requestlog.domain.UsageReportQuery
+import dev.soven.prismllm.requestlog.domain.requestOutcome
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.testsupport.db.SharedPostgres
 import dev.soven.prismllm.testsupport.db.TestDatabase
@@ -114,6 +116,90 @@ class RequestLogGroupedCostsTest {
     }
 
     @Test
+    fun failedGroupsIncludeReportedUsageAndKnownCostsOnlyForMatchingRequests() = runBlocking {
+        val timestamp = now + 5
+        val failure = log("client", "0.00011").copy(
+            createdAt = timestamp, protocol = GatewayProtocol.GEMINI, errorCode = "chat_failed",
+            inputTokens = 7, outputTokens = 2, totalTokens = null, cachedTokens = 3, cachedWriteTokens = 1,
+            reasoningTokens = 1, firstTokenMs = 45, upstreamAttempts = 2,
+        )
+        listOf(
+            failure,
+            failure.copy(errorCode = " chat_failed ", firstTokenMs = null, costAmount = BigDecimal.ZERO),
+            failure.copy(errorCode = " ", costAmount = null),
+            failure.copy(errorCode = null, statusCode = 503),
+            failure.copy(errorCode = null),
+            failure.copy(protocol = GatewayProtocol.RESPONSES),
+        ).forEach { logs.insert(it.copy(requestId = UUID.randomUUID().toString())) }
+
+        val query = UsageReportQuery(timestamp, timestamp, protocol = "gemini", timezoneOffsetMinutes = 345)
+        val report = logs.report(query)
+        assertEquals(5L, report.total.requests)
+        assertEquals(4L, report.total.errors)
+        assertEquals(report.total.errors, report.byErrorCode.sumOf { it.requests })
+        val group = report.byErrorCode.first()
+        assertEquals("chat_failed", group.id)
+        assertEquals(2L, group.requests)
+        assertEquals(group.requests, group.errors)
+        assertEquals(14L, group.inputTokens)
+        assertEquals(4L, group.outputTokens)
+        assertEquals(6L, group.cachedTokens)
+        assertEquals(2L, group.cachedWriteTokens)
+        assertEquals(2L, group.reasoningTokens)
+        assertEquals(18L, group.totalTokens)
+        assertEquals(2L, group.failovers)
+        assertEquals(45L, group.avgFirstTokenMs)
+        assertEquals(100L, group.avgTotalMs)
+        assertEquals(0, group.costUsd?.compareTo(BigDecimal("0.00011")))
+        assertTrue(group.costCoverageComplete)
+        assertNull(report.byErrorCode.single { it.id == "unknown_error" }.costUsd)
+        assertEquals(9L, report.byErrorCode.single { it.id == "503" }.totalTokens)
+        assertFalse(report.trend.single().costCoverageComplete)
+        assertEquals(0L, (report.trend.single().bucketStart + 345 * 60_000L) % 3_600_000L)
+    }
+
+    @Test
+    fun errorGroupsAndLogFiltersAgreeForEmptyCodesAndCancellations() = runBlocking {
+        val timestamp = now + 6
+        val base = log("client", "0").copy(createdAt = timestamp)
+        val records = listOf(
+            base.copy(requestId = "ok"),
+            base.copy(requestId = "empty", errorCode = "", upstreamErrorCode = ""),
+            base.copy(requestId = "blank", errorCode = "   "),
+            base.copy(requestId = "upstream", upstreamErrorCode = "rejected"),
+            base.copy(requestId = "stream", errorCode = " chat_failed "),
+            base.copy(requestId = "empty-4xx", statusCode = 429, errorCode = ""),
+            base.copy(requestId = "null-5xx", statusCode = 503),
+            base.copy(requestId = "closed", statusCode = 499),
+            base.copy(requestId = "cancelled", errorCode = "client_cancelled"),
+        )
+        records.forEach { logs.insert(it) }
+        val query = UsageReportQuery(timestamp, timestamp)
+        val report = logs.report(query)
+        val expected = mapOf(
+            "unknown_error" to setOf("blank", "upstream"), "chat_failed" to setOf("stream"),
+            "429" to setOf("empty-4xx"), "503" to setOf("null-5xx"),
+            "499" to setOf("closed"), "client_cancelled" to setOf("cancelled"),
+        )
+        val filters = RequestLogQuery(from = timestamp, to = timestamp + 1)
+        val abnormal = logs.listForDisplay(20, filters = filters.copy(outcome = "abnormal"))
+        assertEquals(expected.values.flatten().toSet(), abnormal.map { it.requestId }.toSet())
+        assertTrue(abnormal.all { it.requestOutcome() in setOf("failed", "cancelled") })
+        assertEquals(2L, report.total.successfulLatencySamples)
+        assertEquals(7L, report.total.errors)
+        assertEquals(report.total.errors, logs.report(query, summaryOnly = true).total.errors)
+        assertEquals(report.total.errors, report.trend.single().errors)
+        assertEquals(report.total.errors, report.byErrorCode.sumOf { it.requests })
+        assertEquals(expected.keys, report.byErrorCode.map { it.id }.toSet())
+        for (group in report.byErrorCode) {
+            val matching = logs.listForDisplay(20, filters = filters.copy(errorCode = group.id))
+            assertEquals(expected[group.id], matching.map { it.requestId }.toSet(), group.id)
+            assertEquals(group.requests, group.errors)
+            assertEquals(group.requests, matching.size.toLong())
+        }
+    }
+
+    @Test
     fun errorsUseTheSameSnapshotAsTotalsWhenLogsAreUpdatedDuringNameResolution() = runBlocking {
         val timestamp = now + 3
         val record = log("client", "0.01").copy(createdAt = timestamp)
@@ -164,6 +250,7 @@ class RequestLogGroupedCostsTest {
         assertEquals(41L, report.total.totalTokens)
         assertEquals(41L, logs.report(query, summaryOnly = true).total.totalTokens)
         assertEquals(41L, report.trend.single().totalTokens)
+        assertTrue(report.trend.single().costCoverageComplete)
         assertEquals(0, report.total.costUsd?.compareTo(BigDecimal("0.00000005")))
         for (dimension in listOf(report.byClientKey, report.byChannel, report.byChannelKey, report.byModel, report.byProtocol)) {
             val group = dimension.single()

@@ -190,6 +190,22 @@ class ProtocolConversionContractTest {
     }
 
     @Test
+    fun namedResponsesFailureAfterDeltaCannotBeConvertedToSuccessByDone() {
+        val converter = ProtocolConversion.streamConverter(GatewayProtocol.MESSAGES, GatewayProtocol.RESPONSES, "public")!!
+        val lines = listOf(
+            "event: response.output_text.delta", """data: {"delta":"hello"}""",
+            "event: response.failed", """data: {"response":{"error":{"message":"denied"}}}""",
+            "data: [DONE]",
+        )
+        val output = lines.flatMap { converter.feed(it) } + converter.finish()
+        assertTrue(converter.failed)
+        assertTrue(output.any { it.contains("hello") })
+        assertTrue(output.any { it.contains("denied") })
+        assertEquals(1, output.count { it == "event: error" })
+        assertFalse(output.any { it.contains("message_stop") })
+    }
+
+    @Test
     fun `multiline SSE data and ignored control lines preserve one event`() {
         val converter = ProtocolConversion.streamConverter(GatewayProtocol.RESPONSES, GatewayProtocol.MESSAGES, "public")!!
         assertTrue(converter.feed(": keepalive").isEmpty())

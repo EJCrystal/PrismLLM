@@ -1141,6 +1141,15 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
     fun completedDoneEventIsBilledPerRequest() = assertResponsesBilling("responses-done", true, null, "0.05000000")
 
     @Test
+    fun namedFailureFollowedByDoneIsFree() = assertResponsesBilling("named-failed", true, "responses_failed", "0.00000000")
+
+    @Test
+    fun trailingFailureBeforeAdjacentDoneIsFree() = assertResponsesBilling("trailing-failed", true, "responses_failed", "0.00000000")
+
+    @Test
+    fun namedCompletionIsBilledPerRequest() = assertResponsesBilling("named-completed", true, null, "0.05000000")
+
+    @Test
     fun incompleteDoneEventIsNotBilledPerRequest() =
         assertResponsesBilling("responses-done-incomplete", true, "responses_incomplete", "0.00000000")
 
@@ -1178,6 +1187,9 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             val body = response.bodyAsText()
             assertEquals(200, response.status.value, body)
             val expectedBody = when (scenario) {
+                "trailing-failed" -> "\nevent: response.failed\n\n"
+                "named-failed" -> "event: response.failed\ndata: {\"response\":"
+                "named-completed" -> "event: response.completed\ndata: {\"response\":"
                 "turn-state-failed" -> "upstream echoed private input"
                 "turn-state-incomplete", "responses-completed-incomplete" -> "max_output_tokens"
                 else -> "response.done"
@@ -1195,13 +1207,14 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(if (limited) 1L else 0L, metrics.excluded)
             assertEquals(if (!limited && error != null) 1L else 0L, metrics.failures)
             if (!stream) assertNull(log.upstreamErrorBody)
-            if (!stream || error == "responses_incomplete") {
+            if (!stream || error == null || error == "responses_incomplete") {
                 assertFalse(app.candidateCooldown.isBlocked(channel.id, channel.keys.single().id, "m1"))
             }
             val caller = app.clientKeyRepository.list().single()
             val period = dailyQuotaPeriod(System.currentTimeMillis(), caller.quotas.resetSchedule)
             val expectedCost = BigDecimal(expected)
             val expectedTokens = when (scenario) {
+                "named-failed", "named-completed", "trailing-failed" -> 7L
                 "responses-done" -> 13L
                 "responses-done-failed" -> 9L
                 else -> 0L

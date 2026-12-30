@@ -343,6 +343,12 @@ class RequestLogRepository(
         filters.traceId?.let { conditions += RequestLogs.traceId eq it }
         filters.channelId?.let { conditions += if (it == UNASSIGNED_CHANNEL) RequestLogs.channelId.isNull() else RequestLogs.channelId eq it }
         filters.model?.let { conditions += RequestLogs.alias eq it }
+        filters.upstreamModel?.let { conditions += RequestLogs.upstreamModel eq it }
+        filters.clientKeyId?.let { conditions += RequestLogs.clientKeyId eq it }
+        filters.protocol?.let { conditions += RequestLogs.protocol eq it }
+        filters.errorCode?.let {
+            conditions += sqlCondition("(($REPORT_FAILED_SQL) and ($REPORT_ERROR_CODE_SQL) = ?)", listOf(it))
+        }
         filters.httpStatus?.let {
             conditions += when (it) {
                 "2xx" -> (RequestLogs.statusCode greaterEq 200) and (RequestLogs.statusCode less 300)
@@ -380,7 +386,7 @@ class RequestLogRepository(
     private val outcomeSql = """
         case
           when status_code = 499 or error_code in (${requestCancellationCodes.joinToString { "'$it'" }}) then 'cancelled'
-          when status_code >= 400 or coalesce(error_code, '') <> '' or coalesce(upstream_error_code, '') <> '' then 'failed'
+          when $REPORT_FAILED_SQL then 'failed'
           when status_code not between 200 and 299 then 'other'
           when coalesce(upstream_attempts, 0) > 1 or exists (
             select 1 from jsonb_array_elements((case

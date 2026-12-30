@@ -157,6 +157,9 @@ data class ChannelKeyRequest(
 )
 
 @Serializable
+data class ChannelEnabledRequest(val enabled: Boolean, val expectedModelMappingRevision: Long)
+
+@Serializable
 data class ChannelRequest(
     val name: String,
     val baseUrl: String,
@@ -619,6 +622,9 @@ data class ClientKeyQuotaUsageResponse(
     val dailyRequests: Long = 0,
     val concurrentRequests: Int = 0,
     val currentMinuteRequests: Int = 0,
+    val sampledAt: Long? = null,
+    val periodStart: Long? = null,
+    val nextResetAt: Long? = null,
 )
 
 /**
@@ -732,6 +738,7 @@ data class UsageTrendResponse(
     val reasoningTokens: Long,
     val totalTokens: Long,
     val costUsd: String? = null,
+    val costCoverageComplete: Boolean = false,
 )
 
 @Serializable
@@ -853,6 +860,7 @@ fun UsageGroup.toResponse() = UsageGroupResponse(
 
 fun UsageTrendPoint.toResponse() = UsageTrendResponse(
     missingCosts = missingCosts,
+    costCoverageComplete = costCoverageComplete,
     bucketStart = bucketStart,
     requests = requests,
     errors = errors,

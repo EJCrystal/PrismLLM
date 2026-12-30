@@ -750,6 +750,8 @@ class RoutingFailoverIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals(HttpStatusCode.OK, failed.status)
             assertTrue(failed.bodyAsText().contains("event: response.failed"))
             assertEquals(failing.id, awaitRequestLog().channelId)
+            val decisions = app.routingLiveTraces.snapshot().traces.single().candidates
+            assertEquals(listOf(true, false), decisions.map { it.score?.affinityPromoted })
 
             awaitCondition("failing channel cooldown to expire", timeoutMs = 5_000) {
                 !app.candidateCooldown.isBlocked(failing.id, failing.keys.single().id, "m1")

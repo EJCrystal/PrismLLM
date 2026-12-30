@@ -197,6 +197,10 @@ export interface RoutingLiveSnapshot {
 
 export interface RoutingLiveScore {
   total: number
+  quality?: number
+  routeWeight?: number
+  preferredRank?: number | null
+  affinityPromoted?: boolean
   success: number
   latency: number
   load: number
@@ -634,6 +638,9 @@ export interface SystemPromptSettings {
 export type SystemPromptSettingsRequest = Omit<SystemPromptSettings, 'updatedAt'>
 
 export interface ClientKeyQuotaUsage {
+  sampledAt?: number | null
+  periodStart?: number | null
+  nextResetAt?: number | null
   dailyTokens: number
   dailyUsdCost: string
   dailyRequests: number
@@ -806,6 +813,7 @@ export interface UsageGroup extends UsageDimensions, UsageCosts {
 
 export interface UsageTrend extends UsageDimensions, UsageCosts {
   missingCosts?: number
+  costCoverageComplete?: boolean
   bucketStart: number
 }
 
@@ -1492,6 +1500,10 @@ export interface AuditLogPageOptions extends PageOptions {
 }
 
 export interface RequestLogPageOptions extends PageOptions {
+  clientKeyId?: string
+  protocol?: string
+  upstreamModel?: string
+  errorCode?: string
   failedAttemptChannel?: string
   attemptError?: string
   attemptModel?: string

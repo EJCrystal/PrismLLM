@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api'
+import { ApiError } from '../types/api'
 import { notify } from '../toast'
 import type { Channel, ModelDefaultPrice } from '../types/api'
 import { formatPriceSummary } from '../utils/format'
@@ -20,6 +21,7 @@ import PriceFields from './PriceFields.vue'
 const props = withDefaults(defineProps<{
   prices?: ModelDefaultPrice[]
   channels?: Channel[]
+  unpriced?: Map<string, { unpriced: string[] }> | null
 }>(), {
   prices: () => [],
   channels: () => [],
@@ -31,6 +33,30 @@ const emit = defineEmits<{
 
 const activePrice = ref<ModelDefaultPrice | null>(null)
 const saving = ref(false)
+defineExpose({ saving })
+const selectedModels = ref<string[]>([])
+const batchErrors = ref<Array<{ id: string; message: string }>>([])
+// 父组件刷新完成前隐藏已成功和已存在的项目，下次价格快照到达后以它为准。
+const completedModels = ref(new Set<string>())
+watch(() => props.prices, () => { completedModels.value.clear() })
+const unpricedModels = computed(() => {
+  if (!props.unpriced) return []
+  const missing = props.channels.map(channel => {
+    const names = new Set(props.unpriced?.get(channel.id)?.unpriced)
+    return { name: channel.name, models: [...names], modelMappings: channel.modelMappings?.filter(item => names.has(item.upstreamModel)) }
+  })
+  // 定价匹配区分大小写。价格列表可先于渠道汇总更新。
+  const configured = new Set([...completedModels.value, ...props.prices.map(price => price.modelId.trim())])
+  return defaultPriceModelOptions(missing).filter(model =>
+    !configured.has(model.id) && model.upstreamModels.some(id => !configured.has(id)),
+  )
+})
+const batch = computed(() => selectedModels.value.length > 0)
+const availableIds = computed(() => new Set(unpricedModels.value.map(model => model.id)))
+watch(availableIds, available => {
+  selectedModels.value = selectedModels.value.filter(id => available.has(id))
+  batchErrors.value = batchErrors.value.filter(error => available.has(error.id))
+})
 const deletingId = ref<string | null>(null)
 const fetchingReference = ref(false)
 const referenceHint = ref('')
@@ -75,6 +101,8 @@ const filteredModelOptions = computed(() => {
 
 function applyPrice(price: ModelDefaultPrice) {
   cancelReferenceLookup()
+  selectedModels.value = []
+  batchErrors.value = []
   activePrice.value = price
   Object.assign(form, defaultPriceFormState(price))
   referenceHint.value = ''
@@ -82,6 +110,8 @@ function applyPrice(price: ModelDefaultPrice) {
 
 function startNewPrice() {
   cancelReferenceLookup()
+  selectedModels.value = []
+  batchErrors.value = []
   activePrice.value = null
   Object.assign(form, defaultPriceFormState(null))
   referenceHint.value = ''
@@ -121,9 +151,47 @@ async function fetchReferencePrice() {
   }
 }
 
+async function saveBatch() {
+  const payloads = selectedModels.value
+    .filter(id => availableIds.value.has(id))
+    .map(id => buildDefaultPricePayload(form, id))
+  if (!payloads.length) return
+  if (!window.confirm('确认给以下模型设置相同的默认单价？\n' + payloads.map(item => item.modelId).join('、'))) return
+  // 每批只读取一次最新价格，读取之后的并发新增仍由创建接口返回 409。
+  const latestPrices = await api.listModelDefaultPrices()
+  completedModels.value = new Set(latestPrices.map(price => price.modelId.trim()))
+  const pending = availableIds.value
+  const failed: typeof batchErrors.value = []
+  const completed = new Set<string>()
+  let created = 0
+  for (const payload of payloads) {
+    const id = payload.modelId
+    if (!pending.has(id) || !availableIds.value.has(id)) continue
+    try {
+      await api.createModelDefaultPrice(payload)
+      created++
+    } catch (cause) {
+      if (!(cause instanceof ApiError && cause.status === 409 && cause.code === 'model_default_price_exists')) {
+        failed.push({ id, message: cause instanceof Error ? cause.message : String(cause) })
+        continue
+      }
+    }
+    completed.add(id)
+  }
+  for (const id of completed) completedModels.value.add(id)
+  batchErrors.value = failed.filter(error => availableIds.value.has(error.id))
+  selectedModels.value = batchErrors.value.map(error => error.id)
+  const remaining = selectedModels.value.length
+  const skipped = payloads.length - created - remaining
+  emit('saved')
+  notify('新增默认价 ' + created + ' 个，跳过已定价 ' + skipped + ' 个，失败 ' + remaining + ' 个', remaining ? 'warning' : 'success')
+  if (!remaining) emit('close')
+}
+
 async function save() {
+  if (saving.value || deletingId.value || fetchingReference.value) return
   const modelId = form.modelId.trim()
-  if (!modelId) {
+  if (!batch.value && !modelId) {
     notify('请填写模型 ID', 'error')
     return
   }
@@ -134,6 +202,7 @@ async function save() {
   }
   saving.value = true
   try {
+    if (batch.value) return await saveBatch()
     const payload = existingDefaultPricePayload(form, modelId)
     if (activePrice.value?.id) {
       await api.updateModelDefaultPrice(activePrice.value.id, payload)
@@ -169,8 +238,8 @@ async function remove(price: ModelDefaultPrice) {
 </script>
 
 <template>
-  <Modal title="模型默认价" wide @close="$emit('close')">
-    <form class="form-grid" @submit.prevent="save">
+  <Modal title="模型默认价" wide @close="!saving && $emit('close')">
+    <form class="form-grid" :inert="saving || Boolean(deletingId)" @submit.prevent="save">
       <div class="price-configured">
         <div class="price-configured-head">
           <div>
@@ -210,7 +279,20 @@ async function remove(price: ModelDefaultPrice) {
         <p v-else class="muted small price-configured-empty">还没有配置模型默认价。</p>
       </div>
 
-      <label class="field" for="default-price-model">
+      <details v-if="!activePrice && unpricedModels.length" class="price-configured unpriced-models" :open="batch || undefined">
+        <summary>未定价模型 · {{ unpricedModels.length }} 个<span v-if="batch">，已选 {{ selectedModels.length }} 个</span></summary>
+        <p class="muted small">勾选多个模型后，下方单价会应用到所有选中项。已有渠道覆盖价继续优先。</p>
+        <div class="price-configured-list">
+          <label v-for="model in unpricedModels" :key="model.id" class="unpriced-option">
+            <input v-model="selectedModels" type="checkbox" :value="model.id" :disabled="fetchingReference" />
+            <code>{{ model.id }}</code><span class="muted small">{{ model.channelNames.join('、') }}</span>
+          </label>
+        </div>
+      </details>
+      <div v-if="batchErrors.length" role="alert" class="text-danger small">
+        <div v-for="error in batchErrors" :key="error.id">{{ error.id }} · {{ error.message }}</div>
+      </div>
+      <label v-if="!batch" class="field" for="default-price-model">
         <span>模型 ID</span>
         <input
           id="default-price-model"
@@ -231,7 +313,7 @@ async function remove(price: ModelDefaultPrice) {
 
       <PriceFields :form="form" />
 
-      <div class="price-default-reference">
+      <div v-if="!batch" class="price-default-reference">
         <button type="button" class="button subtle mini" :disabled="fetchingReference || !form.modelId.trim()" @click="fetchReferencePrice">
           {{ fetchingReference ? '查询中…' : '获取参考单价' }}
         </button>
@@ -243,13 +325,19 @@ async function remove(price: ModelDefaultPrice) {
       </p>
     </form>
     <template #footer>
-      <button type="button" class="button ghost" @click="$emit('close')">取消</button>
-      <button type="button" class="button primary" :disabled="saving" @click="save">
-        {{ saving ? '保存中…' : '保存默认价' }}
+      <button type="button" class="button ghost" :disabled="saving" @click="$emit('close')">取消</button>
+      <button type="button" class="button primary" :disabled="saving || fetchingReference || Boolean(deletingId)" @click="save">
+        {{ saving ? '保存中…' : batch ? '批量设置 ' + selectedModels.length + ' 个模型' : '保存默认价' }}
       </button>
     </template>
   </Modal>
 </template>
+
+<style scoped>
+.unpriced-models summary { font-weight: 600; cursor: pointer; }
+.unpriced-option { display: flex; align-items: center; gap: 8px; padding-block: 7px; overflow-wrap: anywhere; }
+.unpriced-option input { flex: none; }
+</style>
 
 <style scoped>
 .price-default-main {

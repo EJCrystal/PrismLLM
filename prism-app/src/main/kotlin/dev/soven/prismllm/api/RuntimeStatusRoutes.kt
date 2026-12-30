@@ -12,6 +12,12 @@ import java.nio.file.Files
 
 /** 管理员按需读取单实例快照，不返回连接字符串、磁盘路径或补偿内容。 */
 internal fun Route.runtimeStatusRoutes(app: GatewayApplication) {
+    get("/readiness") {
+        call.requireAdmin(app)
+        call.response.headers.append("Cache-Control", "no-store")
+        call.respond(mapOf("status" to app.readiness().name))
+    }
+
     get("/runtime-status") {
         call.requireAdmin(app)
         call.response.headers.append("Cache-Control", "no-store")

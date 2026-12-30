@@ -22,6 +22,16 @@ describe('channel health list summary', () => {
   }
   const render = props => renderToString(createSSRApp(component, { channel, loading: false, error: '', ...props }))
 
+  it('紧凑模式保留近期异常原因、24h 成功率和首 Token P95，并标记过期观测', async () => {
+    const html = await render({ compact: true, summary: snapshot, error: '网络异常' })
+    assert.match(html, /data-state="CRITICAL"/)
+    assert.match(html, /超时 4 次/)
+    assert.match(html, /<strong[^>]*>96\.0%<\/strong>/)
+    assert.match(html, /<strong[^>]*>25 s<\/strong>/)
+    assert.match(html, /刷新失败 · 显示上次数据/)
+    assert.doesNotMatch(html, /class="health-overview-trend"/)
+  })
+
   it('shows recent health first with a daily comparison', async () => {
     const html = await render({ summary: snapshot })
     assert.match(html, /近 1 小时/)

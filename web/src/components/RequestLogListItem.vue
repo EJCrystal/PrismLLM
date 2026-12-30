@@ -16,7 +16,7 @@ function open(event: MouseEvent | KeyboardEvent) {
 
 <template>
   <article class="log-card" :data-request-id="log.requestId" :class="[requestLogTone(log) ? 'log-row-' + requestLogTone(log) : '', { 'is-selected': active }]"
-    :aria-current="active ? 'true' : undefined" :aria-label="log.alias + '，HTTP ' + log.statusCode" tabindex="0" @click="open" @keydown="open">
+    :aria-current="active ? 'true' : undefined" :aria-label="log.alias + '，HTTP ' + log.statusCode + '，查看请求详情'" tabindex="0" @click="open" @keydown="open">
     <div class="log-card-heading">
       <strong class="log-card-model" :title="log.alias">
         {{ log.alias }}

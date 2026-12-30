@@ -9,7 +9,7 @@ import { quotaDraftSignature, validateQuotaDraft, type ChannelQuotaDraft } from 
  * @param {string[]} authorizedModels 已授权上游模型
  * @param {Record<string, string>} canonicalModels 上游模型到对外 ID 的映射
  * @param {Record<string, {canonicalModelId: string|null, mappingSource: string|null}>} originalMappings 编辑前的映射
- * @param {Array<object>} keys 渠道密钥草稿；为空时回退到旧版单凭据字段
+ * @param {Array<object>} keys 省略时使用旧版单凭据字段，显式空数组保留给服务端校验
  * @returns {object}
  */
 export interface ChannelFormDraft {
@@ -208,7 +208,7 @@ export function buildChannelPayload(
   authorizedModels: string[],
   canonicalModels: Record<string, string>,
   originalMappings: Record<string, OriginalModelMapping> = {},
-  keys: ChannelKeyDraft[] = [],
+  keys?: ChannelKeyDraft[],
   modelProtocols: Record<string, string[]> = {},
 ): ChannelRequest {
   const proxies = form.egressProxies?.map(buildChannelProxyPayload)
@@ -216,14 +216,14 @@ export function buildChannelPayload(
     if (proxies.length > 100) throw new Error('每个渠道最多配置 100 个出口代理')
     if (new Set(proxies.map(proxy => proxy.id)).size !== proxies.length) throw new Error('出口代理 ID 不能重复')
     if (new Set(proxies.map(proxy => proxy.name)).size !== proxies.length) throw new Error('出口代理名称不能重复')
-    if (keys.some(key => key.egressProxyId && !proxies.some(proxy => proxy.id === key.egressProxyId))) {
+    if (keys?.some(key => key.egressProxyId && !proxies.some(proxy => proxy.id === key.egressProxyId))) {
       throw new Error('密钥绑定的出口代理不存在，请重新选择')
     }
   }
   const payload: ChannelRequest = {
     name: form.name.trim(),
     baseUrl: form.baseUrl.trim(),
-    credential: keys.length ? null : String(form.credential ?? '').trim() || null,
+    credential: keys ? null : String(form.credential ?? '').trim() || null,
     authType: form.authType || 'bearer',
     protocolAuthTypes: { ...(form.protocolAuthTypes || {}) },
     protocolBaseUrls: normalizeProtocolBaseUrls(form.protocolBaseUrls),
@@ -247,7 +247,7 @@ export function buildChannelPayload(
       }
     }),
   }
-  if (keys.length) {
+  if (keys) {
     payload.keys = keys.map((key) => {
       const rawState = key.state ?? (key.enabled === false ? 'MANUAL_DISABLED' : key.id ? undefined : 'ACTIVE')
       const isAutoDisabled = rawState === 'AUTO_TEMPORARY' || rawState === 'AUTO_PERMANENT'
@@ -334,15 +334,6 @@ export function channelRoutingHint(channel: Pick<Channel, 'enabled' | 'keys'> | 
   return channel?.keys?.length ? '密钥全部停用' : '未配置密钥'
 }
 
-export function buildChannelTogglePayload(channel: Pick<Channel, 'name' | 'baseUrl' | 'authType' | 'protocolAuthTypes' | 'protocols'>, enabled: boolean): ChannelRequest {
-  return {
-    name: channel.name,
-    baseUrl: channel.baseUrl,
-    authType: channel.authType || 'bearer',
-    ...(Object.keys(channel.protocolAuthTypes || {}).length
-      ? { protocolAuthTypes: { ...(channel.protocolAuthTypes || {}) } }
-      : {}),
-    protocols: [...(channel.protocols || [])],
-    enabled,
-  }
+export function buildChannelTogglePayload(channel: Pick<Channel, 'modelMappingRevision'>, enabled: boolean) {
+  return { enabled, expectedModelMappingRevision: channel.modelMappingRevision ?? 0 }
 }
