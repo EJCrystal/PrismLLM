@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { notify } from '../toast'
 import type { ClientKey, ClientKeyAccessPolicy, RuntimeOccupancy } from '../types/api'
@@ -16,7 +16,7 @@ import RoutePreview from './RoutePreview.vue'
 import ClientKeyAccessFields from './ClientKeyAccessFields.vue'
 import { formatTime } from '../utils/format'
 import { errorMessage } from '../utils/errorMessage'
-import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaSummary } from '../utils/clientKeyQuota'
+import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaForecast, quotaSummary } from '../utils/clientKeyQuota'
 import { useClientKeyActions } from '../utils/clientKeyActions'
 import { useSecretReveal } from '../utils/secretReveal'
 import { clientKeyAccessSummary, conflictingClientKeyAccessKeys, createUnrestrictedAccessPolicy, normalizeClientKeyAccessPolicy } from '../utils/clientKeyAccess'
@@ -74,6 +74,29 @@ const { pendingKeyId, pendingAction, rotate, revoke } = useClientKeyActions({
   reload: load,
   showSecret,
 })
+
+const protectSecret = computed(() => Boolean(secret.value) || pendingAction.value === 'rotate' || (saving.value && !editingId.value))
+
+function canLeave() {
+  if (!protectSecret.value) return true
+  notify(secret.value ? '请先保存新密钥并确认。' : '正在生成新密钥，请稍候。', 'error')
+  return false
+}
+defineExpose({ canLeave })
+
+function preventSecretLoss(event: BeforeUnloadEvent) {
+  event.preventDefault()
+  event.returnValue = true
+}
+watch(protectSecret, (pending) => {
+  if (pending) window.addEventListener('beforeunload', preventSecretLoss)
+  else window.removeEventListener('beforeunload', preventSecretLoss)
+}, { flush: 'sync' })
+onBeforeUnmount(() => window.removeEventListener('beforeunload', preventSecretLoss))
+
+function confirmSecretSaved() {
+  if (window.confirm('我已保存新密钥，确认关闭？关闭后无法再次查看。')) closeSecret()
+}
 
 const form = reactive<ClientKeyForm>({
   name: '',
@@ -138,7 +161,7 @@ async function load() {
 }
 
 function keyBusy(key: ClientKey): boolean {
-  return pendingKeyId.value != null || togglingKeyIds.has(key.id)
+  return protectSecret.value || pendingKeyId.value != null || togglingKeyIds.has(key.id)
 }
 
 function openCreate() {
@@ -185,6 +208,7 @@ function openEdit(key: ClientKey) {
 }
 
 async function save() {
+  if (saving.value || protectSecret.value) return
   if (!form.name.trim()) {
     notify('请填写密钥名称', 'error')
     return
@@ -305,7 +329,7 @@ onMounted(() => {
         <div v-if="revokedCount"><dt>已撤销</dt><dd class="text-danger">{{ revokedCount }}</dd></div>
       </dl>
       <div class="section-head-actions channel-page-actions">
-        <button type="button" class="button primary" @click="openCreate">
+        <button type="button" class="button primary" :disabled="protectSecret" @click="openCreate">
           <Icon name="plus" :size="17" />
           新建密钥
         </button>
@@ -388,6 +412,7 @@ onMounted(() => {
               </td>
               <td class="muted small">
                 <div>{{ quotaSummary(key) }}</div>
+                <div v-if="quotaForecast(key)" class="text-warning">{{ quotaForecast(key) }}</div>
                 <div v-if="dailyResetSummary(key)" class="client-key-reset-summary">{{ dailyResetSummary(key) }}</div>
                 <div class="client-key-occupancy" :class="{ 'is-active': keyConcurrent(key.id) > 0 }">
                   <span class="client-key-occupancy-dot" aria-hidden="true"></span>
@@ -464,6 +489,7 @@ onMounted(() => {
             <div class="client-key-mobile-metric">
               <span class="client-key-mobile-label">额度 / 限流</span>
               <span class="small">{{ quotaSummary(key) }}</span>
+              <span v-if="quotaForecast(key)" class="small text-warning">{{ quotaForecast(key) }}</span>
               <span v-if="dailyResetSummary(key)" class="muted small client-key-reset-summary">{{ dailyResetSummary(key) }}</span>
               <span class="client-key-occupancy small" :class="{ 'is-active': keyConcurrent(key.id) > 0 }">
                 <span class="client-key-occupancy-dot" aria-hidden="true"></span>
@@ -506,7 +532,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <Modal v-if="showForm" :title="editingId ? '编辑调用方密钥' : '新建调用方密钥'" wide @close="showForm = false">
+    <Modal v-if="showForm" :title="editingId ? '编辑调用方密钥' : '新建调用方密钥'" wide @close="!saving && (showForm = false)">
       <form class="form-grid" @submit.prevent="save">
         <div class="form-grid-two">
           <label class="field">
@@ -613,7 +639,7 @@ onMounted(() => {
         <span class="access-footer-status" :class="{ 'is-error': emptyAccessScopes.length > 0 }" role="status">
           {{ emptyAccessScopes.length > 0 ? '存在未勾选的空名单，请先完成选择' : '最终可调用的模型与密钥取以上两个维度的交集' }}
         </span>
-        <button type="button" class="button ghost" @click="showForm = false">取消</button>
+        <button type="button" class="button ghost" :disabled="saving" @click="showForm = false">取消</button>
         <button type="button" class="button primary" :disabled="saving || accessConflicts.length > 0 || emptyAccessScopes.length > 0" @click="save">
           {{ saving ? '保存中…' : editingId ? '保存修改' : '创建密钥' }}
         </button>
@@ -623,7 +649,7 @@ onMounted(() => {
     <Modal
       v-if="secret"
       :title="secretMode === 'rotate' ? '新密钥只显示这一次' : '密钥只显示这一次'"
-      @close="closeSecret"
+      @close="confirmSecretSaved"
     >
       <div class="secret-box">
         <p class="secret-warning">

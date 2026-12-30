@@ -86,8 +86,9 @@ class ClientKeyQuotaService(
         clientKeyId: String,
         resetSchedule: DailyResetSchedule = DailyResetSchedule(),
         resetRevision: Long = 0,
+        sampledAt: Long? = null,
     ): ClientKeyQuotaUsage {
-        val period = dailyQuotaPeriod(now(), resetSchedule)
+        val period = dailyQuotaPeriod(sampledAt ?: now(), resetSchedule)
         val stored = usageReader(clientKeyId, resetRevision, period)
         return stored.copy(concurrentRequests = concurrentRequests[clientKeyId] ?: 0)
     }

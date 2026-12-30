@@ -2,18 +2,25 @@ package dev.soven.prismllm.protocol
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** 一次 SSE 事件。转换与用量统计共用同一次 JSON 解析。 */
 class SseEvent internal constructor(
     val payload: String,
     internal val sizeBytes: Int,
     parsed: JsonObject?,
+    eventName: String?,
 ) {
     val json: JsonObject? = parsed ?: if (payload == "[DONE]") null else try {
         Json.parseToJsonElement(payload) as? JsonObject
     } catch (_: IllegalArgumentException) {
         null
     }
+
+    /** 探测、协议转换和计费共用的事件视图。显式 JSON 类型优先，原文与原始 JSON 保持可用。 */
+    val typedJson: JsonObject? = if (json != null && !eventName.isNullOrEmpty() && json.string("type").isNullOrBlank()) {
+        JsonObject(json + ("type" to JsonPrimitive(eventName)))
+    } else json
 }
 
 internal const val SSE_EVENT_TOO_LARGE = "上游流单个事件超过大小上限"
@@ -24,6 +31,8 @@ class SseEventBuffer(private val limit: Int) {
     private var first: String? = null
     private var multiline: StringBuilder? = null
     private var singleLineJson: JsonObject? = null
+    private var eventName: String? = null
+    private var nameAfterData: String? = null
     private var sizeBytes = 0
     private var endsWithBrace = false
     private var invalidBoundary = false
@@ -33,6 +42,8 @@ class SseEventBuffer(private val limit: Int) {
         first = null
         multiline = null
         singleLineJson = null
+        eventName = null
+        nameAfterData = null
         sizeBytes = 0
         endsWithBrace = false
         invalidBoundary = false
@@ -41,7 +52,15 @@ class SseEventBuffer(private val limit: Int) {
     fun feed(line: String, parsed: JsonObject? = null): SseEvent? {
         // 只有原始空行分隔事件，纯空白行和带缩进的字段名都应忽略。
         if (line.isEmpty()) return finish()
+        if (line.startsWith("event:") || line == "event") {
+            val name = line.substringAfter(':', "").trim()
+            // 缺少帧间空行时，data 后的名字可能属于下一帧，直到看到下一行 data 才能确定。
+            if (pending) nameAfterData = name else eventName = name
+            return null
+        }
         if (!line.startsWith("data:")) return null
+        nameAfterData?.let { eventName = it }
+        nameAfterData = null
         val data = line.removePrefix("data:").trim()
         if (data.isNotEmpty()) endsWithBrace = data.endsWith('}')
         val separator = if (pending) 1 else 0
@@ -68,23 +87,25 @@ class SseEventBuffer(private val limit: Int) {
         if (!endsWithBrace || invalidBoundary || !line.startsWith("data:")) return null
         val value = line.removePrefix("data:").trim()
         if (!value.startsWith('{') && value != "[DONE]") return null
-        val event = pendingEvent() ?: return null
+        val event = pendingEvent(eventName) ?: return null
         if (event.json == null) {
             // 畸形帧只尝试一次，避免每行重新解析不断增长的缓冲区。
             invalidBoundary = true
             return null
         }
+        val nextName = nameAfterData
         clear()
+        eventName = nextName
         return event
     }
 
-    private fun pendingEvent(): SseEvent? {
+    private fun pendingEvent(name: String?): SseEvent? {
         val payload = multiline?.toString() ?: first ?: return null
-        return SseEvent(payload, sizeBytes, singleLineJson)
+        return SseEvent(payload, sizeBytes, singleLineJson, name)
     }
 
     fun finish(): SseEvent? {
-        val event = pendingEvent() ?: return null
+        val event = pendingEvent(nameAfterData ?: eventName)
         clear()
         return event
     }

@@ -108,12 +108,15 @@ internal class UpstreamSseReader(
                     raw.add(line)
                     val event = data.feed(line)
                     if (event != null) return Frame(raw.toString(), event)
-                } else if (data.pending) {
-                    // data 后的 id、event 和注释可能属于下一帧，暂按独立的字节上限缓冲。
-                    if (fields == null) fields = RawLines()
-                    fields.add(line)
                 } else {
-                    raw.add(line)
+                    data.feed(line)
+                    if (data.pending) {
+                        // data 后的 id、event 和注释可能属于下一帧，暂按独立的字节上限缓冲。
+                        if (fields == null) fields = RawLines()
+                        fields.add(line)
+                    } else {
+                        raw.add(line)
+                    }
                 }
                 line = readLine(idleTimeoutMs)
             }

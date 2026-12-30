@@ -30,7 +30,7 @@ describe('usage reports layout and contracts', () => {
   })
   after(async () => { await server?.close() })
 
-  async function render(data = report(), configure = () => {}) {
+  async function render(data = report(), configure = () => {}, appProps = {}) {
     const wrapper = { ...component, setup(props, context) {
       const state = component.setup(props, context)
       state.report.value = data
@@ -40,7 +40,7 @@ describe('usage reports layout and contracts', () => {
       return state
     } }
     const context = {}
-    const html = await renderToString(createSSRApp(wrapper), context)
+    const html = await renderToString(createSSRApp(wrapper, appProps), context)
     return new JSDOM(html + (context.teleports?.body || '')).window.document
   }
 
@@ -248,7 +248,7 @@ describe('usage reports layout and contracts', () => {
 
   it('renders error rate overlaid in requests trend and leaves empty buckets disconnected', async () => {
     const document = await render(report())
-    assert.equal(document.querySelectorAll('.usage-segmented[aria-label="趋势指标"] button').length, 3)
+    assert.equal(document.querySelectorAll('.usage-segmented[aria-label="趋势指标"] button').length, 4)
     assert.ok(document.querySelector('.usage-error-row').textContent.includes('60.0%'))
     assert.equal(document.querySelectorAll('.usage-chart-line.rate').length, 1)
     assert.ok(document.querySelector('.usage-chart-point.rate'))
@@ -296,6 +296,81 @@ describe('usage reports layout and contracts', () => {
     assert.ok(narrowVisible.length <= 4)
     assert.equal(narrow.querySelectorAll('.usage-chart-axis > span')[0].classList.contains('is-hidden'), false)
     assert.equal(narrow.querySelectorAll('.usage-chart-axis > span')[7].classList.contains('is-hidden'), false)
+  })
+
+  it('恢复 Gemini 筛选，展示失败用量并按右开区间跳转日志', async () => {
+    const data = report({ costUsd: '0.00011' })
+    data.total.errors = 2
+    data.byErrorCode = [
+      { ...group, id: 'chat_failed', name: 'chat_failed', requests: 1, errors: 1, totalTokens: 9, inputTokens: 7, outputTokens: 2, costUsd: '0.00011', costCoverageComplete: true },
+      { ...group, id: 'unknown_error', name: 'unknown_error', requests: 1, errors: 1, totalTokens: 0, costUsd: null, costCoverageComplete: false },
+    ]
+    data.to = data.from + 10
+    const filters = { clientKeyId: 'caller', channelId: 'channel', model: 'demo-model', protocol: 'gemini' }
+    const initialState = { from: String(data.from), to: String(data.to), ...filters, timezoneOffsetMinutes: '345', dimension: 'error', trendMetric: 'cost', preset: '' }
+    const opened = []
+    const page = await render(data, state => {
+      assert.deepEqual(state.reportState.value, initialState)
+      state.openLogs('chat_failed')
+      state.openLogs()
+      state.loading.value = true
+      state.openLogs('chat_failed')
+      state.loading.value = false
+    }, { initialState, onOpenLogs: query => opened.push(query) })
+    assert.ok(page.querySelector('button[aria-label="按协议筛选：Gemini"]'))
+    const expected = { ...filters, from: data.from, to: data.to + 1 }
+    assert.deepEqual(opened, [{ ...expected, errorCode: 'chat_failed' }, expected])
+    const table = page.querySelector('.usage-errors-table')
+    assert.equal(table.querySelector('td[data-label="Token"]').textContent, '9')
+    assert.equal(table.querySelector('.usage-exact-cost').dataset.exact, '0.00011 USD')
+    assert.match(page.querySelector('.usage-error-list').textContent, /chat_failed/)
+    assert.equal(page.querySelector('.usage-dimension-table th:last-child').textContent, '费用')
+  })
+
+  it('混合单价曲线只连接完整计费和有总 Token 的时间桶', async () => {
+    const data = report()
+    data.trend = [
+      { ...baseTotal, bucketStart: firstBucket, totalTokens: 1000, costUsd: '0.02', costCoverageComplete: true },
+      { ...baseTotal, bucketStart: firstBucket + 86_400_000, totalTokens: 2000, costUsd: '0.08', costCoverageComplete: true },
+      { ...baseTotal, bucketStart: firstBucket + 2 * 86_400_000, costCoverageComplete: false },
+    ]
+    const page = await render(data, state => { state.trendMetric.value = 'rate' })
+    assert.ok(page.querySelector('.usage-chart-legend').textContent.includes('每百万 Token 最高 $40.00'))
+    assert.equal(page.querySelector('.usage-chart-line').getAttribute('points').split(' ').length, 2)
+  })
+
+  it('渠道费用趋势沿用原报表的区间与筛选，时区切换失败时保留原时区读数', async t => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    const from = Date.UTC(2026, 0, 6) - 345 * 60_000
+    const to = from + 3 * 86_400_000 - 1
+    const data = { ...report(), from, to, byChannel: [group] }
+    const query = t.mock.method(api, 'getUsageReport', async options => {
+      if (options.timezoneOffsetMinutes !== 345) throw new Error('时区切换失败')
+      return data
+    })
+    const events = []
+    const initialState = { from: String(from), to: String(to), dimension: 'channel', timezoneOffsetMinutes: '345', protocol: 'gemini', model: 'gemini-3' }
+    const wrapper = { ...component, async setup(props, ctx) {
+      const state = component.setup(props, ctx)
+      await state.load()
+      await state.showCostTrend(group)
+      assert.equal(state.trendMetric.value, 'cost')
+      assert.equal(state.trendRows.value[0].bucketStart, from)
+      assert.deepEqual(query.mock.calls[2].arguments[0], {
+        from, to, channelId: group.id, clientKeyId: '', protocol: 'gemini', model: 'gemini-3', timezoneOffsetMinutes: 345,
+      })
+      await state.changeTimezone('0')
+      assert.equal(state.reportIsCurrent.value, false)
+      assert.equal(state.trendRows.value[0].bucketStart, from)
+      return state
+    } }
+    const html = await renderToString(createSSRApp(wrapper, { initialState, onStateChange: value => events.push(value) }))
+    const document = new JSDOM(html).window.document
+    assert.ok(document.querySelector('.report-head-note').textContent.includes('UTC+05:45'))
+    assert.equal(events.length, 2)
+    assert.equal(events.at(-1).channelId, group.id)
+    assert.equal(events.at(-1).trendMetric, 'cost')
+    assert.equal(events.at(-1).timezoneOffsetMinutes, '345')
   })
 
   it('scales small error rates and fees to their actual range', async () => {
@@ -352,7 +427,7 @@ describe('usage reports layout and contracts', () => {
       state.clickChart({ currentTarget: svg, clientX: 320 })
       assert.equal(state.preset.value, '')
       assert.equal(state.exactRange.value.from, firstBucket + 86_400_000)
-      assert.equal(state.exactRange.value.to, firstBucket + 2 * 86_400_000)
+      assert.equal(state.exactRange.value.to, firstBucket + 2 * 86_400_000 - 1)
     })
   })
 })

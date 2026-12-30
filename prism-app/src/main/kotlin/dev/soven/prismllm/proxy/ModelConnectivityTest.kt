@@ -352,28 +352,16 @@ internal fun parseResponsesStreamText(body: String): JsonObject? {
     var terminated = false
     // 探测响应已经读入内存，按同一 SSE 规则处理多行和没有结尾空行的最后一帧。
     val events = SseEventBuffer(Int.MAX_VALUE)
-    var eventName: String? = null
     for (line in body.lineSequence() + "") {
-        val currentName = eventName
-        val frame = if (line.startsWith("event:")) {
-            // 部分上游省略帧间空行。新名字属于下一帧，当前帧仍使用之前的名字。
-            eventName = line.removePrefix("event:").trim().ifEmpty { null }
-            events.finish()
-        } else {
-            val previous = events.finishBefore(line)
-            val current = events.feed(line)
-            if (line.isEmpty() || previous != null || current != null) eventName = null
-            previous ?: current
-        }
-        val payload = frame?.json ?: continue
-        val payloadType = (payload["type"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        val type = payloadType ?: currentName ?: continue
+        val previous = events.finishBefore(line)
+        val current = events.feed(line)
+        val event = (previous ?: current)?.typedJson ?: continue
+        val type = (event["type"] as? JsonPrimitive)?.contentOrNull ?: continue
         if (type.startsWith("response.output_text.delta")) {
-            val delta = (payload["delta"] as? JsonPrimitive)?.contentOrNull ?: continue
+            val delta = (event["delta"] as? JsonPrimitive)?.contentOrNull ?: continue
             text = (text.orEmpty() + delta).takeIf { it.isNotEmpty() }
             continue
         }
-        val event = if (payloadType == null) JsonObject(payload + ("type" to JsonPrimitive(type))) else payload
         val outcome = ResponsesOutcome.fromEvent(event) ?: continue
         terminated = true
         val response = event["response"] as? JsonObject ?: event

@@ -52,7 +52,7 @@ internal suspend fun proxyJson(
                     state.upstreamStatus = response.status.value
                     val text = readBoundedBody(response.bodyAsChannel(), app.config.upstreamBodyLimitBytes)
                     if (!response.status.isSuccess()) {
-                        val rawError = upstreamException(
+                        throw upstreamException(
                             response.status,
                             // Code Assist 的错误同样是 {"error": ...} 信封，解包后才能按 Gemini 错误识别。
                             text,
@@ -60,7 +60,6 @@ internal suspend fun proxyJson(
                             upstreamProtocol,
                             allowNativeMessagesError = protocol == upstreamProtocol,
                         )
-                        throw applyRequestRuleAction(app, candidate, rawError, state)
                     }
                     val json = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
                     if (upstreamProtocol == GatewayProtocol.RESPONSES && json != null) {

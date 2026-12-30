@@ -36,6 +36,8 @@ const ChannelHealthModal = defineAsyncComponent(() => import('./ChannelHealthMod
 import type { ChannelEgressProxy, ProxyBinding } from '../types/api'
 import { cooldownSummaryText } from '../utils/cooldown'
 import TablePlaceholder from './TablePlaceholder.vue'
+import TableColumnSettings from './TableColumnSettings.vue'
+import { useTableColumns } from '../composables/useTableColumns'
 import ErrorState from './ErrorState.vue'
 import FilterSelect from './FilterSelect.vue'
 import { formatTime, formatDuration, formatRelativeTime } from '../utils/format'
@@ -112,10 +114,20 @@ interface RateLimitTarget {
   rule: ChannelKeyRateLimitDraft & Record<string, unknown>
 }
 
-function canLeave(): boolean { return true }
+function canLeave(): boolean {
+  if (saving.value || rateLimitTarget.value || defaultPriceEditor.value?.saving) return false
+  return !isFormDirty.value || window.confirm('当前渠道配置尚未保存，确定放弃修改吗？')
+}
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!saving.value && !isFormDirty.value && !rateLimitTarget.value && !defaultPriceEditor.value?.saving) return
+  event.preventDefault()
+  event.returnValue = true
+}
 defineExpose({ canLeave })
 
-const props = defineProps<{ pendingBinding?: ProxyBinding | null }>()
+const props = defineProps<{ pendingBinding?: ProxyBinding | null; initialHealthId?: string }>()
+let pendingHealthId = props.initialHealthId
 const emit = defineEmits<{ 'binding-opened': []; 'health-logs': [query: HealthLogFilter] }>()
 const channels = ref<Channel[]>([])
 const proxyPool = ref<ChannelEgressProxy[]>([])
@@ -160,7 +172,6 @@ const { connected: realtimeConnected, active: realtimeActive } = useAdminEvents(
 const automaticRefreshEnabled = computed(() => autoRefreshInterval.value > 0 || (realtimeEnabled.value && realtimeActive.value))
 const listRefreshMs = computed(() => realtimeEnabled.value ? (realtimeActive.value ? (realtimeConnected.value ? 30_000 : 5_000) : 0) : autoRefreshInterval.value)
 const activeRelativeRefreshMs = computed(() => automaticRefreshEnabled.value ? relativeRefreshMs.value : 0)
-const refreshing = ref(false)
 const { anchor: refreshMenuAnchor, panelStyle: refreshMenuStyle, place: placeRefreshMenu } = useAnchoredPanel(220, 300)
 function setAutoRefreshInterval(interval: number): void {
   autoRefreshInterval.value = interval
@@ -304,6 +315,7 @@ async function loadHealth(force = false) {
   }
 }
 onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
   listDisposed = true
   clearTimeout(eventRefreshTimer)
   healthRevision++
@@ -314,6 +326,7 @@ onBeforeUnmount(() => {
   if (cooldownTimer != null) clearInterval(cooldownTimer)
 })
 const prices = ref<ModelPrice[]>([])
+const defaultPriceEditor = ref<InstanceType<typeof DefaultPriceModal> | null>(null)
 const defaultPrices = ref<ModelDefaultPrice[]>([])
 let priceController: AbortController | null = null
 let priceRead: Promise<void> | null = null
@@ -396,15 +409,44 @@ const loading = ref(true)
 const error = ref('')
 const channelStatusFilter = ref<ChannelStatusFilter>('all')
 const healthFilter = ref('')
-const healthSort = ref('')
+const healthSortOptions = [
+  { value: '', label: '默认' }, { value: 'severity', label: '异常优先' },
+  { value: 'rate', label: '近 1h 成功率从低到高' }, { value: 'latency', label: '近 1h 首 token P95 从高到低' },
+]
+function readListPreference(key: string): string {
+  try { return localStorage.getItem(key) ?? '' } catch { return '' }
+}
+const densityStorageKey = 'prism-llm.channels.density'
+const sortStorageKey = 'prism-llm.channels.healthSort'
+const compactList = ref(readListPreference(densityStorageKey) !== 'standard')
+const compactColumns = useTableColumns('prism-llm.channels.compact', [
+  { id: 'name', label: '提供商', width: 180, min: 174, max: 420, required: true },
+  { id: 'pricing', label: '模型定价', width: 98, min: 94 },
+  { id: 'health', label: '健康观测', width: 290, min: 284 },
+], 130)
+const standardColumns = useTableColumns('prism-llm.channels.standard', [
+  { id: 'name', label: '提供商', width: 268, min: 236, max: 420, required: true },
+  { id: 'protocols', label: '协议', width: 128 },
+  { id: 'pricing', label: '授权模型', width: 240, min: 166 },
+  { id: 'health', label: '健康观测', width: 224, min: 206 },
+  { id: 'updated', label: '更新时间', width: 88, min: 82 },
+], 140)
+const providerColumns = computed(() => compactList.value ? compactColumns : standardColumns)
+const savedSort = readListPreference(sortStorageKey)
+const healthSort = ref(healthSortOptions.some(option => option.value === savedSort) ? savedSort : '')
+watch(compactList, compact => {
+  try { localStorage.setItem(densityStorageKey, compact ? 'compact' : 'standard') } catch {}
+})
+watch(healthSort, sort => {
+  try { localStorage.setItem(sortStorageKey, sort) } catch {}
+})
 const channelModelFilter = ref('')
 const channelNameFilter = ref('')
 const hasChannelFilters = computed(() =>
-  channelStatusFilter.value !== 'all' || !!healthFilter.value || !!healthSort.value
+  channelStatusFilter.value !== 'all' || !!healthFilter.value
   || !!channelModelFilter.value
   || !!channelNameFilter.value.trim(),
 )
-const channelToggleSavingIds = ref<string[]>([])
 const showForm = ref(false)
 const saving = ref(false)
 const editingId = ref<string | null>(null)
@@ -761,12 +803,20 @@ function setActiveFormSection(section: ChannelFormSectionId): void {
   scrollFormToTop()
 }
 
-function focusFormSection(section: ChannelFormSectionId): void {
+function focusFormSection(section: ChannelFormSectionId, fieldId?: string): void {
   if (activeFormSection.value !== section) {
     activeFormSection.value = section
     scrollFormToTop()
   }
-  nextTick(() => document.getElementById(formSectionTabId(section))?.focus())
+  nextTick(() => {
+    const field = fieldId && document.getElementById(fieldId)
+    if (field) {
+      field.scrollIntoView?.({ block: 'center' })
+      field.focus({ preventScroll: true })
+    } else {
+      document.getElementById(formSectionTabId(section))?.focus()
+    }
+  })
 }
 
 function handleFormSectionKeydown(event: KeyboardEvent, index: number): void {
@@ -796,15 +846,10 @@ function removeSelectedKey(): void {
   removeKey(channelKeys.value.indexOf(key))
 }
 
-function focusChannelKeyInForm(key: ChannelKeyEditorDraft): void {
+function focusChannelKeyInForm(key: ChannelKeyEditorDraft, field?: 'name' | 'credential'): void {
   selectedChannelKeyId.value = key.localId
   expandedChannelKeyId.value = key.localId
-  focusFormSection('keys')
-  nextTick(() => {
-    const tab = document.getElementById(channelKeyTabId(key.localId))
-    tab?.scrollIntoView({ block: 'center' })
-    tab?.focus({ preventScroll: true })
-  })
+  focusFormSection('keys', field ? 'channel-key-' + field + '-' + key.localId : channelKeyTabId(key.localId))
 }
 
 watch(isMobile, (mobile) => {
@@ -861,6 +906,7 @@ function addKey() {
 }
 
 function removeKey(index: number): void {
+  if (saving.value || channelKeys.value.length <= 1 || !channelKeys.value[index]) return
   const [removed] = channelKeys.value.splice(index, 1)
   if (selectedChannelKeyId.value === removed.localId) {
     const nextKey = channelKeys.value[Math.min(index, channelKeys.value.length - 1)]
@@ -987,7 +1033,6 @@ async function syncKeyModelsNow(key: ChannelKeyEditorDraft): Promise<void> {
     if (index >= 0) {
       listRevision++
       loading.value = false
-      refreshing.value = false
       channels.value[index] = updated
     }
     clearUpstreamModelCache(channelId)
@@ -1020,13 +1065,11 @@ const channelUpdateSavingIds = ref<string[]>([])
 async function toggleChannelEnabled(channel: Channel): Promise<void> {
   if (channelUpdateSavingIds.value.includes(channel.id)) return
   channelUpdateSavingIds.value = [...channelUpdateSavingIds.value, channel.id]
-  channelToggleSavingIds.value = [...channelToggleSavingIds.value, channel.id]
   const enabled = !channel.enabled
   try {
-    const updated = await api.updateChannel(channel.id, buildChannelTogglePayload(channel, enabled))
+    const updated = await api.updateChannelEnabled(channel.id, buildChannelTogglePayload(channel, enabled))
     listRevision++
     loading.value = false
-    refreshing.value = false
     const index = channels.value.findIndex((item) => item.id === channel.id)
     if (index >= 0) channels.value[index] = updated
     clearUpstreamModelCache(channel.id)
@@ -1037,7 +1080,6 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
     await load()
   } finally {
     channelUpdateSavingIds.value = channelUpdateSavingIds.value.filter((id) => id !== channel.id)
-    channelToggleSavingIds.value = channelToggleSavingIds.value.filter((id) => id !== channel.id)
   }
 }
 
@@ -1050,6 +1092,11 @@ async function loadChannels(request: number, onProviderVersion?: VersionObserver
     const channelsData = await api.listChannels({ onProviderVersion })
     if (request !== listRevision) return
     channels.value = channelsData ?? []
+    if (pendingHealthId && !listDisposed) {
+      healthTarget.value = channels.value.find(channel => channel.id === pendingHealthId) ?? null
+      if (!healthTarget.value) notify('关联提供商已删除', 'warning')
+      pendingHealthId = undefined
+    }
     const binding = props.pendingBinding
     if (binding && !listDisposed) {
       emit('binding-opened')
@@ -1067,10 +1114,7 @@ async function loadChannels(request: number, onProviderVersion?: VersionObserver
   } catch (cause) {
     if (request === listRevision) error.value = errorMessage(cause)
   } finally {
-    if (request === listRevision) {
-      loading.value = false
-      refreshing.value = false
-    }
+    if (request === listRevision) loading.value = false
   }
 }
 
@@ -1133,7 +1177,6 @@ async function load(mode: 'initial' | 'poll' | 'reload' = 'reload'): Promise<boo
 
 async function refresh(mode: 'poll' | 'reload' = 'reload'): Promise<void> {
   if (loading.value) return
-  refreshing.value = true
   // 手动刷新也同步实时占用；关闭自动刷新后占用轮询不会运行。
   void loadOccupancy()
   await load(mode)
@@ -1336,8 +1379,7 @@ function openEdit(channel: Channel, preferredKeyId?: string | null): void {
 }
 
 function closeChannelForm() {
-  if (rateLimitTarget.value) return
-  if (isFormDirty.value && !window.confirm('当前渠道配置尚未保存，确定关闭吗？')) return
+  if (!canLeave()) return
   channelDraftSession += 1
   showForm.value = false
   formSnapshot.value = ''
@@ -1518,8 +1560,13 @@ async function probeProtocols(): Promise<void> {
 async function save(): Promise<void> {
   if (saving.value || syncingModelKeyId.value) return
   if (!form.name.trim() || !form.baseUrl.trim()) {
-    focusFormSection('basic')
+    focusFormSection('basic', form.name.trim() ? 'channel-base-url' : 'channel-name')
     notify('请填写渠道名称和基础地址', 'error')
+    return
+  }
+  if (!/^https?:\/\//.test(form.baseUrl.trim())) {
+    focusFormSection('basic', 'channel-base-url')
+    notify('渠道地址必须以 http:// 或 https:// 开头', 'error')
     return
   }
   if (form.protocols.length === 0) {
@@ -1529,28 +1576,33 @@ async function save(): Promise<void> {
   }
   for (const [protocol, baseUrl] of Object.entries(normalizeProtocolBaseUrls(form.protocolBaseUrls))) {
     if (baseUrl.length > 500 || (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://'))) {
-      focusFormSection('protocols')
+      focusFormSection('protocols', 'channel-protocol-url-' + protocol)
       const label = protocolOptions.find((option) => option.value === protocol)?.label || protocol
       notify(`协议「${label}」的基础地址必须以 http:// 或 https:// 开头且不超过 500 个字符`, 'error')
       return
     }
   }
+  if (channelKeys.value.length === 0) {
+    focusFormSection('keys')
+    notify('请至少添加一把密钥，或直接停用渠道', 'error')
+    return
+  }
   const names = new Set()
   for (const key of channelKeys.value) {
     const name = key.name.trim()
-    if (!name) {
-      focusChannelKeyInForm(key)
-      notify('密钥名称不能为空', 'error')
+    if (!name || name.length > 100) {
+      focusChannelKeyInForm(key, 'name')
+      notify('密钥名称需要 1 至 100 个字符', 'error')
       return
     }
     if (names.has(name)) {
-      focusChannelKeyInForm(key)
+      focusChannelKeyInForm(key, 'name')
       notify(`密钥名称不能重复：${name}`, 'error')
       return
     }
     names.add(name)
     if (!key.id && !key.credential.trim()) {
-      focusChannelKeyInForm(key)
+      focusChannelKeyInForm(key, 'credential')
       notify(`新建密钥「${name}」必须提供上游凭据`, 'error')
       return
     }
@@ -1602,7 +1654,14 @@ async function save(): Promise<void> {
       notify('请求配置尚未加载完成，请稍后重试', 'error')
       return
     }
-    form.requestOverrides = overrideEditor.value.getValue()
+    try {
+      form.requestOverrides = overrideEditor.value.getValue()
+    } catch (cause) {
+      focusFormSection('protocols', 'channel-overrides-heading')
+      const details = document.querySelector<HTMLDetailsElement>('.channel-form .request-overrides-details')
+      if (details) details.open = true
+      throw cause
+    }
     const payload = buildChannelPayload(
       form,
       authorizedModels.value,
@@ -1641,7 +1700,9 @@ async function save(): Promise<void> {
     const conflictCode = typeof cause === 'object' && cause !== null && 'code' in cause
       ? (cause as { code?: unknown }).code
       : undefined
+    if (conflictCode === 'channel_name_exists') focusFormSection('basic', 'channel-name')
     if (conflictCode === 'invalid_passthrough_headers') focusFormSection('protocols')
+    if (conflictCode === 'invalid_channel_proxy') focusFormSection('keys')
     if (conflictCode === 'channel_key_state_changed' || conflictCode === 'channel_key_config_changed' || conflictCode === 'channel_models_changed') {
       await refreshUntilCurrent(load, () => listDisposed)
     }
@@ -1744,13 +1805,14 @@ useAutoRefresh(listRefreshMs, () => { void refresh('poll') }, () => loading.valu
 useAutoRefresh(activeHealthRefreshMs, () => { void loadHealth() }, () => loading.value || healthLoading.value || document.hidden, { refreshOnVisible: true })
 useAutoRefresh(activeRelativeRefreshMs, () => { relativeNow.value = Date.now() }, () => document.hidden, { refreshOnVisible: true })
 onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
   initialLoad = load('initial')
   void loadOccupancy()
 })
 </script>
 
 <template>
-  <section class="page-stack page-compact">
+  <section class="page-stack page-compact" :class="{ 'channel-list-compact': compactList }">
     <div class="channel-page-head">
       <dl class="channel-summary" aria-label="提供商概况">
         <div><dt>提供商总数</dt><dd>{{ providerItems.length }}</dd></div>
@@ -1795,7 +1857,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <ErrorState v-if="error" :message="error" :busy="loading" @retry="load" />
+    <ErrorState v-if="error" :title="providerItems.length ? '刷新失败，当前显示上次的提供商列表' : '提供商读取失败'" :message="error" :busy="loading" @retry="load" />
     <ErrorState v-if="priceError" :title="pricesReady ? '单价刷新失败，当前显示上次结果' : '模型单价读取失败'" :message="priceError" @retry="loadPrices()" />
 
     <div v-if="pricePrompt" class="callout warning channel-price-callout">
@@ -1809,7 +1871,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="panel table-panel">
+    <div v-if="!error || providerItems.length" class="panel table-panel">
       <div v-if="providerItems.length" class="channel-list-toolbar">
         <label class="search-box channel-name-search">
           <Icon name="search" :size="15" />
@@ -1823,17 +1885,19 @@ onMounted(() => {
             { value: '', label: '全部' }, { value: 'abnormal', label: '仅看异常' },
             { value: 'cooling', label: '冷却中' }, { value: 'credentials', label: '无可用凭据' },
           ]" />
-          <FilterSelect v-model="healthSort" label="排序" :options="[
-            { value: '', label: '默认' }, { value: 'severity', label: '异常优先' },
-            { value: 'rate', label: '近 1h 成功率从低到高' }, { value: 'latency', label: '近 1h 首 token P95 从高到低' },
-          ]" />
-          <button v-if="hasChannelFilters" type="button" class="filter-reset" @click="channelStatusFilter = 'all'; channelModelFilter = ''; channelNameFilter = ''; healthFilter = ''; healthSort = ''">清除筛选</button>
+          <FilterSelect v-model="healthSort" label="排序" :options="healthSortOptions" />
+          <button v-if="hasChannelFilters" type="button" class="filter-reset" @click="channelStatusFilter = 'all'; channelModelFilter = ''; channelNameFilter = ''; healthFilter = ''">清除筛选</button>
         </div>
+        <div class="density-switch" role="group" aria-label="提供商显示密度">
+          <button type="button" :class="{ active: compactList }" :aria-pressed="compactList" @click="compactList = true">紧凑</button>
+          <button type="button" :class="{ active: !compactList }" :aria-pressed="!compactList" @click="compactList = false">标准</button>
+        </div>
+        <TableColumnSettings v-if="!isMobile" :settings="providerColumns" compact />
       </div>
       <ErrorState v-if="healthError" title="健康度读取失败" :message="healthError" :busy="healthLoading" @retry="loadHealth(true)" />
       <p v-if="healthReport?.indexing" class="muted small health-indexing-note" role="status">正在分批补齐历史健康度；完成后会自动更新。</p>
       <TablePlaceholder
-        v-if="(loading && !refreshing) || providerItems.length === 0"
+        v-if="providerItems.length === 0"
         :loading="loading"
         loading-text="正在读取提供商…"
         :empty="providerItems.length === 0"
@@ -1843,21 +1907,30 @@ onMounted(() => {
         action-text="接入提供商"
         @action="openCreate"
       />
-      <div v-else v-scroll-hint class="table-scroll table-scroll-paged channel-table-view">
-        <table class="data-table channels-table">
+      <div v-else-if="!isMobile" v-scroll-hint class="table-scroll table-scroll-paged channel-table-view">
+        <table class="data-table" :class="compactList ? 'compact-table channel-compact-table' : 'channels-table'" :style="providerColumns.tableStyle">
+          <colgroup>
+            <col v-for="column in providerColumns.visibleColumns" :key="column.id" :style="{ width: providerColumns.sizes[column.id] + 'px' }" />
+            <col :style="{ width: providerColumns.actionsWidth + 'px' }" />
+          </colgroup>
           <thead>
             <tr>
               <th class="channel-name-col">提供商</th>
-              <th class="channel-protocols-col">协议</th>
-              <th>授权模型</th>
-              <th>健康观测</th>
-              <th>更新时间</th>
+              <th v-if="providerColumns.visibility.protocols" class="channel-protocols-col">协议</th>
+              <th v-if="providerColumns.visibility.pricing" class="channel-pricing-col">{{ compactList ? '模型定价' : '授权模型' }}</th>
+              <th v-if="providerColumns.visibility.health">
+                <div v-if="compactList" class="channel-health-columns">
+                  <span>近 1h 状态</span><span>成功率 · 24h</span><span>首 Token P95 · 24h</span>
+                </div>
+                <template v-else>健康观测</template>
+              </th>
+              <th v-if="providerColumns.visibility.updated">更新时间</th>
               <th class="actions-col">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="!displayedProviders.length">
-              <td colspan="6" class="channel-filter-empty muted">当前筛选条件下没有提供商</td>
+              <td :colspan="providerColumns.visibleColumns.length + 1" class="channel-filter-empty muted">当前筛选条件下没有提供商</td>
             </tr>
             <template v-for="item in displayedProviders" :key="item.key">
               <tr :data-channel-id="item.channel.id" :data-occupancy-region="item.channel.id">
@@ -1872,7 +1945,7 @@ onMounted(() => {
                       rel="noopener noreferrer"
                     >{{ item.channel.name }}</a>
                     <div v-else class="primary-cell" :title="item.channel.name">{{ item.channel.name }}</div>
-                    <span class="badge neutral small provider-kind-badge">自定义 API</span>
+                    <span v-if="!compactList" class="badge neutral small provider-kind-badge">自定义 API</span>
                     <button
                       type="button"
                       class="channel-status-toggle"
@@ -1888,24 +1961,31 @@ onMounted(() => {
                       <span class="channel-status-label">{{ item.channel.enabled ? '启用' : '停用' }}</span>
                     </button>
                   </div>
-                  <div class="channel-id-cell">
+                  <div v-if="!compactList" class="channel-id-cell">
                     <span class="mono muted small channel-id-text" :title="item.channel.id">{{ item.channel.id }}</span>
                     <CopyButton :text="item.channel.id" title="复制提供商 ID" :size="12" />
                   </div>
-                  <div class="muted small">
-                    {{ item.channel.keys?.length || 0 }} 个密钥
-                    <template v-if="item.channel.keys?.length">· {{ item.channel.keys.filter((key) => isKeyRoutable(key)).length }} 个启用</template>
-                  </div>
-                  <div v-if="item.channel.keys?.some((key) => key.state === 'AUTO_PERMANENT' || key.state === 'AUTO_TEMPORARY')" class="text-danger small">
-                    {{ item.channel.keys.filter((key) => key.state === 'AUTO_PERMANENT' || key.state === 'AUTO_TEMPORARY').length }} 个自动禁用
+                  <div class="muted small channel-key-summary">
+                    启用密钥 {{ item.channel.keys?.filter(key => isKeyRoutable(key)).length || 0 }}/{{ item.channel.keys?.length || 0 }}
+                    <span v-if="channelAutoDisabledCount(item.channel)" class="text-danger">· {{ channelAutoDisabledCount(item.channel) }} 个自动禁用</span>
+                    <button
+                      v-if="compactList" type="button" class="channel-detail-toggle"
+                      :aria-expanded="modelsExpanded(item.channel.id)"
+                      :aria-controls="modelsExpanded(item.channel.id) ? 'channel-detail-' + item.channel.id : undefined"
+                      :aria-label="item.displayName + ' 的提供商详情'" @click="toggleModels(item.channel.id)"
+                    >
+                      {{ modelsExpanded(item.channel.id) ? '收起' : '详情' }}
+                      <Icon :name="modelsExpanded(item.channel.id) ? 'up' : 'chevron'" :size="13" />
+                    </button>
                   </div>
                   <span v-if="channelRoutingHint(item.channel)" class="badge warning channel-status-hint" :title="item.channel.name + '：' + channelRoutingHint(item.channel)">{{ channelRoutingHint(item.channel) }}</span>
                 </td>
-                <td class="channel-protocols-col">
+                <td v-if="providerColumns.visibility.protocols" class="channel-protocols-col">
                   <div class="channel-row-lead"><ChannelProtocols :protocols="item.channel.protocols" /></div>
                 </td>
-                <td>
-                  <ChannelModelPreview v-if="item.channel.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
+                <td v-if="providerColumns.visibility.pricing" class="channel-pricing-col">
+                  <div v-if="compactList && item.channel.models?.length" class="muted small">{{ item.channel.models.length }} 个模型</div>
+                  <ChannelModelPreview v-else-if="item.channel.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
                   <div v-else class="channel-row-lead"><span class="badge warning">未授权模型</span></div>
                   <button
                     v-if="priceSummary(item.channel).count > 0"
@@ -1915,12 +1995,13 @@ onMounted(() => {
                     @click="configureChannelPrices(item.channel)"
                   >
                     <Icon name="price" :size="12" />
-                    {{ priceSummary(item.channel).count }} 个上游模型未定价
+                    {{ priceSummary(item.channel).count }} 个未定价
                   </button>
+                  <span v-else-if="compactList && item.channel.models?.length" class="small muted">{{ pricesReady ? '全部已定价' : priceError ? '读取失败' : '读取中…' }}</span>
                 </td>
-                <td class="channel-status-cell">
+                <td v-if="providerColumns.visibility.health" class="channel-status-cell">
                   <div class="channel-status-stack">
-                    <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" :minimum-samples="healthDisplayReport?.minimumSamples" @open="healthTarget = item.channel" />
+                    <ChannelHealthSummary :compact="compactList" :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" :minimum-samples="healthDisplayReport?.minimumSamples" @open="healthTarget = item.channel" />
                     <button
                       v-if="channelConcurrent(item.channel.id) > 0"
                       type="button"
@@ -1941,7 +2022,7 @@ onMounted(() => {
                     </button>
                   </div>
                 </td>
-                <td class="muted channel-updated-cell" :title="formatTime(item.channel.updatedAt, { style: 'medium' })"><div class="channel-row-lead">{{ formatRelativeTime(item.channel.updatedAt, relativeNow) }}</div></td>
+                <td v-if="providerColumns.visibility.updated" class="muted channel-updated-cell" :title="formatTime(item.channel.updatedAt, { style: 'medium' })"><div class="channel-row-lead">{{ formatRelativeTime(item.channel.updatedAt, relativeNow) }}</div></td>
                 <td class="actions-col">
                   <div class="row-actions channel-row-lead">
                     <button type="button" class="icon-button" title="模型测试：检查上游响应，可能产生调用费用" :aria-label="'模型测试：' + item.channel.name" @click="openTestDrawer(item.channel)">
@@ -1954,11 +2035,21 @@ onMounted(() => {
                   </div>
                 </td>
               </tr>
+              <tr v-if="compactList && modelsExpanded(item.channel.id)" :id="'channel-detail-' + item.channel.id" class="channel-detail-row">
+                <td :colspan="providerColumns.visibleColumns.length + 1">
+                  <div class="channel-detail-meta">
+                    <span class="channel-id-cell mono">{{ item.channel.id }}<CopyButton :text="item.channel.id" title="复制提供商 ID" :size="12" /></span>
+                    <ChannelProtocols :protocols="item.channel.protocols" />
+                    <span>更新于 {{ formatTime(item.channel.updatedAt) }}</span>
+                  </div>
+                  <ChannelModelPreview v-if="item.channel.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-models-' + item.channel.id" expanded :limit="modelPreviewItems(item.channel).length" />
+                </td>
+              </tr>
             </template>
           </tbody>
         </table>
       </div>
-      <div v-if="(!loading || refreshing) && displayedProviders.length" class="channel-mobile-list">
+      <div v-else-if="displayedProviders.length" class="channel-mobile-list">
         <template v-for="item in displayedProviders" :key="item.key">
           <article class="channel-mobile-card" :data-occupancy-region="item.channel.id">
             <header class="channel-mobile-head">
@@ -1972,7 +2063,7 @@ onMounted(() => {
                   rel="noopener noreferrer"
                 >{{ item.channel.name }}</a>
                 <div v-else class="channel-mobile-name" :title="item.channel.name">{{ item.channel.name }}</div>
-                <div class="channel-id-cell channel-mobile-id">
+                <div v-if="!compactList || mobileDetailsOpen(item.channel.id)" class="channel-id-cell channel-mobile-id">
                   <span class="mono muted small channel-id-text" :title="item.channel.id">{{ item.channel.id }}</span>
                   <CopyButton :text="item.channel.id" title="复制提供商 ID" :size="12" />
                 </div>
@@ -2004,7 +2095,7 @@ onMounted(() => {
             </header>
 
             <div class="channel-mobile-status">
-              <ChannelHealthSummary :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" :minimum-samples="healthDisplayReport?.minimumSamples" @open="healthTarget = item.channel" />
+              <ChannelHealthSummary :compact="compactList" :channel="item.channel" :summary="healthDisplayByChannel.get(item.channel.id)" :loading="healthLoading" :error="healthError" :observed-at="healthDisplayReport?.to" :minimum-samples="healthDisplayReport?.minimumSamples" @open="healthTarget = item.channel" />
               <div v-if="channelConcurrent(item.channel.id) > 0" class="channel-mobile-status-main">
                 <button
                   type="button"
@@ -2026,23 +2117,12 @@ onMounted(() => {
               </button>
             </div>
 
-            <div class="channel-mobile-meta">
+            <div v-if="!compactList || mobileDetailsOpen(item.channel.id)" class="channel-mobile-meta">
               <ChannelProtocols :protocols="item.channel.protocols" :size="20" />
-              <span class="channel-mobile-updated" :title="formatTime(item.channel.updatedAt, { style: 'medium' })">{{ formatRelativeTime(item.channel.updatedAt, relativeNow) }}</span>
+              <span class="channel-mobile-updated" :title="formatTime(item.channel.updatedAt, { style: 'medium' })">{{ compactList ? formatTime(item.channel.updatedAt) : formatRelativeTime(item.channel.updatedAt, relativeNow) }}</span>
             </div>
-            <ChannelModelPreview v-if="item.channel.models?.length" :items="modelPreviewItems(item.channel)" :list-id="'channel-mobile-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
-            <span v-else class="badge warning">未授权模型</span>
-            <button
-              v-if="priceSummary(item.channel).count > 0"
-              type="button"
-              class="channel-price-warning channel-mobile-price-warning"
-              title="点击配置模型计费单价"
-              @click="configureChannelPrices(item.channel)"
-            >
-              <Icon name="price" :size="12" />
-              {{ priceSummary(item.channel).count }} 个上游模型未定价
-            </button>
-
+            <ChannelModelPreview v-if="!compactList && item.channel.models?.length && !mobileDetailsOpen(item.channel.id)" :items="modelPreviewItems(item.channel)" :list-id="'channel-mobile-models-' + item.channel.id" :expanded="modelsExpanded(item.channel.id)" @toggle="toggleModels(item.channel.id)" />
+            <span v-if="!item.channel.models?.length && !mobileDetailsOpen(item.channel.id)" class="badge warning">未授权模型</span>
             <div class="channel-mobile-actions">
               <button type="button" class="icon-button" title="模型测试：检查上游响应，可能产生调用费用" :aria-label="'模型测试：' + item.channel.name" @click="openTestDrawer(item.channel)">
                 <Icon name="bolt" :size="16" />
@@ -2051,6 +2131,15 @@ onMounted(() => {
                 <Icon name="edit" :size="16" />
               </button>
               <ActionMenu :label="item.channel.name + '的更多操作'" compact :items="channelActionItems(item.channel)" @select="channelAction($event, item.channel)" />
+              <button
+                v-if="priceSummary(item.channel).count > 0"
+                type="button"
+                class="channel-price-warning channel-mobile-price-warning"
+                title="点击配置模型计费单价"
+                @click="configureChannelPrices(item.channel)"
+              >
+                {{ priceSummary(item.channel).count }} 个未定价
+              </button>
               <button
                 type="button"
                 class="button ghost mini channel-mobile-details-toggle"
@@ -2064,7 +2153,7 @@ onMounted(() => {
             </div>
 
             <div v-if="mobileDetailsOpen(item.channel.id)" :id="`channel-mobile-details-${item.channel.id}`" class="channel-mobile-details">
-              <div class="channel-mobile-detail-grid">
+              <div v-if="!compactList" class="channel-mobile-detail-grid">
                 <div class="channel-mobile-detail-item">
                   <span>P95 首 token</span>
                   <strong>{{ channelP95Text(item.channel) }}</strong>
@@ -2102,7 +2191,7 @@ onMounted(() => {
           </article>
         </template>
       </div>
-      <p v-else-if="(!loading || refreshing) && providerItems.length" class="channel-mobile-empty muted">当前筛选条件下没有提供商</p>
+      <p v-else class="channel-mobile-empty muted">当前筛选条件下没有提供商</p>
     </div>
 
     <ChannelHealthModal v-if="healthTarget" :key="healthTarget.id" :channel="healthTarget" :initial-window="healthWindow" :concurrent-requests="occupancy ? channelConcurrent(healthTarget.id) : undefined" @close="onCloseHealthModal" @action="openHealthAction" @logs="emit('health-logs', $event)" />
@@ -2150,7 +2239,7 @@ onMounted(() => {
           </button>
         </nav>
       </template>
-      <form class="channel-form" @submit.prevent="save">
+      <form class="channel-form" :inert="saving" @submit.prevent="save">
         <div class="channel-form-sections">
           <section
             v-show="activeFormSection === 'basic'"
@@ -2165,7 +2254,7 @@ onMounted(() => {
             <div class="channel-form-row channel-form-row-two">
               <label class="field">
                 <span>渠道名称</span>
-                <input v-model="form.name" placeholder="例如 openai-primary" autocomplete="off" />
+                <input id="channel-name" v-model="form.name" placeholder="例如 openai-primary" autocomplete="off" />
                 <small>网关内唯一名称。</small>
               </label>
               <label class="field">
@@ -2180,7 +2269,7 @@ onMounted(() => {
             </div>
             <label class="field">
               <span>基础地址</span>
-              <input v-model="form.baseUrl" placeholder="https://api.openai.com/v1" autocomplete="off" />
+              <input id="channel-base-url" v-model="form.baseUrl" placeholder="https://api.openai.com/v1" autocomplete="off" />
               <small>按协议自动追加端点；模型可读取或手动添加。如需按协议覆盖地址（例如 Gemini 使用 /v1beta），请到「协议」页签填写。</small>
             </label>
           </section>
@@ -2245,6 +2334,7 @@ onMounted(() => {
                   <option value="google">Google</option>
                 </select>
                 <input
+                  :id="'channel-protocol-url-' + row.value"
                   class="protocol-base-url"
                   type="text"
                   :value="form.protocolBaseUrls[row.value] || ''"
@@ -2285,7 +2375,7 @@ onMounted(() => {
             <p class="channel-form-note">基础地址留空时继承渠道基础地址；同一接入点的不同协议使用不同版本前缀时可按协议覆盖，例如 Gemini 填写 https://api.example.com/v1beta。</p>
 
             <details class="request-overrides-details">
-              <summary>高级：上游请求覆盖（UA / 请求头 / 请求体）</summary>
+              <summary id="channel-overrides-heading">高级：上游请求覆盖（UA / 请求头 / 请求体）</summary>
               <div class="request-overrides-fields">
                 <RequestOverridesEditor ref="overrideEditor" :value="form.requestOverrides" :disabled="saving" @changed="overrideRevision += 1" />
               </div>
@@ -2359,6 +2449,7 @@ onMounted(() => {
                 <ChannelKeyEditor
                   :key="selectedChannelKey.localId"
                   :channel-key="selectedChannelKey"
+                  :last-key="channelKeys.length === 1"
                   :model-sync-blocked="modelSyncBlockedReason(selectedChannelKey)"
                   :model-syncing="syncingModelKeyId !== null && syncingModelKeyId === selectedChannelKey.id"
                   :egress-proxies="proxyPool" :pool-unavailable="poolLoading || !!poolError"
@@ -2410,6 +2501,7 @@ onMounted(() => {
                   <ChannelKeyEditor
                     :key="key.localId"
                     :channel-key="key"
+                    :last-key="channelKeys.length === 1"
                     :model-sync-blocked="modelSyncBlockedReason(key)"
                     :model-syncing="syncingModelKeyId !== null && syncingModelKeyId === key.id"
                     :egress-proxies="proxyPool" :pool-unavailable="poolLoading || !!poolError"
@@ -2662,7 +2754,7 @@ onMounted(() => {
       </form>
       <template #footer>
         <span v-if="isFormDirty" class="form-dirty-indicator"><span class="form-dirty-dot"></span>有未保存修改</span>
-        <button type="button" class="button ghost" @click="closeChannelForm">取消</button>
+        <button type="button" class="button ghost" :disabled="saving" @click="closeChannelForm">取消</button>
         <button type="button" class="button primary" :disabled="saving || syncingModelKeyId !== null" @click="save">
           {{ saving ? '保存中…' : '保存渠道' }}
         </button>
@@ -2693,7 +2785,9 @@ onMounted(() => {
 
     <DefaultPriceModal
       v-if="showDefaultPrices"
+      ref="defaultPriceEditor"
       :prices="defaultPrices"
+      :unpriced="priceSummaries"
       :channels="channels"
       @close="showDefaultPrices = false"
       @saved="onDefaultPricesSaved"
@@ -2710,6 +2804,47 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.channel-list-compact .channel-summary { gap: 16px; }
+.channel-list-compact .channel-summary > div {
+  padding: 0;
+  gap: 6px;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.channel-list-compact .table-panel { background: color-mix(in srgb, var(--surface-solid) 94%, transparent); }
+.channel-compact-table {
+  --health-columns: minmax(0, 1fr) minmax(70px, .65fr) minmax(106px, .9fr);
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.channel-compact-table th, .channel-compact-table td { padding: 7px 10px; }
+.channel-compact-table th { height: 40px; }
+.channel-compact-table td { height: 60px; }
+.channel-compact-table .channel-name-col { padding-left: 15px; }
+.channel-compact-table .actions-col { text-align: center; }
+.channel-compact-table .row-actions { justify-content: center; }
+.channel-compact-table .primary-cell { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
+.channel-compact-table .channel-price-warning { padding: 1px 0; margin-top: 2px; background: none; font-size: 12px; }
+.channel-compact-table .channel-key-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+.channel-detail-toggle { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; padding: 1px 2px; border: 0; border-radius: 4px; background: transparent; color: var(--brand-deep); font: inherit; cursor: pointer; }
+.channel-detail-toggle:hover { background: var(--info-soft); }
+.channel-detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 8px; color: var(--muted); font-size: 12px; }
+.channel-detail-row { background: var(--glass-field); }
+.channel-detail-row :deep(.channel-model-list) { flex-direction: row; gap: 6px 12px; }
+.channel-health-columns { display: grid; grid-template-columns: var(--health-columns); gap: 10px; text-align: right; }
+.channel-health-columns > :first-child { text-align: left; }
+.channel-list-toolbar .density-switch { flex: 0 0 auto; border: 1px solid var(--glass-line); }
+.channel-list-toolbar .density-switch button { padding-inline: 9px; font-size: 12px; }
+.channel-list-compact .channel-name-search { flex: 1 1 150px; max-width: 370px; }
+.channel-list-filters :deep(.filter-chip-group.is-active .filter-chip-label) { display: none; }
+.channel-list-filters :deep(.filter-chip-value) { max-width: 128px; border: 0; padding: 2px; background: none; }
+@media (min-width: 641px) and (max-width: 960px) {
+  .channel-compact-table .channel-name-col { padding-left: 10px; }
+  .channel-compact-table .channel-health-columns { font-size: 11px; }
+}
 .channel-enabled-field { align-items: flex-start; }
 .channel-routing-card { padding: 16px; border: 1px solid var(--glass-line); border-radius: 12px; background: var(--glass-field-strong); }
 .channel-status-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; max-width: 100%; }
@@ -2883,6 +3018,28 @@ onMounted(() => {
 @media (max-width: 640px) {
   .channel-table-view { display: none; }
   :deep(.table-scroll-hint) { display: none !important; }
+  .channel-list-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 10px; }
+  .channel-list-toolbar .channel-name-search { width: 100%; min-width: 0; }
+  .channel-list-toolbar .density-switch { grid-column: 2; grid-row: 1; }
+  .channel-list-toolbar .density-switch button { min-height: 32px; }
+  .channel-list-filters { grid-column: 1 / -1; justify-content: flex-start; gap: 6px; }
+  .channel-list-filters :deep(.filter-select-trigger) { gap: 4px; padding-inline: 8px; }
+  .channel-list-compact .channel-summary { gap: 12px; }
+  .channel-list-compact .channel-page-actions { gap: 6px; }
+  .channel-list-compact .channel-page-actions .button { padding-inline: 8px; }
+  .channel-list-compact .channel-mobile-list { padding: 0; gap: 0; }
+  .channel-list-compact .channel-mobile-card {
+    min-width: 0;
+    padding: 12px 14px;
+    gap: 6px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    border-bottom: 1px solid var(--glass-line);
+  }
+  .channel-list-compact .channel-mobile-details-toggle { min-height: 40px; padding-inline: 10px; }
+  .channel-list-compact .channel-mobile-actions { padding-top: 0; border: 0; }
   .channel-mobile-list {
     display: grid;
     flex: 1 1 auto;
@@ -2921,7 +3078,7 @@ onMounted(() => {
   .channel-mobile-meta .channel-protocol-matrix { gap: 4px; }
   .channel-mobile-price-warning { justify-self: start; margin-top: 0; min-height: 32px; padding: 4px 8px; }
   .channel-mobile-updated { margin-left: auto; color: var(--muted); font-size: 11px; }
-  .channel-mobile-actions { display: flex; align-items: center; gap: 6px; padding-top: 9px; border-top: 1px solid var(--glass-line); }
+  .channel-mobile-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 9px; border-top: 1px solid var(--glass-line); }
   .channel-mobile-actions .button,
   .channel-mobile-actions .icon-button,
   .channel-mobile-actions :deep(.icon-button) { min-height: 40px; }
@@ -2943,7 +3100,15 @@ onMounted(() => {
   .channel-mobile-key-meta { grid-column: 1 / -1; }
 }
 
-@media (max-width: 360px) {
+@media (max-width: 385px) {
+  .channel-page-actions .button { padding-inline: 7px; }
+  .channel-list-compact .channel-page-actions .button { padding-inline: 6px; }
+  .channel-list-compact .logs-refresh-label:has(.logs-refresh-interval) > :first-child,
+  .channel-page-actions > .button > svg,
+  .channel-list-filters :deep(.filter-select-trigger > svg) { display: none; }
+  .channel-list-filters :deep(.filter-select-trigger) { padding-inline: 7px; }
+  .channel-mobile-actions { gap: 3px; }
+  .channel-mobile-actions .channel-mobile-details-toggle { padding-inline: 6px; }
   .channel-mobile-detail-grid { grid-template-columns: 1fr; }
 }
 

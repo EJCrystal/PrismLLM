@@ -245,6 +245,8 @@ export const api = {
   createChannel: (payload: ChannelRequest) => request<Channel>('/channels', { method: 'POST', body: JSON.stringify(payload) }),
   updateChannel: (id: string, payload: ChannelRequest) =>
     request<Channel>(`/channels/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  updateChannelEnabled: (id: string, payload: { enabled: boolean; expectedModelMappingRevision: number }) =>
+    request<Channel>(`/channels/${encodeURIComponent(id)}/enabled`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteChannel: (id: string) => request<null>(`/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listChannelModels: (id: string) => request<ChannelModelsResponse>(`/channels/${encodeURIComponent(id)}/models`),
   discoverChannelModels: (payload: ModelDiscoveryRequest) =>

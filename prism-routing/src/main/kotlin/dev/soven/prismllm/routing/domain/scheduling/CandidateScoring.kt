@@ -19,6 +19,9 @@ data class CandidateScore(
     val groupSize: Int,
     val applied: Boolean,
     val reason: String?,
+    /** 评分时的原始质量分与生效权重，保留在当次决策快照中。 */
+    val quality: Double = total,
+    val routeWeight: Int = 100,
 )
 
 data class CandidateSchedule(
@@ -46,7 +49,8 @@ internal class CandidateScoring {
 
         return buildMap {
             groups.forEach { group ->
-                val weightFactor = group.first().routeWeight.coerceIn(1, 100).toDouble() / 100.0
+                val routeWeight = group.first().routeWeight.coerceIn(1, 100)
+                val weightFactor = routeWeight / 100.0
                 val components = group.map { candidate ->
                     val value = values.getValue(candidate.key)
                     val successSource = when {
@@ -75,8 +79,11 @@ internal class CandidateScoring {
                     val success = successValue * (4.0 / 7.0) * weightFactor
                     val latency = latencyValue * (3.0 / 7.0) * weightFactor
                     val load = (1.0 - active.toDouble() / maxLoad).coerceIn(0.0, 1.0)
+                    val quality = weightedQuality(successValue, latencyValue)
                     CandidateScore(
-                        total = weightedQuality(successValue, latencyValue) * weightFactor,
+                        total = quality * weightFactor,
+                        quality = quality,
+                        routeWeight = routeWeight,
                         success = success,
                         latency = latency,
                         load = load,
@@ -93,6 +100,7 @@ internal class CandidateScoring {
                     components.map(select).distinct().singleOrNull() ?: "mixed"
                 val groupScore = components.first().copy(
                     total = averageQuality(components),
+                    quality = components.sumOf { it.quality } / components.size,
                     success = components.map { it.success }.average(),
                     latency = components.map { it.latency }.average(),
                     load = components.map { it.load }.average(),

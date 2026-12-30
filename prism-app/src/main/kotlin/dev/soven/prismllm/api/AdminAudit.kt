@@ -156,7 +156,7 @@ internal fun auditAction(method: String, path: String): String = when {
     method == "POST" && CHANNEL_COOLDOWN_CLEAR_PATTERN.matches(path) -> "channel.cooldown.clear"
     method == "POST" && CHANNEL_KEY_MODELS_REFRESH_PATTERN.matches(path) -> "channel_key.models.refresh"
     method == "POST" && path == "/admin/api/channels" -> "channel.create"
-    method == "PUT" && CHANNEL_ITEM_PATTERN.matches(path) -> "channel.update"
+    method == "PUT" && (CHANNEL_ITEM_PATTERN.matches(path) || CHANNEL_ENABLED_PATTERN.matches(path)) -> "channel.update"
     method == "DELETE" && CHANNEL_ITEM_PATTERN.matches(path) -> "channel.delete"
     method == "POST" && path == "/admin/api/client-keys" -> "client_key.create"
     method == "PUT" && CLIENT_KEY_ITEM_PATTERN.matches(path) -> "client_key.update"
@@ -213,6 +213,7 @@ private val IQ_TEST_MANUAL_VERDICT_PATTERN = Regex("^/admin/api/iq-tests/[^/]+/m
 private val CHANNEL_COOLDOWN_CLEAR_PATTERN = Regex("^/admin/api/channels/[^/]+/cooldown/clear$")
 private val CHANNEL_KEY_MODELS_REFRESH_PATTERN = Regex("^/admin/api/channels/[^/]+/keys/[^/]+/models/refresh$")
 private val CHANNEL_ITEM_PATTERN = Regex("^/admin/api/channels/[^/]+$")
+private val CHANNEL_ENABLED_PATTERN = Regex("^/admin/api/channels/[^/]+/enabled$")
 private val CHANNEL_KEY_DISABLE_POLICY_PATTERN = Regex("^/admin/api/channels/[^/]+/key-disable-policy$")
 private val CLIENT_KEY_ITEM_PATTERN = Regex("^/admin/api/client-keys/[^/]+$")
 private val CLIENT_KEY_ROTATE_PATTERN = Regex("^/admin/api/client-keys/[^/]+/rotate$")

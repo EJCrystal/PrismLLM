@@ -20,10 +20,12 @@ import {
   fromDatetimeLocalValue,
   validateUsageReportRange,
   reportTimezoneOffset,
+  reportTimezoneLabel,
   fillTrendBuckets,
   buildTrendSegments,
   formatUsageCost,
   costPerMillion,
+  knownCostShare,
   compareChannelCosts,
   usageErrorRate,
   usageErrorDistribution,
@@ -38,10 +40,12 @@ import {
 } from '../utils/usageReport'
 import { createLatestRequestGuard } from '../utils/latestRequest'
 import { usageChartBucketRange, usageChartIndex, usageChartPoint, usageChartScale } from '../utils/usageChart'
+import { ORDERED_PROTOCOLS } from '../utils/channelDisplay'
+import { protocolLabel } from '../utils/requestLogDisplay'
 
 type DimensionId = 'clientKey' | 'channel' | 'model' | 'channelKey' | 'protocol' | 'error'
 type DimensionKey = 'byClientKey' | 'byChannel' | 'byModel' | 'byChannelKey' | 'byProtocol' | 'byErrorCode'
-type TrendMetricId = 'requests' | 'tokens' | 'cost'
+type TrendMetricId = 'requests' | 'tokens' | 'cost' | 'rate'
 
 interface RangeDraft {
   from: string
@@ -57,14 +61,21 @@ interface UsageFilters {
   protocol: string
 }
 
+const props = withDefaults(defineProps<{ initialState?: Record<string, string>; active?: boolean }>(), { active: true })
+const emit = defineEmits<{
+  'state-change': [state: Record<string, string>]
+  'open-logs': [query: ExactRange & UsageFilters & { errorCode?: string }]
+}>()
+
 interface DimensionOption {
   id: DimensionId
   label: string
   title: string
   key: DimensionKey
+  filter?: keyof UsageFilters
 }
 
-type TrendSeriesId = 'requests' | 'errors' | 'errorRate' | 'input' | 'output' | 'cachedRead' | 'cachedWrite' | 'cost'
+type TrendSeriesId = 'requests' | 'errors' | 'errorRate' | 'input' | 'output' | 'cachedRead' | 'cachedWrite' | 'cost' | 'rate'
 
 interface TrendSeries {
   id: TrendSeriesId
@@ -78,6 +89,18 @@ interface TrendMetric {
   series: TrendSeries[]
 }
 
+const localOffset = reportTimezoneOffset()
+const timezoneOffsetMinutes = ref(localOffset)
+const loadedOffset = ref(localOffset)
+// 与报表 API 支持的 UTC ±14 小时范围一致，包含 15 分钟、半小时时区。
+const maxOffset = 14 * 60
+const offsets = Array.from({ length: 2 * maxOffset / 15 + 1 }, (_, index) => index * 15 - maxOffset)
+const timezoneOptions = [...new Set([localOffset, 0, ...offsets])]
+  .map(offset => ({ value: String(offset), label: reportTimezoneLabel(offset) + (offset === localOffset ? ' · 本地' : '') }))
+const protocolOptions = [
+  { value: '', label: '全部协议' },
+  ...ORDERED_PROTOCOLS.map(value => ({ value, label: protocolLabel(value) })),
+]
 const initialRange = usageReportPresetRange('last7d')
 const preset = ref('last7d')
 const rangeDraft = ref<RangeDraft>(createRangeDraft(initialRange))
@@ -92,7 +115,7 @@ const clientKeys = ref<ClientKey[]>([])
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
-const reportScope = computed(() => JSON.stringify([exactRange.value, filters.value, reportTimezoneOffset()]))
+const reportScope = computed(() => JSON.stringify([exactRange.value, filters.value, timezoneOffsetMinutes.value]))
 const loadedScope = ref<string | null>(null)
 const loadedFilterSummary = ref('')
 const reportIsCurrent = computed(() => !!report.value && !loading.value && !refreshing.value && !error.value &&
@@ -103,9 +126,9 @@ const dimension = ref<DimensionId>('clientKey')
 const trendMetric = ref<TrendMetricId>('requests')
 
 const dimensions: DimensionOption[] = [
-  { id: 'clientKey', label: '调用方密钥', title: '按调用方密钥', key: 'byClientKey' },
-  { id: 'channel', label: '渠道', title: '按渠道', key: 'byChannel' },
-  { id: 'model', label: '模型', title: '按模型', key: 'byModel' },
+  { id: 'clientKey', label: '调用方密钥', title: '按调用方密钥', key: 'byClientKey', filter: 'clientKeyId' },
+  { id: 'channel', label: '渠道', title: '按渠道', key: 'byChannel', filter: 'channelId' },
+  { id: 'model', label: '模型', title: '按模型', key: 'byModel', filter: 'model' },
   { id: 'channelKey', label: '渠道密钥', title: '按渠道密钥', key: 'byChannelKey' },
   { id: 'protocol', label: '协议', title: '按协议', key: 'byProtocol' },
   { id: 'error', label: '错误', title: '按错误码', key: 'byErrorCode' },
@@ -134,8 +157,54 @@ const trendMetrics: TrendMetric[] = [
     label: '费用',
     series: [{ id: 'cost', label: '费用', value: trendCost }],
   },
+  {
+    id: 'rate',
+    label: '混合单价',
+    series: [{ id: 'rate', label: '每百万 Token', value: costPerMillion }],
+  },
 ]
-const protocolLabels: Record<string, string> = { chat_completions: 'Chat Completions', responses: 'Responses', messages: 'Messages' }
+
+const reportState = computed<Record<string, string>>(() => ({
+  from: String(exactRange.value.from), to: String(exactRange.value.to), ...filters.value,
+  timezoneOffsetMinutes: String(timezoneOffsetMinutes.value), preset: preset.value,
+  dimension: dimension.value, trendMetric: trendMetric.value,
+}))
+
+function restoreReportState(state: Record<string, string>) {
+  const zone = timezoneOptions.find(item => item.value === state.timezoneOffsetMinutes)
+  timezoneOffsetMinutes.value = zone ? Number(zone.value) : localOffset
+  const from = Number(state.from)
+  const to = Number(state.to)
+  const validRange = !!state.from && !!state.to && Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && to < Date.UTC(9999, 11, 31) &&
+    !validateUsageReportRange(from, to)
+  preset.value = USAGE_REPORT_PRESETS.find(p => p.id === state.preset)?.id ?? (validRange ? '' : 'last7d')
+  exactRange.value = validRange ? { from, to } : currentRange()
+  rangeDraft.value = createRangeDraft(exactRange.value)
+  rangeError.value = ''
+  filters.value = {
+    clientKeyId: state.clientKeyId || '', channelId: state.channelId || '', model: state.model || '',
+    protocol: protocolOptions.find(item => item.value === state.protocol)?.value || '',
+  }
+  dimension.value = dimensions.find(item => item.id === state.dimension)?.id ?? 'clientKey'
+  trendMetric.value = trendMetrics.find(item => item.id === state.trendMetric)?.id ?? 'requests'
+}
+
+if (props.initialState) restoreReportState(props.initialState)
+watch([() => props.active, () => props.initialState], ([active, state], [wasActive]) => {
+  if (!active) return
+  if (!wasActive) loadFilters()
+  if (state && Object.keys(state).length && Object.entries(reportState.value).some(([key, value]) => value !== (state[key] ?? ''))) {
+    restoreReportState(state)
+    if (loadedScope.value !== reportScope.value || requests.hasActive() || error.value) load({ range: exactRange.value })
+  } else if (!report.value && !requests.hasActive()) {
+    load({ range: exactRange.value })
+  } else if (!wasActive && reportIsCurrent.value) {
+    emit('state-change', reportState.value)
+  }
+})
+watch([dimension, trendMetric], () => {
+  if (props.active && reportIsCurrent.value) emit('state-change', reportState.value)
+})
 
 const emptyTotal: UsageTotal = {
   requests: 0, errors: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, cachedWriteTokens: 0,
@@ -147,6 +216,18 @@ const overallErrorRateText = computed(() => total.value.requests ? `${((total.va
 const cacheHitText = computed(() => formatCacheHit(total.value))
 const activeDimension = computed(() => dimensions.find((item) => item.id === dimension.value) || dimensions[0])
 const dimensionRows = computed<UsageGroup[]>(() => report.value?.[activeDimension.value.key] || [])
+const trendPanel = ref<HTMLElement | null>(null)
+async function showCostTrend(row: UsageGroup) {
+  const key = activeDimension.value.filter
+  if (!key || !reportIsCurrent.value || !report.value) return
+  trendMetric.value = 'cost'
+  if (filters.value[key] !== row.id) {
+    filters.value[key] = row.id
+    await load({ range: exactRange.value })
+  }
+  if (props.active && reportIsCurrent.value) trendPanel.value?.scrollIntoView({ block: 'start' })
+}
+
 const showRates = computed(() => reportIsCurrent.value && ['channel', 'model'].includes(dimension.value))
 const channelComparison = computed(() => showRates.value && dimension.value === 'channel' && filters.value.model
   ? compareChannelCosts(dimensionRows.value) : null)
@@ -155,12 +236,12 @@ const trendRows = computed(() => fillTrendBuckets(
   report.value?.from ?? NaN,
   report.value?.to ?? NaN,
   report.value?.granularity ?? 'day',
-  reportTimezoneOffset(),
+  loadedOffset.value,
 ))
 const activeTrendMetric = computed(() => trendMetrics.find((item) => item.id === trendMetric.value) || trendMetrics[0])
 const chartHint = computed(() => reportIsCurrent.value ? '悬停查看，点击进入该时间段' : '悬停查看上次查询结果')
 const chartLabel = computed(() => {
-  const unit = { cost: 'USD', tokens: 'token', requests: '次与百分比' }[trendMetric.value]
+  const unit = { cost: 'USD', rate: 'USD / 百万 Token', tokens: 'token', requests: '次与百分比' }[trendMetric.value]
   const drilldown = reportIsCurrent.value ? '，点击图表或按 Enter 进入对应时间段' : ''
   return activeTrendMetric.value.label + '趋势，单位 ' + unit + drilldown + '，使用左右方向键查看读数'
 })
@@ -297,12 +378,15 @@ function chartFocusOut(event: FocusEvent) {
 function selectChartBucket(): void {
   const row = chartRow.value
   if (!reportIsCurrent.value || !row || !report.value) return
-  const range = usageChartBucketRange(report.value, row.bucketStart)
-  if (!range) return
+  // 报表两端都包含，图表桶右端不包含。避免将下一个桶的首毫秒算入本次钻取。
+  const { from, to, granularity } = report.value
+  const bucket = usageChartBucketRange({ from, to: to + 1, granularity }, row.bucketStart)
+  if (!bucket) return
+  const range = { from: bucket.from, to: bucket.to - 1 }
   if (range.from === exactRange.value.from && range.to === exactRange.value.to) return
   preset.value = ''
   exactRange.value = range
-  rangeDraft.value = { from: toDatetimeLocalValue(range.from), to: toDatetimeLocalValue(range.to) }
+  rangeDraft.value = createRangeDraft(range)
   rangeError.value = ''
   load({ range })
 }
@@ -336,7 +420,22 @@ function removeFilter(key: keyof UsageFilters) { filters.value[key] = ''; load()
 const filterRangeSummary = computed(() => USAGE_REPORT_PRESETS.find(item => item.id === preset.value)?.label || '自定义时间')
 const rangeLabel = computed(() => report.value ? `${formatTimeRange(report.value.from)} — ${formatTimeRange(report.value.to)}` : '')
 const activePreset = computed(() => preset.value)
-const errorDistribution = computed(() => usageErrorDistribution(report.value?.byErrorCode || [], total.value.errors))
+const showAllErrors = ref(false)
+const errorPreviewCount = 6
+const errorDistribution = computed(() => {
+  const rows = report.value?.byErrorCode ?? []
+  return usageErrorDistribution(rows, total.value.errors, showAllErrors.value ? rows.length : errorPreviewCount)
+    .map((row, index) => ({ ...row, aggregate: !showAllErrors.value && index === errorPreviewCount }))
+})
+function openLogs(errorCode?: string) {
+  if (!props.active || !report.value || !reportIsCurrent.value) return
+  emit('open-logs', {
+    ...filters.value,
+    from: report.value.from,
+    to: report.value.to + 1,
+    ...(errorCode ? { errorCode } : {}),
+  })
+}
 const failoverRate = computed(() => total.value.requests ? `${((total.value.failovers / total.value.requests) * 100).toFixed(1)}%` : '0%')
 function deltaPercent(current: number, previous: number): number | null {
   if (previous === 0) return null
@@ -369,19 +468,21 @@ const comparison = computed(() => {
 })
 
 function formatTimeRange(value: number): string {
-  return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
+  }).format(value + loadedOffset.value * 60_000)
 }
 
 function formatBucket(value: number): string {
   const options: Intl.DateTimeFormatOptions = report.value?.granularity === 'hour'
     ? { month: 'numeric', day: 'numeric', hour: '2-digit' }
     : { month: 'numeric', day: 'numeric' }
-  return new Intl.DateTimeFormat('zh-CN', options).format(new Date(value))
+  return new Intl.DateTimeFormat('zh-CN', { ...options, timeZone: 'UTC' }).format(value + loadedOffset.value * 60_000)
 }
 
 function formatTrendValue(value: number | null): string {
   if (value == null) return '—'
-  if (trendMetric.value === 'cost') {
+  if (trendMetric.value === 'cost' || trendMetric.value === 'rate') {
     return formatUsageCost(value)
   }
   return trendMetric.value === 'requests' ? formatNumber(value) : formatTokensCompact(value)
@@ -400,10 +501,6 @@ function displayName(row: UsageGroup): string {
   if (dimension.value === 'protocol') return protocolLabel(row.id)
   if (['clientKey', 'channel', 'channelKey'].includes(dimension.value) && (!row.name || row.name === row.id)) return dimensionId(row)
   return usageGroupLabel(row)
-}
-
-function protocolLabel(value: string): string {
-  return protocolLabels[value] || value
 }
 
 function costText(row: UsageGroup): string {
@@ -427,7 +524,7 @@ function errorRateTone(row: UsageGroup): string {
 }
 
 function dimensionId(row: UsageGroup): string {
-  const value = protocolLabel(row.id)
+  const value = dimension.value === 'protocol' ? protocolLabel(row.id) : row.id
   return value.length > 24 ? value.slice(0, 10) + '…' + value.slice(-8) : value
 }
 
@@ -436,36 +533,38 @@ const comparisonTitle = computed(() => comparison.value
   : '上一周期无可用对比数据')
 
 function createRangeDraft({ from, to }: ExactRange): RangeDraft {
-  return { from: toDatetimeLocalValue(from), to: toDatetimeLocalValue(to) }
+  return {
+    from: toDatetimeLocalValue(from, false, timezoneOffsetMinutes.value),
+    to: toDatetimeLocalValue(to, false, timezoneOffsetMinutes.value),
+  }
 }
 
 function currentRange(): { from: number; to: number } {
   // 预设使用毫秒精度，避免 datetime-local 截断到分钟而漏掉最后一分钟。
-  if (preset.value) return usageReportPresetRange(preset.value)
+  if (preset.value) return usageReportPresetRange(preset.value, Date.now(), timezoneOffsetMinutes.value)
   return exactRange.value
 }
 
 function selectPreset(presetId: string) {
   preset.value = presetId
-  exactRange.value = usageReportPresetRange(presetId)
-  rangeDraft.value = createRangeDraft(exactRange.value)
-  rangeError.value = ''
   load()
 }
 
+function changeTimezone(value: string) {
+  timezoneOffsetMinutes.value = Number(value)
+  if (!preset.value) rangeDraft.value = createRangeDraft(exactRange.value)
+  return load()
+}
+
 function refresh() {
-  if (preset.value) {
-    exactRange.value = usageReportPresetRange(preset.value)
-    rangeDraft.value = createRangeDraft(exactRange.value)
-  }
-  maxDatetimeLocal.value = toDatetimeLocalValue(Date.now(), true)
+  loadFilters()
   load({ quiet: true })
 }
 
 function onRangeInput(boundary: keyof ExactRange) {
   // 手动修改时间后退出快捷项高亮，提交时再统一校验。
   preset.value = ''
-  exactRange.value = { ...exactRange.value, [boundary]: fromDatetimeLocalValue(rangeDraft.value[boundary]) }
+  exactRange.value = { ...exactRange.value, [boundary]: fromDatetimeLocalValue(rangeDraft.value[boundary], timezoneOffsetMinutes.value) }
 }
 
 function onRangeChange() {
@@ -476,6 +575,7 @@ function onRangeChange() {
 }
 
 async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRange | null } = {}): Promise<void> {
+  maxDatetimeLocal.value = toDatetimeLocalValue(Date.now(), true, timezoneOffsetMinutes.value)
   const { from, to } = range ?? currentRange()
   const message = validateUsageReportRange(from, to)
   rangeError.value = message
@@ -493,7 +593,7 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
   const previousEnd = from - 1
   const scope = reportScope.value
   const filterSummary = filterChips.value.map(chip => chip.label).join(' · ')
-  const queryFilters = { ...filters.value, timezoneOffsetMinutes: reportTimezoneOffset() }
+  const queryFilters = { ...filters.value, timezoneOffsetMinutes: timezoneOffsetMinutes.value }
   comparisonRequests.invalidate()
   try {
     const result = await requests.run(async () => {
@@ -505,8 +605,11 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
     })
     if (!result.isLatest) return
     report.value = result.value
+    loadedOffset.value = queryFilters.timezoneOffsetMinutes
+    showAllErrors.value = false
     loadedScope.value = scope
     loadedFilterSummary.value = filterSummary
+    if (props.active && scope === reportScope.value) emit('state-change', reportState.value)
     previousReport.value = null
     void comparisonRequests.run(async () => api.getUsageReport({
       summaryOnly: true,
@@ -549,16 +652,21 @@ function exportCsv() {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `usage-${activeDimension.value.id}-${new Date().toISOString().slice(0, 10)}.csv`
+  const day = toDatetimeLocalValue(report.value.to, false, loadedOffset.value).slice(0, 10)
+  const zone = reportTimezoneLabel(loadedOffset.value).replace(':', '')
+  link.download = `usage-${activeDimension.value.id}-${day}-${zone}.csv`
   link.click()
   URL.revokeObjectURL(url)
 }
 
 onMounted(() => {
+  if (!props.active) return
   loadFilters()
-  load()
+  load({ range: exactRange.value })
 })
 onBeforeUnmount(() => {
+  requests.invalidate()
+  comparisonRequests.invalidate()
   axisObserver?.disconnect()
   axisObserver = null
 })
@@ -569,7 +677,7 @@ onBeforeUnmount(() => {
     <div class="section-head report-head">
       <span class="report-head-note" role="status">
         <strong v-if="report && !reportIsCurrent" class="text-warning">上次查询结果 · </strong>
-        <template v-if="rangeLabel">{{ rangeLabel }} · </template>{{ usageGranularityLabel(report?.granularity) }}
+        <template v-if="rangeLabel">{{ rangeLabel }} · {{ reportTimezoneLabel(loadedOffset) }} · </template>{{ usageGranularityLabel(report?.granularity) }}
         <template v-if="report && !reportIsCurrent"> · {{ loadedFilterSummary || '未设筛选' }}</template>
       </span>
       <div class="report-head-actions">
@@ -596,6 +704,7 @@ onBeforeUnmount(() => {
         >{{ item.label }}</button>
       </div>
       <div class="report-custom-range">
+        <FilterSelect label="账单时区" :model-value="String(timezoneOffsetMinutes)" :options="timezoneOptions" :clearable="false" searchable @update:model-value="changeTimezone" />
         <label class="report-range-field">
           <span>开始</span>
           <input v-model="rangeDraft.from" type="datetime-local" step="60" :max="rangeDraft.to" @input="onRangeInput('from')" @change="onRangeChange" />
@@ -617,7 +726,7 @@ onBeforeUnmount(() => {
         <FilterSelect v-model="filters.clientKeyId" label="调用方密钥" searchable :disabled="loading || refreshing" :options="[{ value: '', label: '全部密钥' }, ...clientKeys.map(key => ({ value: key.id, label: key.name + ' · ' + key.keyPrefix }))]" @update:model-value="load()" />
         <FilterSelect v-model="filters.channelId" label="渠道" searchable :disabled="loading || refreshing" :options="[{ value: '', label: '全部渠道' }, ...channels.map(channel => ({ value: channel.id, label: channel.name }))]" @update:model-value="load()" />
         <FilterSelect v-model="filters.model" label="模型" searchable :disabled="loading || refreshing" :options="[{ value: '', label: '全部模型' }, ...modelOptions.map(model => ({ value: model, label: model }))]" @update:model-value="load()" />
-        <FilterSelect v-model="filters.protocol" label="协议" :disabled="loading || refreshing" :options="[{ value: '', label: '全部协议' }, { value: 'chat_completions', label: 'Chat Completions' }, { value: 'responses', label: 'Responses' }, { value: 'messages', label: 'Messages' }]" @update:model-value="load()" />
+        <FilterSelect v-model="filters.protocol" label="协议" :disabled="loading || refreshing" :options="protocolOptions" @update:model-value="load()" />
         <button v-if="hasFilters" type="button" class="button ghost report-reset" @click="resetFilters">清除筛选</button>
       </div>
     </div>
@@ -657,14 +766,14 @@ onBeforeUnmount(() => {
           <small>平均总耗时 {{ latency(total.avgTotalMs) }}</small>
         </div>
       </div>
-      <CostCoverage v-if="reportIsCurrent" :key="reportScope" :total="total" />
+      <CostCoverage v-if="reportIsCurrent" :key="reportScope" :total="total" @open-logs="openLogs()" />
       <div class="usage-support-metrics">
         <div class="usage-support-group"><span class="usage-support-label">缓存效率</span><strong title="缓存命中率 = 缓存读 token / 输入 token；输入 token 已包含缓存读写">命中率 {{ cacheHitText }}</strong><span>读 {{ formatTokensCompact(total.cachedTokens) }}</span><span>写 {{ formatTokensCompact(total.cachedWriteTokens) }}</span></div>
         <div class="usage-support-group"><span class="usage-support-label">推理用量</span><strong>{{ formatTokensCompact(total.reasoningTokens) }} token</strong><span>已含在输出用量中</span></div>
         <div class="usage-support-group"><span class="usage-support-label">路由运行</span><strong>{{ formatNumber(total.failovers) }} 次故障转移</strong><span>{{ failoverRate }} / 请求</span><span>{{ total.activeClientKeys }} 个活跃密钥</span></div>
       </div>
 
-      <div class="panel usage-trend-panel">
+      <div ref="trendPanel" class="panel usage-trend-panel">
         <div class="report-panel-head">
           <div class="report-panel-title">
             <h3>用量趋势</h3>
@@ -688,7 +797,7 @@ onBeforeUnmount(() => {
             <button type="button" class="button subtle usage-chart-filter" :disabled="!reportIsCurrent || !chartRow" @click="selectChartBucket">只看此时间段</button>
           </div>
           <div class="usage-chart-with-axis" :class="{ 'has-right-axis': trendMetric === 'requests' }">
-          <div class="usage-chart-y-axis" aria-hidden="true"><span v-for="tick in chartScale.ticks" :key="tick" :style="{ top: `${(142 - tick / chartScale.max * 134) / 150 * 100}%` }">{{ trendMetric === 'cost' ? Number(tick.toPrecision(6)).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) : formatTokensCompact(tick) }}</span></div>
+          <div class="usage-chart-y-axis" aria-hidden="true"><span v-for="tick in chartScale.ticks" :key="tick" :style="{ top: `${(142 - tick / chartScale.max * 134) / 150 * 100}%` }">{{ trendMetric === 'cost' || trendMetric === 'rate' ? Number(tick.toPrecision(6)).toLocaleString('zh-CN', { maximumFractionDigits: 8 }) : formatTokensCompact(tick) }}</span></div>
           <div v-if="trendMetric === 'requests'" class="usage-chart-y-axis is-right" aria-hidden="true"><span v-for="tick in errorRateScale.ticks" :key="'rate-' + tick" :style="{ top: `${(142 - tick / errorRateScale.max * 134) / 150 * 100}%` }">{{ tick }}%</span></div>
           <div class="usage-chart-canvas">
             <svg class="usage-chart" viewBox="0 0 640 150" preserveAspectRatio="none" role="slider" tabindex="0" aria-orientation="horizontal" :aria-valuemin="1" :aria-valuemax="trendRows.length" :aria-valuenow="chartSliderIndex + 1" :aria-valuetext="chartValueText" @focus="chartIndex = chartSliderIndex" :aria-label="chartLabel" @pointermove="inspectChart" @pointerdown="inspectChart" @click="clickChart" @keydown="chartKey">
@@ -714,6 +823,7 @@ onBeforeUnmount(() => {
             <span v-if="trendMetric === 'requests'"><i class="dot rate"></i>错误率 最高 {{ errorRateHasSamples ? formatErrorRateValue(errorRateMax) : '—' }}（整体 {{ overallErrorRateText }} · 无请求不连线）</span>
             <span v-if="trendMetric === 'tokens'" class="usage-chart-note" title="输入 token 包含缓存读与缓存写；缓存命中率只统计缓存读">缓存读 / 写是输入 token 的子集 · 整体缓存命中率 {{ cacheHitText }}</span>
             <span v-if="trendMetric === 'cost'">仅统计 USD 费用</span>
+            <span v-if="trendMetric === 'rate'">按完整计费的时段计算，缺价或缺少用量时断开</span>
           </div>
         </div>
       </div>
@@ -737,13 +847,19 @@ onBeforeUnmount(() => {
         </div>
         <TablePlaceholder v-if="!dimensionRows.length" :empty="true" compact title="该维度没有数据" desc="调整筛选条件或时间范围后再试。" />
         <div v-else-if="dimension === 'error'" v-scroll-hint class="table-scroll">
-          <table class="data-table compact-table usage-dimension-table">
-            <thead><tr><th>错误码</th><th>失败请求</th><th>占全部请求</th></tr></thead>
+          <table class="data-table compact-table usage-dimension-table usage-errors-table">
+            <thead><tr><th>错误码</th><th>失败请求</th><th>占全部请求</th><th>Token</th><th>费用</th></tr></thead>
             <tbody>
               <tr v-for="row in dimensionRows" :key="row.id">
-                <td><code class="usage-error-code">{{ row.id }}</code></td>
-                <td><strong>{{ formatNumber(row.requests) }}</strong></td>
-                <td>{{ total.requests ? `${((row.requests / total.requests) * 100).toFixed(1)}%` : '0%' }}</td>
+                <td>
+                  <button class="report-log-link" type="button" :disabled="!reportIsCurrent" :aria-label="'查看 ' + row.id + ' 请求日志'" @click="openLogs(row.id)">
+                    <code class="usage-error-code">{{ row.id }}</code><Icon name="arrow" :size="14" />
+                  </button>
+                </td>
+                <td data-label="失败请求"><strong>{{ formatNumber(row.requests) }}</strong></td>
+                <td data-label="占全部请求">{{ total.requests ? `${((row.requests / total.requests) * 100).toFixed(1)}%` : '0%' }}</td>
+                <td data-label="Token">{{ formatTokensCompact(row.totalTokens) }}</td>
+                <td data-label="费用"><span class="usage-exact-cost" tabindex="0" :data-exact="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'" :aria-label="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'">{{ costText(row) }}</span></td>
               </tr>
             </tbody>
           </table>
@@ -756,14 +872,22 @@ onBeforeUnmount(() => {
             <tbody>
               <tr v-for="row in dimensionRows" :key="row.id">
                 <td class="usage-dimension-name">
-                  <div class="usage-dimension-title"><strong :title="row.name || row.id">{{ displayName(row) }}</strong><CopyButton v-if="['clientKey', 'channel', 'channelKey'].includes(dimension) && (!row.name || row.name === row.id)" :text="row.id" :title="'复制' + activeDimension.label + ' ID'" /></div>
+                  <div class="usage-dimension-title">
+                    <strong :title="row.name || row.id">{{ displayName(row) }}</strong>
+                    <CopyButton v-if="['clientKey', 'channel', 'channelKey'].includes(dimension) && (!row.name || row.name === row.id)" :text="row.id" :title="'复制' + activeDimension.label + ' ID'" />
+                  </div>
                   <div v-if="row.name && row.id !== row.name" class="usage-dimension-id"><code :title="row.id">{{ dimensionId(row) }}</code><CopyButton v-if="['clientKey', 'channel', 'channelKey'].includes(dimension)" :text="row.id" :title="'复制' + activeDimension.label + ' ID'" /></div>
+                  <button v-if="activeDimension.filter && !row.id.startsWith('__')" type="button" class="report-log-link small"
+                    :disabled="!reportIsCurrent" :aria-label="'查看 ' + displayName(row) + ' 费用趋势'" @click="showCostTrend(row)">
+                    费用趋势 <Icon name="chart" :size="14" />
+                  </button>
                 </td>
-                <td><strong>{{ formatNumber(row.requests) }}</strong><small class="muted">{{ row.errors ? `含 ${formatNumber(row.errors)} 错误` : '无错误' }}</small></td>
-                <td><span class="badge" :class="errorRateTone(row)">{{ errorRate(row) }}</span></td>
-                <td>{{ formatTokensCompact(row.totalTokens) }}<small class="muted"> 入 {{ formatTokensCompact(row.inputTokens) }} / 出 {{ formatTokensCompact(row.outputTokens) }}<template v-if="row.inputTokens > 0 && row.cachedTokens > 0"> · 缓存 {{ formatCacheHit(row) }}</template></small></td>
-                <td>{{ latency(row.avgTotalMs) }}<small class="muted"> 首 token {{ latency(row.avgFirstTokenMs) }}</small></td>
-                <td class="small"><span class="usage-exact-cost" tabindex="0" :data-exact="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'" :aria-label="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'">{{ costText(row) }}</span>
+                <td data-label="请求"><strong>{{ formatNumber(row.requests) }}</strong><small class="muted">{{ row.errors ? `含 ${formatNumber(row.errors)} 错误` : '无错误' }}</small></td>
+                <td data-label="成功率"><span class="badge" :class="errorRateTone(row)">{{ errorRate(row) }}</span></td>
+                <td data-label="Token">{{ formatTokensCompact(row.totalTokens) }}<small class="muted"> 入 {{ formatTokensCompact(row.inputTokens) }} / 出 {{ formatTokensCompact(row.outputTokens) }}<template v-if="row.inputTokens > 0 && row.cachedTokens > 0"> · 缓存 {{ formatCacheHit(row) }}</template></small></td>
+                <td data-label="延迟">{{ latency(row.avgTotalMs) }}<small class="muted"> 首 token {{ latency(row.avgFirstTokenMs) }}</small></td>
+                <td data-label="费用" class="small"><span class="usage-exact-cost" tabindex="0" :data-exact="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'" :aria-label="row.costUsd != null ? row.costUsd + ' USD' : '无计费数据'">{{ costText(row) }}</span>
+                  <small v-if="row.costUsd != null && total.costUsd != null" class="muted">占已知费用 {{ knownCostShare(row.costUsd, total.costUsd) }}</small>
                   <small v-if="showRates" class="muted usage-unit-price">每百万 Token {{ formatUsageCost(costPerMillion(row)) }}</small>
                 </td>
               </tr>
@@ -777,10 +901,18 @@ onBeforeUnmount(() => {
           <div class="report-panel-head"><div class="report-panel-title"><h3>错误分布</h3><span class="report-count">{{ report.byErrorCode.length }} 种</span></div></div>
           <div v-if="!report.byErrorCode.length" class="usage-chart-empty">该时间范围没有失败请求。</div>
           <div v-else class="usage-error-list">
-            <div v-for="row in errorDistribution" :key="row.id" class="usage-error-row">
-              <div><code :title="row.id">{{ row.id }}</code><span>{{ formatNumber(row.requests) }} 次（{{ row.percent.toFixed(1) }}%）</span></div>
-              <div class="usage-error-track"><span :style="{ width: row.percent + '%' }"></span></div>
-            </div>
+            <button v-for="row in errorDistribution" :key="row.aggregate ? 'aggregate' : 'code-' + row.id"
+              class="usage-error-row" type="button" :disabled="!reportIsCurrent"
+              :aria-label="row.aggregate ? '展开其他错误码' : '查看 ' + row.id + ' 请求日志'"
+              @click="row.aggregate ? showAllErrors = true : openLogs(row.id)">
+              <span class="usage-error-summary">
+                <code :title="row.id">{{ row.id }}</code>
+                <span>{{ formatNumber(row.requests) }} 次（{{ row.percent.toFixed(1) }}%）</span>
+                <Icon :name="row.aggregate ? 'chevron' : 'arrow'" :size="14" />
+              </span>
+              <span class="usage-error-track"><span :style="{ width: row.percent + '%' }"></span></span>
+            </button>
+            <button v-if="showAllErrors" class="button ghost mini" type="button" @click="showAllErrors = false">收起错误码</button>
           </div>
         </div>
         <div class="panel usage-insight-card usage-latency-panel">

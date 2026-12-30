@@ -433,6 +433,9 @@ internal suspend fun handleProxyRequest(
             candidates = routed.candidates,
             scores = regularSchedule.scores,
             sampledAt = scoreSampledAt,
+            preferredChannelIds = availability.preferredChannelIds,
+            // 仅当亲和排序实际改变首选候选时记录，不披露会话键或缓存内容。
+            affinityPromoted = routed.candidates.firstOrNull()?.key != regularSchedule.candidates.firstOrNull()?.key,
         )
 
         /**
@@ -658,18 +661,11 @@ internal suspend fun handleProxyRequest(
                     resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     recordKeyOutcome(app, candidate, KeyAttemptSignal.Success, requestId, resources.probeLease)
                 } else {
-                    if (state.errorCode == "chat_failed") {
-                        val error = checkNotNull(state.streamError)
-                        classifyFailure(error)?.let { kind ->
-                            resources.recordCooldown { app.candidateCooldown.recordFailure(it, kind, error.retryAfterMs) }
-                                ?.let { app.metrics.upstreamCooldownStarted(candidate.channel.name, it.reason) }
-                        }
-                    } else if (state.hasIncompleteResponsesCompletion) {
+                    if (state.hasIncompleteResponsesCompletion) {
                         // 上游正常结束了流，内层 incomplete 表示生成未完成，不能据此冷却渠道。
                         resources.recordCooldown { app.candidateCooldown.recordSuccess(it) }
                     } else {
-                        resources.recordCooldown { app.candidateCooldown.recordFailure(it, FailureKind.TRANSPORT) }
-                            ?.let { app.metrics.upstreamCooldownStarted(candidate.channel.name, it.reason) }
+                        resources.recordFailureCooldown(app, candidate, state.streamError)
                     }
                     // 流已交付的上游错误仍独立交给密钥规则处理。
                     val terminalSignal = state.streamError?.toKeyAttemptSignal(state.upstreamStatus)
@@ -703,24 +699,10 @@ internal suspend fun handleProxyRequest(
                     recordAttempt(state.upstreamStatus ?: state.statusCode.takeIf { state.committed }, null, state.committed, "client_cancelled")
                     throw cancelled
                 }
-                val resolvedError = applyRequestRuleAction(app, candidate, e, state)
+                // HTTP 2xx 中的错误信封已在提交前判定过规则，继续使用这一次的判定结果。
+                val resolvedError = if (e === state.streamError) e else resolveRequestRuleAction(app, candidate, e, state).first
                 app.metrics.upstreamError(candidate.channel.name, resolvedError.code)
-                val kind = classifyFailure(resolvedError)
-                if (kind != null) {
-                    resources.recordCooldown { app.candidateCooldown.recordFailure(it, kind, resolvedError.retryAfterMs) }
-                        ?.let { trigger ->
-                            app.metrics.upstreamCooldownStarted(candidate.channel.name, trigger.reason)
-                            if (trigger.reason == CandidateCooldown.REASON_AUTH) {
-                                proxyLogger.error(
-                                    "上游凭据被拒绝，渠道 {} 密钥 {} 模型 {} 进入长冷却（{}ms），请检查密钥配置",
-                                    candidate.channel.name,
-                                    candidate.credential.name,
-                                    candidate.upstreamModel,
-                                    app.config.cooldown.authFailureMs,
-                                )
-                            }
-                        }
-                }
+                resources.recordFailureCooldown(app, candidate, resolvedError)
                 val failureCommitted = state.committed || resolvedError.code == "stream_interrupted" || resolvedError.code == "stream_timeout"
                 recordAttempt(
                     // 优先记录实际收到的 HTTP 状态码；流内错误事件里的状态码只是事件语义。
@@ -876,71 +858,44 @@ internal suspend fun handleProxyRequest(
                 runAttempt(candidate, resources, hasRemainingCandidate)
             }
 
-        var index = 0
-        while (index < routed.candidates.size && upstreamAttempts < app.config.maxAttempts) {
-            val candidate = routed.candidates[index++]
-            val recordedBefore = recordedAttempts
-            val error = admitAndAttempt(
-                candidate, failOpen = false,
-                hasRemainingCandidate = index < routed.candidates.size || blocked.isNotEmpty(),
-            )
-            if (error == null) {
-                // 返回 null 只表示响应处理结束；提交后以 response.failed 等方式失败的流仍设置了 errorCode。
-                if (state.errorCode == null) {
-                    app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
-                } else {
-                    app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+        suspend fun tryCandidates(pool: List<RouteCandidate>, failOpen: Boolean): Boolean {
+            for ((index, candidate) in pool.withIndex()) {
+                if (upstreamAttempts >= app.config.maxAttempts) break
+                val recordedBefore = recordedAttempts
+                val error = admitAndAttempt(
+                    candidate, failOpen,
+                    hasRemainingCandidate = index < pool.lastIndex || (!failOpen && blocked.isNotEmpty()),
+                )
+                if (error == null) {
+                    // 返回 null 只表示响应处理结束；提交后失败的流仍设置了 errorCode。
+                    if (state.errorCode == null) {
+                        app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
+                    } else {
+                        app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+                    }
+                    return true
                 }
-                return
+                // 本地准入拦截（冷却、窗口、额度、并发）不失效 home。
+                if (error.code != "no_candidate") {
+                    app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
+                    lastError = error
+                }
+                if (state.committed || (wsTurn == null && call.response.isCommitted)) throw error
+                if (error.code == "no_candidate") continue
+                if (wsTurn != null || !error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
+                retryFrom = candidate.channel.name
+                retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
+                retryReason = error.code
             }
-            // 本地准入拦截（冷却、窗口、额度、并发）不是凭据故障，不失效 home。
-            if (error.code != "no_candidate") {
-                app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
-                lastError = error
-            }
-            if (state.committed || (wsTurn == null && call.response.isCommitted)) throw error
-            if (error.code == "no_candidate") continue
-            if (wsTurn != null) throw error
-            if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
-            retryFrom = candidate.channel.name
-            retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
-            retryReason = error.code
+            return false
         }
+
+        if (tryCandidates(routed.candidates, failOpen = false)) return
         // 冷却 fail-open 只重试本模型已配置的候选，沿用完整候选池的评分顺序。
-        val fallbackCandidates = if (blocked.isEmpty() || upstreamAttempts >= app.config.maxAttempts) {
-            emptyList()
-        } else {
-            fullSchedule.candidates.filter { it.key in blocked }
-        }
-        if (fallbackCandidates.isNotEmpty()) {
-            trace.configureCooldownFallback(fallbackCandidates, fullSchedule.scores, scoreSampledAt)
-        }
-        for ((fallbackIndex, candidate) in fallbackCandidates.withIndex()) {
-            if (upstreamAttempts >= app.config.maxAttempts) break
-            val recordedBefore = recordedAttempts
-            val error = admitAndAttempt(
-                candidate, failOpen = true,
-                hasRemainingCandidate = fallbackIndex < fallbackCandidates.lastIndex,
-            )
-            if (error == null) {
-                if (state.errorCode == null) {
-                    app.cacheAffinityRouter.recordSuccess(affinityKey, routed.version, candidate)
-                } else {
-                    app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
-                }
-                return
-            }
-            if (error.code != "no_candidate") {
-                app.cacheAffinityRouter.recordFailure(affinityKey, candidate)
-                lastError = error
-            }
-            if (state.committed || (wsTurn == null && call.response.isCommitted)) throw error
-            if (error.code == "no_candidate") continue
-            if (wsTurn != null) throw error
-            if (!error.retryable || upstreamAttempts >= app.config.maxAttempts) throw error
-            retryFrom = candidate.channel.name
-            retryFromAttemptIndex = recordedAttempts.takeIf { it > recordedBefore }
-            retryReason = error.code
+        if (blocked.isNotEmpty() && upstreamAttempts < app.config.maxAttempts) {
+            val fallbackCandidates = fullSchedule.candidates.filter { it.key in blocked }
+            trace.configureCooldownFallback(fallbackCandidates, fullSchedule.scores, scoreSampledAt, availability.preferredChannelIds)
+            if (tryCandidates(fallbackCandidates, failOpen = true)) return
         }
         // 备用候选可能全在本地被跳过。此时只补交最后一次真实调用的原生响应，不重复结算。
         val chatBody = state.retryChatBody
@@ -1175,12 +1130,25 @@ private suspend fun recordKeyOutcome(
     }
 }
 
-internal suspend fun applyRequestRuleAction(
+/** 交付给调用方的终止错误和抛出的异常都按上游语义分类，无法识别的断流记为传输故障。 */
+private fun CandidateAttemptResources.recordFailureCooldown(
     app: GatewayApplication,
     candidate: RouteCandidate,
-    error: GatewayError,
-    state: ProxyState,
-): GatewayError = resolveRequestRuleAction(app, candidate, error, state).first
+    error: GatewayError?,
+) {
+    val kind = if (error == null) FailureKind.TRANSPORT else classifyFailure(error) ?: return
+    val trigger = recordCooldown { app.candidateCooldown.recordFailure(it, kind, error?.retryAfterMs) } ?: return
+    app.metrics.upstreamCooldownStarted(candidate.channel.name, trigger.reason)
+    if (trigger.reason == CandidateCooldown.REASON_AUTH) {
+        proxyLogger.error(
+            "上游凭据被拒绝，渠道 {} 密钥 {} 模型 {} 进入长冷却（{}ms），请检查密钥配置",
+            candidate.channel.name,
+            candidate.credential.name,
+            candidate.upstreamModel,
+            app.config.cooldown.authFailureMs,
+        )
+    }
+}
 
 internal suspend fun resolveRequestRuleAction(
     app: GatewayApplication,
@@ -1215,7 +1183,8 @@ private fun GatewayError.withRetryable(retryable: Boolean): GatewayError {
         type = type,
         upstreamCode = upstreamCode,
         retryable = retryable,
-        retryAfterMs = retryAfterMs.takeIf { retryable },
+        // FAIL_FAST 只阻止本次请求切换候选，后续请求仍须遵守上游的限流期限。
+        retryAfterMs = retryAfterMs,
         upstreamStatus = upstreamStatus,
         nativeResponseBody = nativeResponseBody,
         upstreamErrorBody = upstreamErrorBody,
@@ -1280,12 +1249,13 @@ private fun classifyFailure(e: GatewayError): FailureKind? = when (e.code) {
     "upstream_error" -> {
         val upstreamStatus = e.upstreamStatus
         when (upstreamStatus) {
+            200 -> FailureKind.TRANSPORT // 流内错误没有更具体的语义状态码。
             429 -> FailureKind.RATE_LIMITED
             401, 403 -> FailureKind.AUTH_REJECTED
             404 -> FailureKind.MODEL_NOT_FOUND
             null -> null
             // 形状拒绝只说明该上游读不懂请求，换候选即可，当前渠道不应因此冷却。
-            // 其余情况（含 200 流内错误被规则设为 retryable 时）按瞬时故障冷却，避免反复打到同一坏渠道。
+            // 其余可重试错误按瞬时故障冷却，避免反复打到同一坏渠道。
             else -> if (upstreamStatus >= 500 || (e.retryable && !e.shapeRefused)) FailureKind.SERVER_ERROR else null
         }
     }

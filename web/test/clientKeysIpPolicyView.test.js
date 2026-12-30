@@ -32,7 +32,7 @@ function fixture(ipPolicy = { allowlist: ['203.0.113.0/24', '2001:db8::/32'], de
 }
 
 describe('调用方密钥页面 IP 规则交互', () => {
-  let server, component, app, requests, records, toasts
+  let server, component, app, requests, records, toasts, view
   const settle = async () => { await nextTick(); await delay(35); await nextTick() }
   const button = label => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === label || node.getAttribute('aria-label') === label || node.getAttribute('title') === label)
   async function click(label) {
@@ -57,6 +57,7 @@ describe('调用方密钥页面 IP 规则交互', () => {
     const empty = { render: () => null }
     const components = {
       Icon: empty, CopyButton: empty, ClientKeyAccessFields: empty, ErrorState: empty, TablePlaceholder: empty,
+      ResponsesConnections: empty, RoutePreview: empty,
       ActionMenu: { setup: (_, { slots }) => () => h('div', slots.default?.()) },
       Modal: { props: ['title'], setup: (props, { slots }) => () => h('section', { role: 'dialog', 'aria-label': props.title }, [slots.default?.(), slots.footer?.()]) },
     }
@@ -86,12 +87,33 @@ describe('调用方密钥页面 IP 规则交互', () => {
     }
     const container = document.createElement('div')
     document.body.append(container)
-    app = createApp({ render: () => h(component) })
+    app = createApp({ render: () => h(component, { ref: value => { view = value } }) })
     app.directive('scroll-hint', {})
     app.provide(ssrContextKey, {})
     app.mount(container)
     await settle()
   }
+
+  it('保护生成中的密钥，直到用户明确确认保存', async () => {
+    await mount()
+    await click('新建密钥')
+    await input('input[placeholder="例如 search-service"]', 'service')
+    const reply = Promise.withResolvers()
+    const previous = globalThis.fetch
+    globalThis.fetch = (url, options) => options?.method === 'POST' ? reply.promise : previous(url, options)
+    await click('创建密钥')
+    assert.equal(view.canLeave(), false)
+    assert.equal(window.dispatchEvent(new Event('beforeunload', { cancelable: true })), false)
+    reply.resolve(new Response(JSON.stringify({ ...fixture(), key: 'sk-gw-once' }), { status: 201 }))
+    await settle()
+    assert.equal(view.canLeave(), false)
+    assert.equal(document.querySelector('.secret-value code').textContent, 'sk-gw-once')
+    await click('我已保存')
+    assert.equal(view.canLeave(), true)
+    const leaving = new Event('beforeunload', { cancelable: true })
+    assert.equal(window.dispatchEvent(leaving), true)
+    assert.equal(leaving.defaultPrevented, false)
+  })
 
   it('编辑时逐行回显并完整提交两份名单', async () => {
     await mount()

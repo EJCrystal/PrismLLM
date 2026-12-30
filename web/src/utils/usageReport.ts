@@ -49,10 +49,18 @@ export function formatUsageCost(value: string | number | null | undefined): stri
 }
 
 /** 每百万 Token 实际混合费用。费用或用量缺失时不给出单价。 */
-export function costPerMillion(row: UsageGroup): number | null {
+export function costPerMillion(row: Pick<UsageGroup, 'costCoverageComplete' | 'costUsd' | 'totalTokens'>): number | null {
   if (row.costCoverageComplete !== true || !row.costUsd?.trim() || !Number.isFinite(row.totalTokens) || row.totalTokens <= 0) return null
   const price = Number(row.costUsd) * 1_000_000 / row.totalTokens
   return Number.isFinite(price) && price >= 0 ? price : null
+}
+
+export function knownCostShare(amount: string | null, total: string | null): string {
+  const denominator = Number(total)
+  if (!amount?.trim() || !Number.isFinite(denominator) || denominator <= 0) return '—'
+  const percent = Number(amount) / denominator * 100
+  if (!Number.isFinite(percent)) return '—'
+  return percent > 0 && percent < 0.1 ? '<0.1%' : percent.toFixed(1) + '%'
 }
 
 /** 仅对同一模型的可比渠道按其历史用量估算与最低混合单价的差额。 */
@@ -71,9 +79,9 @@ export function usageErrorRate(row: Pick<UsageTrend, 'requests' | 'errors'>): nu
   return row.requests > 0 ? Math.max(0, Math.min(100, row.errors / row.requests * 100)) : null
 }
 
-export function usageErrorDistribution(rows: UsageGroup[], errors: number) {
-  const visible = rows.slice(0, 6).map(row => ({ id: row.id, requests: row.requests }))
-  const remaining = rows.slice(6).reduce((sum, row) => sum + row.requests, 0)
+export function usageErrorDistribution(rows: UsageGroup[], errors: number, limit = 6) {
+  const visible = rows.slice(0, limit).map(row => ({ id: row.id, requests: row.requests }))
+  const remaining = rows.slice(limit).reduce((sum, row) => sum + row.requests, 0)
   if (remaining > 0) visible.push({ id: '其他', requests: remaining })
   return visible.map(row => ({ ...row, percent: errors > 0 ? row.requests / errors * 100 : 0 }))
 }
@@ -112,20 +120,21 @@ export function startOfLocalDay(timestamp: number): number {
   return date.getTime()
 }
 
-/**
- * 快捷时间范围以浏览器本地时区切分自然日；“最近 N 小时/天”则是滚动窗口。
- */
 export interface TimeRange {
   from: number
   to: number
 }
 
-export function usageReportPresetRange(preset: string | null | undefined, now = Date.now()): TimeRange {
-  const todayStart = startOfLocalDay(now)
+/** 报表按后端的固定 UTC 偏移切分自然日，其他调用方省略偏移时沿用本地日历。 */
+export function usageReportPresetRange(preset: string | null | undefined, now = Date.now(), offsetMinutes?: number): TimeRange {
+  const day = 86_400_000
+  const offset = (offsetMinutes ?? 0) * 60_000
+  const todayStart = offsetMinutes == null ? startOfLocalDay(now) : Math.floor((now + offset) / day) * day - offset
   switch (preset) {
     case 'today':
       return { from: todayStart, to: now }
     case 'yesterday': {
+      if (offsetMinutes != null) return { from: todayStart - day, to: todayStart - 1 }
       const d = new Date(todayStart)
       d.setDate(d.getDate() - 1)
       // 某些时区会在午夜跳时，setDate 会保留跳时后的小时；这里强制回到本地零点。
@@ -143,18 +152,18 @@ export function usageReportPresetRange(preset: string | null | undefined, now = 
   }
 }
 
-export function toDatetimeLocalValue(timestamp: number, includeSeconds = false): string {
-  const date = new Date(timestamp)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  const seconds = includeSeconds
-    ? `:${pad(date.getSeconds())}${date.getMilliseconds() ? `.${String(date.getMilliseconds()).padStart(3, '0')}` : ''}`
-    : ''
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}${seconds}`
+export function toDatetimeLocalValue(timestamp: number, includeSeconds = false, offsetMinutes?: number): string {
+  const offset = offsetMinutes ?? reportTimezoneOffset(new Date(timestamp))
+  const time = new Date(timestamp + offset * 60_000)
+  if (!Number.isFinite(time.getTime())) return ''
+  const iso = time.toISOString()
+  if (!includeSeconds) return iso.slice(0, 16)
+  return iso.slice(0, time.getUTCMilliseconds() ? 23 : 19)
 }
 
-export function fromDatetimeLocalValue(value: string | null | undefined): number {
+export function fromDatetimeLocalValue(value: string | null | undefined, offsetMinutes?: number): number {
   if (!value) return NaN
-  const timestamp = new Date(value).getTime()
+  const timestamp = offsetMinutes == null ? Date.parse(value) : Date.parse(value + 'Z') - offsetMinutes * 60_000
   return Number.isFinite(timestamp) ? timestamp : NaN
 }
 
@@ -213,6 +222,12 @@ export function usageGroupLabel(row: { id: string; name?: string | null }): stri
 
 export function reportTimezoneOffset(now = new Date()) {
   return -now.getTimezoneOffset()
+}
+
+export function reportTimezoneLabel(minutes: number): string {
+  const hours = String(Math.floor(Math.abs(minutes) / 60)).padStart(2, '0')
+  const remainder = String(Math.abs(minutes) % 60).padStart(2, '0')
+  return 'UTC' + (minutes < 0 ? '-' : '+') + hours + ':' + remainder
 }
 
 /**

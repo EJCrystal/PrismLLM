@@ -80,7 +80,7 @@ data class ChannelKeyUpdate(
 
 class ChannelKeyStateChangedException : RuntimeException("密钥状态已变化，请重新打开渠道编辑页面后再保存")
 class ChannelKeyConfigChangedException : RuntimeException("密钥配置已变化，请重新打开渠道编辑页面后再保存")
-class ChannelModelsChangedException : RuntimeException("渠道模型或透传策略已变化，请重新打开渠道编辑页面后再保存")
+class ChannelModelsChangedException : RuntimeException("渠道配置已变化，请刷新后重新操作")
 class ChannelModelProtocolsInvalidException(message: String) : RuntimeException(message)
 
 /**
@@ -226,6 +226,21 @@ class ChannelRepository(
         Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
     }
 
+    /** 行内开关只写渠道状态和版本。校验及更新共享完整表单、模型同步使用的父行锁。 */
+    suspend fun updateEnabled(id: String, enabled: Boolean, expectedRevision: Long): ChannelRecord? = suspendTransaction(database) {
+        val row = channelRows().andWhere { Channels.id eq id }.forUpdate().singleOrNull()
+            ?: return@suspendTransaction null
+        if (row[Channels.modelMappingRevision] != expectedRevision) throw ChannelModelsChangedException()
+        if (row[Channels.enabled] == enabled) return@suspendTransaction toRecordWithRelations(row)
+        val now = nowMs()
+        Channels.update({ Channels.id eq id }) {
+            it[Channels.enabled] = enabled
+            it[modelMappingRevision] = expectedRevision + 1
+            it[updatedAt] = now
+        }
+        toRecordWithRelations(row).copy(enabled = enabled, modelMappingRevision = expectedRevision + 1, updatedAt = now)
+    }
+
     suspend fun update(
         id: String,
         name: String,
@@ -255,14 +270,19 @@ class ChannelRepository(
         if (expectedModelMappingRevision != null && existingChannel[Channels.modelMappingRevision] != expectedModelMappingRevision) {
             throw ChannelModelsChangedException()
         }
-        // 完整表单会回传三项授权。与模型共用行锁和版本，避免旧表单撤销其他管理员的变更。
-        val policyChanged = (requestPassthrough != null && requestPassthrough != existingChannel[Channels.requestPassthrough]) ||
-            (responsesWebSocket != null && responsesWebSocket != existingChannel[Channels.responsesWebSocket]) ||
-            (requestPassthroughHeaders != null && requestPassthroughHeaders !=
-                Json.decodeFromString<List<String>>(existingChannel[Channels.requestPassthroughHeaders]))
         val storedProtocols = protocols?.distinct()
         if (storedProtocols != null) require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
-        val effectiveProtocols = storedProtocols ?: GatewayProtocol.parse(existingChannel[Channels.protocols])
+        val current = toRecord(existingChannel)
+        val effectiveProtocols = storedProtocols ?: current.protocols
+        // 密钥池整表提交会更新各密钥的配置版本。将其与渠道设置、目录共用版本，避免旧表单撤销启停或丢失新增密钥。
+        val settingsChanged = keys != null || enabled != current.enabled || name != current.name || baseUrl != current.baseUrl ||
+            effectiveProtocols != current.protocols || (authType != null && authType != current.authType) ||
+            (protocolAuthTypes != null && protocolAuthTypes != current.protocolAuthTypes) ||
+            (protocolBaseUrls != null && protocolBaseUrls != current.protocolBaseUrls) ||
+            (requestOverrides != null && requestOverrides != current.requestOverrides) ||
+            (requestPassthrough != null && requestPassthrough != current.requestPassthrough) ||
+            (responsesWebSocket != null && responsesWebSocket != current.responsesWebSocket) ||
+            (requestPassthroughHeaders != null && requestPassthroughHeaders != current.requestPassthroughHeaders)
         val currentMappingsForProtocols = if (modelMappings == null && storedProtocols != null) {
             modelsForInTransaction(id)
         } else {
@@ -312,15 +332,15 @@ class ChannelRepository(
                 val dormant = modelsForInTransaction(id)
                     .filter { !it.catalogActive && it.upstreamModel !in submitted }
                     .map { pruneDormantProtocols(it, effectiveProtocols) }
-                saveModels(id, preparedMappings + dormant, now, forceRevision = policyChanged)
+                saveModels(id, preparedMappings + dormant, now, forceRevision = settingsChanged)
             } else if (storedProtocols != null) {
                 val pruned = currentMappingsForProtocols.map { mapping ->
                     if (mapping.catalogActive) mapping else pruneDormantProtocols(mapping, effectiveProtocols)
                 }
-                if (policyChanged || pruned != currentMappingsForProtocols) {
-                    saveModels(id, pruned, now, forceRevision = policyChanged)
+                if (settingsChanged || pruned != currentMappingsForProtocols) {
+                    saveModels(id, pruned, now, forceRevision = settingsChanged)
                 }
-            } else if (policyChanged) {
+            } else if (settingsChanged) {
                 advanceRevision(id, now)
             }
             if (keys != null) saveKeys(id, keys.map { key ->

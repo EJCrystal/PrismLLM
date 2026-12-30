@@ -343,6 +343,12 @@ class RequestLogRepository(
         filters.traceId?.let { conditions += RequestLogs.traceId eq it }
         filters.channelId?.let { conditions += if (it == UNASSIGNED_CHANNEL) RequestLogs.channelId.isNull() else RequestLogs.channelId eq it }
         filters.model?.let { conditions += RequestLogs.alias eq it }
+        filters.upstreamModel?.let { conditions += RequestLogs.upstreamModel eq it }
+        filters.clientKeyId?.let { conditions += RequestLogs.clientKeyId eq it }
+        filters.protocol?.let { conditions += RequestLogs.protocol eq it }
+        filters.errorCode?.let {
+            conditions += sqlCondition("(($REPORT_FAILED_SQL) and ($REPORT_ERROR_CODE_SQL) = ?)", listOf(it))
+        }
         filters.httpStatus?.let {
             conditions += when (it) {
                 "2xx" -> (RequestLogs.statusCode greaterEq 200) and (RequestLogs.statusCode less 300)

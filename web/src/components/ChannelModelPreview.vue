@@ -17,8 +17,8 @@ const hidden = computed(() => Math.max(0, props.items.length - props.limit))
     <div :id="listId" class="channel-model-list">
       <span v-for="item in visible" :key="item.displayName" class="channel-model-entry" :title="item.title">
         <span class="badge info channel-model-name">{{ item.displayName }}</span>
-        <span v-if="item.priceSource === 'none'" class="channel-model-price-flag">{{ item.priceLabel }}</span>
-        <span v-else class="channel-model-price-source" :class="'is-' + item.priceSource">{{ item.priceLabel }}</span>
+        <span v-if="item.priceSource !== 'none'" class="channel-model-price-source" :class="'is-' + item.priceSource">{{ item.priceLabel }}</span>
+        <span v-else-if="expanded" class="channel-model-price-flag">{{ item.priceLabel }}</span>
       </span>
     </div>
     <span v-if="hidden" class="channel-model-expand-slot">

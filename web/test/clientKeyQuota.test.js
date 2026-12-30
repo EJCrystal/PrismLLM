@@ -1,8 +1,17 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaSummary } from '../src/utils/clientKeyQuota'
+import { buildClientKeyPayload, concurrencySummary, dailyResetSummary, quotaForecast, quotaSummary } from '../src/utils/clientKeyQuota'
 
 describe('clientKeyQuota: 调用方密钥额度配置', () => {
+  it('按实际重置边界预测最先耗尽的额度，隐藏本期不会用完或样本不足的估算', () => {
+    const quotaUsage = { dailyUsdCost: '8', dailyTokens: 60, periodStart: 0, sampledAt: 3600000, nextResetAt: 7200000 }
+    const key = { enabled: true, dailyUsdLimit: '10', dailyTokenLimit: 100, quotaUsage }
+    assert.match(quotaForecast(key), /^费用已用 80.0%.*用尽$/)
+    assert.equal(quotaForecast({ ...key, dailyTokenLimit: 60 }), 'Token额度已用尽')
+    assert.equal(quotaForecast({ ...key, expiresAt: 3900000 }), '')
+    assert.equal(quotaForecast({ ...key, quotaUsage: { ...quotaUsage, sampledAt: 5000 } }), '')
+    assert.equal(quotaForecast({ ...key, quotaUsage: { ...quotaUsage, nextResetAt: 4500000 } }), '')
+  })
   it('空限额不提交为 0，保持不限制语义', () => {
     const payload = buildClientKeyPayload({
       name: ' search-service ',

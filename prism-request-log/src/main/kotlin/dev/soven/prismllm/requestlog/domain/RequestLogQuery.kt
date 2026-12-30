@@ -17,6 +17,10 @@ data class RequestLogQuery(
     val attemptError: String? = null,
     val attemptModel: String? = null,
     val attemptKeyId: String? = null,
+    val clientKeyId: String? = null,
+    val upstreamModel: String? = null,
+    val protocol: String? = null,
+    val errorCode: String? = null,
 )
 
 @Serializable

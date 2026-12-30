@@ -7,6 +7,7 @@ import dev.soven.prismllm.shared.error.GatewayError
 import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,6 +19,28 @@ import kotlin.test.assertTrue
 
 @Tag("unit")
 class ProtocolLineReadTest {
+    @Test
+    fun namedAdjacentEventsKeepIndependentTypesAndRawData() = runBlocking {
+        val first = "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}"
+        val second = "event: response.failed\ndata: {\"response\":\ndata: {\"status\":\"failed\"}}"
+        val explicit = "event: error\ndata: {\"type\":\"response.completed\"}"
+        val stream = "$first\n$second\n\n$explicit\n\nevent: response.failed\n\ndata: {}"
+        val reader = UpstreamSseReader(ByteReadChannel(stream), 128, 128)
+        val delta = assertNotNull(reader.next())
+        assertEquals(first, delta.raw)
+        assertNull(delta.event?.json?.get("type"))
+        assertEquals(JsonPrimitive("response.output_text.delta"), delta.event?.typedJson?.get("type"))
+        val failed = assertNotNull(reader.next())
+        assertEquals(second, failed.raw)
+        assertEquals(ResponsesOutcome.FAILED, ResponsesOutcome.fromEvent(assertNotNull(failed.event?.typedJson)))
+        assertEquals(ResponsesOutcome.COMPLETED, ResponsesOutcome.fromEvent(assertNotNull(reader.next()?.event?.typedJson)))
+        val metadataOnly = assertNotNull(reader.next())
+        assertEquals("event: response.failed", metadataOnly.raw)
+        assertNull(metadataOnly.event)
+        assertNull(assertNotNull(reader.next()?.event?.typedJson)["type"])
+        assertNull(reader.next())
+    }
+
     @Test
     fun metadataBeforeAnAdjacentEventConsumesOnlyItsOwnByteBudget() = runBlocking {
         val first = "data: {\"x\":\"" + "x".repeat(50) + "\"}"
@@ -40,7 +63,9 @@ class ProtocolLineReadTest {
         val data = "data: {}"
         val fields = "id: 8\nevent: update"
         val normal = UpstreamSseReader(ByteReadChannel("$data\n$fields\n\n"), 64, 64)
-        assertEquals("$data\n$fields", normal.next()?.raw)
+        val complete = assertNotNull(normal.next())
+        assertEquals("$data\n$fields", complete.raw)
+        assertEquals(JsonPrimitive("update"), complete.event?.typedJson?.get("type"))
         assertNull(normal.next())
         val missing = UpstreamSseReader(ByteReadChannel("$data\n$fields\n$data"), 64, 64)
         assertEquals(data, missing.next()?.raw)

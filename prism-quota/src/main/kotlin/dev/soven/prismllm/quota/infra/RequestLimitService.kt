@@ -65,8 +65,9 @@ class RequestLimitService(
         clientKeyId: String,
         resetSchedule: DailyResetSchedule = DailyResetSchedule(),
         resetRevision: Long = 0,
+        sampledAt: Long? = null,
     ): ClientKeyQuotaUsage {
-        val usage = clientKeyQuotaService.currentUsage(clientKeyId, resetSchedule, resetRevision)
+        val usage = clientKeyQuotaService.currentUsage(clientKeyId, resetSchedule, resetRevision, sampledAt)
         return usage.copy(currentMinuteRequests = rateLimiter.currentKeyUsage(clientKeyId))
     }
 

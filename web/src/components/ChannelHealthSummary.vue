@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { ChannelHealthSummary } from '../types/api'
 import { HEALTH_LABELS, channelListHealthState, channelHealthSuccessRateText, failureSummary, healthAttemptTitle, healthTrendSlots, recentFailureStreak, sampleLabel } from '../utils/channelHealth'
-import { formatTime } from '../utils/format'
+import { formatDuration, formatTime } from '../utils/format'
 import Icon from './Icon.vue'
 
 const props = defineProps<{
@@ -12,6 +12,7 @@ const props = defineProps<{
   error: string
   observedAt?: number
   minimumSamples?: number
+  compact?: boolean
 }>()
 defineEmits<{ open: [] }>()
 const recent = computed(() => props.summary?.recent)
@@ -24,6 +25,7 @@ const stateText = computed(() => {
 })
 const tone = computed(() => stateText.value === '样本不足' ? 'UNKNOWN' : state.value)
 const rate = computed(() => channelHealthSuccessRateText(props.summary, props.loading, props.error))
+const p95 = computed(() => formatDuration(props.summary?.metrics.p95FirstTokenMs))
 const streak = computed(() => recentFailureStreak(props.summary))
 const signal = computed(() => {
   if (!props.channel.enabled || !current.value) return ''
@@ -43,7 +45,7 @@ const trendLabel = computed(() => attempts.value.length
   : props.loading ? '正在汇总近期尝试' : props.error && !props.summary ? '近期尝试读取失败，请刷新重试' : '24 小时内暂无有效上游尝试')
 const actionLabel = computed(() => [props.channel.name, recent.value ? '近 1 小时' : '24 小时', stateText.value,
   recent.value && channelHealthSuccessRateText(recent.value, false, ''), signal.value,
-  '24 小时成功率 ' + rate.value, trendLabel.value, '查看健康详情'].filter(Boolean).join('，'))
+  '24 小时成功率 ' + rate.value, props.compact && '24 小时首 Token P95 ' + p95.value, trendLabel.value, '查看健康详情'].filter(Boolean).join('，'))
 const freshness = computed(() => props.error && props.summary ? '刷新失败 · 显示上次数据' : '')
 const observationTitle = computed(() => [
   props.summary ? '24h：' + props.summary.metrics.attempts + ' 次尝试 / ' + props.summary.metrics.failures + ' 失败；成功率 ' + rate.value + '；' + reason.value : reason.value,
@@ -55,7 +57,19 @@ const observationTitle = computed(() => [
 </script>
 
 <template>
-  <button type="button" class="channel-health-overview" :aria-label="actionLabel" :title="observationTitle" @click="$emit('open')">
+  <button v-if="compact" type="button" class="channel-health-overview health-compact" :aria-label="actionLabel" :title="observationTitle" @click="$emit('open')">
+    <span class="health-compact-status">
+      <span class="health-compact-label">{{ recent ? '近 1h 状态' : '24h 状态' }}</span>
+      <span class="health-overview-state" :data-state="tone">
+        <span class="health-overview-dot" aria-hidden="true"></span>{{ stateText }}
+      </span>
+      <span v-if="signal || (tone === 'CRITICAL' && current?.reason)" class="health-compact-reason">{{ signal || current?.reason }}</span>
+    </span>
+    <span class="health-compact-stat"><span class="health-compact-label">成功率 · 24h</span><strong>{{ rate }}</strong></span>
+    <span class="health-compact-stat"><span class="health-compact-label">首 Token P95 · 24h</span><strong>{{ p95 }}</strong></span>
+    <span v-if="freshness" class="health-overview-stale">{{ freshness }}</span>
+  </button>
+  <button v-else type="button" class="channel-health-overview" :aria-label="actionLabel" :title="observationTitle" @click="$emit('open')">
     <span class="health-overview-metrics">
       <span class="health-overview-metric">
         <span class="health-overview-label">{{ recent ? '近 1 小时' : '24h 状态' }}</span>
@@ -108,4 +122,19 @@ const observationTitle = computed(() => [
 .health-overview-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 10px; font-size: 10px; }
 .health-overview-link { display: inline-flex; align-items: center; gap: 2px; opacity: .78; transition: opacity .14s ease, color .14s ease; }
 .health-overview-stale { color: var(--warning); font-size: 10px; }
+.health-compact { grid-template-columns: var(--health-columns); align-items: center; gap: 3px 10px; }
+.health-compact:hover .health-overview-state { text-decoration: underline; }
+.health-compact-status { display: grid; min-width: 0; gap: 2px; }
+.health-compact-status .health-overview-state { gap: 6px; font-size: 12.5px; }
+.health-compact-status .health-overview-dot { flex: 0 0 7px; }
+.health-compact-reason { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
+.health-compact-stat { text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; }
+.health-compact-label { display: none; color: var(--muted); font-size: 11px; }
+.health-compact .health-overview-stale { grid-column: 1 / -1; }
+@media (max-width: 640px) {
+  .health-compact { grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; gap: 6px 12px; padding: 3px 0; }
+  .health-compact-label { display: block; line-height: 18px; }
+  .health-compact-stat { display: grid; gap: 2px; line-height: 18px; }
+  .health-compact-reason { white-space: normal; overflow-wrap: anywhere; }
+}
 </style>

@@ -18,7 +18,7 @@ interface ProtocolStreamConverter {
     /** 复用网关对单行 data 的解析。多行事件仍由转换器在空行处拼接。 */
     fun feed(line: String, parsed: JsonObject?): List<String> = feed(line)
     /** 已在入口按事件分帧时，直接复用完整事件。 */
-    fun feedEvent(event: SseEvent): List<String> = feed("data: " + event.payload, event.json) + feed("")
+    fun feedEvent(event: SseEvent): List<String> = feed("data: " + event.payload, event.typedJson) + feed("")
     fun finish(): List<String>
     fun fail(message: String): List<String>
 }

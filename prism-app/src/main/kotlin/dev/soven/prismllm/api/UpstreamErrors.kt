@@ -149,6 +149,7 @@ internal suspend fun handleChatError(
     val forced = action == KeyRuleRequestAction.FAILOVER
     if (!state.committed && (convertJson || forced || (canFailOver && resolved.retryable))) {
         state.retryChatBody = onRetry?.invoke(!convertJson && !forced)
+        state.streamError = resolved
         throw resolved
     }
     state.markChatFailed(resolved)

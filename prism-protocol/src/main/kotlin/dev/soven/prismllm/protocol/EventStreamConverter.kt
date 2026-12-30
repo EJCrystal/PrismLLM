@@ -47,7 +47,7 @@ internal class EventStreamConverter(
         if (finished) return emptyList()
         if (event.sizeBytes > MAX_PROTOCOL_EVENT_BYTES) return fail(SSE_EVENT_TOO_LARGE)
         if (event.payload == "[DONE]") return complete(pendingFinish ?: StreamEvent(lastId, finishReason = FinishReason.STOP))
-        val json = event.json ?: return fail("上游流返回了无法解析的 JSON 帧")
+        val json = event.typedJson ?: return fail("上游流返回了无法解析的 JSON 帧")
         return decoder.decode(json).flatMap { raw ->
             if (finished) return@flatMap emptyList()
             val event = carrySealedReasoning(raw)

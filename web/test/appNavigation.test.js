@@ -90,7 +90,8 @@ describe('App navigation protects model route pin drafts', () => {
     assert.ok(found, 'Expected button ' + label)
     return found
   }
-  async function mount() {
+  async function mount(url = '/') {
+    window.history.replaceState(null, '', url)
     fixture = makeFixture()
     confirmResult = false
     confirmCalls = []
@@ -103,12 +104,27 @@ describe('App navigation protects model route pin drafts', () => {
     app.provide(ssrContextKey, { modules: new Set() })
     app.mount(host)
     await settle()
+    if (url !== '/') return
     assert.equal(text(host.querySelector('h1')), '提供商')
     button(host.querySelector('nav'), '模型路由').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '模型路由')
     assert.ok(host.querySelector('.route-pin-section'))
   }
+
+  it('restores shared navigation and page filters from the query hash', async () => {
+    await mount('/#usage-reports?from=1799990000000&to=1800000000000&protocol=gemini')
+    assert.equal(text(host.querySelector('h1')), '用量报表')
+    button(host.querySelector('nav'), '请求日志').click()
+    await settle()
+    assert.equal(text(host.querySelector('h1')), '请求日志')
+    const returned = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+    window.history.back()
+    await returned
+    await nextTick()
+    assert.equal(text(host.querySelector('h1')), '用量报表')
+    assert.match(window.location.hash, /protocol=gemini/)
+  })
   function makeDraft() {
     const select = host.querySelector('select[aria-label="首选渠道"]')
     select.value = 'channel-a'
@@ -127,6 +143,8 @@ describe('App navigation protects model route pin drafts', () => {
     const components = {
       Icon: icon,
       ToastStack: inert,
+      GatewayStatus: inert,
+      CopyButton: inert,
       LoginView: inert,
       ChannelsView: channelsStub,
       ModelRoutesView: routeComponent,

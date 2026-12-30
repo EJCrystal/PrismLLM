@@ -34,6 +34,50 @@ import kotlin.test.assertTrue
 @Tag("channel")
 class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
     @Test
+    fun rejectsAmbiguousLastKeyRemovalAndHonorsVersionedDisable() = testApplication {
+        application { app.install(this) }
+        val session = app.sessions.create("admin")
+        val url = "${fake.baseUrl}/single-sync/v1"
+        val channel = app.channelRepository.create(
+            name = "single-sync", baseUrl = url, authType = "bearer", enabled = true,
+            keys = listOf(NewChannelKey("follow", app.credentialCipher.encrypt("sync-key"), models = listOf("m1"), autoSyncModels = true)),
+            protocols = listOf(GatewayProtocol.CHAT_COMPLETIONS), modelMappings = listOf(ChannelModelRecord("m1")),
+        )
+        suspend fun putChannel(body: String, suffix: String = "") = client.put("/admin/api/channels/${channel.id}$suffix") {
+            header(HttpHeaders.Cookie, "gw_session=${session.token}")
+            header("X-CSRF-Token", session.session.csrf)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+        val revision = channel.modelMappingRevision
+        val fields = """"name":"single-sync","baseUrl":"$url","credential":null,"modelMappings":[]"""
+        for (extra in listOf("", ""","keys":[]""", ""","expectedModelMappingRevision":$revision""")) {
+            val failed = putChannel("{$fields$extra}")
+            assertEquals(HttpStatusCode.BadRequest, failed.status, failed.bodyAsText())
+            assertTrue(failed.bodyAsText().contains("invalid_channel"))
+            assertEquals(channel, app.channelRepository.find(channel.id))
+        }
+
+        val edit = putChannel("""{"name":"renamed","baseUrl":"${fake.baseUrl}/changed/v1","protocols":["messages"],"authType":"anthropic"}""")
+        assertEquals(HttpStatusCode.OK, edit.status, edit.bodyAsText())
+        val edited = assertNotNull(app.channelRepository.find(channel.id))
+        assertEquals(revision + 1, edited.modelMappingRevision)
+        suspend fun disable(expected: Long) = putChannel("""{"enabled":false,"expectedModelMappingRevision":$expected}""", "/enabled")
+        assertEquals(HttpStatusCode.Conflict, disable(revision).status)
+        assertEquals(edited, app.channelRepository.find(channel.id))
+
+        val disabled = disable(edited.modelMappingRevision)
+        assertEquals(HttpStatusCode.OK, disabled.status, disabled.bodyAsText())
+        val saved = assertNotNull(app.channelRepository.find(channel.id))
+        assertEquals(edited.copy(enabled = false, updatedAt = saved.updatedAt, modelMappingRevision = revision + 2), saved)
+        val stale = putChannel("""{"name":"renamed","baseUrl":"$url","enabled":true,"expectedModelMappingRevision":${edited.modelMappingRevision}}""")
+        assertEquals(HttpStatusCode.Conflict, stale.status)
+        syncUpstreamModelsOnce(app)
+        assertTrue(fake.modelRequests.isEmpty())
+        assertTrue(app.modelCatalog.findCandidates("m1", GatewayProtocol.MESSAGES).isEmpty())
+    }
+
+    @Test
     fun syncChangesOnlyTheOptedInKeyAndRebuildsAutomaticPools() = runBlocking {
         val channel = app.channelRepository.create(
             name = "catalog-sync",

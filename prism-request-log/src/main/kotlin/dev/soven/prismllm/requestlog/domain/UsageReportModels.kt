@@ -67,6 +67,7 @@ data class UsageTrendPoint(
     val totalTokens: Long,
     val costUsd: BigDecimal?,
     val missingCosts: Long = 0,
+    val costCoverageComplete: Boolean = false,
 )
 
 data class UsageReport(

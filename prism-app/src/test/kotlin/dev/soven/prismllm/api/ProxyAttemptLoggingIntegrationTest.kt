@@ -341,6 +341,11 @@ class ProxyAttemptLoggingIntegrationTest {
             assertEquals("responses_failed", failed.errorCode)
             assertTrue(failed.committed)
             assertFalse(failed.retryable)
+            assertEquals(429, failed.upstreamErrorStatusCode)
+            val primary = app.channelRepository.list().single { it.name == "1-$modelId" }
+            val until = app.candidateCooldown.cooldownUntil(primary.id, primary.keys.single().id, modelId)!!
+            val remaining = until - System.currentTimeMillis()
+            assertTrue(remaining in 45_000L..50_000L, "remaining=$remaining")
         }
     }
 

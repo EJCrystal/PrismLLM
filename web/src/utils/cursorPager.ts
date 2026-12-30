@@ -14,7 +14,7 @@ export interface CursorPager<T> {
   loadingMore: Ref<boolean>
   error: Ref<string>
   hasMore: Ref<boolean>
-  load: () => Promise<boolean>
+  load: (accept?: () => boolean) => Promise<boolean>
   loadMore: () => Promise<boolean>
   setPageSize: (size: number | string) => Promise<boolean>
 }
@@ -37,7 +37,7 @@ export function createCursorPager<T extends { id: number }>({
   const hasMore = ref(false)
   let generation = 0
 
-  async function load() {
+  async function load(accept?: () => boolean) {
     const requestGeneration = ++generation
     loading.value = true
     loadingMore.value = false
@@ -45,7 +45,7 @@ export function createCursorPager<T extends { id: number }>({
     try {
       const requestedSize = pageSize.value
       const next = await fetchPage({ limit: requestedSize + 1 })
-      if (requestGeneration !== generation) return false
+      if (requestGeneration !== generation || (accept && !accept())) return false
       const page = Array.isArray(next) ? next as T[] : []
       items.value = page.slice(0, requestedSize)
       hasMore.value = page.length > requestedSize

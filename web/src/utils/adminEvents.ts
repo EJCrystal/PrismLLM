@@ -1,4 +1,5 @@
 import { api } from '../api'
+import { ref } from 'vue'
 import type { RuntimeOccupancy } from '../types/api'
 
 export type AdminEvent =
@@ -12,6 +13,7 @@ interface Subscriber {
 }
 
 const subscribers = new Set<Subscriber>()
+export const adminConnection = ref<'idle' | 'connecting' | 'connected'>('idle')
 let source: EventSource | null = null
 let connected = false
 let blocked = false
@@ -20,6 +22,7 @@ let lastSessionCheck = 0
 
 function updateConnection(value: boolean): void {
   connected = value
+  adminConnection.value = value ? 'connected' : subscribers.size ? 'connecting' : 'idle'
   for (const subscriber of subscribers) subscriber.connection(value)
 }
 
@@ -41,6 +44,7 @@ function startConnection(): void {
   }
   if (source || blocked || !subscribers.size || document.hidden || typeof EventSource === 'undefined') return
   const connection = new EventSource('/admin/api/events', { withCredentials: true })
+  adminConnection.value = 'connecting'
   source = connection
   const alive = () => {
     clearTimeout(watchdog)

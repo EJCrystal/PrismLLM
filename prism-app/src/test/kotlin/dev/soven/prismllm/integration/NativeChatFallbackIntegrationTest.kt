@@ -2,6 +2,7 @@ package dev.soven.prismllm.integration
 
 import dev.soven.prismllm.api.GatewayApplication
 import dev.soven.prismllm.channel.domain.ChannelKeyRateLimitPolicy
+import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.KeyDisableAction
 import dev.soven.prismllm.channel.domain.key.KeyDisablePolicy
 import dev.soven.prismllm.channel.domain.key.KeyDisableRule
@@ -39,6 +40,66 @@ import kotlin.test.assertTrue
 @Tag("channel")
 @Tag("protocol")
 class NativeChatFallbackIntegrationTest : GatewayIntegrationTestBase() {
+    @Test
+    fun messagesConversionSettlesTrailingUsageAfterInitialError() = checkConvertedChatError(afterContent = false)
+
+    @Test
+    fun messagesConversionSettlesTrailingUsageAfterCommittedError() = checkConvertedChatError(afterContent = true)
+
+    private fun checkConvertedChatError(afterContent: Boolean) = runBlocking {
+        val scenario = if (afterContent) "chat-error-with-usage-after-content" else "chat-error-with-usage"
+        val primary = dailyChannel("primary", scenario, requestLimit = 10)
+        if (afterContent) pinModelChannels("m1", primary, dailyChannel("backup", "ok", requestLimit = 10))
+        createPrice(primary, "m1", input = "10", output = "20")
+        val key = createClientKey(ClientKeyQuotaLimits(dailyTokens = 1_000, dailyRequestLimit = 10))
+        testApplication {
+            application { app.install(this) }
+            val response = client.post("/v1/messages") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"m1","stream":true,"max_tokens":32,"messages":[{"role":"user","content":"hi"}]}""")
+            }
+            val body = response.bodyAsText()
+            assertEquals(HttpStatusCode.OK, response.status, body)
+            assertEquals(afterContent, body.contains("Hel"), body)
+            assertEquals(1, body.lineSequence().count { it == "event: error" }, body)
+            assertFalse(body.contains("message_stop"), body)
+            assertFalse(body.contains("[DONE]"), body)
+            assertEquals(listOf(scenario), fake.requests.map { it.scenario })
+            val log = awaitRequestLog()
+            val cost = BigDecimal("0.00011000")
+            assertEquals("chat_failed", log.errorCode)
+            assertEquals(9L, log.totalTokens)
+            assertEquals(cost, log.costAmount)
+            assertEquals(9L, log.attempts.single().billing?.totalTokens)
+            assertSingleCharge(primary, cost)
+        }
+    }
+
+    @Test
+    fun failFastStillHonoursTheUpstreamRateLimitDeadline() = runBlocking {
+        val rule = KeyDisableRule(
+            id = "no_failover", name = "快速失败", statusCodes = listOf(200),
+            requestAction = KeyRuleRequestAction.FAIL_FAST, action = KeyDisableAction.NONE,
+        )
+        app.keyAutoDisableRepository.saveSettings(KeyDisablePolicy(rules = listOf(rule)))
+        val primary = createChannel("primary", "chat-throttled")
+        pinModelChannels("m1", primary, createChannel("backup", "ok"))
+        val key = createClientKey()
+        testApplication {
+            application { app.install(this) }
+            val response = client.chat(key, stream = true)
+            assertTrue(response.bodyAsText().contains("rate_limit_exceeded"))
+            assertEquals(listOf("chat-throttled"), fake.requests.map { it.scenario })
+            val attempt = awaitRequestLog().attempts.single()
+            assertEquals(429, attempt.upstreamErrorStatusCode)
+            assertFalse(attempt.retryable)
+            val until = app.candidateCooldown.cooldownUntil(primary.id, primary.keys.single().id, "m1")!!
+            val remaining = until - System.currentTimeMillis()
+            assertTrue(remaining in 15_000L..20_000L, "remaining=$remaining")
+        }
+    }
+
     @Test
     fun jsonErrorSurvivesSkippedBackup() = checkSkippedBackup(stream = false)
 
@@ -101,15 +162,19 @@ class NativeChatFallbackIntegrationTest : GatewayIntegrationTestBase() {
             assertNull(skipped.billing)
             assertEquals(9L, log.totalTokens)
             assertEquals(cost, log.costAmount)
-            val caller = app.clientKeyRepository.list().single()
-            val period = dailyQuotaPeriod(System.currentTimeMillis(), caller.quotas.resetSchedule)
-            awaitCondition("调用方与首选渠道只结算一次失败尝试的用量") {
-                val clientUsage = app.clientKeyQuotaRepository.usage(caller.id, period)
-                val channelUsage = app.channelKeyDailyQuotaService.currentUsage(primary.keys.single())
-                clientUsage.dailyRequests == 1L && clientUsage.dailyTokens == 9L && clientUsage.dailyUsdCost.compareTo(cost) == 0 &&
-                    channelUsage.requests == 1L && channelUsage.tokens == 9L && channelUsage.usdCost.compareTo(cost) == 0
-            }
+            assertSingleCharge(primary, cost)
             assertEquals(0L, app.channelKeyDailyQuotaService.currentUsage(backup.keys.single()).requests)
+        }
+    }
+
+    private suspend fun assertSingleCharge(primary: ChannelRecord, cost: BigDecimal) {
+        val caller = app.clientKeyRepository.list().single()
+        val period = dailyQuotaPeriod(System.currentTimeMillis(), caller.quotas.resetSchedule)
+        awaitCondition("调用方与首选渠道只结算一次失败尝试的用量") {
+            val clientUsage = app.clientKeyQuotaRepository.usage(caller.id, period)
+            val channelUsage = app.channelKeyDailyQuotaService.currentUsage(primary.keys.single())
+            clientUsage.dailyRequests == 1L && clientUsage.dailyTokens == 9L && clientUsage.dailyUsdCost.compareTo(cost) == 0 &&
+                channelUsage.requests == 1L && channelUsage.tokens == 9L && channelUsage.usdCost.compareTo(cost) == 0
         }
     }
 

@@ -236,6 +236,8 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 - `state`：密钥状态。
   - **客户端可提交状态**：`ACTIVE`（正常启用）、`MANUAL_DISABLED`（人工停用）。
   - **接口可返回的状态**：包含上述人工状态，以及由网关容灾规则自动触发的 `AUTO_TEMPORARY`（自动临时停用，到期后通过单探测抢占租约自愈）与 `AUTO_PERMANENT`（自动永久停用，需管理员人工重新启用）。客户端提交 `AUTO_*` 自动状态会被拒绝。
+- 显式提交 `keys: []` 会返回 400。最后一把密钥可以替换或停用。省略 `keys` 时沿用旧版单凭据规则。开启自动同步的密钥或提交了版本号的表单清空模型目录时，需显式提供密钥配置。
+- 单独启停使用 `PUT /admin/api/channels/{id}/enabled`，提交 `{"enabled":false,"expectedModelMappingRevision":3}`，版本取自渠道响应，成功后返回更新后的渠道。
 - 凭据加密：网关入库前使用 `GATEWAY_MASTER_KEY` 进行 AES-256-GCM 加密，前端界面和读取接口永不回显明文。
 - `requestPassthrough` 默认关闭。开启后仅使用原生协议和同名模型，网关用渠道密钥鉴权，保留原始请求体及过滤后的查询串。
 - `requestPassthroughHeaders` 是按完整名称匹配的额外业务头名单，默认空数组。凭据、Cookie 和逐跳头等受保护字段不能放行。
@@ -253,7 +255,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 已启用并保存定时同步后，可在密钥的「管理模型」点击「立即同步」。只刷新这条凭据，沿用定时同步的规则，不改动定时任务。自建渠道需要先保存未提交的编辑，同步使用已保存的地址、凭据和出口。相同凭据已在同步时不重复请求上游。
 
-渠道 API 在每个密钥对象接受可选 `autoSyncModels`，开启时允许初始模型列表为空。响应提供 `autoSyncModels`、`modelsSyncedAt`（最近成功同步的毫秒时间戳）。渠道的 `modelMappingRevision` 在模型映射、透传开关、额外请求头名单或 WebSocket 开关变化时递增。编辑时建议提交打开表单时的 `expectedModelMappingRevision`，过期版本返回 `409 channel_models_changed`，需要重新加载后再编辑。更新时省略开关字段保留原值。
+渠道 API 在每个密钥对象接受可选 `autoSyncModels`，开启时允许初始模型列表为空。响应提供 `autoSyncModels`、`modelsSyncedAt`（最近成功同步的毫秒时间戳）。渠道的 `modelMappingRevision` 在保存密钥池或变更渠道名称、地址、鉴权、启用状态、协议、请求覆盖、模型映射、透传策略或 WebSocket 开关时递增。编辑时建议提交打开表单时的 `expectedModelMappingRevision`，过期版本返回 `409 channel_models_changed`，需要重新加载后再编辑。更新时省略密钥同步开关字段保留原值。
 
 - `POST /admin/api/channels/{id}/keys/{keyId}/models/refresh`：立即同步一个已经启用定时同步的静态密钥，成功后返回最新渠道及模型版本，无需提交请求体。
 
@@ -480,6 +482,8 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 | `from` / `to` | 毫秒时间戳，开始包含、结束不包含；不传表示全部保留日志 |
 | `q` | 不区分大小写的字面子串，最长 2000 字符；覆盖请求与追踪 ID、模型、渠道与密钥名称、错误信息、IP 和 User-Agent；`%` / `_` 不作为通配符 |
 | `channelId` / `model` | 渠道 ID 与请求模型精确匹配；`channelId=__unrouted__` 仅查询未路由请求 |
+| `clientKeyId` / `upstreamModel` / `protocol` | 依次按调用方密钥 ID、上游模型与入站协议精确筛选，与用量报表维度对应 |
+| `errorCode` | 按报表错误分组精确筛选。仅统计 HTTP 400 及以上或带错误码的请求，缺少错误码时使用 HTTP 状态码 |
 | `httpStatus` | 精确 HTTP 状态码、`2xx` 或 `4xx_5xx` |
 | `outcome` | `success`、`recovered`、`failed`、`cancelled`、`other` 或 `abnormal`（失败与取消） |
 
@@ -493,7 +497,7 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 ### 8. 用量报表
 
-`GET /admin/api/usage-report` 返回 `from` / `to` 毫秒时间戳范围内的请求、token、费用、趋势和维度聚合（当前接口两端均包含，最长 30 天）。可按 `clientKeyId`、`channelId`、`model`（上游模型）、`protocol` 精确筛选，并用 `timezoneOffsetMinutes` 指定趋势桶的本地时区偏移。
+`GET /admin/api/usage-report` 返回 `from` / `to` 毫秒时间戳范围内的请求、token、费用、趋势和维度聚合（当前接口两端均包含，最长 30 天）。可按 `clientKeyId`、`channelId`、`model`（上游模型）、`protocol` 精确筛选，并用 `timezoneOffsetMinutes` 指定趋势桶的固定 UTC 分钟偏移（范围 -840 至 840）。管理台提供 15 分钟刻度的 UTC 偏移，选定偏移用于「今天」「昨天」、趋势分桶和显示时间。
 
 `summaryOnly` 默认 `false`，仅接受小写 `true` 和 `false`。传 `true` 时仍按相同条件计算 `total`，跳过耗时分位数、趋势和维度聚合，分位数样本数为 `0`，分位值为空，趋势与分组数组为空。管理台环比查询采用此模式，上一周期与当前周期等长，结束于当前 `from` 前 1 毫秒。
 
@@ -508,7 +512,9 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 
 管理台的错误率为每个时间桶的错误数 / 请求数，无请求桶显示为空并断线；错误分布百分比以全部错误数为分母，前六类以外合并为“其他”。费用仍按 USD 返回原始十进制字符串；界面舍入不改变 API 或 CSV 精度，悬停、聚焦或点按金额可查看原始值。
 
-分组的 `costCoverageComplete` 仅当组内每条请求均有 USD 费用和总 Token 数时为 `true`。未定价与真实零费用分开处理。管理台只为覆盖完整且总 Token 数大于零的渠道或模型计算每百万 Token 混合单价。选择单一上游模型并查看渠道维度时，至少有两个可比渠道才估算差额，未路由请求不参与。差额按各渠道历史用量乘以其单价与最低可比单价之差再求和。输入、输出和缓存占比会影响混合单价，该数值只供回顾历史费用。
+完整报表的 `byErrorCode` 按请求的 `error_code` 分组，无错误码时回退到 HTTP 状态码。空白错误码归为 `unknown_error`。失败记录与总计使用相同规则，即 `status_code >= 400 or error_code is not null`。各组包含实际用量、故障转移次数、平均耗时与已知 USD 费用。组内所有金额均缺失时，`costUsd` 为空。
+
+分组和趋势点的 `costCoverageComplete` 仅当组内每条请求均有 USD 费用和总 Token 数时为 `true`。管理台为覆盖完整且总 Token 数大于零的渠道、模型和趋势点计算每百万 Token 混合单价。选择单一上游模型并查看渠道维度时，至少有两个可比渠道才估算差额，未路由请求不参与。差额按各渠道历史用量乘以其单价与最低可比单价之差再求和。输入、输出和缓存占比会影响混合单价，该数值只供回顾历史费用。
 
 ---
 
@@ -533,6 +539,8 @@ curl -b cookies.txt -X POST http://localhost:8080/admin/api/model-tests/fingerpr
 - `dailyResetTimezone`：每日重置时区，IANA 时区名（如 `Asia/Shanghai`）；留空或 `null` 默认 `UTC`。
 - `dailyResetTime`：每日重置时刻，`HH:mm`（00:00–23:59）；留空或 `null` 默认 `00:00`。
 - `ipPolicy`：调用来源 IP 白名单和黑名单，支持 IPv4、IPv6 单个地址及 CIDR 网段，每份名单最多 256 条。
+
+配置每日限额后，密钥列表的 `quotaUsage` 会带上毫秒时间戳 `sampledAt`、`periodStart` 和 `nextResetAt`。统计起点取本期开始和密钥创建时间中的较晚者。管理台按本期平均速度估算各项额度耗尽时间，展示下次重置或密钥到期前最早耗尽的一项。
 
 每日重置规则按密钥单独生效：`dailyTokenLimit`、`dailyUsdLimit` 与 `dailyRequestLimit` 共享 `dailyResetTimezone` + `dailyResetTime` 计算的本地日窗口。响应始终回显规范化后的 `dailyResetTimezone` 与 `dailyResetTime`（未配置时为 `UTC` 与 `00:00`）；`quotaUsage` 增加 `dailyRequests`，仅在配置 `dailyRequestLimit` 时随准入累加。修改时区或时刻立即按新规则计算当前周期；若新旧规则对应当前周期不同，则递增该密钥的重置规则代次，旧代次账本保留审计、新窗口从空账本开始，旧请求的迟到结算仍写入原代次，不会污染新窗口。非法时区或时刻返回 400 `invalid_client_key`。
 

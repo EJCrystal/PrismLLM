@@ -275,8 +275,17 @@ describe('channelForm: 渠道保存请求体', () => {
     assert.equal('weight' in result.keys[0], false)
   })
 
-  it('启停渠道时保留渠道 Anthropic 鉴权类型', () => {
+  it('显式空密钥池保留空数组，只有省略密钥池才使用旧版单凭据', () => {
+    const form = { ...baseForm, credential: 'legacy' }
+    assert.equal(buildChannelPayload(form, [], {}).credential, 'legacy')
+    const empty = buildChannelPayload(form, [], {}, {}, [])
+    assert.deepEqual(empty.keys, [])
+    assert.equal(empty.credential, null)
+  })
+
+  it('行内启停只发送目标状态和读取时的版本', () => {
     const channel = {
+      modelMappingRevision: 6,
       name: 'anthropic',
       baseUrl: 'https://api.anthropic.com/v1',
       authType: 'anthropic',
@@ -284,13 +293,7 @@ describe('channelForm: 渠道保存请求体', () => {
       enabled: true,
     }
 
-    assert.deepEqual(buildChannelTogglePayload(channel, false), {
-      name: 'anthropic',
-      baseUrl: 'https://api.anthropic.com/v1',
-      authType: 'anthropic',
-      protocols: ['messages', 'chat_completions', 'responses'],
-      enabled: false,
-    })
+    assert.deepEqual(buildChannelTogglePayload(channel, false), { enabled: false, expectedModelMappingRevision: 6 })
   })
 
   it('启停渠道时不重写按协议基础地址，避免旧列表覆盖服务端配置', () => {

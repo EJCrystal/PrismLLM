@@ -30,6 +30,16 @@ const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadM
   fetchPage: (options) => api.listAuditLogs({ ...options, ...appliedFilters.value }),
 })
 
+// 游标只能在生成它的查询内使用。切换条件时立即作废，保留同条件刷新失败时的旧页。
+async function changeFilters(next: AppliedAuditFilters) {
+  appliedFilters.value = next
+  logs.value = []
+  hasMore.value = false
+  expandedEntryIds.value = []
+  filterError.value = ''
+  await refresh()
+}
+
 const filterChips = computed(() => {
   const result: { key: 'time' | 'actor' | 'action' | 'result'; label: string }[] = []
   const f = appliedFilters.value
@@ -41,14 +51,12 @@ const filterChips = computed(() => {
 })
 async function removeFilter(key: 'time' | 'actor' | 'action' | 'result') {
   if (key === 'time') {
-    filterDraft.value.from = ''; filterDraft.value.to = ''
-    appliedFilters.value = { ...appliedFilters.value, from: null, to: null }
-  } else {
-    filterDraft.value[key] = ''
-    appliedFilters.value = { ...appliedFilters.value, [key]: null }
+    filterDraft.value.from = ''
+    filterDraft.value.to = ''
+    return changeFilters({ ...appliedFilters.value, from: null, to: null })
   }
-  filterError.value = ''
-  await refresh()
+  filterDraft.value[key] = ''
+  await changeFilters({ ...appliedFilters.value, [key]: null })
 }
 function selectAuditPreset(id: string) {
   const range = usageReportPresetRange(id)
@@ -142,23 +150,18 @@ async function applyFilters() {
     filterError.value = '开始时间必须早于结束时间。'
     return
   }
-  appliedFilters.value = {
+  await changeFilters({
     from,
     to,
     actor: filterDraft.value.actor.trim() || null,
     action: filterDraft.value.action || null,
     result: (filterDraft.value.result || null) as AppliedAuditFilters['result'],
-  }
-  expandedEntryIds.value = []
-  await refresh()
+  })
 }
 
 async function clearFilters() {
   filterDraft.value = { from: '', to: '', actor: '', action: '', result: '' }
-  appliedFilters.value = {}
-  filterError.value = ''
-  expandedEntryIds.value = []
-  await refresh()
+  await changeFilters({})
 }
 
 watch(pageSize, async () => {
@@ -216,7 +219,7 @@ onMounted(load)
 
     <div class="panel table-panel">
       <TablePlaceholder
-        v-if="loading || logs.length === 0"
+        v-if="!error && (loading || logs.length === 0)"
         :loading="loading"
         loading-text="正在读取管理操作审计…"
         :empty="logs.length === 0"
@@ -224,7 +227,7 @@ onMounted(load)
         :title="hasAppliedFilters ? '没有符合条件的审计记录' : '还没有管理操作记录'"
         :desc="hasAppliedFilters ? '调整时间范围或其他筛选条件后重试。' : '登录、配置变更和密钥生命周期操作会出现在这里。'"
       />
-      <div v-else ref="tableScroll" v-scroll-hint class="table-scroll table-scroll-paged audit-table-view">
+      <div v-else-if="!loading && logs.length" ref="tableScroll" v-scroll-hint class="table-scroll table-scroll-paged audit-table-view">
         <table class="data-table audit-table">
           <thead>
             <tr>
