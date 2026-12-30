@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from './api'
-import type { HealthLogFilter, MeResponse, ProxyBinding, RetentionPolicy } from './types/api'
+import type { HealthLogFilter, MeResponse, ModelRouteEditTarget, ProxyBinding, RetentionPolicy } from './types/api'
 import { useAdminNavigation, type ViewState } from './composables/useAdminNavigation'
 import { logViewState, type LogPosition } from './utils/requestLogQuery'
 import GatewayStatus from './components/GatewayStatus.vue'
@@ -102,6 +102,7 @@ const booting = ref(true)
 const user = ref<MeResponse | null>(null)
 const { view, initialState, navigation, currentLink, limitedLink, selectView, saveState, reset } = useAdminNavigation<keyof typeof meta>(meta, 'channels', canLeaveCurrentView, () => {
   pendingBinding.value = null
+  if (!user.value || (view.value !== 'channels' && view.value !== 'model-routes')) returnModelId.value = undefined
   healthId.value = ''
   closeNav()
 })
@@ -121,7 +122,8 @@ const loggingOut = ref(false)
 const modelRoutesView = ref<InstanceType<typeof ModelRoutesView> | null>(null)
 const channelsView = ref<InstanceType<typeof ChannelsView> | null>(null)
 const clientKeysView = ref<InstanceType<typeof ClientKeysView> | null>(null)
-const pendingBinding = ref<ProxyBinding | null>(null)
+const pendingBinding = ref<ProxyBinding | ModelRouteEditTarget | null>(null)
+const returnModelId = ref<string>()
 const healthId = ref('')
 let lastLogs: LogPosition | undefined
 const resume = computed(() => {
@@ -219,9 +221,13 @@ function closeNav(restoreFocus = false) {
   }
 }
 
-function editProxyBinding(binding: ProxyBinding) {
+function editChannel(binding: ProxyBinding | ModelRouteEditTarget) {
+  // 离开保护通过后才暂存编辑目标，避免取消导航后误开编辑器或将密钥标识写入历史记录。
+  const before = navigation.value
   selectView('channels')
+  if (navigation.value === before) return
   pendingBinding.value = binding
+  returnModelId.value = 'modelId' in binding ? binding.modelId : undefined
 }
 
 async function logout() {
@@ -392,12 +398,14 @@ onBeforeUnmount(() => {
 
       <main class="content" :class="{ 'content-data': isDataView, 'content-fill': isListView }">
         <ChannelsView v-if="view === 'channels'" ref="channelsView" :initial-health-id="healthId" :pending-binding="pendingBinding" @binding-opened="pendingBinding = null" @health-logs="showHealthLogs" />
-        <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" :pin-editing-disabled="loggingOut" @open-live-routing="selectView('live-routing')" />
+        <ModelRoutesView v-else-if="view === 'model-routes'" ref="modelRoutesView" :pin-editing-disabled="loggingOut"
+          :initial-model-id="returnModelId" @model-restored="returnModelId = undefined" @edit-channel="editChannel"
+          @open-live-routing="selectView('live-routing')" />
         <ModelRouteLiveView v-else-if="view === 'live-routing'" @request-logs="selectView('logs', { requestId: $event, preset: 'all' })" />
         <ClientKeysView v-else-if="view === 'client-keys'" ref="clientKeysView" :logging-out="loggingOut" />
         <LogsView v-else-if="view === 'logs'" :key="navigation" :initial-state="initialState" :resume="resume" @remember="rememberLogs" @state-change="saveState('logs', $event)" @channel-health="showChannelHealth" />
         <AdminAuditLogsView v-else-if="view === 'audit-logs'" />
-        <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editProxyBinding" />
+        <SystemSettingsView v-else-if="view === 'system-config'" @edit-binding="editChannel" />
         <UsageReportsView v-if="reportState" v-show="view === 'usage-reports'" :active="view === 'usage-reports'" :initial-state="reportState" @state-change="saveState('usage-reports', $event)" @open-logs="showReportLogs" />
       </main>
     </div>

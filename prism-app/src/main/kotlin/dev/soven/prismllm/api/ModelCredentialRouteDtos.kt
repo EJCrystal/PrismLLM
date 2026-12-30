@@ -1,6 +1,7 @@
 package dev.soven.prismllm.api
 
 import dev.soven.prismllm.repo.ModelRouteCredentialMetadata
+import dev.soven.prismllm.repo.ModelRoutePreferredChannelMetadata
 import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
 import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import kotlinx.serialization.Serializable
@@ -37,6 +38,16 @@ data class ModelRouteCredentialResponse(
     val reason: String? = null,
     val routeWeight: Int = 100,
     val routeDisabled: Boolean = false,
+    val credentialState: String? = null,
+)
+
+@Serializable
+data class ModelRoutePreferredChannelResponse(
+    val channelId: String,
+    val channelName: String,
+    val enabled: Boolean,
+    val totalKeys: Int,
+    val reason: String? = null,
 )
 
 @Serializable
@@ -47,6 +58,7 @@ data class ModelRouteDetailResponse(
     val pinnedChannelId: String? = null,
     val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     val availableCredentials: List<ModelRouteCredentialResponse>,
+    val preferredChannels: List<ModelRoutePreferredChannelResponse> = emptyList(),
 )
 
 @Serializable
@@ -98,6 +110,15 @@ internal fun ModelRouteCredentialMetadata.toResponse() = ModelRouteCredentialRes
     reason = reason,
     routeWeight = routeWeight,
     routeDisabled = routeDisabled,
+    credentialState = credentialState,
+)
+
+internal fun ModelRoutePreferredChannelMetadata.toResponse() = ModelRoutePreferredChannelResponse(
+    channelId = channelId,
+    channelName = channelName,
+    enabled = enabled,
+    totalKeys = totalKeys,
+    reason = reason,
 )
 
 internal fun ModelRouteCredentialMetadata.toAccessResponse() = ModelRouteAccessEntryResponse(

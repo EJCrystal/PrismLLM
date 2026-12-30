@@ -33,7 +33,7 @@ const ChannelKeyRateLimitModal = defineAsyncComponent(() => import('./ChannelKey
 const ChannelQuotaModal = defineAsyncComponent(() => import('./ChannelQuotaModal.vue'))
 const ChannelOccupancyModal = defineAsyncComponent(() => import('./ChannelOccupancyModal.vue'))
 const ChannelHealthModal = defineAsyncComponent(() => import('./ChannelHealthModal.vue'))
-import type { ChannelEgressProxy, ProxyBinding } from '../types/api'
+import type { ChannelEgressProxy, ModelRouteEditTarget, ProxyBinding } from '../types/api'
 import { cooldownSummaryText } from '../utils/cooldown'
 import TablePlaceholder from './TablePlaceholder.vue'
 import TableColumnSettings from './TableColumnSettings.vue'
@@ -126,7 +126,7 @@ function beforeUnload(event: BeforeUnloadEvent): void {
 }
 defineExpose({ canLeave })
 
-const props = defineProps<{ pendingBinding?: ProxyBinding | null; initialHealthId?: string }>()
+const props = defineProps<{ pendingBinding?: ProxyBinding | ModelRouteEditTarget | null; initialHealthId?: string }>()
 let pendingHealthId = props.initialHealthId
 const emit = defineEmits<{ 'binding-opened': []; 'health-logs': [query: HealthLogFilter] }>()
 const channels = ref<Channel[]>([])
@@ -1085,6 +1085,27 @@ async function toggleChannelEnabled(channel: Channel): Promise<void> {
 
 type VersionObserver = (version: string | null) => void
 
+function openBinding(binding: ProxyBinding | ModelRouteEditTarget) {
+  emit('binding-opened')
+  if (showForm.value) return
+  const channel = channels.value.find(item => item.id === binding.channelId)
+  if (!channel) {
+    notify('关联提供商已删除', 'warning')
+    return
+  }
+  if (binding.keyId != null && !channel.keys?.some(key => key.id === binding.keyId)) {
+    notify('section' in binding ? '关联密钥已不存在，请刷新模型路由' : '关联密钥已不存在，请刷新代理池', 'warning')
+    return
+  }
+  const section = 'section' in binding ? binding.section : 'keys'
+  openEdit(channel, binding.keyId)
+  if (section === 'keys' && binding.keyId && selectedChannelKey.value) {
+    focusChannelKeyInForm(selectedChannelKey.value)
+  } else {
+    focusFormSection(section)
+  }
+}
+
 async function loadChannels(request: number, onProviderVersion?: VersionObserver, forceHealth = false): Promise<void> {
   loading.value = true
   error.value = ''
@@ -1097,17 +1118,7 @@ async function loadChannels(request: number, onProviderVersion?: VersionObserver
       if (!healthTarget.value) notify('关联提供商已删除', 'warning')
       pendingHealthId = undefined
     }
-    const binding = props.pendingBinding
-    if (binding && !listDisposed) {
-      emit('binding-opened')
-      const channel = channels.value.find(item => item.id === binding.channelId)
-      if (!channel?.keys.some(key => key.id === binding.keyId)) {
-        notify('关联密钥已不存在，请刷新代理池', 'warning')
-      } else if (!showForm.value) {
-        openEdit(channel, binding.keyId)
-        activeFormSection.value = 'keys'
-      }
-    }
+    if (props.pendingBinding && !listDisposed) openBinding(props.pendingBinding)
     // 关闭自动刷新时相对时间不会自动推进；数据加载后校准，避免“x 分钟前”停留在旧时钟。
     relativeNow.value = Date.now()
     void loadHealth(forceHealth)

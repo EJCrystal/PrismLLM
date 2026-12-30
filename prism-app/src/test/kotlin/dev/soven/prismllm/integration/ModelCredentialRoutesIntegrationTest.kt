@@ -244,6 +244,9 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             assertEquals("0", routes().single().jsonObject["availableCount"]!!.jsonPrimitive.content)
             val disabledPool = detail().payload()
             assertEquals(channel.id, disabledPool["pinnedChannelId"]!!.jsonPrimitive.content)
+            val disabledChannel = disabledPool["preferredChannels"]!!.jsonArray.single().jsonObject
+            assertFalse(disabledChannel["enabled"]!!.jsonPrimitive.boolean)
+            assertEquals("channel_disabled", disabledChannel["reason"]!!.jsonPrimitive.content)
             assertEquals("channel_disabled", disabledPool["availableCredentials"]!!.jsonArray.single().jsonObject["reason"]!!.jsonPrimitive.content)
             assertTrue(app.modelCatalog.findCandidates(model, GatewayProtocol.RESPONSES).isEmpty())
             assertEquals(HttpStatusCode.BadRequest, client.savePin(model, channel.id, 1, cookie, csrf).status)
@@ -259,8 +262,39 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             val saved = cleared.payload()
             assertEquals("2", saved["revision"]!!.jsonPrimitive.content)
             assertTrue(saved["pinnedChannelId"].let { it == null || it == JsonNull })
+            assertTrue(saved["preferredChannels"]!!.jsonArray.isEmpty())
             assertTrue(routes().isEmpty())
             assertEquals(HttpStatusCode.NotFound, detail().status)
+        }
+    }
+
+    @Test
+    fun preferredChannelsExplainMissingCandidatesWithoutAddingKeysToThePool() = runBlocking {
+        val model = "pool/missing-candidates"
+        val unmapped = routeChannel("unmapped", "pool/other")
+        val noKeys = app.channelRepository.create(
+            name = "no-keys", baseUrl = fake.baseUrl, authType = "bearer", enabled = true,
+            keys = emptyList(), modelMappings = mappingsOf(model),
+        )
+        val noGrant = routeChannel("no-grant", model, keyModels = emptyList())
+        val fallback = routeChannel("fallback", model)
+        pinModelChannels(model, unmapped, noKeys, noGrant)
+        testApplication {
+            application { app.install(this) }
+            val (cookie, _) = client.loginAdmin()
+            val detail = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            val preferred = detail["preferredChannels"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf(unmapped.name, noKeys.name, noGrant.name), preferred.map { it["channelName"]!!.jsonPrimitive.content })
+            assertTrue(preferred.all { it["enabled"]!!.jsonPrimitive.boolean })
+            assertEquals(listOf(1, 0, 1), preferred.map { it["totalKeys"]!!.jsonPrimitive.content.toInt() })
+            assertEquals(
+                listOf("model_unmapped", "credential_missing", "model_unsupported"),
+                preferred.map { it["reason"]!!.jsonPrimitive.content },
+            )
+            assertEquals(fallback.id, detail["availableCredentials"]!!.jsonArray.single().jsonObject["channelId"]!!.jsonPrimitive.content)
         }
     }
 
@@ -306,11 +340,14 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
             }
             assertEquals(HttpStatusCode.OK, detailResponse.status, detailResponse.bodyAsText())
             val detail = detailResponse.payload()
-            val selectableByChannel = detail["availableCredentials"]!!.jsonArray
-                .map { it.jsonObject }
-                .associate { entry ->
-                    entry["channelId"]!!.jsonPrimitive.content to entry["selectable"]!!.jsonPrimitive.boolean
-                }
+            val entries = detail["availableCredentials"]!!.jsonArray.map { it.jsonObject }
+                .associateBy { it["channelId"]!!.jsonPrimitive.content }
+            val states = entries.mapValues { it.value["credentialState"]!!.jsonPrimitive.content }
+            assertEquals("ACTIVE", states[active.id])
+            assertEquals("MANUAL_DISABLED", states[manuallyDisabled.id])
+            assertEquals("AUTO_PERMANENT", states[permanentlyDisabled.id])
+            for (channel in deadlines.keys) assertEquals("AUTO_TEMPORARY", states[channel.id])
+            val selectableByChannel = entries.mapValues { it.value["selectable"]!!.jsonPrimitive.boolean }
             val expectedRoutableChannels = setOf(active.id, expired.id, expiredProbe.id)
             assertEquals(8, selectableByChannel.size)
             assertEquals(expectedRoutableChannels, selectableByChannel.filterValues { it }.keys)
@@ -388,6 +425,9 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
                 listOf(third.id, first.id, second.id),
                 detail["preferredChannelIds"]!!.jsonArray.map { it.jsonPrimitive.content },
             )
+            val preferred = detail["preferredChannels"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf(third.id, first.id, second.id), preferred.map { it["channelId"]!!.jsonPrimitive.content })
+            assertTrue(preferred.all { it["reason"] == null || it["reason"] == JsonNull })
             assertEquals(third.id, detail["pinnedChannelId"]!!.jsonPrimitive.content)
             assertEquals("1", detail["revision"]!!.jsonPrimitive.content)
             assertNotEquals(fingerprint, detail["effectiveRevision"]!!.jsonPrimitive.content)
@@ -405,6 +445,17 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
                 item["preferredChannelIds"]!!.jsonArray.map { it.jsonPrimitive.content },
             )
             assertEquals(third.id, item["pinnedChannelId"]!!.jsonPrimitive.content)
+
+            updateKeyState(third, ChannelKeyState.MANUAL_DISABLED)
+            val unavailable = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals(detail["preferredChannels"], unavailable["preferredChannels"])
+            val disabledKey = unavailable["availableCredentials"]!!.jsonArray.map { it.jsonObject }
+                .single { it["channelId"]!!.jsonPrimitive.content == third.id }
+            assertEquals("credential_disabled", disabledKey["reason"]!!.jsonPrimitive.content)
+            assertEquals("MANUAL_DISABLED", disabledKey["credentialState"]!!.jsonPrimitive.content)
 
             val legacy = client.savePin(model, first.id, 1, cookie, csrf)
             assertEquals(HttpStatusCode.OK, legacy.status, legacy.bodyAsText())

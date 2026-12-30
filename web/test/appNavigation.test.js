@@ -37,6 +37,22 @@ const makeFixture = () => ({
   pendingPut: null,
   puts: [],
 })
+function routingFixture() {
+  const fixture = makeFixture()
+  fixture.detail.preferredChannelIds = [entryB.channelId]
+  fixture.detail.preferredChannels = [{ channelId: entryB.channelId, channelName: entryB.channelName, enabled: true, totalKeys: 2 }]
+  fixture.detail.availableCredentials[1] = {
+    ...entryB, selectable: false, reason: 'credential_disabled', credentialState: 'MANUAL_DISABLED', routeDisabled: false,
+  }
+  fixture.channels = [{
+    id: entryB.channelId, name: entryB.channelName, enabled: true, baseUrl: 'https://provider.example/v1', protocols: ['responses'],
+    keys: [
+      { id: 'another-key', name: '无关密钥', state: 'ACTIVE', models: ['unrelated-model'] },
+      { id: entryB.credentialId, name: entryB.credentialName, state: 'MANUAL_DISABLED', models: entryB.upstreamModels },
+    ],
+  }]
+  return fixture
+}
 function createFetch(fixture) {
   return async (input, init = {}) => {
     const url = new URL(String(input), window.location.origin)
@@ -49,7 +65,12 @@ function createFetch(fixture) {
       if (fixture.pendingLogout) return new Promise(resolve => { fixture.pendingLogout.resolve = () => resolve(new Response('null')) })
       return new Response('null')
     }
-    if (url.pathname === '/admin/api/model-routes' && method === 'GET') return new Response(JSON.stringify({ items: clone(fixture.list), total: 1, offset: 0, limit: 100 }))
+    if (method !== 'GET' && url.pathname.startsWith('/admin/api/channels')) fixture.puts.push(url.pathname)
+    if (url.pathname === '/admin/api/channels' && method === 'GET') return Response.json(fixture.channels)
+    if (url.pathname === '/admin/api/channel-health') return Response.json({ channels: [] })
+    if (url.pathname === '/admin/api/occupancy') return Response.json({ channels: [], clientKeys: [] })
+    if (['/admin/api/quota-providers', '/admin/api/egress-proxies', '/admin/api/model-prices', '/admin/api/model-default-prices'].includes(url.pathname)) return Response.json([])
+    if (url.pathname === '/admin/api/model-routes' && method === 'GET') return new Response(JSON.stringify({ items: clone(fixture.list), total: fixture.list.length, offset: 0, limit: 100 }))
     if (url.pathname === '/admin/api/model-routes/detail' && method === 'GET') return new Response(JSON.stringify(clone(fixture.detail)))
     if (url.pathname === '/admin/api/model-routes' && method === 'PUT') {
       const body = JSON.parse(init.body)
@@ -87,14 +108,16 @@ describe('App navigation protects model route pin drafts', () => {
   let confirmResult
   let confirmCalls
   let channelsCanLeave = true
+  let editor
   const button = (scope, label) => {
     const found = [...scope.querySelectorAll('button')].find(node => text(node) === label)
     assert.ok(found, 'Expected button ' + label)
     return found
   }
-  async function mount(url = '/', signedOut = false) {
+  async function mount(url = '/', signedOut = false, data = makeFixture()) {
     window.history.replaceState(null, '', url)
-    fixture = makeFixture()
+    fixture = data
+    editor = null
     fixture.signedOut = signedOut
     confirmResult = false
     confirmCalls = []
@@ -188,14 +211,118 @@ describe('App navigation protects model route pin drafts', () => {
     select.value = 'channel-a'
     select.dispatchEvent(new Event('change', { bubbles: true }))
   }
+
+  it('路由诊断打开指定密钥，离开保护生效，返回时只恢复一次原模型', async () => {
+    await mount('/#model-routes', false, routingFixture())
+    button(host, '管理密钥').click()
+    await settle()
+    assert.equal(window.location.hash, '#channels')
+    assert.doesNotMatch(JSON.stringify(window.history.state), /channel-b|key-b|vendor/)
+    assert.equal(editor.editingId.value, entryB.channelId)
+    assert.equal(editor.activeFormSection.value, 'keys')
+    assert.equal(editor.selectedChannelKey.value.id, entryB.credentialId)
+    assert.equal(editor.expandedChannelKeyId.value, editor.selectedChannelKey.value.localId)
+    assert.equal(editor.selectedChannelKey.value.state, 'MANUAL_DISABLED')
+    assert.equal(editor.isFormDirty.value, false)
+    editor.form.name = '尚未保存'
+    button(host.querySelector('nav'), '模型路由').click()
+    await settle()
+    assert.equal(window.location.hash, '#channels')
+    assert.match(confirmCalls[0], /渠道配置尚未保存/)
+
+    confirmResult = true
+    fixture.list.unshift({ ...fixture.list[0], modelId: 'new-first-model' })
+    const returned = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+    window.history.back()
+    await returned
+    await settle()
+    assert.equal(window.location.hash, '#model-routes')
+    assert.equal(text(host.querySelector('.route-model-item.selected .route-model-name')), modelId)
+    button(host.querySelector('nav'), '提供商').click()
+    await settle()
+    assert.equal(editor.showForm.value, false)
+    button(host.querySelector('nav'), '模型路由').click()
+    await settle()
+    assert.equal(text(host.querySelector('.route-model-item.selected .route-model-name')), 'new-first-model')
+    assert.deepEqual(fixture.puts, [])
+  })
+
+  it('取消放弃首选渠道草稿后，普通导航不会误开密钥', async () => {
+    await mount('/#model-routes', false, routingFixture())
+    const select = host.querySelector('select[aria-label="第二优先渠道"]')
+    select.value = entryA.channelId
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    button(host, '管理密钥').click()
+    await settle()
+    assert.equal(window.location.hash, '#model-routes')
+    assert.equal(select.value, entryA.channelId)
+    assert.match(confirmCalls[0], /首选渠道尚未保存/)
+    confirmResult = true
+    button(host.querySelector('nav'), '提供商').click()
+    await settle()
+    assert.equal(editor.showForm.value, false)
+  })
+
+  it('诊断关联的密钥已移除时避免打开同渠道首把密钥', async () => {
+    const data = routingFixture()
+    data.channels[0].keys.pop()
+    await mount('/#model-routes', false, data)
+    button(host, '管理密钥').click()
+    await settle()
+    assert.equal(editor.showForm.value, false)
+    assert.equal(editor.editingId.value, null)
+    assert.equal(editor.props.pendingBinding, null)
+  })
+
+  it('退出登录后不再恢复上次诊断的模型', async () => {
+    await mount('/#model-routes', false, routingFixture())
+    button(host, '管理密钥').click()
+    await settle()
+    button(host, '退出登录').click()
+    await settle()
+    fixture.list.unshift({ ...fixture.list[0], modelId: 'first-after-login' })
+    button(host, '登录').click()
+    await settle()
+    button(host.querySelector('nav'), '模型路由').click()
+    await settle()
+    assert.equal(text(host.querySelector('.route-model-item.selected .route-model-name')), 'first-after-login')
+  })
+
+  it('路由的渠道停用操作进入路由分区，代理池入口仍定位密钥', async () => {
+    const data = routingFixture()
+    data.detail.preferredChannels[0].reason = 'channel_disabled'
+    data.detail.preferredChannels[0].enabled = false
+    data.channels[0].enabled = false
+    await mount('/#model-routes', false, data)
+    button(host, '管理渠道').click()
+    await settle()
+    assert.equal(editor.activeFormSection.value, 'routing')
+    assert.equal(editor.form.enabled, false)
+    button(host.querySelector('nav'), '系统配置').click()
+    await settle()
+    button(host, '编辑代理绑定').click()
+    await settle()
+    assert.equal(editor.activeFormSection.value, 'keys')
+    assert.equal(editor.selectedChannelKey.value.id, entryB.credentialId)
+  })
   before(async () => {
     server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, envFile: false, cacheDir: join(tmpdir(), 'prism-app-navigation-tests'), plugins: [vue()], optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, proxy: {} }, appType: 'custom' })
     const icon = await loadClientComponent(server, 'Icon')
     const inert = { render: () => h('div') }
     routeComponent = await loadClientComponent(server, 'ModelRoutesView', { Icon: icon })
+    const channels = (await server.ssrLoadModule('/src/components/ChannelsView.vue')).default
     const channelsStub = {
+      ...channels,
       render: () => h('div'),
-      setup(_, { expose }) { expose({ canLeave: () => channelsCanLeave }) },
+      setup(props, context) {
+        if (!fixture.channels) {
+          context.expose({ canLeave: () => channelsCanLeave })
+          return
+        }
+        editor = channels.setup(props, context)
+        return editor
+      },
     }
     const liveRoutingStub = { render: () => h('div', { class: 'test-live-routing' }) }
     const components = {
@@ -217,7 +344,9 @@ describe('App navigation protects model route pin drafts', () => {
       },
       UsageReportsView: inert,
       AdminAuditLogsView: inert,
-      SystemSettingsView: inert,
+      SystemSettingsView: { setup: (_, { emit }) => () => h('button', {
+        onClick: () => emit('edit-binding', { channelId: entryB.channelId, keyId: entryB.credentialId }),
+      }, '编辑代理绑定') },
       AccountSettingsModal: inert,
       ThemeToggle: inert,
       InfoPopover: inert,
