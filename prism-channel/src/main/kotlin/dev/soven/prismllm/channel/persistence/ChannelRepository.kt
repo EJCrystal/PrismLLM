@@ -389,8 +389,9 @@ class ChannelRepository(
         credential: EncryptedCredential? = null,
         clearCredential: Boolean = false,
     ): ChannelRecord? = suspendTransaction(database) {
-        val locked = channelRows().andWhere { Channels.id eq id }.forUpdate().singleOrNull()
-            ?: return@suspendTransaction null
+        val locked = Channels.select(channelReadColumns)
+            .where { (Channels.id eq id) and Channels.isCustom() }
+            .forUpdate().singleOrNull() ?: return@suspendTransaction null
         val channel = toRecordWithRelations(locked)
         val now = System.currentTimeMillis()
         val changed = channel.quotaChanged(settings, credential, clearCredential)
