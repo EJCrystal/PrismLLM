@@ -60,7 +60,7 @@ describe('提供商和日志实时刷新', () => {
     }
   })
 
-  it('审计筛选失败后旧游标失效，重试从新条件的首页读取', async () => {
+  it('审计筛选失败时保留上次成功的条件和记录，冻结翻页且重试新条件首页', async () => {
     const state = await setup(audit)
     const requests = []
     api.listAuditLogs = async options => {
@@ -71,15 +71,37 @@ describe('提供商和日志实时刷新', () => {
     }
     await state.load()
     assert.equal(state.hasMore.value, true)
+    const previous = state.logs.value
+    state.toggleEntryDetails(94)
     state.filterDraft.value.actor = 'other'
     await state.applyFilters()
-    assert.deepEqual(state.logs.value, [])
+    assert.equal(state.logs.value, previous)
+    assert.equal(state.isEntryExpanded(94), true)
+    assert.equal(state.appliedFilters.value.actor, undefined)
     assert.equal(await state.loadMore(), false)
     await state.refresh()
     assert.equal(requests.length, 3)
     assert.equal(requests[2].actor, 'other')
     assert.equal(requests[2].beforeId, undefined)
+    assert.equal(state.appliedFilters.value.actor, 'other')
+    assert.equal(state.isEntryExpanded(94), false)
     assert.deepEqual(state.logs.value.map(item => item.id), [110, 105])
+  })
+
+  it('连续筛选审计时只提交最后一次成功的首页，旧请求完成后不覆盖新页', async () => {
+    const state = await setup(audit)
+    const older = Promise.withResolvers()
+    api.listAuditLogs = async ({ actor }) => actor === 'older' ? older.promise : [{ id: 3 }]
+    const first = state.changeFilters({ actor: 'older' })
+    await state.changeFilters({ actor: 'latest' })
+    older.resolve([{ id: 2 }])
+    await first
+    assert.equal(state.appliedFilters.value.actor, 'latest')
+    assert.deepEqual(state.logs.value, [{ id: 3 }])
+    api.listAuditLogs = async () => { throw new Error('offline') }
+    await state.refresh()
+    assert.equal(state.appliedFilters.value.actor, 'latest')
+    assert.deepEqual(state.logs.value, [{ id: 3 }])
   })
 
   it('合并连续日志事件并在五秒后保留尾部刷新，手动刷新跳过缓存', async t => {

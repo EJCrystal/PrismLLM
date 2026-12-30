@@ -207,10 +207,91 @@ describe('usage reports layout and contracts', () => {
         state.exactRange.value = { ...exact }
         state.rangeDraft.value = { from: '2026-11-06T09:05', to: '2026-11-06T10:15', [boundary]: input }
         state.onRangeInput(boundary)
-        assert.deepEqual(state.currentRange(), { ...exact, [boundary]: new Date(input).getTime() })
+        assert.deepEqual(state.exactRange.value, { ...exact, [boundary]: new Date(input).getTime() })
       })
     })
   }
+
+  it('切换预设后共享链接、筛选、日志和下钻均沿用本次查询的毫秒区间', async t => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    const events = []
+    const logs = []
+    let state
+    await render(report(), value => { state = value }, {
+      initialState: { timezoneOffsetMinutes: '0' },
+      onStateChange: value => events.push(value), onOpenLogs: value => logs.push(value),
+    })
+    let now = Date.UTC(2026, 0, 5, 10, 15, 42, 456)
+    t.mock.method(Date, 'now', () => now)
+    const query = t.mock.method(api, 'getUsageReport', async ({ from, to }) => ({ ...report(), from, to, granularity: 'hour' }))
+    state.rangeDraft.value.to = ''
+    state.onRangeInput('to')
+    await state.load()
+    assert.ok(state.rangeError.value)
+    assert.equal(query.mock.callCount(), 0)
+
+    const range = { from: now - 86_400_000, to: now }
+    const pending = state.selectPreset('last24h')
+    assert.deepEqual(state.exactRange.value, range)
+    assert.deepEqual(state.rangeDraft.value, { from: '2026-01-04T10:15', to: '2026-01-05T10:15' })
+    assert.equal(state.rangeError.value, '')
+    await pending
+    assert.equal(events[0].to, String(range.to))
+    now += 120_000
+    state.filters.value.protocol = 'gemini'
+    await state.load()
+    assert.deepEqual(query.mock.calls[2].arguments[0], { ...query.mock.calls[0].arguments[0], protocol: 'gemini' })
+    assert.deepEqual(events.at(-1), { ...events[0], protocol: 'gemini' })
+    state.openLogs('chat_failed')
+    assert.equal(logs[0].from, range.from)
+    assert.equal(logs[0].to, range.to + 1)
+
+    state.chartIndex.value = 0
+    state.selectChartBucket()
+    await flush()
+    assert.equal(events.at(-1).preset, '')
+    assert.equal(events.at(-1).from, String(range.from))
+    assert.equal(events.at(-1).to, String(Date.UTC(2026, 0, 4, 11) - 1))
+    assert.equal(state.rangeDraft.value.to, '2026-01-04T10:59')
+  })
+
+  it('预设并发与失败保持已发布链接，重试复用失败区间，主动刷新才滚动', async t => {
+    const { api } = await server.ssrLoadModule('/src/api.ts')
+    t.mock.method(api, 'listChannels', async () => [])
+    t.mock.method(api, 'listClientKeys', async () => [])
+    const events = []
+    let state
+    await render(report(), value => { state = value }, {
+      initialState: { from: '1000', to: '2000', preset: 'last7d', timezoneOffsetMinutes: '0' },
+      onStateChange: value => events.push(value),
+    })
+    let now = Date.UTC(2026, 0, 5, 10, 15, 42, 456)
+    t.mock.method(Date, 'now', () => now)
+    const query = t.mock.method(api, 'getUsageReport', async ({ from, to }) => ({ ...report(), from, to }))
+    await state.load()
+    assert.equal(events[0].to, '2000')
+    const slow = Promise.withResolvers()
+    query.mock.mockImplementationOnce(() => slow.promise)
+    const oldRequest = state.selectPreset('today')
+    query.mock.mockImplementationOnce(async () => { throw new Error('查询失败') })
+    await state.selectPreset('last30d')
+    slow.resolve(report())
+    await oldRequest
+    assert.equal(state.report.value.to, 2000)
+    assert.equal(state.reportIsCurrent.value, false)
+    assert.equal(state.error.value, '查询失败')
+    assert.equal(events.length, 1)
+    const failedRange = { from: now - 30 * 86_400_000, to: now }
+    assert.deepEqual(state.exactRange.value, failedRange)
+    now += 30_000
+    await state.load()
+    assert.equal(events[1].to, String(failedRange.to))
+    assert.deepEqual(state.exactRange.value, failedRange)
+    assert.equal(state.reportIsCurrent.value, true)
+    await state.refresh()
+    assert.equal(events[2].to, String(now))
+    assert.equal(state.rangeDraft.value.to, '2026-01-05T10:16')
+  })
 
   it('preserves the unedited preset boundary and only invalidates a cleared input', async () => {
     await render(report(), state => {
@@ -218,14 +299,14 @@ describe('usage reports layout and contracts', () => {
       state.rangeDraft.value.to = '2026-11-12T12:00'
       state.onRangeInput('to')
       assert.equal(state.preset.value, '')
-      assert.deepEqual(state.currentRange(), { ...exact, to: new Date('2026-11-12T12:00').getTime() })
+      assert.deepEqual(state.exactRange.value, { ...exact, to: new Date('2026-11-12T12:00').getTime() })
       state.rangeDraft.value.to = ''
       state.onRangeInput('to')
-      assert.equal(state.currentRange().from, exact.from)
-      assert.ok(Number.isNaN(state.currentRange().to))
+      assert.equal(state.exactRange.value.from, exact.from)
+      assert.ok(Number.isNaN(state.exactRange.value.to))
       state.rangeDraft.value.to = '2026-11-12T13:00'
       state.onRangeInput('to')
-      assert.deepEqual(state.currentRange(), { ...exact, to: new Date('2026-11-12T13:00').getTime() })
+      assert.deepEqual(state.exactRange.value, { ...exact, to: new Date('2026-11-12T13:00').getTime() })
     })
   })
 

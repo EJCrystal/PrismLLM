@@ -178,9 +178,7 @@ function restoreReportState(state: Record<string, string>) {
   const validRange = !!state.from && !!state.to && Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && to < Date.UTC(9999, 11, 31) &&
     !validateUsageReportRange(from, to)
   preset.value = USAGE_REPORT_PRESETS.find(p => p.id === state.preset)?.id ?? (validRange ? '' : 'last7d')
-  exactRange.value = validRange ? { from, to } : currentRange()
-  rangeDraft.value = createRangeDraft(exactRange.value)
-  rangeError.value = ''
+  applyRange(validRange ? { from, to } : presetRange(preset.value))
   filters.value = {
     clientKeyId: state.clientKeyId || '', channelId: state.channelId || '', model: state.model || '',
     protocol: protocolOptions.find(item => item.value === state.protocol)?.value || '',
@@ -196,9 +194,9 @@ watch([() => props.active, () => props.initialState], ([active, state], [wasActi
   // 裸 #usage-reports 传入空对象，仍须恢复默认时间、筛选与分组。
   if (state && Object.entries(reportState.value).some(([key, value]) => value !== (state[key] ?? ''))) {
     restoreReportState(state)
-    if (loadedScope.value !== reportScope.value || requests.hasActive() || error.value) load({ range: exactRange.value })
+    if (loadedScope.value !== reportScope.value || requests.hasActive() || error.value) load()
   } else if (!report.value && !requests.hasActive()) {
-    load({ range: exactRange.value })
+    load()
   } else if (!wasActive && reportIsCurrent.value) {
     emit('state-change', reportState.value)
   }
@@ -224,7 +222,7 @@ async function showCostTrend(row: UsageGroup) {
   trendMetric.value = 'cost'
   if (filters.value[key] !== row.id) {
     filters.value[key] = row.id
-    await load({ range: exactRange.value })
+    await load()
   }
   if (props.active && reportIsCurrent.value) trendPanel.value?.scrollIntoView({ block: 'start' })
 }
@@ -386,9 +384,6 @@ function selectChartBucket(): void {
   const range = { from: bucket.from, to: bucket.to - 1 }
   if (range.from === exactRange.value.from && range.to === exactRange.value.to) return
   preset.value = ''
-  exactRange.value = range
-  rangeDraft.value = createRangeDraft(range)
-  rangeError.value = ''
   load({ range })
 }
 watch([trendRows, trendMetric], () => { chartIndex.value = null })
@@ -540,26 +535,32 @@ function createRangeDraft({ from, to }: ExactRange): RangeDraft {
   }
 }
 
-function currentRange(): { from: number; to: number } {
-  // 预设使用毫秒精度，避免 datetime-local 截断到分钟而漏掉最后一分钟。
-  if (preset.value) return usageReportPresetRange(preset.value, Date.now(), timezoneOffsetMinutes.value)
-  return exactRange.value
+function applyRange(range: ExactRange) {
+  exactRange.value = range
+  rangeDraft.value = createRangeDraft(range)
+  rangeError.value = ''
+}
+
+// 预设只在显式选择或刷新时滚动。筛选、重试、历史恢复都复用毫秒区间。
+function presetRange(id: string): ExactRange {
+  return usageReportPresetRange(id, Date.now(), timezoneOffsetMinutes.value)
 }
 
 function selectPreset(presetId: string) {
   preset.value = presetId
-  load()
+  return load({ range: presetRange(presetId) })
 }
 
 function changeTimezone(value: string) {
   timezoneOffsetMinutes.value = Number(value)
-  if (!preset.value) rangeDraft.value = createRangeDraft(exactRange.value)
+  if (preset.value === 'today' || preset.value === 'yesterday') return selectPreset(preset.value)
+  rangeDraft.value = createRangeDraft(exactRange.value)
   return load()
 }
 
 function refresh() {
   loadFilters()
-  load({ quiet: true })
+  return load({ quiet: true, range: preset.value ? presetRange(preset.value) : undefined })
 }
 
 function onRangeInput(boundary: keyof ExactRange) {
@@ -568,25 +569,18 @@ function onRangeInput(boundary: keyof ExactRange) {
   exactRange.value = { ...exactRange.value, [boundary]: fromDatetimeLocalValue(rangeDraft.value[boundary], timezoneOffsetMinutes.value) }
 }
 
-function onRangeChange() {
-  const { from, to } = currentRange()
-  const message = validateUsageReportRange(from, to)
-  rangeError.value = message
-  if (!message) load()
-}
-
-async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRange | null } = {}): Promise<void> {
+async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRange } = {}): Promise<void> {
+  if (range) applyRange(range)
   maxDatetimeLocal.value = toDatetimeLocalValue(Date.now(), true, timezoneOffsetMinutes.value)
-  const { from, to } = range ?? currentRange()
-  const message = validateUsageReportRange(from, to)
-  rangeError.value = message
-  if (message) {
+  const { from, to } = exactRange.value
+  rangeError.value = validateUsageReportRange(from, to)
+  if (rangeError.value) {
+    requests.invalidate()
+    comparisonRequests.invalidate()
     loading.value = false
     refreshing.value = false
     return
   }
-  exactRange.value = { from, to }
-  if (preset.value) rangeDraft.value = createRangeDraft(exactRange.value)
   if (quiet) refreshing.value = true
   else loading.value = true
   error.value = ''
@@ -604,13 +598,13 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
         ...queryFilters,
       })
     })
-    if (!result.isLatest) return
+    if (!result.isLatest || scope !== reportScope.value) return
     report.value = result.value
     loadedOffset.value = queryFilters.timezoneOffsetMinutes
     showAllErrors.value = false
     loadedScope.value = scope
     loadedFilterSummary.value = filterSummary
-    if (props.active && scope === reportScope.value) emit('state-change', reportState.value)
+    if (props.active) emit('state-change', reportState.value)
     previousReport.value = null
     void comparisonRequests.run(async () => api.getUsageReport({
       summaryOnly: true,
@@ -622,7 +616,7 @@ async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRa
     })
   } catch (cause) {
     const isLatest = !(cause instanceof Error && 'isLatest' in cause) || Boolean(cause.isLatest)
-    if (isLatest) error.value = errorMessage(cause)
+    if (isLatest && scope === reportScope.value) error.value = errorMessage(cause)
   } finally {
     if (!requests.hasActive()) {
       loading.value = false
@@ -663,7 +657,7 @@ function exportCsv() {
 onMounted(() => {
   if (!props.active) return
   loadFilters()
-  load({ range: exactRange.value })
+  load()
 })
 onBeforeUnmount(() => {
   requests.invalidate()
@@ -708,12 +702,12 @@ onBeforeUnmount(() => {
         <FilterSelect label="账单时区" :model-value="String(timezoneOffsetMinutes)" :options="timezoneOptions" :clearable="false" searchable @update:model-value="changeTimezone" />
         <label class="report-range-field">
           <span>开始</span>
-          <input v-model="rangeDraft.from" type="datetime-local" step="60" :max="rangeDraft.to" @input="onRangeInput('from')" @change="onRangeChange" />
+          <input v-model="rangeDraft.from" type="datetime-local" step="60" :max="rangeDraft.to" @input="onRangeInput('from')" @change="load()" />
         </label>
         <span class="report-range-sep">—</span>
         <label class="report-range-field">
           <span>结束</span>
-          <input v-model="rangeDraft.to" type="datetime-local" step="60" :min="rangeDraft.from" :max="maxDatetimeLocal" @input="onRangeInput('to')" @change="onRangeChange" />
+          <input v-model="rangeDraft.to" type="datetime-local" step="60" :min="rangeDraft.from" :max="maxDatetimeLocal" @input="onRangeInput('to')" @change="load()" />
         </label>
       </div>
       <div class="report-range-hint">
