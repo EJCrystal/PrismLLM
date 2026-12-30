@@ -4,6 +4,7 @@ import dev.soven.prismllm.api.syncUpstreamModelsOnce
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelModelsChangedException
+import dev.soven.prismllm.channel.persistence.ChannelKeyUpdate
 import dev.soven.prismllm.channel.persistence.NewChannelKey
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.client.request.header
@@ -17,6 +18,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -33,6 +36,36 @@ import kotlin.test.assertTrue
 @Tag("shard-4")
 @Tag("channel")
 class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
+    @Test
+    fun concurrentKeyOnlyUpdatesAdvanceChannelRevisionOnceWithoutMappingsOrProtocols() = runBlocking {
+        val repository = app.channelRepository
+        val channel = repository.create(
+            name = "key-only", baseUrl = fake.baseUrl, authType = "bearer", enabled = true,
+            keys = listOf(NewChannelKey("original", app.credentialCipher.encrypt("initial"), models = listOf("m1"))),
+            modelMappings = listOf(ChannelModelRecord("m1")),
+        )
+        val key = channel.keys.single()
+        val writes = listOf("first", "second").map { name ->
+            async {
+                try {
+                    repository.update(
+                        id = channel.id, name = channel.name, baseUrl = channel.baseUrl, enabled = true,
+                        authType = null, protocols = null, modelMappings = null,
+                        keys = listOf(ChannelKeyUpdate(id = key.id, name = name, models = key.models)),
+                        expectedModelMappingRevision = channel.modelMappingRevision,
+                    ) ?: error("channel missing")
+                } catch (_: ChannelModelsChangedException) {
+                    null
+                }
+            }
+        }.awaitAll()
+        val saved = writes.filterNotNull().single()
+        assertEquals(channel.modelMappingRevision + 1, saved.modelMappingRevision)
+        assertEquals(channel.modelMappings, saved.modelMappings)
+        assertEquals(channel.protocols, saved.protocols)
+        assertEquals(saved, repository.find(channel.id))
+    }
+
     @Test
     fun rejectsAmbiguousLastKeyRemovalAndHonorsVersionedDisable() = testApplication {
         application { app.install(this) }

@@ -271,8 +271,7 @@ class ChannelRepository(
         if (storedProtocols != null) require(storedProtocols.isNotEmpty()) { "channel requires at least one protocol" }
         val current = toRecord(existingChannel)
         val effectiveProtocols = storedProtocols ?: current.protocols
-        // 密钥池整表提交会更新各密钥的配置版本。将其与渠道设置、目录共用版本，避免旧表单撤销启停或丢失新增密钥。
-        val settingsChanged = keys != null || enabled != current.enabled || name != current.name || baseUrl != current.baseUrl ||
+        val channelChanged = enabled != current.enabled || name != current.name || baseUrl != current.baseUrl ||
             current.quotaChanged(quota, quotaCredential, clearQuotaCredential) ||
             effectiveProtocols != current.protocols || (authType != null && authType != current.authType) ||
             (protocolAuthTypes != null && protocolAuthTypes != current.protocolAuthTypes) ||
@@ -300,7 +299,16 @@ class ChannelRepository(
             saveLegacyProxies(id, egressProxies, creating = false)
         }
         val mappingsChanged = desiredMappings != null && saveModels(id, previousMappings.orEmpty(), desiredMappings, now)
-        updateLockedChannel(existingChannel, now, settingsChanged || mappingsChanged || imported?.changed == true) {
+        var advanceRevision = channelChanged || mappingsChanged || imported?.changed == true
+        if (keys != null) {
+            val updates = if (imported == null) keys else keys.map { key ->
+                imported.ids[key.egressProxyId]?.let { key.copy(egressProxyId = it) } ?: key
+            }
+            saveKeys(id, updates, now)
+            // 即使未提交协议和模型映射，保存密钥池也必须使其他管理员的旧表单失效。
+            advanceRevision = true
+        }
+        updateLockedChannel(existingChannel, now, changed = advanceRevision) {
             it[Channels.name] = name
             it[Channels.baseUrl] = baseUrl
             if (authType != null) it[Channels.authType] = authType
@@ -317,9 +325,6 @@ class ChannelRepository(
             if (quota != null) it[Channels.quotaSettings] = Json.encodeToString(quota)
             it.setQuotaCredential(quotaCredential, clearQuotaCredential)
         }
-        if (keys != null) saveKeys(id, keys.map { key ->
-            imported?.ids?.get(key.egressProxyId)?.let { key.copy(egressProxyId = it) } ?: key
-        }, now)
         Channels.selectAll().where { Channels.id eq id }.single().let(::toRecordWithRelations)
     }
 
