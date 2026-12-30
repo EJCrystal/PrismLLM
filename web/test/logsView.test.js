@@ -129,9 +129,16 @@ describe('request log hierarchy', () => {
       assert.equal(requests[0].logId, 42)
       assert.equal(requests[0].model, 'public')
       assert.equal(requests[0].q, 'error')
+      state.logs.value = [fixture({ id: 42 })]
+      state.hasMore.value = true
+      await state.loadMore()
+      assert.equal(requests[1].beforeId, 42)
+      assert.equal(requests[1].failedAttemptChannel, 'channel-a')
+      assert.equal(requests[1].attemptModel, 'vendor')
+      assert.equal(requests[1].attemptKeyId, 'provider-key')
       state.healthScope.value = null
       await state.applyFilters()
-      assert.equal(requests[1].failedAttemptChannel, undefined)
+      assert.equal(requests[2].failedAttemptChannel, undefined)
     })
   })
 

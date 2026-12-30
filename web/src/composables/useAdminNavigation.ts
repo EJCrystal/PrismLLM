@@ -2,18 +2,33 @@ import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 
 export type ViewState = Record<string, string>
 
-// 仅分享有长度约束的结构化筛选。自由文本、请求与密钥标识只在本页面的内存中恢复。
-const shareable = new Map<string, number>([
-  ['from', 16], ['to', 16], ['timezoneOffsetMinutes', 4], ['preset', 24], ['dimension', 24], ['trendMetric', 24],
-  ['outcome', 16], ['httpStatus', 12], ['protocol', 32], ['model', 200], ['upstreamModel', 200], ['errorCode', 100],
-  ['channelId', 36], ['failedAttemptChannel', 36], ['attemptModel', 200], ['attemptError', 200],
-])
-
-function sharedFilters(state: ViewState): ViewState {
-  return Object.fromEntries(Object.entries(state).filter(([key, value]) => {
-    const limit = shareable.get(key)
-    return limit && value && value.length <= limit && !/\p{Cc}/u.test(value)
-  }))
+// q、requestId、traceId、logId 和密钥标识仅存当前页面内存。链接中只写入通过校验的结构化筛选项。
+function sharedFilters(state: ViewState) {
+  const filters: ViewState = {}
+  function include(key: string, pattern: RegExp) {
+    const value = state[key]
+    if (value && pattern.test(value)) filters[key] = value
+  }
+  include('from', /^\d{1,16}$/)
+  include('to', /^\d{1,16}$/)
+  include('timezoneOffsetMinutes', /^-?\d{1,3}$/)
+  include('preset', /^(today|yesterday|last15m|last1h|last24h|last7d|last30d|custom|all)$/)
+  include('dimension', /^(clientKey|channel|model|channelKey|protocol|error)$/)
+  include('trendMetric', /^(requests|tokens|cost|rate)$/)
+  include('outcome', /^(success|recovered|failed|cancelled|other|abnormal)$/)
+  include('httpStatus', /^(2xx|4xx_5xx|[1-5]\d{2})$/)
+  include('protocol', /^(chat_completions|responses|messages|gemini)$/)
+  include('channelId', /^[a-zA-Z0-9_-]{1,36}$/)
+  include('failedAttemptChannel', /^[a-zA-Z0-9_-]{1,36}$/)
+  include('errorCode', /^[a-zA-Z0-9_.:-]{1,100}$/)
+  const modelName = /^[\p{L}\p{N}_.:@/+~-]{1,200}$/u
+  include('model', modelName)
+  include('upstreamModel', modelName)
+  if (filters.failedAttemptChannel) {
+    include('attemptModel', modelName)
+    include('attemptError', /^[a-zA-Z0-9_.:-]{1,200}$/)
+  }
+  return filters
 }
 
 /** 切页创建历史记录，页内修改只更新当前记录。 */

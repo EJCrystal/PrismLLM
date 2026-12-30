@@ -12,15 +12,19 @@ internal enum class Readiness(val description: String) {
 }
 
 internal suspend fun GatewayApplication.readiness(): Readiness {
-    // 数据库探测可能挂起。返回后再取一次停机和存储快照，数据库指标只反映实际探测结果。
-    val databaseReady = !shuttingDown && databaseFactory.ping()
-    val storageReady = durableWriteOutbox.storageReady
-    val stopping = shuttingDown
-    metrics.databaseReady(databaseReady && !stopping)
-    return when {
+    val reachable = !shuttingDown && databaseFactory.ping()
+    // 探测是挂起点，在它之后一次性采样。存储独立上报，数据库指标取同一快照中的实测值。
+    val snapshot = ReadinessSnapshot(shuttingDown, durableWriteOutbox.storageReady, reachable)
+    metrics.databaseReady(snapshot.databaseAvailable)
+    return snapshot.status
+}
+
+private class ReadinessSnapshot(stopping: Boolean, storageAvailable: Boolean, databaseReachable: Boolean) {
+    val databaseAvailable = databaseReachable && !stopping
+    val status = when {
         stopping -> Readiness.SHUTTING_DOWN
-        !storageReady -> Readiness.STORAGE_UNAVAILABLE
-        !databaseReady -> Readiness.DATABASE_UNAVAILABLE
+        !storageAvailable -> Readiness.STORAGE_UNAVAILABLE
+        !databaseAvailable -> Readiness.DATABASE_UNAVAILABLE
         else -> Readiness.READY
     }
 }

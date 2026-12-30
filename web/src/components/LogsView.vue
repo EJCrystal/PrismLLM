@@ -81,18 +81,26 @@ const reportFilters = ref({ clientKeyId: initial.filters.clientKeyId, upstreamMo
   protocol: initial.filters.protocol, errorCode: initial.filters.errorCode })
 const reportLabels = { clientKeyId: '调用方密钥', upstreamModel: '上游模型', protocol: '协议', errorCode: '错误码' }
 const hasReportFilters = computed(() => Object.values(reportFilters.value).some(Boolean))
-function healthAttemptFilters(scope: HealthLogFilter | null): RequestLogPageOptions {
-  if (!scope) return {}
-  return { failedAttemptChannel: scope.channelId, attemptError: scope.code, attemptKeyId: scope.keyId,
-    attemptModel: scope.model, logId: scope.logId }
-}
 const initialRange = props.healthFilter
   ? { from: props.healthFilter.from, to: props.healthFilter.to }
   : { from: initial.filters.from, to: initial.filters.to }
-const appliedFilters = ref<RequestLogPageOptions>({ ...initial.filters, ...initialRange, ...healthAttemptFilters(healthScope.value) })
+const appliedFilters = ref<RequestLogPageOptions>({ ...initial.filters, ...initialRange })
+// 失败尝试属于历史路径，不能由最终渠道和请求模型的筛选框覆盖。首页、翻页和链接共用同一查询。
+const pageQuery = computed<RequestLogPageOptions>(() => {
+  const attempt = healthScope.value
+  if (!attempt) return appliedFilters.value
+  return {
+    ...appliedFilters.value,
+    failedAttemptChannel: attempt.channelId,
+    attemptModel: attempt.model,
+    attemptKeyId: attempt.keyId,
+    attemptError: attempt.code,
+    logId: attempt.logId,
+  }
+})
 const { items: logs, pageSize, loading, loadingMore, error, hasMore, load, loadMore, setPageSize } = createCursorPager<RequestLog>({
   pageSize: props.resume?.pageSize,
-  fetchPage: (options) => api.listRequestLogs({ ...appliedFilters.value, ...options }),
+  fetchPage: (options) => api.listRequestLogs({ ...pageQuery.value, ...options }),
 })
 const query = ref(initial.filters[initial.field] || '')
 const searchField = ref<'q' | 'requestId' | 'traceId'>(initial.field)
@@ -181,7 +189,6 @@ async function applyFilters() {
   closeDetail()
   renewRange()
   appliedFilters.value = {
-    ...healthAttemptFilters(healthScope.value),
     ...reportFilters.value,
     from: appliedFilters.value.from,
     to: appliedFilters.value.to,
@@ -191,7 +198,7 @@ async function applyFilters() {
     httpStatus: statusFilter.value,
     outcome: outcomeFilter.value,
   }
-  currentState = logViewState(appliedFilters.value, timePreset.value, healthScope.value?.channelName)
+  currentState = logViewState(pageQuery.value, timePreset.value, healthScope.value?.channelName)
   emit('state-change', currentState)
   logs.value = []
   hasMore.value = false

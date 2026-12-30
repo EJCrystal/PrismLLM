@@ -128,7 +128,7 @@ describe('App navigation protects model route pin drafts', () => {
   })
 
   it('keeps search text and key identifiers in memory across back and forward navigation', async () => {
-    await mount('/#logs?q=private&clientKeyId=caller&requestId=secret&protocol=gemini')
+    await mount('/#logs?q=private&clientKeyId=caller&requestId=secret&protocol=gemini&traceId=traced&errorCode=bad%0Atext&model=' + 'a'.repeat(201))
     assert.equal(window.location.hash, '#logs?protocol=gemini')
     button(host, '筛选日志').click()
     await settle()
@@ -141,6 +141,12 @@ describe('App navigation protects model route pin drafts', () => {
     await returned
     await settle()
     assert.equal(button(host, '筛选日志').title, 'private')
+  })
+
+  it('round-trips structured log links and drops filters without their parent channel', async () => {
+    await mount('/#logs?attemptKeyId=k&attemptError=bad&model=vendor%2Fmodel&upstreamModel=provider%3A1&outcome=failed')
+    const shared = new URLSearchParams(window.location.hash.split('?')[1])
+    assert.deepEqual(Object.fromEntries(shared), { model: 'vendor/model', upstreamModel: 'provider:1', outcome: 'failed' })
   })
 
   it('restores shared navigation and page filters from the query hash', async () => {
