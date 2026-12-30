@@ -588,6 +588,20 @@ class ChannelEgressIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun legacyProxyEditsIncrementChannelRevisionOnlyWhenChanged() = runBlocking {
+        val proxy = ChannelEgressProxy("local", "出口", "http://localhost:7897")
+        val original = channel(listOf(proxy), listOf(proxy.id))
+        suspend fun save(value: ChannelEgressProxy) = app.channelRepository.update(
+            id = original.id, name = original.name, baseUrl = original.baseUrl, authType = original.authType,
+            enabled = true, egressProxies = listOf(value),
+        )!!
+        assertEquals(original.modelMappingRevision, save(proxy).modelMappingRevision)
+        val edited = save(proxy.copy(name = "备用出口"))
+        assertEquals(original.modelMappingRevision + 1, edited.modelMappingRevision)
+        assertEquals(edited.modelMappingRevision, save(edited.egressProxies.single()).modelMappingRevision)
+    }
+
+    @Test
     fun `legacy proxy survives deletion of its original channel and rejects shared edits`() = runBlocking {
         val proxy = ChannelEgressProxy("local", "出口", "http://localhost:7897")
         val original = channel(listOf(proxy), listOf(proxy.id))

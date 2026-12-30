@@ -113,9 +113,11 @@ describe('usage reports layout and contracts', () => {
       state.channels.value = [{ id: 'a', name: '渠道甲' }, { id: 'b', name: '渠道乙' }]
       state.clientKeys.value = [{ id: 'one', name: '密钥甲' }]
       state.filters.value = { clientKeyId: 'one', channelId: 'a', model: 'model-a', protocol: 'responses' }
-      await state.load({ range: { from: data.from, to: data.to } })
+      state.applyRange({ from: data.from, to: data.to }, '')
+      await state.load()
       state.filters.value = { clientKeyId: '', channelId: 'b', model: 'new-model', protocol: '' }
-      await state.load({ range: { from: data.from, to: data.to - 60_000 } })
+      state.applyRange({ from: data.from, to: data.to - 60_000 }, '')
+      await state.load()
       state.dimension.value = 'channel'
       state.clickChart({ currentTarget: { getBoundingClientRect: () => ({ left: 0, width: 640 }) }, clientX: 200 })
       assert.equal(query.mock.callCount(), 3)
@@ -164,7 +166,8 @@ describe('usage reports layout and contracts', () => {
       let state
       await render(report(), value => { state = value })
       state.filters.value.model = 'one'
-      await state.load({ range: { from: 1000000, to: 1001000 } })
+      state.applyRange({ from: 1000000, to: 1001000 }, '')
+      await state.load()
       assert.equal(queries.length, 2)
       assert.equal(queries[0].model, 'one')
       assert.deepEqual(queries[1], { ...queries[0], from: 998999, to: 999999, summaryOnly: true })
@@ -232,6 +235,9 @@ describe('usage reports layout and contracts', () => {
 
     const range = { from: now - 86_400_000, to: now }
     const pending = state.selectPreset('last24h')
+    assert.equal(state.reportState.value.from, String(range.from))
+    assert.equal(state.reportState.value.to, String(range.to))
+    assert.equal(state.reportState.value.preset, 'last24h')
     assert.deepEqual(state.exactRange.value, range)
     assert.deepEqual(state.rangeDraft.value, { from: '2026-01-04T10:15', to: '2026-01-05T10:15' })
     assert.equal(state.rangeError.value, '')

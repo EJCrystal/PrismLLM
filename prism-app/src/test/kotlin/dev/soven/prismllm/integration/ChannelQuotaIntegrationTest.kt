@@ -354,9 +354,12 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
         val keyId = channel.keys.single().id
         val settings = ChannelQuotaSettings("new-api")
         val initial = assertNotNull(app.channelRepository.updateKeyQuota(channel.id, keyId, settings))
+        assertEquals(channel.modelMappingRevision + 1, initial.modelMappingRevision)
+        val unchanged = assertNotNull(app.channelRepository.updateKeyQuota(channel.id, keyId, settings))
+        assertEquals(initial.modelMappingRevision, unchanged.modelMappingRevision)
         assertEquals(settings, initial.keys.single().quota)
         assertNull(initial.keys.single().quotaCredential)
-        assertEquals(initial, app.channelRepository.find(channel.id))
+        assertEquals(unchanged, app.channelRepository.find(channel.id))
 
         val credential = app.credentialCipher.encrypt("readback-system-secret")
         val dedicated = settings.copy(
@@ -375,9 +378,14 @@ class ChannelQuotaIntegrationTest : GatewayIntegrationTestBase() {
         assertEquals(preserved, app.channelRepository.find(channel.id))
 
         val cleared = assertNotNull(app.channelRepository.updateKeyQuota(channel.id, keyId, changed, clearCredential = true))
+        assertEquals(preserved.modelMappingRevision + 1, cleared.modelMappingRevision)
         assertEquals(changed, cleared.keys.single().quota)
         assertNull(cleared.keys.single().quotaCredential)
         assertEquals(cleared, app.channelRepository.find(channel.id))
+        val configured = assertNotNull(app.channelRepository.updateQuota(channel.id, settings))
+        assertEquals(cleared.modelMappingRevision + 1, configured.modelMappingRevision)
+        assertEquals(configured, app.channelRepository.find(channel.id))
+        assertEquals(configured.modelMappingRevision, app.channelRepository.updateQuota(channel.id, settings)?.modelMappingRevision)
     }
 
     @Test

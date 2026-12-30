@@ -92,9 +92,14 @@ internal fun lockProxyUrls(ids: Set<String>): Map<String, String> {
     return urls
 }
 
-internal fun saveLegacyProxies(channelId: String, proxies: List<ChannelEgressProxy>, creating: Boolean): Map<String, String> {
+internal data class LegacyProxyChanges(val ids: Map<String, String>, val changed: Boolean)
+
+internal fun saveLegacyProxies(channelId: String, proxies: List<ChannelEgressProxy>, creating: Boolean): LegacyProxyChanges {
+    var changed = false
     val imported = proxies.sortedBy { it.id }.associate { proxy ->
         val current = ChannelEgressProxies.selectAll().where { ChannelEgressProxies.id eq proxy.id }.forUpdate().singleOrNull()
+        if (!creating && current?.toProxy() == proxy) return@associate proxy.id to proxy.id
+        changed = true
         val id = when {
             current == null && proxy.id.matches(Regex("[a-zA-Z0-9_-]+")) && insertProxy(proxy, channelId) -> proxy.id
             creating || current == null -> {
@@ -103,7 +108,6 @@ internal fun saveLegacyProxies(channelId: String, proxies: List<ChannelEgressPro
                 check(insertProxy(proxy.copy(id = newId, authentication = auth), channelId))
                 newId
             }
-            current.toProxy() == proxy -> proxy.id
             else -> {
                 if (current[ChannelEgressProxies.originChannelId] != channelId || current[ChannelEgressProxies.revision] != proxy.revision ||
                     !ChannelKeys.select(ChannelKeys.id).where { (ChannelKeys.egressProxyId eq proxy.id) and (ChannelKeys.channelId neq channelId) }.empty()
@@ -118,11 +122,12 @@ internal fun saveLegacyProxies(channelId: String, proxies: List<ChannelEgressPro
         proxy.id to id
     }
     if (!creating) {
-        ChannelEgressProxies.update({
+        val removed = ChannelEgressProxies.update({
             (ChannelEgressProxies.originChannelId eq channelId) and (ChannelEgressProxies.id notInList imported.values)
         }) { it[originChannelId] = null }
+        if (removed > 0) changed = true
     }
-    return imported
+    return LegacyProxyChanges(imported, changed)
 }
 
 private fun insertProxy(proxy: ChannelEgressProxy, origin: String?): Boolean = ChannelEgressProxies.insertIgnore {

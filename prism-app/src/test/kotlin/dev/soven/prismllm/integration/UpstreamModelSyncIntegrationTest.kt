@@ -241,6 +241,14 @@ class UpstreamModelSyncIntegrationTest : GatewayIntegrationTestBase() {
         val saved = assertNotNull(app.channelRepository.find(id))
         assertFalse(saved.keys.single().autoSyncModels)
         assertTrue(saved.keys.single().models.isEmpty())
+        // 只提交密钥池，不传协议和模型目录，也会使旧表单失效，避免重新开启同步。
+        assertEquals(channel.modelMappingRevision + 1, saved.modelMappingRevision)
+        val stale = update(
+            """{"name":"empty-catalog","baseUrl":"$baseUrl","keys":[{"id":"${key.id}","name":"follow","models":[],"autoSyncModels":true}],"expectedModelMappingRevision":${channel.modelMappingRevision}}""",
+        )
+        assertEquals(HttpStatusCode.Conflict, stale.status, stale.bodyAsText())
+        assertTrue(stale.bodyAsText().contains("channel_models_changed"))
+        assertEquals(saved, app.channelRepository.find(id))
 
         // 新建的手动密钥仍必须授权至少一个模型。
         val rejected = update(

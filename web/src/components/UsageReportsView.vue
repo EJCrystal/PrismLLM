@@ -177,8 +177,8 @@ function restoreReportState(state: Record<string, string>) {
   const to = Number(state.to)
   const validRange = !!state.from && !!state.to && Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && to < Date.UTC(9999, 11, 31) &&
     !validateUsageReportRange(from, to)
-  preset.value = USAGE_REPORT_PRESETS.find(p => p.id === state.preset)?.id ?? (validRange ? '' : 'last7d')
-  applyRange(validRange ? { from, to } : presetRange(preset.value))
+  const selection = USAGE_REPORT_PRESETS.find(p => p.id === state.preset)?.id ?? (validRange ? '' : 'last7d')
+  applyRange(validRange ? { from, to } : presetRange(selection), selection)
   filters.value = {
     clientKeyId: state.clientKeyId || '', channelId: state.channelId || '', model: state.model || '',
     protocol: protocolOptions.find(item => item.value === state.protocol)?.value || '',
@@ -383,8 +383,8 @@ function selectChartBucket(): void {
   if (!bucket) return
   const range = { from: bucket.from, to: bucket.to - 1 }
   if (range.from === exactRange.value.from && range.to === exactRange.value.to) return
-  preset.value = ''
-  load({ range })
+  applyRange(range, '')
+  void load()
 }
 watch([trendRows, trendMetric], () => { chartIndex.value = null })
 const trendSeriesPoints = computed(() => activeTrendMetric.value.series.map((series, index) => ({
@@ -535,10 +535,11 @@ function createRangeDraft({ from, to }: ExactRange): RangeDraft {
   }
 }
 
-function applyRange(range: ExactRange) {
+function applyRange(range: ExactRange, selection: string) {
+  preset.value = selection
   exactRange.value = range
   rangeDraft.value = createRangeDraft(range)
-  rangeError.value = ''
+  rangeError.value = validateUsageReportRange(range.from, range.to)
 }
 
 // 预设只在显式选择或刷新时滚动。筛选、重试、历史恢复都复用毫秒区间。
@@ -547,8 +548,8 @@ function presetRange(id: string): ExactRange {
 }
 
 function selectPreset(presetId: string) {
-  preset.value = presetId
-  return load({ range: presetRange(presetId) })
+  applyRange(presetRange(presetId), presetId)
+  return load()
 }
 
 function changeTimezone(value: string) {
@@ -560,7 +561,8 @@ function changeTimezone(value: string) {
 
 function refresh() {
   loadFilters()
-  return load({ quiet: true, range: preset.value ? presetRange(preset.value) : undefined })
+  if (preset.value) applyRange(presetRange(preset.value), preset.value)
+  return load({ quiet: true })
 }
 
 function onRangeInput(boundary: keyof ExactRange) {
@@ -569,8 +571,7 @@ function onRangeInput(boundary: keyof ExactRange) {
   exactRange.value = { ...exactRange.value, [boundary]: fromDatetimeLocalValue(rangeDraft.value[boundary], timezoneOffsetMinutes.value) }
 }
 
-async function load({ quiet = false, range }: { quiet?: boolean; range?: ExactRange } = {}): Promise<void> {
-  if (range) applyRange(range)
+async function load({ quiet = false }: { quiet?: boolean } = {}): Promise<void> {
   maxDatetimeLocal.value = toDatetimeLocalValue(Date.now(), true, timezoneOffsetMinutes.value)
   const { from, to } = exactRange.value
   rangeError.value = validateUsageReportRange(from, to)

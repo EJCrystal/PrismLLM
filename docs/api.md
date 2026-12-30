@@ -255,7 +255,7 @@ curl -c cookies.txt -X POST http://localhost:8080/admin/api/login \
 
 已启用并保存定时同步后，可在密钥的「管理模型」点击「立即同步」。只刷新这条凭据，沿用定时同步的规则，不改动定时任务。自建渠道需要先保存未提交的编辑，同步使用已保存的地址、凭据和出口。相同凭据已在同步时不重复请求上游。
 
-渠道 API 在每个密钥对象接受可选 `autoSyncModels`，开启时允许初始模型列表为空。响应提供 `autoSyncModels`、`modelsSyncedAt`（最近成功同步的毫秒时间戳）。渠道的 `modelMappingRevision` 在保存密钥池或变更渠道名称、地址、鉴权、启用状态、协议、请求覆盖、模型映射、透传策略或 WebSocket 开关时递增。编辑时建议提交打开表单时的 `expectedModelMappingRevision`，过期版本返回 `409 channel_models_changed`，需要重新加载后再编辑。更新时省略密钥同步开关字段保留原值。
+渠道 API 在每个密钥对象接受可选 `autoSyncModels`，开启时允许初始模型列表为空。响应提供 `autoSyncModels`、`modelsSyncedAt`（最近成功同步的毫秒时间戳）。渠道的 `modelMappingRevision` 在保存密钥池或变更渠道名称、地址、鉴权、启用状态、协议、请求覆盖、模型映射、渠道和密钥的额度查询设置、渠道内旧版出口代理、透传策略或 WebSocket 开关时递增。编辑时建议提交打开表单时的 `expectedModelMappingRevision`，过期版本返回 `409 channel_models_changed`，需要重新加载后再编辑。更新时省略密钥同步开关字段保留原值。
 
 - `POST /admin/api/channels/{id}/keys/{keyId}/models/refresh`：立即同步一个已经启用定时同步的静态密钥，成功后返回最新渠道及模型版本，无需提交请求体。
 
