@@ -114,8 +114,6 @@ internal data class RoutingLiveScore(
     val affinityPromoted: Boolean = false,
 )
 
-internal fun List<String>.preferredRank(channelId: String): Int? = indexOf(channelId).takeIf { it >= 0 }?.plus(1)
-
 internal data class RoutingLiveTraceAttempt(
     val index: Int,
     val channelId: String,
@@ -627,7 +625,6 @@ internal class RoutingLiveTraceStore(
         scores: Map<RouteCandidateKey, CandidateScore>,
         phase: RoutingLiveScorePhase,
         sampledAt: Long?,
-        preferredChannelIds: List<String>,
         affinityPromoted: Boolean = false,
     ) {
         val scoreTime = sampledAt ?: clock()
@@ -645,7 +642,7 @@ internal class RoutingLiveTraceStore(
                     score = scores[candidate.key]?.let {
                         RoutingLiveScore(
                             it, scoreTime, trace.stream, trace.protocol, phase,
-                            preferredRank = preferredChannelIds.preferredRank(candidate.channel.id),
+                            preferredRank = candidate.preferredRank,
                             affinityPromoted = affinityPromoted && index == 0,
                         )
                     },
@@ -807,16 +804,14 @@ internal class RoutingLiveTraceHandle internal constructor(
         candidates: List<RouteCandidate>,
         scores: Map<RouteCandidateKey, CandidateScore> = emptyMap(),
         sampledAt: Long? = null,
-        preferredChannelIds: List<String> = emptyList(),
         affinityPromoted: Boolean = false,
-    ) = store.configureCandidates(traceKey, candidates, scores, RoutingLiveScorePhase.REGULAR, sampledAt, preferredChannelIds, affinityPromoted)
+    ) = store.configureCandidates(traceKey, candidates, scores, RoutingLiveScorePhase.REGULAR, sampledAt, affinityPromoted)
 
     fun configureCooldownFallback(
         candidates: List<RouteCandidate>,
         scores: Map<RouteCandidateKey, CandidateScore>,
         sampledAt: Long,
-        preferredChannelIds: List<String> = emptyList(),
-    ) = store.configureCandidates(traceKey, candidates, scores, RoutingLiveScorePhase.COOLDOWN_FALLBACK, sampledAt, preferredChannelIds)
+    ) = store.configureCandidates(traceKey, candidates, scores, RoutingLiveScorePhase.COOLDOWN_FALLBACK, sampledAt)
 
     fun skip(candidate: RouteCandidate, reason: String) = store.skip(traceKey, candidate, reason)
 

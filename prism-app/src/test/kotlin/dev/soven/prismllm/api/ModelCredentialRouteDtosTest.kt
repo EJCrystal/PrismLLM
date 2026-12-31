@@ -29,6 +29,9 @@ class ModelCredentialRouteDtosTest {
             """{"modelId":"vendor/family","expectedRevision":1}""",
             """{"modelId":"vendor/family","mode":"MANUAL","entries":[],"expectedRevision":1}""",
             """{"modelId":"vendor/family","pinnedChannelId":null,"entries":[],"expectedRevision":1}""",
+            """{"modelId":"vendor/family","preferredTargets":null,"expectedRevision":1}""",
+            """{"modelId":"vendor/family","preferredTargets":[],"preferredChannelIds":[],"expectedRevision":1}""",
+            """{"modelId":"vendor/family","preferredTargets":[{"credentialId":"gift"}],"expectedRevision":1}""",
         )) {
             assertFailsWith<GatewayError> { decodeModelRoutePinRequest(Json.parseToJsonElement(body).jsonObject) }
         }

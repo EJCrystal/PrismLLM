@@ -277,9 +277,9 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     }
     await settle()
     assert.match(text(current), /基础分 70.0 × 密钥权重 100% ≈ 70.0 分/)
-    assert.doesNotMatch(text(current), /缓存亲和|首选渠道第/)
+    assert.doesNotMatch(text(current), /缓存亲和|首选顺位第/)
     assert.match(text(decision), /基础分 70.0 × 密钥权重 50% ≈ 35.0 分/)
-    assert.match(text(decision), /首选渠道第 2 位/)
+    assert.match(text(decision), /首选顺位第 2 位/)
     assert.match(text(decision), /缓存亲和将此密钥提前到首位/)
   })
 
@@ -324,7 +324,7 @@ describe('ModelRouteLiveView 实时路由页面', () => {
     await settle()
     assert.match(text(scores[0]), /未参与排序/)
     assert.match(text(scores[0]), /样本不足/)
-    assert.doesNotMatch(text(scores[0]), /基础分|密钥权重 \d+%|缓存亲和|首选渠道第/)
+    assert.doesNotMatch(text(scores[0]), /基础分|密钥权重 \d+%|缓存亲和|首选顺位第/)
     assert.match(text(scores[0]), /中性值/)
     assert.match(text(scores[0]), /非流式 · 总耗时/)
     assert.match(text(scores[1]), /空闲度（同分参考）20.0/)

@@ -8,6 +8,8 @@ import dev.soven.prismllm.routing.readmodel.MAX_MODEL_ROUTE_PREFERRED_CHANNELS
 import dev.soven.prismllm.routing.readmodel.ModelRouteCredentialOverride
 import dev.soven.prismllm.routing.readmodel.ModelRoutePinReader
 import dev.soven.prismllm.routing.readmodel.ModelRoutePinSnapshot
+import dev.soven.prismllm.routing.readmodel.ModelRouteTarget
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.ReferenceOption
@@ -16,6 +18,7 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -28,6 +31,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 
 object ModelRoutePins : Table("model_route_pins") {
     val modelId = varchar("model_id", 200)
+    val preferredTargets = text("preferred_targets").default("[]")
     val preferredChannelIds = text("preferred_channel_ids").default("[]")
     val pinnedChannelId = varchar("pinned_channel_id", 36).references(Channels.id, onDelete = ReferenceOption.SET_NULL).nullable()
     val revision = long("revision")
@@ -35,6 +39,9 @@ object ModelRoutePins : Table("model_route_pins") {
 
     override val primaryKey = PrimaryKey(modelId)
 }
+
+@Serializable
+private data class StoredRouteTarget(val channelId: String, val credentialId: String? = null)
 
 object ModelRouteCredentialPolicies : Table("model_route_credential_policies") {
     val modelId = varchar("model_id", 200).references(ModelRoutePins.modelId, onDelete = ReferenceOption.CASCADE)
@@ -122,17 +129,38 @@ class ModelRoutePinRepository(private val database: Database) : ModelRoutePinRea
         expectedRevision: Long,
         validate: (ModelRoutePinSnapshot) -> Unit = {},
         now: Long = System.currentTimeMillis(),
+    ): ModelRoutePinSnapshot = saveTargetsInTransaction(
+        modelId, preferredChannelIds.map { ModelRouteTarget(it.trim()) }, expectedRevision, validate, now,
+    )
+
+    internal fun saveTargetsInTransaction(
+        modelId: String,
+        preferredTargets: List<ModelRouteTarget>,
+        expectedRevision: Long,
+        validate: (ModelRoutePinSnapshot) -> Unit = {},
+        now: Long = System.currentTimeMillis(),
     ): ModelRoutePinSnapshot {
         requireTransaction()
         require(modelId.length in 1..200)
         require(expectedRevision >= 0)
-        val normalized = preferredChannelIds.map(String::trim)
-        require(normalized.size <= MAX_MODEL_ROUTE_PREFERRED_CHANNELS)
-        require(normalized.distinct().size == normalized.size)
-        require(normalized.all { it.length in 1..36 && it.none(Char::isISOControl) })
-        normalized.sorted().forEach { channelId ->
-            Channels.select(Channels.id).where { Channels.id eq channelId }.forUpdate().singleOrNull()
+        require(preferredTargets.size <= MAX_MODEL_ROUTE_PREFERRED_CHANNELS)
+        require(preferredTargets.distinct().size == preferredTargets.size)
+        val wholeChannels = mutableSetOf<String>()
+        for ((channelId, credentialId) in preferredTargets) {
+            require(channelId.length in 1..36 && channelId.none(Char::isISOControl))
+            require(channelId !in wholeChannels) { "渠道内指定密钥须排在整个渠道之前" }
+            if (credentialId == null) wholeChannels.add(channelId)
+            else require(credentialId.length in 1..36 && credentialId.none(Char::isISOControl))
         }
+
+        // 与渠道编辑统一锁顺序，先渠道、再密钥、最后模型，避免删除后写回失效的密钥顺位。
+        val channelIds = preferredTargets.map { it.channelId }.distinct()
+        val channels = Channels.select(Channels.id).where { Channels.id inList channelIds }
+            .orderBy(Channels.id).forUpdate().map { it[Channels.id] }
+        val keyIds = preferredTargets.mapNotNull { it.credentialId }
+        val keys = if (keyIds.isEmpty()) emptyList() else ChannelKeys.select(ChannelKeys.channelId, ChannelKeys.id)
+            .where { ChannelKeys.id inList keyIds }.orderBy(ChannelKeys.id).forUpdate()
+            .map { ModelRouteTarget(it[ChannelKeys.channelId], it[ChannelKeys.id]) }
         ModelRoutePins.insertIgnore {
             it[ModelRoutePins.modelId] = modelId
             it[ModelRoutePins.preferredChannelIds] = "[]"
@@ -147,18 +175,25 @@ class ModelRoutePinRepository(private val database: Database) : ModelRoutePinRea
         if (current[ModelRoutePins.revision] != expectedRevision) throw ModelRoutePinRevisionChangedException()
         val existing = current.toSnapshot(policiesInTransaction(modelId))
         validate(existing)
+        require(channels.size == channelIds.size && keys.size == keyIds.size && preferredTargets.containsAll(keys)) {
+            "首选渠道或密钥不存在"
+        }
         val nextRevision = expectedRevision + 1
         ModelRoutePins.update({ ModelRoutePins.modelId eq modelId }) {
-            it[ModelRoutePins.preferredChannelIds] = Json.encodeToString(normalized)
-            it[ModelRoutePins.pinnedChannelId] = normalized.firstOrNull()
+            it[ModelRoutePins.preferredTargets] = Json.encodeToString(preferredTargets.map { target ->
+                StoredRouteTarget(target.channelId, target.credentialId)
+            })
+            it[ModelRoutePins.preferredChannelIds] = Json.encodeToString(channelIds)
+            it[ModelRoutePins.pinnedChannelId] = channelIds.firstOrNull()
             it[revision] = nextRevision
             it[updatedAt] = now
         }
         return ModelRoutePinSnapshot(
             modelId = modelId,
             revision = nextRevision,
-            pinnedChannelId = normalized.firstOrNull(),
-            preferredChannelIds = normalized,
+            pinnedChannelId = channelIds.firstOrNull(),
+            preferredChannelIds = channelIds,
+            preferredTargets = preferredTargets,
             credentialOverrides = existing.credentialOverrides,
         )
     }
@@ -243,20 +278,15 @@ class ModelRoutePinRepository(private val database: Database) : ModelRoutePinRea
     private fun ResultRow.toSnapshot(
         credentialOverrides: Map<CredentialRouteIdentity, ModelRouteCredentialOverride>,
     ): ModelRoutePinSnapshot {
-        val pinnedChannelId = this[ModelRoutePins.pinnedChannelId]
-        val preferredChannelIds = runCatching {
-            Json.decodeFromString<List<String>>(this[ModelRoutePins.preferredChannelIds])
-        }.getOrDefault(emptyList())
-            .map(String::trim)
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(MAX_MODEL_ROUTE_PREFERRED_CHANNELS)
-            .ifEmpty { listOfNotNull(pinnedChannelId) }
+        val targets = Json.decodeFromString<List<StoredRouteTarget>>(this[ModelRoutePins.preferredTargets])
+            .map { ModelRouteTarget(it.channelId, it.credentialId) }
+        val channelIds = targets.map { it.channelId }.distinct()
         return ModelRoutePinSnapshot(
             modelId = this[ModelRoutePins.modelId],
             revision = this[ModelRoutePins.revision],
-            pinnedChannelId = pinnedChannelId,
-            preferredChannelIds = preferredChannelIds,
+            pinnedChannelId = channelIds.firstOrNull(),
+            preferredChannelIds = channelIds,
+            preferredTargets = targets,
             credentialOverrides = credentialOverrides,
         )
     }

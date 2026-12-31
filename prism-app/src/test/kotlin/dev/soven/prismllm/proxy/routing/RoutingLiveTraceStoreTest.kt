@@ -6,6 +6,8 @@ import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.requestlog.domain.UpstreamAttemptRecord
 import dev.soven.prismllm.routing.domain.candidate.RouteCandidate
+import dev.soven.prismllm.routing.domain.scheduling.CandidateScheduler
+import dev.soven.prismllm.routing.domain.scheduling.RouteCandidateStats
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import dev.soven.prismllm.shared.domain.Usage
 import org.junit.jupiter.api.Tag
@@ -19,6 +21,21 @@ import kotlin.test.assertTrue
 
 @Tag("unit")
 class RoutingLiveTraceStoreTest {
+    @Test
+    fun regularAndCooldownTraceScoresKeepTheResolvedRankOfEachSiblingKey() {
+        val store = RoutingLiveTraceStore(clock = { 1_000L })
+        val handle = store.start("req", "caller", "Caller", "model", "chat_completions", false)
+        val gift = candidate("a", "A", "gift", "Gift", "upstream", 0).copy(preferredRank = 1)
+        val paid = candidate("a", "A", "paid", "Paid", "upstream", 1).copy(preferredRank = 2)
+        val automatic = candidate("a", "A", "other", "Other", "upstream", 2)
+        val scores = CandidateScheduler().scores(listOf(gift, paid, automatic), { RouteCandidateStats() }, emptyMap(), false)
+        handle.configureCandidates(listOf(paid, automatic), scores)
+        handle.configureCooldownFallback(listOf(gift), scores, 1_000L)
+        val trace = store.snapshot().traces.single()
+        assertEquals(listOf(2, null), trace.candidates.map { it.score?.preferredRank })
+        assertEquals(1, trace.fallbackCandidates.single().score?.preferredRank)
+    }
+
     @Test
     fun startedSequenceIsStableWhenOlderStreamsProgressAfterNewerRequests() {
         val store = RoutingLiveTraceStore(clock = { 1_000L })

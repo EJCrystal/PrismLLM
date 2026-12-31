@@ -76,8 +76,8 @@ function createFetch(fixture) {
       const body = JSON.parse(init.body)
       fixture.puts.push(body)
       const complete = () => {
-        fixture.detail = { ...fixture.detail, pinnedChannelId: body.pinnedChannelId, revision: fixture.detail.revision + 1 }
-        fixture.list[0] = { ...fixture.list[0], pinnedChannelId: body.pinnedChannelId, revision: fixture.detail.revision }
+        fixture.detail = { ...fixture.detail, preferredTargets: body.preferredTargets, pinnedChannelId: body.preferredTargets[0]?.channelId ?? null, revision: fixture.detail.revision + 1 }
+        fixture.list[0] = { ...fixture.list[0], preferredTargets: body.preferredTargets, pinnedChannelId: body.preferredTargets[0]?.channelId ?? null, revision: fixture.detail.revision }
         return new Response(JSON.stringify(clone(fixture.detail)))
       }
       if (fixture.pendingPut) return new Promise(resolve => { fixture.pendingPut.resolve = () => resolve(complete()) })
@@ -207,7 +207,7 @@ describe('App navigation protects model route pin drafts', () => {
     assert.equal(text(host.querySelector('h1')), '请求日志')
   })
   function makeDraft() {
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-a'
     select.dispatchEvent(new Event('change', { bubbles: true }))
   }
@@ -249,7 +249,7 @@ describe('App navigation protects model route pin drafts', () => {
 
   it('取消放弃首选渠道草稿后，普通导航不会误开密钥', async () => {
     await mount('/#model-routes', false, routingFixture())
-    const select = host.querySelector('select[aria-label="第二优先渠道"]')
+    const select = host.querySelector('select[aria-label="第二顺位"]')
     select.value = entryA.channelId
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
@@ -257,7 +257,7 @@ describe('App navigation protects model route pin drafts', () => {
     await settle()
     assert.equal(window.location.hash, '#model-routes')
     assert.equal(select.value, entryA.channelId)
-    assert.match(confirmCalls[0], /首选渠道尚未保存/)
+    assert.match(confirmCalls[0], /首选顺序尚未保存/)
     confirmResult = true
     button(host.querySelector('nav'), '提供商').click()
     await settle()
@@ -428,9 +428,9 @@ describe('App navigation protects model route pin drafts', () => {
     makeDraft()
     await settle()
     fixture.pendingPut = {}
-    button(host, '保存首选渠道').click()
+    button(host, '保存顺序').click()
     await nextTick()
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').disabled, true)
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').disabled, true)
 
     button(host.querySelector('nav'), '提供商').click()
     button(host, '退出登录').click()
@@ -442,7 +442,7 @@ describe('App navigation protects model route pin drafts', () => {
     fixture.pendingPut.resolve()
     fixture.pendingPut = null
     await settle()
-    assert.match(text(host.querySelector('[role="status"]')), /首选渠道已保存/)
+    assert.match(text(host.querySelector('[role="status"]')), /首选顺序已保存/)
     button(host.querySelector('nav'), '提供商').click()
     await settle()
     assert.equal(text(host.querySelector('h1')), '提供商')
@@ -456,8 +456,8 @@ describe('App navigation protects model route pin drafts', () => {
     assert.equal(fixture.logoutCalls, 1)
     assert.equal(host.querySelector('.app-shell').hasAttribute('inert'), true)
     assert.equal(confirmCalls.length, 0)
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').disabled, true)
-    assert.equal(button(host, '保存首选渠道').disabled, true)
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').disabled, true)
+    assert.equal(button(host, '保存顺序').disabled, true)
     fixture.pendingLogout.resolve()
     await settle()
     assert.equal(host.querySelector('.app-shell'), null)

@@ -12,7 +12,12 @@ data class SaveModelRoutePinRequest(
     val pinnedChannelId: String? = null,
     val expectedRevision: Long,
     val preferredChannelIds: List<String>? = null,
+    val preferredTargets: List<ModelRouteTargetDto>? = null,
 )
+
+/** A missing credentialId means all remaining eligible keys of this channel. */
+@Serializable
+data class ModelRouteTargetDto(val channelId: String, val credentialId: String? = null)
 
 @Serializable
 data class ModelRouteCredentialPolicyRequest(
@@ -59,6 +64,7 @@ data class ModelRouteDetailResponse(
     val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     val availableCredentials: List<ModelRouteCredentialResponse>,
     val preferredChannels: List<ModelRoutePreferredChannelResponse> = emptyList(),
+    val preferredTargets: List<ModelRouteTargetDto> = emptyList(),
 )
 
 @Serializable
@@ -69,6 +75,7 @@ data class ModelRouteListItem(
     val availableCount: Int,
     val totalCount: Int,
     val revision: Long,
+    val preferredTargets: List<ModelRouteTargetDto> = emptyList(),
 )
 
 @Serializable

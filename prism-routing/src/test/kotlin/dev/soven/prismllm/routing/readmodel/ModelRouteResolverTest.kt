@@ -4,7 +4,10 @@ import dev.soven.prismllm.channel.domain.ChannelKeyRecord
 import dev.soven.prismllm.channel.domain.ChannelModelRecord
 import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
+import dev.soven.prismllm.routing.domain.candidate.RoutingAccessScope
+import dev.soven.prismllm.routing.domain.candidate.RoutingAllowedChannelKey
 import dev.soven.prismllm.shared.domain.GatewayProtocol
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -65,6 +68,61 @@ class ModelRouteResolverTest {
         assertEquals(listOf("b-key", "a-key"), pinned.entries.map { it.credentialId })
         assertNotEquals(automatic.routeFingerprint, pinned.routeFingerprint)
         assertEquals("b", pinned.pinnedChannelId)
+    }
+
+    @Test
+    fun exactKeyAndChannelPreferencesShareOneRankAcrossAliasesAndPreserveScopedFallbacks() = runBlocking {
+        val first = channel(
+            "a",
+            mappings = listOf(ChannelModelRecord("upstream", "model-a"), ChannelModelRecord("alias", "model-a")),
+            keys = listOf(key("a", "paid", "upstream"), key("a", "gift", "upstream", "alias")),
+        )
+        val channels = listOf(first, channel("b"), channel("c"))
+        val targets = listOf(ModelRouteTarget("a", "gift"), ModelRouteTarget("b", "b-key"), ModelRouteTarget("a"))
+        val pin = ModelRoutePinSnapshot("model-a", 1, "a", preferredTargets = targets)
+        val route = resolver.resolve("model-a", channels, pin)!!
+        assertEquals(targets, route.preferredTargets)
+        assertEquals(listOf("a", "b"), route.preferredChannelIds)
+        assertEquals(listOf("gift", "b-key", "paid", "c-key"), route.entries.map { it.credentialId })
+
+        val catalog = UpstreamModelCatalog { RoutingConfigurationSnapshot(channels, listOf(route)) }
+        val all = catalog.resolve("model-a", GatewayProtocol.CHAT_COMPLETIONS)
+        assertEquals(listOf(1, 1, 2, 3, null), all.candidates.map { it.preferredRank })
+        assertEquals(all.candidates, catalog.findConfiguredRouteCandidates("model-a"))
+        val denied = RoutingAccessScope(deniedChannelKeys = setOf(RoutingAllowedChannelKey("a", "gift")))
+        val allowed = catalog.resolve("model-a", GatewayProtocol.CHAT_COMPLETIONS, scope = denied)
+        assertEquals(listOf(2, 3, null), allowed.candidates.map { it.preferredRank })
+        val onlyGift = resolver.resolve("model-a", channels, pin.copy(preferredTargets = targets.take(1)))!!
+        val giftCatalog = UpstreamModelCatalog { RoutingConfigurationSnapshot(channels, listOf(onlyGift)) }
+        val fallback = giftCatalog.resolve("model-a", GatewayProtocol.CHAT_COMPLETIONS, scope = denied)
+        assertEquals(null, fallback.pinnedChannelId)
+        assertEquals(emptyList(), fallback.preferredChannelIds)
+        assertEquals(Int.MAX_VALUE, fallback.candidates.single { it.credential.id == "paid" }.preferenceOrder(fallback.preferredChannelIds))
+    }
+
+    @Test
+    fun legacyCopyRecomputesPreferencesFromTheUpdatedChannelOrder() {
+        val before = ModelRoutePinSnapshot("model-a", 1, "a")
+        val after = before.copy(pinnedChannelId = "b", preferredChannelIds = listOf("b"))
+        assertEquals(listOf(ModelRouteTarget("b")), after.normalizedPreferredTargets(setOf("a", "b")))
+    }
+
+    @Test
+    fun onlyTheExactKeyGetsPriorityAndTheFingerprintTracksItsIdentityEvenWhenPoolOrderIsUnchanged() {
+        val channels = listOf(channel("a", keys = listOf(key("a", "a1", "upstream"), key("a", "a2", "upstream"))))
+        fun resolve(vararg targets: ModelRouteTarget) = resolver.resolve(
+            "model-a", channels, ModelRoutePinSnapshot("model-a", 1, "a", preferredTargets = targets.toList()),
+        )!!
+        val exact = resolve(ModelRouteTarget("a", "a1"))
+        val group = resolve(ModelRouteTarget("a"))
+        val twoKeys = resolve(ModelRouteTarget("a", "a1"), ModelRouteTarget("a", "a2"))
+
+        assertEquals(group.entries, exact.entries)
+        assertEquals(twoKeys.entries, exact.entries)
+        assertEquals(listOf(1, null), exact.entries.map { exact.preferredTargets.preferredRank(it) })
+        assertEquals(listOf(1, 2), twoKeys.entries.map { twoKeys.preferredTargets.preferredRank(it) })
+        assertNotEquals(group.routeFingerprint, exact.routeFingerprint)
+        assertNotEquals(twoKeys.routeFingerprint, exact.routeFingerprint)
     }
 
     @Test

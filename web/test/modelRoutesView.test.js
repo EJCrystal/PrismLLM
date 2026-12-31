@@ -89,6 +89,10 @@ function createFetch(fixture) {
     if (url.pathname === '/admin/api/model-routes' && method === 'PUT') {
       fixture.pinWrites.push(request.body)
       if (fixture.pinSaveWait) await fixture.pinSaveWait
+      if (fixture.invalidTarget) {
+        fixture.invalidTarget = false
+        return new Response(JSON.stringify({ error: { code: 'invalid_model_route_pin', message: '密钥不可用' } }), { status: 400 })
+      }
       if (fixture.forceConflict) {
         fixture.forceConflict = false
         const current = fixture.details.get(request.body.modelId)
@@ -97,11 +101,10 @@ function createFetch(fixture) {
         return new Response(JSON.stringify({ error: { code: 'model_route_pin_revision_changed', message: '版本已变更' } }), { status: 409 })
       }
       const detail = fixture.details.get(request.body.modelId)
-      const preferredChannelIds = Array.isArray(request.body.preferredChannelIds)
-        ? request.body.preferredChannelIds
-        : (request.body.pinnedChannelId ? [request.body.pinnedChannelId] : [])
+      const { preferredTargets } = request.body
+      const preferredChannelIds = [...new Set(preferredTargets.map(target => target.channelId))]
       const pinnedChannelId = preferredChannelIds[0] ?? null
-      const updated = { ...detail, pinnedChannelId, preferredChannelIds, revision: detail.revision + 1 }
+      const updated = { ...detail, pinnedChannelId, preferredChannelIds, preferredTargets, revision: detail.revision + 1 }
       fixture.details.set(request.body.modelId, updated)
       fixture.list = fixture.list.map(item => item.modelId === updated.modelId
         ? { ...item, pinnedChannelId: updated.pinnedChannelId, preferredChannelIds: updated.preferredChannelIds, revision: updated.revision }
@@ -204,8 +207,8 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.match(text(host.querySelector('.route-model-detail')), /自动密钥池/)
     assert.equal(host.querySelectorAll('.route-credential').length, 3)
     assert.match(text(host.querySelector('.route-credential.unavailable')), /密钥已停用/)
-    const options = [...host.querySelector('select[aria-label="首选渠道"]').options].map(option => [option.value, text(option)])
-    assert.deepEqual(options, [['', '不固定渠道，全部候选按评分排序'], ['channel-a', '渠道 A'], ['channel-c', '渠道 C']])
+    const options = [...host.querySelector('select[aria-label="第一顺位"]').options].map(option => [option.value, text(option)])
+    assert.deepEqual(options.map(([, label]) => label), ['自动评分', 'key-a · 渠道 A', 'key-c · 渠道 C', '渠道 A · 整个渠道', '渠道 C · 整个渠道'])
     assert.equal(host.querySelector('.route-rules-trigger'), null)
     assert.equal(host.querySelector('main'), null)
     assert.ok(host.querySelector('section.route-model-detail[aria-label="模型路由详情"]'))
@@ -214,39 +217,37 @@ describe('ModelRoutesView automatically generated pools', () => {
 
   it('saves and clears the pinned channel without persisting a candidate list', async () => {
     await mount()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
     assert.equal(viewRef.value.canLeave(), true)
     assert.equal(viewRef.value.hasUnsavedChanges(), true)
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.deepEqual(fixture.pinWrites[0], {
       modelId: modelA,
-      pinnedChannelId: 'channel-c',
-      preferredChannelIds: ['channel-c'],
+      preferredTargets: [{ channelId: 'channel-c' }],
       expectedRevision: 0,
     })
     assert.equal(fixture.details.get(modelA).revision, 1)
     assert.equal(viewRef.value.canLeave(), true)
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
-    assert.match(text(host.querySelector('[role="status"]')), /首选渠道已保存/)
+    assert.match(text(host.querySelector('[role="status"]')), /首选顺序已保存/)
 
     select.value = ''
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
-    assert.equal(fixture.pinWrites[1].pinnedChannelId, null)
-    assert.deepEqual(fixture.pinWrites[1].preferredChannelIds, [])
+    assert.deepEqual(fixture.pinWrites[1].preferredTargets, [])
     assert.equal(fixture.pinWrites[1].expectedRevision, 1)
   })
 
   it('warns on browser unload only while a pin draft is unsaved', async () => {
     await mount()
     assert.equal(beforeUnloadPrevented(), false)
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     assert.equal(beforeUnloadPrevented(), true)
@@ -276,7 +277,7 @@ describe('ModelRoutesView automatically generated pools', () => {
       availableCredentials: [...current.availableCredentials, credential('channel-new', 'key-new', '新增渠道')],
     })
     fixture.list[0] = { ...fixture.list[0], availableCount: 3, totalCount: 4 }
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     const search = host.querySelector('input[aria-label="搜索模型 ID"]')
@@ -297,7 +298,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.equal(text(host.querySelector('.route-model-detail h2')), modelA)
     assert.equal(text(host.querySelector('.route-detail-head p')), '3 / 4 个密钥当前可参与路由')
     assert.equal(host.querySelectorAll('.route-credential').length, 4)
-    const refreshedSelect = host.querySelector('select[aria-label="首选渠道"]')
+    const refreshedSelect = host.querySelector('select[aria-label="第一顺位"]')
     assert.equal(refreshedSelect.value, '')
     assert.ok(refreshedSelect.querySelector('option[value="channel-new"]:not(:disabled)'))
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
@@ -307,11 +308,11 @@ describe('ModelRoutesView automatically generated pools', () => {
     await mount()
     let finishSave
     fixture.pinSaveWait = new Promise(resolve => { finishSave = resolve })
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-a'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     try {
       await settle()
       assert.equal(viewRef.value.canLeave(), false)
@@ -326,8 +327,8 @@ describe('ModelRoutesView automatically generated pools', () => {
     await settle()
     assert.equal(beforeUnloadPrevented(), false)
     assert.equal(text(host.querySelector('.route-model-detail h2')), modelB)
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, '')
-    assert.match(text(host.querySelector('.route-model-item')), /已设首选渠道/)
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').value, '')
+    assert.match(text(host.querySelector('.route-model-item')), /已设首选/)
   })
 
   it('ignores an older list success after a newer search has loaded its detail', async () => {
@@ -406,7 +407,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     currentPage.resolve(new Response(JSON.stringify({ items: [fixture.list[0]], total: 1, offset: 0, limit: 100 })))
     await settle()
     assert.equal(text(host.querySelector('.route-model-detail h2')), modelA)
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, '')
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').value, '')
     assert.equal(host.querySelector('[role="alert"]'), null)
   })
 
@@ -439,7 +440,7 @@ describe('ModelRoutesView automatically generated pools', () => {
       items: guarded.list.filter(item => item.modelId.toLowerCase().includes(query)), total: 200, offset, limit: 100,
     }))
     await mount(guarded)
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
@@ -477,21 +478,21 @@ describe('ModelRoutesView automatically generated pools', () => {
     const orphan = 'vendor/pinned-only'
     orphanFixture.list.push({ modelId: orphan, pinnedChannelId: 'channel-a', availableCount: 0, totalCount: 0, revision: 1 })
     orphanFixture.details.set(orphan, { modelId: orphan, revision: 1, effectiveRevision: null, pinnedChannelId: 'channel-a', availableCredentials: [] })
-    orphanFixture.afterPinWrite = ({ modelId, pinnedChannelId }) => {
+    orphanFixture.afterPinWrite = (_, { modelId, pinnedChannelId }) => {
       if (modelId === orphan && pinnedChannelId === null) orphanFixture.list = orphanFixture.list.filter(item => item.modelId !== orphan)
     }
     await mount(orphanFixture)
     host.querySelectorAll('.route-model-item')[2].click()
     await settle()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = ''
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(orphanFixture.requests.filter(request => request.path.startsWith('/admin/api/model-routes?')).length, 2)
     assert.deepEqual([...host.querySelectorAll('.route-model-name')].map(text), [modelA, modelB])
-    assert.equal(orphanFixture.pinWrites[0].pinnedChannelId, null)
+    assert.deepEqual(orphanFixture.pinWrites[0].preferredTargets, [])
     assert.equal(text(host.querySelector('.route-model-detail h2')), modelA)
     assert.equal(host.querySelector('.route-model-item[aria-pressed="true"] .route-model-name').textContent, modelA)
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
@@ -574,40 +575,40 @@ describe('ModelRoutesView automatically generated pools', () => {
 
   it('recovers pin revision conflicts without replacing the draft or silently resubmitting', async () => {
     await mount()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
     fixture.details.set(modelA, { ...fixture.details.get(modelA), pinnedChannelId: 'channel-a', revision: 4 })
     fixture.forceConflict = true
 
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(fixture.pinWrites.length, 1)
     assert.equal(fixture.pinWrites[0].expectedRevision, 0)
     assert.equal(select.value, 'channel-c')
     assert.equal(viewRef.value.hasUnsavedChanges(), true)
     assert.match(text(host.querySelector('[role="alert"]')), /当前保存值：渠道 A/)
-    assert.equal(button('保存首选渠道').disabled, false)
+    assert.equal(button('保存顺序').disabled, false)
 
     fixture.confirmResult = false
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(fixture.pinWrites.length, 1)
     assert.equal(select.value, 'channel-c')
 
     fixture.confirmResult = true
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(fixture.pinWrites.length, 2)
     assert.equal(fixture.pinWrites[1].expectedRevision, 5)
-    assert.equal(fixture.pinWrites[1].pinnedChannelId, 'channel-c')
+    assert.deepEqual(fixture.pinWrites[1].preferredTargets, [{ channelId: 'channel-c' }])
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
   })
 
   it('blocks saving a conflict draft whose channel is no longer available', async () => {
     await mount()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
@@ -619,11 +620,11 @@ describe('ModelRoutesView automatically generated pools', () => {
     }
     fixture.forceConflict = true
 
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(select.value, 'channel-c')
-    assert.match(text(host.querySelector('.route-pin-conflict')), /草稿渠道已不可用/)
-    assert.equal(button('保存首选渠道').disabled, true)
+    assert.match(text(host.querySelector('.route-pin-conflict')), /草稿有不可用的渠道或密钥/)
+    assert.equal(button('保存顺序').disabled, true)
     assert.equal(fixture.pinWrites.length, 1)
   })
 
@@ -651,7 +652,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.match(text(issue), /渠道 B · 密钥已手动停用/)
     assert.match(text(issue), /渠道已启用，共 4 把密钥，1 把已授权此模型/)
     assert.match(text(issue.querySelector('details')), /key-b/)
-    assert.match(text(host.querySelector('.route-pin-copy')), /已保存.*首个具备可用密钥的渠道是「渠道 C」/)
+    assert.match(text(host.querySelector('.route-pin-copy')), /已保存.*首个配置可用的目标是「渠道 C」/)
     assert.deepEqual([...host.querySelectorAll('.route-priority select')].map(item => item.value), detail.preferredChannelIds)
     assert.equal(host.querySelector('.route-pin-conflict'), null)
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
@@ -673,7 +674,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     const edits = []
     await mount(pinned, { onEditChannel: value => edits.push(value) })
     assert.match(text(host.querySelector('.route-detail-badges')), /旧映射 → 未授权 → 备用/)
-    assert.match(text(host.querySelector('.route-pin-copy')), /按评分尝试其他渠道/)
+    assert.match(text(host.querySelector('.route-pin-copy')), /其他密钥按评分排序/)
     assert.deepEqual([...host.querySelectorAll('.route-issue strong')].map(text), [
       '旧映射 · 无有效模型映射', '未授权 · 密钥未授权此模型', '备用 · 渠道已停用',
     ])
@@ -692,12 +693,12 @@ describe('ModelRoutesView automatically generated pools', () => {
     const summary = text(host.querySelector('.route-issue'))
     assert.match(summary, /密钥已临时停用/)
     assert.match(summary, /密钥已自动永久停用/)
-    const second = host.querySelector('[aria-label="第二优先渠道"]')
+    const second = host.querySelector('[aria-label="第二顺位"]')
     second.value = 'channel-c'
     second.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
-    assert.match(text(host.querySelector('.route-pin-conflict')), /草稿渠道已不可用/)
-    assert.equal(button('保存首选渠道').disabled, true)
+    assert.match(text(host.querySelector('.route-pin-conflict')), /草稿有不可用的渠道或密钥/)
+    assert.equal(button('保存顺序').disabled, true)
     button('还原').click()
     await nextTick()
     assert.equal(host.querySelector('.route-pin-conflict'), null)
@@ -799,7 +800,7 @@ describe('ModelRoutesView automatically generated pools', () => {
 
   it('invalidates a stale conflict fetch and reloads saved state when returning to the list', async () => {
     await mount()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
@@ -812,7 +813,7 @@ describe('ModelRoutesView automatically generated pools', () => {
       return null
     })
     fixture.forceConflict = true
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(detailCalls, 1)
 
@@ -821,19 +822,19 @@ describe('ModelRoutesView automatically generated pools', () => {
     await settle()
     assert.equal(host.querySelector('.route-workspace').classList.contains('is-mobile-detail'), false)
     assert.equal(detailCalls, 2)
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-a')
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').value, 'channel-a')
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
 
     staleRefresh.resolve(new Response(JSON.stringify({ ...clone(fixture.details.get(modelA)), pinnedChannelId: 'channel-c', revision: 99 })))
     await settle()
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-a')
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').value, 'channel-a')
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
     assert.equal(host.querySelector('.route-pin-conflict'), null)
   })
 
   it('reloads detail when re-selecting the current model after its detail failed to load', async () => {
     await mount()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
@@ -845,7 +846,7 @@ describe('ModelRoutesView automatically generated pools', () => {
       return null
     })
     fixture.forceConflict = true
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(detailCalls, 1)
 
@@ -853,12 +854,12 @@ describe('ModelRoutesView automatically generated pools', () => {
     button('返回模型列表').click()
     await settle()
     assert.equal(detailCalls, 2)
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]'), null)
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]'), null)
 
     host.querySelectorAll('.route-model-item')[0].click()
     await settle()
     assert.equal(detailCalls, 3)
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-a')
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').value, 'channel-a')
     assert.equal(viewRef.value.hasUnsavedChanges(), false)
   })
 
@@ -1022,7 +1023,7 @@ describe('ModelRoutesView automatically generated pools', () => {
 
     filterButton('全部').click()
     await nextTick()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'ch-alpha'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
@@ -1033,7 +1034,7 @@ describe('ModelRoutesView automatically generated pools', () => {
       ['Beta', 'unavailable'],
     ])
 
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.deepEqual(renderedRows(), [
       ['Alpha', 'available'],
@@ -1041,6 +1042,96 @@ describe('ModelRoutesView automatically generated pools', () => {
       ['Beta', 'unavailable'],
       ['Zeta', 'unavailable'],
     ])
+  })
+
+  it('can pin two keys in the same channel and use its remaining pool in the last slot', async () => {
+    const data = makeFixture()
+    const detail = data.details.get(modelA)
+    const gift = credential('channel-a', 'gift', '渠道 A')
+    detail.availableCredentials.push(gift)
+    detail.preferredChannelIds = ['channel-a']
+    await mount(data)
+    const [top, next, last] = host.querySelectorAll('.route-priority select')
+    const byName = (select, name) => [...select.options].find(option => text(option).startsWith(name))
+    assert.equal(byName(next, 'gift').disabled, true)
+    host.querySelector('[data-credential-id="gift"] .route-prefer-key').click()
+    await settle()
+    assert.equal(top.selectedOptions[0].textContent.trim(), 'gift · 渠道 A')
+    assert.equal(next.value, 'channel-a')
+    assert.match(text(next.selectedOptions[0]), /其余密钥/)
+    assert.equal(byName(next, 'gift').disabled, true)
+    assert.equal(byName(next, 'key-a').disabled, false)
+    assert.equal(data.pinWrites.length, 0)
+    next.value = byName(next, 'key-a').value
+    next.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(byName(top, '渠道 A').disabled, true)
+    last.value = 'channel-a'
+    last.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    button('保存顺序').click()
+    await settle()
+    assert.deepEqual(data.pinWrites[0], {
+      modelId: modelA, expectedRevision: 0,
+      preferredTargets: [
+        { channelId: 'channel-a', credentialId: 'gift' },
+        { channelId: 'channel-a', credentialId: 'key-a' },
+        { channelId: 'channel-a' },
+      ],
+    })
+    assert.equal(host.querySelector('.route-credential').dataset.credentialId, 'gift')
+    assert.match(text(host.querySelector('.route-detail-badges')), /渠道 A · 其余密钥/)
+    assert.match(text(host.querySelector('.route-empty-fallback')), /第 3 位.*暂无其他可用密钥/)
+    assert.match(text(host.querySelector('[data-credential-id="gift"]')), /首选密钥/)
+    assert.match(text(host.querySelector('[data-credential-id="key-a"]')), /优先 2/)
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+    data.confirmResult = false
+    host.querySelector('[data-credential-id="key-c"] .route-prefer-key').click()
+    await settle()
+    assert.match(confirmations[0], /移除第三位/)
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
+  })
+
+  it('explains a disabled preferred key even with a healthy sibling and links only to that key', async () => {
+    const data = makeFixture()
+    const detail = data.details.get(modelA)
+    const disabled = { ...first, credentialId: 'gift', credentialName: '福利', selectable: false, reason: 'credential_disabled', credentialState: 'AUTO_TEMPORARY' }
+    detail.availableCredentials.push(disabled)
+    detail.preferredTargets = [{ channelId: 'channel-a', credentialId: 'gift' }, { channelId: 'channel-c' }]
+    let edit
+    await mount(data, { onEditChannel: target => { edit = target } })
+    const issue = host.querySelector('.route-issue')
+    assert.match(text(issue), /渠道 A \/ 福利 · 密钥已临时停用/)
+    assert.match(text(host.querySelector('.route-pin-copy')), /渠道 C/)
+    assert.equal(host.querySelector('[data-credential-id="key-a"]').classList.contains('pinned'), false)
+    assert.equal(host.querySelector('.route-pin-conflict'), null)
+    assert.equal(issue.querySelectorAll('li').length, 1)
+    button('管理密钥').click()
+    assert.deepEqual(edit, { modelId: modelA, channelId: 'channel-a', keyId: 'gift', section: 'keys' })
+    const select = host.querySelector('.route-priority select')
+    select.value = ''
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(select.value, 'channel-c')
+    assert.equal(button('保存顺序').disabled, false)
+  })
+
+  it('refreshes eligibility after a rejected key save and keeps the draft without a false revision conflict', async () => {
+    await mount()
+    host.querySelector('[data-credential-id="key-a"] .route-prefer-key').click()
+    await nextTick()
+    const key = fixture.details.get(modelA).availableCredentials[0]
+    Object.assign(key, { selectable: false, reason: 'credential_disabled', credentialState: 'AUTO_TEMPORARY' })
+    fixture.invalidTarget = true
+    button('保存顺序').click()
+    await settle()
+    assert.equal(viewRef.value.hasUnsavedChanges(), true)
+    assert.match(text(host.querySelector('.route-issue')), /密钥已临时停用/)
+    assert.doesNotMatch(text(host.querySelector('.route-pin-conflict')), /当前保存值/)
+    assert.equal(button('保存顺序').disabled, true)
+    button('还原').click()
+    await nextTick()
+    assert.equal(viewRef.value.hasUnsavedChanges(), false)
   })
 
   it('saves up to three preferred channels in order', async () => {
@@ -1052,9 +1143,9 @@ describe('ModelRoutesView automatically generated pools', () => {
     multi.list[0] = { ...multi.list[0], availableCount: 4, totalCount: 5 }
     await mount(multi)
 
-    const firstSelect = host.querySelector('select[aria-label="首选渠道"]')
-    const secondSelect = host.querySelector('select[aria-label="第二优先渠道"]')
-    const thirdSelect = host.querySelector('select[aria-label="第三优先渠道"]')
+    const firstSelect = host.querySelector('select[aria-label="第一顺位"]')
+    const secondSelect = host.querySelector('select[aria-label="第二顺位"]')
+    const thirdSelect = host.querySelector('select[aria-label="第三顺位"]')
     assert.equal(secondSelect.disabled, true)
     assert.equal(thirdSelect.disabled, true)
 
@@ -1074,28 +1165,28 @@ describe('ModelRoutesView automatically generated pools', () => {
     await nextTick()
 
     assert.equal(viewRef.value.hasUnsavedChanges(), true)
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.deepEqual(multi.pinWrites[0], {
       modelId: modelA,
-      pinnedChannelId: 'channel-c',
-      preferredChannelIds: ['channel-c', 'channel-a', 'channel-d'],
+      preferredTargets: [{ channelId: 'channel-c' }, { channelId: 'channel-a' }, { channelId: 'channel-d' }],
       expectedRevision: 0,
     })
-    assert.match(text(host.querySelector('.route-detail-badges')), /优先顺序：渠道 C → 渠道 A → 渠道 D/)
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-c')
-    assert.equal(host.querySelector('select[aria-label="第二优先渠道"]').value, 'channel-a')
-    assert.equal(host.querySelector('select[aria-label="第三优先渠道"]').value, 'channel-d')
+    assert.match(text(host.querySelector('.route-detail-badges')), /已保存顺序：渠道 C → 渠道 A → 渠道 D/)
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').value, 'channel-c')
+    assert.equal(host.querySelector('select[aria-label="第二顺位"]').value, 'channel-a')
+    assert.equal(host.querySelector('select[aria-label="第三顺位"]').value, 'channel-d')
 
-    const second = host.querySelector('select[aria-label="第二优先渠道"]')
+    const second = host.querySelector('select[aria-label="第二顺位"]')
     second.value = ''
     second.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
-    assert.equal(host.querySelector('select[aria-label="第三优先渠道"]').disabled, true)
+    assert.equal(second.value, 'channel-d')
+    assert.equal(host.querySelector('select[aria-label="第三顺位"]').value, '')
     assert.equal(viewRef.value.hasUnsavedChanges(), true)
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
-    assert.deepEqual(multi.pinWrites[1].preferredChannelIds, ['channel-c'])
+    assert.deepEqual(multi.pinWrites[1].preferredTargets, [{ channelId: 'channel-c' }, { channelId: 'channel-d' }])
   })
 
   it('disables a key only for the current model and edits its weight', async () => {
@@ -1148,7 +1239,7 @@ describe('ModelRoutesView automatically generated pools', () => {
 
   it('preserves an unsaved preferred draft while saving a credential policy', async () => {
     await mount()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
@@ -1157,14 +1248,14 @@ describe('ModelRoutesView automatically generated pools', () => {
     const disable = [...card.querySelectorAll('button')].find(node => text(node) === '仅在此模型禁用')
     disable.click()
     await settle()
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-c')
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').value, 'channel-c')
     assert.equal(viewRef.value.hasUnsavedChanges(), true)
     assert.equal(fixture.details.get(modelA).revision, 1)
 
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(fixture.pinWrites[0].expectedRevision, 1)
-    assert.deepEqual(fixture.pinWrites[0].preferredChannelIds, ['channel-c'])
+    assert.deepEqual(fixture.pinWrites[0].preferredTargets, [{ channelId: 'channel-c' }])
   })
 
   it('ignores a stale detail response that resolves after a credential policy save', async () => {
@@ -1200,7 +1291,7 @@ describe('ModelRoutesView automatically generated pools', () => {
 
   it('keeps an unresolved preferred-channel conflict while saving a credential policy', async () => {
     await mount()
-    const select = host.querySelector('select[aria-label="首选渠道"]')
+    const select = host.querySelector('select[aria-label="第一顺位"]')
     select.value = 'channel-c'
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
@@ -1212,7 +1303,7 @@ describe('ModelRoutesView automatically generated pools', () => {
     })
     fixture.forceConflict = true
 
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.match(text(host.querySelector('.route-pin-conflict')), /当前保存值：渠道 A/)
     assert.equal(select.value, 'channel-c')
@@ -1224,22 +1315,22 @@ describe('ModelRoutesView automatically generated pools', () => {
     disable.click()
     await settle()
     assert.match(text(host.querySelector('.route-pin-conflict')), /当前保存值：渠道 A/)
-    assert.equal(host.querySelector('select[aria-label="首选渠道"]').value, 'channel-c')
+    assert.equal(host.querySelector('select[aria-label="第一顺位"]').value, 'channel-c')
     assert.equal(viewRef.value.hasUnsavedChanges(), true)
     assert.equal(confirmations.length, 0)
 
     fixture.confirmResult = false
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(confirmations.length, 1)
     assert.equal(fixture.pinWrites.length, 1)
 
     fixture.confirmResult = true
-    button('保存首选渠道').click()
+    button('保存顺序').click()
     await settle()
     assert.equal(fixture.pinWrites.length, 2)
     assert.equal(fixture.pinWrites[1].expectedRevision, 6)
-    assert.deepEqual(fixture.pinWrites[1].preferredChannelIds, ['channel-c'])
+    assert.deepEqual(fixture.pinWrites[1].preferredTargets, [{ channelId: 'channel-c' }])
   })
 
   it('shows an unavailable saved preferred channel and lets it be removed', async () => {
@@ -1252,19 +1343,19 @@ describe('ModelRoutesView automatically generated pools', () => {
     })
     await mount(stale)
 
-    const first = host.querySelector('select[aria-label="首选渠道"]')
-    const second = host.querySelector('select[aria-label="第二优先渠道"]')
+    const first = host.querySelector('select[aria-label="第一顺位"]')
+    const second = host.querySelector('select[aria-label="第二顺位"]')
     assert.equal(first.value, 'channel-a')
     assert.equal(second.value, 'channel-gone')
     assert.match(text(second.querySelector('option[value="channel-gone"]')), /channel-gone（当前不可用）/)
-    assert.equal(button('保存首选渠道').disabled, true)
+    assert.equal(button('保存顺序').disabled, true)
 
     second.value = ''
     second.dispatchEvent(new Event('change', { bubbles: true }))
     await nextTick()
-    assert.equal(button('保存首选渠道').disabled, false)
-    button('保存首选渠道').click()
+    assert.equal(button('保存顺序').disabled, false)
+    button('保存顺序').click()
     await settle()
-    assert.deepEqual(stale.pinWrites[0].preferredChannelIds, ['channel-a'])
+    assert.deepEqual(stale.pinWrites[0].preferredTargets, [{ channelId: 'channel-a' }])
   })
 })

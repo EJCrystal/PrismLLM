@@ -34,7 +34,17 @@ private data class ConfiguredRouteCredential(
     val protocols: List<GatewayProtocol>,
     val routeWeight: Int = 100,
     val routeDisabled: Boolean = false,
-)
+    val preferredRank: Int?,
+) {
+    fun toCandidate() = RouteCandidate(
+        channel = channel.copy(protocols = protocols),
+        credential = credential,
+        upstreamModel = mapping.upstreamModel,
+        position = position,
+        routeWeight = routeWeight,
+        preferredRank = preferredRank,
+    )
+}
 
 /**
  * 从渠道模型映射及密钥授权解析自动池和可直连模型。
@@ -96,15 +106,7 @@ class UpstreamModelCatalog(
     suspend fun findConfiguredRouteCandidates(model: String): List<RouteCandidate>? {
         val snapshot = configuration.read(model)
         val route = snapshot.routes.firstOrNull { it.modelId == model && it.configured } ?: return null
-        return configuredRouteCredentials(model, route, snapshot).filterNot { it.routeDisabled }.map { entry ->
-            RouteCandidate(
-                channel = entry.channel.copy(protocols = entry.protocols),
-                credential = entry.credential,
-                upstreamModel = entry.mapping.upstreamModel,
-                position = entry.position,
-                routeWeight = entry.routeWeight,
-            )
-        }
+        return configuredRouteCredentials(model, route, snapshot).filterNot { it.routeDisabled }.map { it.toCandidate() }
     }
 
     /**
@@ -177,6 +179,8 @@ class UpstreamModelCatalog(
             .mapNotNull { it.recoveryAt(now) }
             .minOrNull()
 
+        // 旧调度参数只能表达整渠道。把密钥目标投影为渠道会让同渠道未命中的密钥获得额外顺位。
+        val wholeChannels = route?.preferredTargets.orEmpty().filter { it.credentialId == null }.map { it.channelId }
         return CandidateSet(
             candidates = candidates,
             configured = diagnosticModels.isNotEmpty() && !accessDenied,
@@ -185,8 +189,8 @@ class UpstreamModelCatalog(
             accessDenied = accessDenied,
             modelAccessDenied = modelAccessDenied,
             routeFingerprint = route?.routeFingerprint,
-            pinnedChannelId = route?.pinnedChannelId,
-            preferredChannelIds = route?.preferredChannelIds ?: emptyList(),
+            pinnedChannelId = wholeChannels.firstOrNull(),
+            preferredChannelIds = wholeChannels,
             passthroughModelMismatch = !accessDenied && diagnosticModels.isNotEmpty() && compatibleModels.isEmpty(),
         )
     }
@@ -202,13 +206,7 @@ class UpstreamModelCatalog(
             !scope.allowsModel(model) || !scope.allowsCredential(entry.channel.id, entry.credential)
         ) return@mapNotNull null
         if (protocol != null && !entry.channel.supportsProtocol(protocol, entry.protocols)) return@mapNotNull null
-        RouteCandidate(
-            channel = entry.channel.copy(protocols = entry.protocols),
-            credential = entry.credential,
-            upstreamModel = entry.mapping.upstreamModel,
-            position = entry.position,
-            routeWeight = entry.routeWeight,
-        )
+        entry.toCandidate()
     }
 
     /** 列表身份为外层顺序；该身份支持的上游别名按名称稳定展开且保持相邻。 */
@@ -222,13 +220,19 @@ class UpstreamModelCatalog(
         return route.entries.flatMapIndexed { position, identity ->
             val channel = channelsById[identity.channelId] ?: return@flatMapIndexed emptyList()
             val credential = credentials[identity] ?: return@flatMapIndexed emptyList()
+            val override = route.credentialOverrides[identity]
+            val preferredRank = route.preferredTargets.preferredRank(identity)
             channel.modelMappings.asSequence()
                 .filter { it.catalogActive && it.publicModelId == model && credential.supports(it.upstreamModel) }
                 .filter(channel::canForwardModel)
                 .sortedBy { it.upstreamModel }
                 .map { mapping ->
-                    val override = route.credentialOverrides[identity]
-                    ConfiguredRouteCredential(position, channel, credential, mapping, channel.protocolsFor(mapping), override?.weight ?: 100, override?.disabled == true)
+                    ConfiguredRouteCredential(
+                        position, channel, credential, mapping, channel.protocolsFor(mapping),
+                        routeWeight = override?.weight ?: 100,
+                        routeDisabled = override?.disabled == true,
+                        preferredRank = preferredRank,
+                    )
                 }
                 .toList()
         }

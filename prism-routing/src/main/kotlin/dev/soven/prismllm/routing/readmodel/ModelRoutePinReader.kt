@@ -2,14 +2,31 @@ package dev.soven.prismllm.routing.readmodel
 
 const val MAX_MODEL_ROUTE_PREFERRED_CHANNELS = 3
 
-/** Ordered channel preferences and per-model credential policies for a public model. */
+/** A null credential selects every eligible key in the channel. */
+data class ModelRouteTarget(val channelId: String, val credentialId: String? = null) {
+    fun matches(channelId: String, credentialId: String): Boolean =
+        this.channelId == channelId && (this.credentialId == null || this.credentialId == credentialId)
+}
+
+/** A specific key can precede its own channel. Each candidate belongs to its first matching slot. */
+internal fun List<ModelRouteTarget>.preferredRank(identity: CredentialRouteIdentity): Int? =
+    indexOfFirst { it.matches(identity.channelId, identity.credentialId) }.takeIf { it >= 0 }?.plus(1)
+
+/** Ordered preferences and per-model credential policies for a public model. */
 data class ModelRoutePinSnapshot(
     val modelId: String,
     val revision: Long,
     val pinnedChannelId: String?,
     val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     val credentialOverrides: Map<CredentialRouteIdentity, ModelRouteCredentialOverride> = emptyMap(),
-)
+    val preferredTargets: List<ModelRouteTarget> = emptyList(),
+) {
+    fun normalizedPreferredTargets(channelIds: Set<String>): List<ModelRouteTarget> = preferredTargets
+        .ifEmpty { preferredChannelIds.ifEmpty { listOfNotNull(pinnedChannelId) }.map { ModelRouteTarget(it) } }
+        .filter { it.channelId in channelIds }
+        .distinct()
+        .take(MAX_MODEL_ROUTE_PREFERRED_CHANNELS)
+}
 
 data class ModelRouteCredentialOverride(val weight: Int = 100, val disabled: Boolean = false)
 
@@ -28,6 +45,7 @@ data class ResolvedModelRouteSnapshot(
     val pinnedChannelId: String?,
     val preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     val credentialOverrides: Map<CredentialRouteIdentity, ModelRouteCredentialOverride> = emptyMap(),
+    val preferredTargets: List<ModelRouteTarget> = preferredChannelIds.map { ModelRouteTarget(it) },
 )
 
 enum class CredentialRouteType(val value: String) {

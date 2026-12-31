@@ -7,6 +7,7 @@ import dev.soven.prismllm.routing.readmodel.CredentialRouteIdentity
 import dev.soven.prismllm.routing.readmodel.CredentialRouteType
 import dev.soven.prismllm.routing.readmodel.MAX_MODEL_ROUTE_PREFERRED_CHANNELS
 import dev.soven.prismllm.routing.readmodel.ModelRoutePinSnapshot
+import dev.soven.prismllm.routing.readmodel.ModelRouteTarget
 import dev.soven.prismllm.routing.readmodel.ResolvedModelRouteSnapshot
 import dev.soven.prismllm.shared.error.GatewayError
 import dev.soven.prismllm.shared.error.badRequest
@@ -20,10 +21,12 @@ import io.ktor.server.routing.put
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import org.jetbrains.exposed.v1.jdbc.transactions.inTopLevelSuspendTransaction
 import java.sql.Connection
@@ -46,18 +49,20 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
             val current = directory.loadInTransaction()
             val pins = pinRepository.listInTransaction().associateBy { it.modelId }
             val modelIds = (current.modelIds + pins.values
-                .filter { normalizedPreferredChannels(it, current.channelIds).isNotEmpty() }
+                .filter { it.normalizedPreferredTargets(current.channelIds).isNotEmpty() }
                 .map { it.modelId })
                 .filter { it.contains(query, ignoreCase = true) }
                 .sorted()
             val items = modelIds.drop(offset).take(limit).map { modelId ->
                 val pin = pins[modelId]
-                val preferred = normalizedPreferredChannels(pin, current.channelIds)
+                val targets = pin?.normalizedPreferredTargets(current.channelIds).orEmpty()
+                val preferred = targets.map { it.channelId }.distinct()
                 val credentials = current.available(modelId, pin?.credentialOverrides.orEmpty())
                 ModelRouteListItem(
                     modelId = modelId,
                     pinnedChannelId = preferred.firstOrNull(),
                     preferredChannelIds = preferred,
+                    preferredTargets = targets.map { it.toDto() },
                     availableCount = credentials.count { it.selectable },
                     totalCount = credentials.size,
                     revision = pin?.revision ?: 0,
@@ -94,7 +99,7 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         val detail = inTopLevelSuspendTransaction(database, Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) {
             val pin = pinRepository.findInTransaction(modelId)
             val current = directory.loadInTransaction()
-            if (modelId !in current.modelIds && normalizedPreferredChannels(pin, current.channelIds).isEmpty()) {
+            if (modelId !in current.modelIds && pin?.normalizedPreferredTargets(current.channelIds).isNullOrEmpty()) {
                 throw notFound("model_route_not_found", "对外模型不存在")
             }
             val resolved = app.modelRouteResolver.resolve(modelId, app.channelRepository.listInTransaction(), pin)
@@ -109,25 +114,31 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
         val request = decodeModelRoutePinRequest(call.receive<JsonObject>())
         val modelId = validateModelRouteModelId(request.modelId)
         if (request.expectedRevision < 0) throw badRequest("invalid_model_route_revision", "路由版本无效")
-        val preferredChannelIds = (request.preferredChannelIds ?: listOfNotNull(request.pinnedChannelId)).map(String::trim)
-        validatePreferredChannelIds(preferredChannelIds)
+        val targets = request.validatedTargets()
         val detail = try {
             inTopLevelSuspendTransaction(database, Connection.TRANSACTION_REPEATABLE_READ) {
                 val current = directory.loadInTransaction()
-                val saved = pinRepository.saveRouteInTransaction(
+                val saved = pinRepository.saveTargetsInTransaction(
                     modelId = modelId,
-                    preferredChannelIds = preferredChannelIds,
+                    preferredTargets = targets,
                     expectedRevision = request.expectedRevision,
                     validate = { existing ->
-                        val hadPreference = existing.preferredChannelIds.isNotEmpty() || existing.pinnedChannelId != null
-                        if (modelId !in current.modelIds && !hadPreference) {
+                        if (modelId !in current.modelIds && existing.preferredTargets.isEmpty()) {
                             throw notFound("model_route_not_found", "对外模型不存在")
                         }
-                        val selectableChannels = current.available(modelId, existing.credentialOverrides)
-                            .filter { it.selectable }
-                            .mapTo(HashSet()) { it.identity.channelId }
-                        if (preferredChannelIds.any { it !in selectableChannels }) {
-                            throw badRequest("invalid_model_route_pin", "所选渠道没有当前可用的模型密钥")
+                        if (request.preferredTargets == null && existing.preferredTargets.any { it.credentialId != null }) {
+                            throw GatewayError(
+                                HttpStatusCode.Conflict,
+                                "model_route_targets_required",
+                                "该模型已指定首选密钥，请使用 preferredTargets 更新顺序",
+                                "invalid_request_error",
+                            )
+                        }
+                        val pool = current.available(modelId, existing.credentialOverrides)
+                        for (target in targets) {
+                            if (pool.none { it.selectable && target.matches(it.identity.channelId, it.identity.credentialId) }) {
+                                throw badRequest("invalid_model_route_pin", "所选渠道或密钥当前无法参与该模型的路由")
+                            }
                         }
                     },
                 )
@@ -147,6 +158,7 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
             put("revision", detail.revision)
             put("pinnedChannelId", detail.pinnedChannelId)
             put("preferredChannelIds", JsonArray(detail.preferredChannelIds.map(::JsonPrimitive)))
+            put("preferredTargets", Json.encodeToJsonElement(detail.preferredTargets))
         })
         call.response.headers.append("Cache-Control", "no-store")
         call.respond(detail)
@@ -208,12 +220,13 @@ internal fun Route.modelCredentialRoutes(app: GatewayApplication) {
 }
 
 internal fun decodeModelRoutePinRequest(body: JsonObject): SaveModelRoutePinRequest = try {
-    if ("pinnedChannelId" !in body && "preferredChannelIds" !in body) {
-        throw SerializationException("missing route preference")
+    val legacy = "pinnedChannelId" in body || "preferredChannelIds" in body
+    if (legacy == ("preferredTargets" in body) || body["preferredTargets"] == JsonNull) {
+        throw SerializationException("missing or ambiguous route preference")
     }
     Json.decodeFromJsonElement<SaveModelRoutePinRequest>(body)
 } catch (_: SerializationException) {
-    throw badRequest("invalid_model_route_pin", "请明确指定首选渠道，清除时提交空列表或 null")
+    throw badRequest("invalid_model_route_pin", "请单独提交首选顺序 preferredTargets，清除时提交空列表")
 }
 
 internal fun decodeModelRouteCredentialPolicyRequest(body: JsonObject): ModelRouteCredentialPolicyRequest = try {
@@ -222,23 +235,25 @@ internal fun decodeModelRouteCredentialPolicyRequest(body: JsonObject): ModelRou
     throw badRequest("invalid_model_route_policy", "模型密钥策略无效")
 }
 
-private fun validatePreferredChannelIds(preferredChannelIds: List<String>) {
-    if (preferredChannelIds.size > MAX_MODEL_ROUTE_PREFERRED_CHANNELS) {
-        throw badRequest("invalid_model_route_pin", "最多选择 3 个首选渠道")
+private fun SaveModelRoutePinRequest.validatedTargets(): List<ModelRouteTarget> {
+    val targets = preferredTargets?.map { ModelRouteTarget(it.channelId.trim(), it.credentialId?.trim()) }
+        ?: (preferredChannelIds ?: listOfNotNull(pinnedChannelId)).map { ModelRouteTarget(it.trim()) }
+    if (targets.size > MAX_MODEL_ROUTE_PREFERRED_CHANNELS) {
+        throw badRequest("invalid_model_route_pin", "最多设置 3 个首选顺位")
     }
-    if (preferredChannelIds.distinct().size != preferredChannelIds.size) {
-        throw badRequest("invalid_model_route_pin", "首选渠道不能重复")
+    fun validId(id: String) = id.length in 1..36 && id.none(Char::isISOControl)
+    targets.forEachIndexed { index, target ->
+        if (!validId(target.channelId) || target.credentialId?.let { !validId(it) } == true) {
+            throw badRequest("invalid_model_route_pin", "渠道或密钥 ID 无效")
+        }
+        if (targets.take(index).any { it == target || it == ModelRouteTarget(target.channelId) }) {
+            throw badRequest("invalid_model_route_pin", "首选目标重复或已被前面的整组渠道覆盖")
+        }
     }
-    if (preferredChannelIds.any { it.length !in 1..36 || it.any(Char::isISOControl) }) {
-        throw badRequest("invalid_model_route_pin", "首选渠道 ID 无效")
-    }
+    return targets
 }
 
-private fun normalizedPreferredChannels(pin: ModelRoutePinSnapshot?, channelIds: Set<String>): List<String> =
-    (pin?.preferredChannelIds?.takeIf { it.isNotEmpty() } ?: listOfNotNull(pin?.pinnedChannelId))
-        .filter { it in channelIds }
-        .distinct()
-        .take(MAX_MODEL_ROUTE_PREFERRED_CHANNELS)
+private fun ModelRouteTarget.toDto() = ModelRouteTargetDto(channelId, credentialId)
 
 private fun modelRouteDetail(
     modelId: String,
@@ -246,7 +261,8 @@ private fun modelRouteDetail(
     resolved: ResolvedModelRouteSnapshot?,
     directory: ModelCredentialRouteDirectorySnapshot,
 ) = run {
-    val preferredChannelIds = normalizedPreferredChannels(pin, directory.channelIds)
+    val targets = pin?.normalizedPreferredTargets(directory.channelIds).orEmpty()
+    val preferredChannelIds = targets.map { it.channelId }.distinct()
     val candidates = directory.available(modelId, pin?.credentialOverrides.orEmpty())
     ModelRouteDetailResponse(
         modelId = modelId,
@@ -254,6 +270,7 @@ private fun modelRouteDetail(
         effectiveRevision = resolved?.routeFingerprint,
         pinnedChannelId = preferredChannelIds.firstOrNull(),
         preferredChannelIds = preferredChannelIds,
+        preferredTargets = targets.map { it.toDto() },
         availableCredentials = candidates.map { it.toResponse() },
         preferredChannels = directory.preferredChannels(modelId, preferredChannelIds, candidates).map { it.toResponse() },
     )
