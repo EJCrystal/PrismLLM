@@ -60,7 +60,7 @@ export function preferredChannelIssue(detail: ModelRouteDetail, { channelId, cre
   const target: ModelRouteEditTarget = { modelId: detail.modelId, channelId, section: action.section }
   if (action.section === 'keys') {
     const keyId = credentialId ?? keys.find(key => key.reason === 'credential_disabled')?.credentialId ?? first?.credentialId
-    if (keyId && first) target.keyId = keyId
+    if (keyId) target.keyId = keyId
   }
   return {
     channelId, credentialId, name, label, shortLabel, keys, action, target,

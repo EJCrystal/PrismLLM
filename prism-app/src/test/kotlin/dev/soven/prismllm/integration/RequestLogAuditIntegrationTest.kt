@@ -1900,7 +1900,8 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         values ('gift', 'a', 'gift', 'fixture', 'fixture', 1, 'ACTIVE', 1, 1),
                                ('paid', 'a', 'paid', 'fixture', 'fixture', 1, 'ACTIVE', 1, 1);
                         insert into model_route_pins (model_id, preferred_channel_ids, pinned_channel_id, revision, updated_at)
-                        values ('m1', '["b","a"]', 'b', 3, 1), ('m2', '[]', 'a', 4, 1);
+                        values ('m1', '["b","a"]', 'b', 3, 1), ('m2', '[]', 'a', 4, 1),
+                               ('m3', '[null,"b"]', 'a', 5, 1), ('m4', '["a","stale"]', 'a', 6, 1);
                         """.trimIndent(),
                     )
                     migrateTo(url)
@@ -1911,8 +1912,8 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         val gift = ModelRouteTarget("a", "gift")
                         val paid = ModelRouteTarget("a", "paid")
                         val before = pins.list()
-                        assertEquals(listOf(listOf(b, a), listOf(a)), before.map { it.preferredTargets })
-                        assertEquals(listOf(3L, 4L), before.map { it.revision })
+                        assertEquals(listOf(listOf(b, a), listOf(a), listOf(a), listOf(a)), before.map { it.preferredTargets })
+                        assertEquals(listOf(3L, 4L, 5L, 6L), before.map { it.revision })
                         suspendTransaction(database.database) {
                             pins.saveTargetsInTransaction("m1", listOf(gift, b, paid), 3)
                             pins.saveTargetsInTransaction("m2", listOf(gift, a), 4)
@@ -1934,8 +1935,8 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                         }
                         statement.executeUpdate("delete from channels where id = 'a'")
                         val after = pins.list()
-                        assertEquals(listOf(listOf(b), emptyList()), after.map { it.preferredTargets })
-                        assertEquals(listOf(6L, 7L), after.map { it.revision })
+                        assertEquals(listOf(listOf(b), emptyList(), emptyList(), emptyList()), after.map { it.preferredTargets })
+                        assertEquals(listOf(6L, 7L, 6L, 7L), after.map { it.revision })
                     }
                 }
             }

@@ -1116,6 +1116,18 @@ describe('ModelRoutesView automatically generated pools', () => {
     assert.equal(button('保存顺序').disabled, false)
   })
 
+  it('opens the saved key after it loses its model grant while another key is still available', async () => {
+    const data = makeFixture()
+    const detail = data.details.get(modelA)
+    detail.preferredTargets = [{ channelId: 'channel-a', credentialId: 'gift' }]
+    detail.preferredChannels = [{ channelId: 'channel-a', channelName: '渠道 A', enabled: true, totalKeys: 2 }]
+    let edit
+    await mount(data, { onEditChannel: target => { edit = target } })
+    assert.match(text(host.querySelector('.route-issue')), /密钥已删除或不再授权此模型/)
+    button('管理密钥').click()
+    assert.deepEqual(edit, { modelId: modelA, channelId: 'channel-a', keyId: 'gift', section: 'keys' })
+  })
+
   it('refreshes eligibility after a rejected key save and keeps the draft without a false revision conflict', async () => {
     await mount()
     host.querySelector('[data-credential-id="key-a"] .route-prefer-key').click()

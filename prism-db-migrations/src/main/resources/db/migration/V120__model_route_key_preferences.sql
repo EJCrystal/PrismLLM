@@ -3,24 +3,30 @@ alter table model_route_pins
         check (jsonb_typeof(preferred_targets::jsonb) = 'array'
             and jsonb_array_length(preferred_targets::jsonb) <= 3);
 
--- Preserve V107 ordering, with the V99 pin as the fallback for an empty or invalid list.
+-- The old reader decoded List<String> as a whole. A single non-string invalidates the list.
 update model_route_pins p
-set preferred_targets = coalesce((
-    select jsonb_agg(jsonb_build_object('channelId', channel_id) order by first_pos)
-    from (
-        select btrim(value #>> '{}') as channel_id, min(pos) as first_pos
-        from jsonb_array_elements(case
+set preferred_targets = (
+    with ordered as (
+        select btrim(value) as channel_id, min(pos) as first_pos
+        from jsonb_array_elements_text(case
             when not pg_input_is_valid(p.preferred_channel_ids, 'jsonb') then '[]'::jsonb
-            when jsonb_typeof(p.preferred_channel_ids::jsonb) = 'array' then p.preferred_channel_ids::jsonb
-            else '[]'::jsonb
+            when jsonb_typeof(p.preferred_channel_ids::jsonb) <> 'array' then '[]'::jsonb
+            when p.preferred_channel_ids::jsonb @? '$[*] ? (@.type() != "string")' then '[]'::jsonb
+            else p.preferred_channel_ids::jsonb
         end) with ordinality as ids(value, pos)
-        where jsonb_typeof(value) = 'string' and btrim(value #>> '{}') <> ''
-        group by btrim(value #>> '{}')
+        where btrim(value) <> ''
+        group by btrim(value)
         order by first_pos
         limit 3
-    ) channels_in_order
-), case when p.pinned_channel_id is null then '[]'::jsonb
-    else jsonb_build_array(jsonb_build_object('channelId', p.pinned_channel_id)) end)::text;
+    ), effective as (
+        select channel_id, first_pos from ordered
+        union all
+        select p.pinned_channel_id, 1 where not exists (select 1 from ordered)
+    )
+    -- Discard missing channels after the legacy fallback and three-slot limit have been applied.
+    select coalesce(jsonb_agg(jsonb_build_object('channelId', e.channel_id) order by e.first_pos), '[]'::jsonb)
+    from effective e join channels c on c.id = e.channel_id
+)::text;
 
 create index model_route_pins_targets_idx on model_route_pins using gin ((preferred_targets::jsonb) jsonb_path_ops);
 
