@@ -4,7 +4,6 @@ import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.proxy.routing.RoutingLiveScore
 import dev.soven.prismllm.proxy.routing.RoutingLiveScorePhase
 import dev.soven.prismllm.proxy.routing.RoutingLiveSnapshot
-import dev.soven.prismllm.proxy.routing.preferredRank
 import dev.soven.prismllm.routing.domain.scheduling.CandidateLoadKey
 import dev.soven.prismllm.routing.readmodel.RoutingConfigurationReader
 import dev.soven.prismllm.routing.readmodel.UpstreamModelCatalog
@@ -96,7 +95,7 @@ internal suspend fun GatewayApplication.routingLiveScores(
                         RoutingLiveScoreKey(route.modelId, key.channelId, key.credentialId, key.upstreamModel),
                         RoutingLiveScore(
                             score, sampledAt, context.stream, protocol.value, phase,
-                            preferredRank = available.preferredChannelIds.preferredRank(key.channelId),
+                            preferredRank = candidate.preferredRank,
                         ),
                     )
                 }

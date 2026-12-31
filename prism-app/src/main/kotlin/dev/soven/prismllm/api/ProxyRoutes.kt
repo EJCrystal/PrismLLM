@@ -412,8 +412,6 @@ internal suspend fun handleProxyRequest(
         )
         fun schedule(pool: List<RouteCandidate>) = app.candidateScheduler.schedule(
             candidates = pool,
-            pinnedChannelId = availability.pinnedChannelId,
-            preferredChannelIds = availability.preferredChannelIds,
             stats = app.routeCandidateStats,
             occupancy = schedulerOccupancy,
             stream = stream,
@@ -421,19 +419,16 @@ internal suspend fun handleProxyRequest(
         val fullSchedule = schedule(candidates)
         val regularSchedule = if (blocked.isEmpty()) fullSchedule else schedule(candidates.filterNot { it.key in blocked })
         val scoreSampledAt = System.currentTimeMillis()
-        // Session affinity may break ties after quality and idle preference, but cannot override preferred channels.
+        // Session affinity only breaks ties within the highest available preference rank.
         val routed = app.cacheAffinityRouter.order(
             affinityKey,
             regularSchedule.candidates,
-            pinnedChannelId = availability.pinnedChannelId,
             scores = regularSchedule.scores,
-            preferredChannelIds = availability.preferredChannelIds,
         )
         trace.configureCandidates(
             candidates = routed.candidates,
             scores = regularSchedule.scores,
             sampledAt = scoreSampledAt,
-            preferredChannelIds = availability.preferredChannelIds,
             // 仅当亲和排序实际改变首选候选时记录，不披露会话键或缓存内容。
             affinityPromoted = routed.candidates.firstOrNull()?.key != regularSchedule.candidates.firstOrNull()?.key,
         )
@@ -894,7 +889,7 @@ internal suspend fun handleProxyRequest(
         // 冷却 fail-open 只重试本模型已配置的候选，沿用完整候选池的评分顺序。
         if (blocked.isNotEmpty() && upstreamAttempts < app.config.maxAttempts) {
             val fallbackCandidates = fullSchedule.candidates.filter { it.key in blocked }
-            trace.configureCooldownFallback(fallbackCandidates, fullSchedule.scores, scoreSampledAt, availability.preferredChannelIds)
+            trace.configureCooldownFallback(fallbackCandidates, fullSchedule.scores, scoreSampledAt)
             if (tryCandidates(fallbackCandidates, failOpen = true)) return
         }
         // 只有与最后一次异常对应的响应正文可交付，本地跳过保留它，后续上游错误必须替换它。

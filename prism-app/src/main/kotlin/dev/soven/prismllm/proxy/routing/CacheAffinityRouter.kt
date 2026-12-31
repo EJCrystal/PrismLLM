@@ -73,7 +73,7 @@ class CacheAffinityRouter(
     }
 
     /**
-     * 同分候选中把亲和 home 提前；不同评分时始终保留评分顺序。
+     * 只在首个可用顺位内用亲和 home 打破评分和空闲度同时并列的情况。
      *
      * 没有 home 时选择评分最高的候选，让同分的低并发请求集中在一个账号复用缓存。
      * 同一凭据的多个上游模型别名整体提前并保持相邻，不与其它凭据交错。
@@ -87,10 +87,8 @@ class CacheAffinityRouter(
         preferredChannelIds: List<String> = listOfNotNull(pinnedChannelId),
     ): Order {
         if (!policy.enabled || affinityKey == null) return Order(candidates, null)
-        val preferredIds = preferredChannelIds.distinct()
-        val preferredSet = preferredIds.toSet()
-        val preferredGroups = preferredIds.map { channelId -> candidates.filter { it.channel.id == channelId } }.filter { it.isNotEmpty() }
-        val base = if (preferredGroups.isEmpty()) candidates else preferredGroups.flatten() + candidates.filter { it.channel.id !in preferredSet }
+        // The scheduler has already sorted by candidate rank. Direct callers can still supply a channel order.
+        val base = if (preferredChannelIds.isEmpty()) candidates else candidates.sortedBy { it.preferenceOrder(preferredChannelIds) }
         val existing = homes.getIfPresent(affinityKey)
         // 单候选也要带上观察到的 home 版本：调用方仍会回写成功，不能绕过迟到结果保护。
         if (base.size < 2) return Order(base, existing?.version)
@@ -99,8 +97,8 @@ class CacheAffinityRouter(
             val proposed = Home(base.first().credentialKey(), versions.incrementAndGet())
             homes.asMap().putIfAbsent(affinityKey, proposed) ?: proposed
         }
-        val firstPreferredGroup = preferredGroups.firstOrNull()
-        val preferred = firstPreferredGroup ?: base
+        val firstRank = base.first().preferenceOrder(preferredChannelIds)
+        val preferred = if (firstRank == Int.MAX_VALUE) base else base.takeWhile { it.preferenceOrder(preferredChannelIds) == firstRank }
         val highestScore = preferred.maxOf { scores[it.key]?.total ?: 0.0 }
         val highestQuality = preferred.filter { (scores[it.key]?.total ?: 0.0) == highestScore }
         val highestLoad = highestQuality.maxOf { scores[it.key]?.load ?: 0.0 }
@@ -108,8 +106,7 @@ class CacheAffinityRouter(
                 (scores[it.key]?.load ?: 0.0) == highestLoad && it.credentialKey() == home.credential
             }
         ) {
-            val preferredOrder = promote(home.credential, preferred)
-            return Order(if (firstPreferredGroup != null) preferredOrder + base.drop(preferred.size) else preferredOrder, home.version)
+            return Order(promote(home.credential, base), home.version)
         }
         // Home 不再可用或评分更低时不改变当前评分顺序。
         return Order(base, home.version)

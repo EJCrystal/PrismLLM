@@ -15,6 +15,9 @@ import dev.soven.prismllm.quota.domain.ClientKeyAllowedChannelKey
 import dev.soven.prismllm.quota.domain.ClientKeyQuotaLimits
 import dev.soven.prismllm.quota.domain.ClientKeyRecord
 import dev.soven.prismllm.quota.persistence.ClientKeyRepository
+import dev.soven.prismllm.repo.ModelRoutePinRepository
+import dev.soven.prismllm.repo.ModelRoutePinRevisionChangedException
+import dev.soven.prismllm.routing.readmodel.ModelRouteTarget
 import dev.soven.prismllm.testsupport.db.TestDatabase
 import io.ktor.client.request.header
 import io.ktor.client.request.delete
@@ -44,6 +47,7 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.Timeout
@@ -55,13 +59,14 @@ import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-private const val LATEST_MIGRATION_VERSION = 119
+private const val LATEST_MIGRATION_VERSION = 120
 
 /**
  * 数据面集成测试：真实 PostgreSQL、假上游、Ktor 测试宿主。
@@ -1868,6 +1873,70 @@ class RequestLogAuditIntegrationTest : GatewayIntegrationTestBase() {
                     ).use { result ->
                         assertTrue(result.next())
                         assertEquals(LATEST_MIGRATION_VERSION.toString(), result.getString(1))
+                    }
+                }
+            }
+        } finally {
+            dropDatabaseQuietly(databaseName)
+        }
+    }
+
+    @Test
+    @Timeout(300)
+    fun v120PreservesOrderedPreferencesAndRemovesOnlyDeletedTargets() = runBlocking {
+        val databaseName = createMigrationDatabase("migration_v120")
+        val url = migrationDatabaseUrl(databaseName)
+        try {
+            migrateTo(url, "119")
+            DriverManager.getConnection(url, postgres.username, postgres.password).use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute(
+                        """
+                        insert into channels (id, name, base_url, auth_type, enabled, protocols, created_at, updated_at)
+                        values ('a', 'a', 'https://a.invalid', 'bearer', true, 'responses', 1, 1),
+                               ('b', 'b', 'https://b.invalid', 'bearer', true, 'responses', 1, 1);
+                        insert into channel_keys (id, channel_id, name, credential_ciphertext, credential_nonce,
+                            credential_key_version, state, created_at, updated_at)
+                        values ('gift', 'a', 'gift', 'fixture', 'fixture', 1, 'ACTIVE', 1, 1),
+                               ('paid', 'a', 'paid', 'fixture', 'fixture', 1, 'ACTIVE', 1, 1);
+                        insert into model_route_pins (model_id, preferred_channel_ids, pinned_channel_id, revision, updated_at)
+                        values ('m1', '["b","a"]', 'b', 3, 1), ('m2', '[]', 'a', 4, 1),
+                               ('m3', '[null,"b"]', 'a', 5, 1), ('m4', '["a","stale"]', 'a', 6, 1);
+                        """.trimIndent(),
+                    )
+                    migrateTo(url)
+                    TestDatabase(url, postgres.username, postgres.password).use { database ->
+                        val pins = ModelRoutePinRepository(database.database)
+                        val a = ModelRouteTarget("a")
+                        val b = ModelRouteTarget("b")
+                        val gift = ModelRouteTarget("a", "gift")
+                        val paid = ModelRouteTarget("a", "paid")
+                        val before = pins.list()
+                        assertEquals(listOf(listOf(b, a), listOf(a), listOf(a), listOf(a)), before.map { it.preferredTargets })
+                        assertEquals(listOf(3L, 4L, 5L, 6L), before.map { it.revision })
+                        suspendTransaction(database.database) {
+                            pins.saveTargetsInTransaction("m1", listOf(gift, b, paid), 3)
+                            pins.saveTargetsInTransaction("m2", listOf(gift, a), 4)
+                        }
+                        assertEquals(listOf(gift, b, paid), pins.find("m1")!!.preferredTargets)
+                        assertEquals(listOf("a", "b"), pins.find("m1")!!.preferredChannelIds)
+                        statement.executeUpdate("delete from channel_keys where id = 'gift'")
+                        val promoted = pins.find("m1")!!
+                        assertEquals(listOf(b, paid), promoted.preferredTargets)
+                        assertEquals(5L, promoted.revision)
+                        assertEquals(listOf(a), pins.find("m2")!!.preferredTargets)
+                        statement.executeQuery("select pinned_channel_id, preferred_channel_ids from model_route_pins where model_id = 'm1'").use { result ->
+                            assertTrue(result.next())
+                            assertEquals("b", result.getString(1))
+                            assertEquals(listOf("b", "a"), Json.decodeFromString<List<String>>(result.getString(2)))
+                        }
+                        assertFailsWith<ModelRoutePinRevisionChangedException> {
+                            pins.saveRoute("m1", listOf("a"), expectedRevision = 4)
+                        }
+                        statement.executeUpdate("delete from channels where id = 'a'")
+                        val after = pins.list()
+                        assertEquals(listOf(listOf(b), emptyList(), emptyList(), emptyList()), after.map { it.preferredTargets })
+                        assertEquals(listOf(6L, 7L, 6L, 7L), after.map { it.revision })
                     }
                 }
             }

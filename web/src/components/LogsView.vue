@@ -1037,9 +1037,12 @@ function forwardingLabel(mode: string) {
               </div>
             </dl>
 
-            <div v-if="selected.errorMessage" class="detail-block detail-error">
+            <div v-if="selected.errorMessage || selected.errorCode === 'model_credentials_unavailable'" class="detail-block detail-error">
               <span>错误信息</span>
-              <p class="detail-message">{{ selected.errorMessage }}</p>
+              <p v-if="selected.errorMessage" class="detail-message">{{ selected.errorMessage }}</p>
+              <p v-if="selected.errorCode === 'model_credentials_unavailable'" class="detail-message">
+                请在「模型路由」检查此模型的可用密钥，再到「调用方密钥」核对该请求的渠道与密钥访问范围。首选顺序只对授权范围内的可用密钥生效。
+              </p>
             </div>
 
             <section class="detail-card" aria-labelledby="request-overview-title">

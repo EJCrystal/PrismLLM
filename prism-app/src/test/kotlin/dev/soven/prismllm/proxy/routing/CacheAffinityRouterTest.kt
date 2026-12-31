@@ -107,6 +107,31 @@ class CacheAffinityRouterTest {
     }
 
     @Test
+    fun restoredSpecificKeyAndItsAliasesPrecedeAHigherScoredCachedSibling() {
+        val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
+        val gift = candidate("a", "gift").copy(preferredRank = 1)
+        val giftAlias = gift.copy(upstreamModel = "alias")
+        val paid = candidate("a", "paid").copy(preferredRank = 2)
+        val sibling = candidate("a", "other").copy(preferredRank = 2)
+        val automatic = candidate("b", "fallback")
+        val initial = router.order("session", listOf(paid, sibling, automatic))
+        router.recordSuccess("session", initial.version, sibling)
+        val regular = listOf(gift, giftAlias, paid, sibling, automatic)
+        val scores = regular.associate { candidate ->
+            candidate.key to CandidateScore(
+                total = if (candidate.preferredRank == 1) 0.1 else 0.9, success = 0.0, latency = 0.0, load = 1.0,
+                samples = 0, liveSamples = 0, successSource = "neutral", latencySource = "neutral",
+                groupSize = 1, applied = true, reason = null,
+            )
+        }
+        assertEquals(regular, router.order("session", regular, scores = scores).candidates)
+        assertEquals(
+            listOf(sibling, paid, automatic),
+            router.order("session", listOf(paid, sibling, automatic), scores = scores).candidates,
+        )
+    }
+
+    @Test
     fun multiplePreferredChannelsStayAheadOfCachedAffinityHome() {
         val router = CacheAffinityRouter(RoutingAffinityConfig(), ManualTicker())
         val first = candidate("channel-first", "key-first")

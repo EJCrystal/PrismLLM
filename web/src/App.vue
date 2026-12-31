@@ -70,7 +70,7 @@ const meta = {
   },
   'model-routes': {
     title: '模型路由',
-    desc: '模型候选池由渠道映射和密钥授权自动生成；可设置最多 3 个首选渠道、按模型调整密钥权重或禁用，并查看评分与实际路由过程。',
+    desc: '按模型设置最多 3 个首选密钥或渠道，调整密钥权重和可用状态。实际路由还会检查调用方权限、额度与冷却状态。',
   },
   'live-routing': {
     title: '实时路由',
@@ -190,7 +190,7 @@ function canLeaveCurrentView(): boolean {
   if (view.value === 'model-routes') {
     if (modelRoutesView.value?.canLeave() === false) return false
     if (modelRoutesView.value?.hasUnsavedChanges() === true) {
-      return window.confirm('首选渠道尚未保存，离开页面将丢弃修改。')
+      return window.confirm('首选顺序尚未保存，离开页面将丢弃修改。')
     }
   }
   if (view.value === 'channels' && channelsView.value?.canLeave() === false) return false

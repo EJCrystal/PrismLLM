@@ -30,7 +30,7 @@ const sampledTime = (value: number) => new Date(value).toLocaleTimeString('zh-CN
       <p v-if="score.quality != null && score.routeWeight != null" class="routing-score-caption">
         基础分 {{ points(score.quality) }} × 密钥权重 {{ score.routeWeight }}% ≈ {{ points(score.total) }} 分
       </p>
-      <p v-if="score.preferredRank != null" class="routing-score-note">首选渠道第 {{ score.preferredRank }} 位，同一首选渠道内按加权分排序。</p>
+      <p v-if="score.preferredRank != null" class="routing-score-note">首选顺位第 {{ score.preferredRank }} 位，同一顺位内按加权分排序。</p>
       <p v-if="decision && score.affinityPromoted" class="routing-score-note">加权分与空闲度均相同，缓存亲和将此密钥提前到首位。</p>
       <p v-if="score.phase === 'cooldown_fallback'" class="routing-score-note">按完整候选池计算，兜底仅尝试因冷却跳过的候选。</p>
       <p v-if="!decision" class="routing-score-note">按全局候选池与最近请求的协议、流式类型采样，调用方的授权范围可能更小。</p>

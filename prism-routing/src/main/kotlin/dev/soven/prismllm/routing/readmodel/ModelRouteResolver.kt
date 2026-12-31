@@ -18,11 +18,8 @@ class ModelRouteResolver {
         pin: ModelRoutePinSnapshot? = null,
     ): ResolvedModelRouteSnapshot? {
         val channelIds = channels.asSequence().map { it.id }.toSet()
-        val preferredChannelIds = (pin?.preferredChannelIds?.takeIf { it.isNotEmpty() } ?: listOfNotNull(pin?.pinnedChannelId))
-            .filter { it in channelIds }
-            .distinct()
-            .take(MAX_MODEL_ROUTE_PREFERRED_CHANNELS)
-        val preferredRank = preferredChannelIds.withIndex().associate { it.value to it.index }
+        val preferredTargets = pin?.normalizedPreferredTargets(channelIds).orEmpty()
+        val preferredChannelIds = preferredTargets.map { it.channelId }.distinct()
         val mappedChannels = channels.filter { it.enabled }.mapNotNull { channel ->
             val upstreamModels = channel.modelMappings.asSequence()
                 .filter { it.catalogActive && it.publicModelId == model && channel.canForwardModel(it) }
@@ -43,7 +40,7 @@ class ModelRouteResolver {
             }
             .distinctBy { it.identity }
             .sortedWith(
-                compareBy<PoolEntry> { preferredRank[it.identity.channelId] ?: Int.MAX_VALUE }
+                compareBy<PoolEntry> { preferredTargets.preferredRank(it.identity) ?: Int.MAX_VALUE }
                     .thenBy { it.channelName }
                     .thenBy { it.identity.channelId }
                     .thenBy { it.credentialName }
@@ -54,24 +51,29 @@ class ModelRouteResolver {
 
         return ResolvedModelRouteSnapshot(
             modelId = model,
-            routeFingerprint = fingerprint(model, preferredChannelIds, credentialOverrides, entries),
+            routeFingerprint = fingerprint(model, preferredTargets, credentialOverrides, entries),
             entries = entries.map { it.identity },
             configured = true,
             pinnedChannelId = preferredChannelIds.firstOrNull(),
             preferredChannelIds = preferredChannelIds,
             credentialOverrides = credentialOverrides,
+            preferredTargets = preferredTargets,
         )
     }
 
     private fun fingerprint(
         model: String,
-        preferredChannelIds: List<String>,
+        preferredTargets: List<ModelRouteTarget>,
         credentialOverrides: Map<CredentialRouteIdentity, ModelRouteCredentialOverride>,
         entries: List<PoolEntry>,
     ): Long {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.updatePart(model)
-        preferredChannelIds.forEach { digest.updatePart(it) }
+        digest.updatePart(preferredTargets.size.toString())
+        preferredTargets.forEach { target ->
+            digest.updatePart(target.channelId)
+            digest.updatePart(target.credentialId.orEmpty())
+        }
         entries.forEach { entry ->
             val identity = entry.identity
             digest.updatePart(identity.channelId)

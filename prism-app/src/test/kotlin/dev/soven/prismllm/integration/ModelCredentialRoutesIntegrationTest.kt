@@ -5,6 +5,8 @@ import dev.soven.prismllm.channel.domain.ChannelRecord
 import dev.soven.prismllm.channel.domain.key.ChannelKeyState
 import dev.soven.prismllm.channel.persistence.ChannelKeys
 import dev.soven.prismllm.channel.persistence.NewChannelKey
+import dev.soven.prismllm.api.ModelRouteTargetDto
+import dev.soven.prismllm.api.SaveModelRoutePinRequest
 import dev.soven.prismllm.shared.domain.GatewayProtocol
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -398,6 +400,74 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
     }
 
     @Test
+    fun keyPreferencesKeepTheirIdentityAcrossReadsPoliciesAndLegacyWrites() = runBlocking {
+        val model = "pool/ordered-keys"
+        val channel = app.channelRepository.create(
+            name = "multi-key",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            authType = "bearer",
+            enabled = true,
+            protocols = listOf(GatewayProtocol.RESPONSES),
+            keys = listOf("paid", "gift").map { name ->
+                NewChannelKey(name, app.credentialCipher.encrypt("secret-$name"), models = listOf("upstream"))
+            },
+            modelMappings = listOf(ChannelModelRecord("upstream", model)),
+        )
+        val other = routeChannel("other", model)
+        val gift = ModelRouteTargetDto(channel.id, channel.keys.single { it.name == "gift" }.id)
+        val paid = ModelRouteTargetDto(channel.id, channel.keys.single { it.name == "paid" }.id)
+        val group = ModelRouteTargetDto(channel.id)
+        val backup = ModelRouteTargetDto(other.id)
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            suspend fun write(revision: Long, vararg targets: ModelRouteTargetDto) = client.put("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                header("X-CSRF-Token", csrf)
+                contentType(ContentType.Application.Json)
+                setBody(Json.encodeToString(SaveModelRoutePinRequest(
+                    modelId = model, expectedRevision = revision, preferredTargets = targets.toList(),
+                )))
+            }
+            for (targets in listOf(
+                listOf(gift, gift), listOf(group, gift), listOf(gift, paid, group, backup),
+                listOf(gift.copy(channelId = other.id)), listOf(gift.copy(credentialId = " ")),
+            )) {
+                val invalid = write(0, *targets.toTypedArray())
+                assertEquals(HttpStatusCode.BadRequest, invalid.status, invalid.bodyAsText())
+            }
+            val saved = write(0, gift, paid, backup).payload()
+            val expected = Json.parseToJsonElement(Json.encodeToString(listOf(gift, paid, backup)))
+            assertEquals(expected, saved["preferredTargets"])
+            assertEquals(listOf(channel.id, other.id), saved["preferredChannelIds"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertFalse(saved.toString().contains("secret-"))
+            val item = client.get("/admin/api/model-routes") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("q", model)
+            }.payload()["items"]!!.jsonArray.single().jsonObject
+            assertEquals(expected, item["preferredTargets"])
+            assertEquals(HttpStatusCode.Conflict, client.savePin(model, channel.id, 1, cookie, csrf).status)
+            assertEquals(HttpStatusCode.Conflict, write(0, paid).status)
+            val policy = client.saveCredentialPolicy(model, other, 25, false, 1, cookie, csrf).payload()
+            assertEquals(expected, policy["preferredTargets"])
+            suspendTransaction(app.databaseFactory.database) {
+                ChannelKeys.update({ ChannelKeys.id eq requireNotNull(gift.credentialId) }) {
+                    it[state] = ChannelKeyState.MANUAL_DISABLED.value
+                }
+            }
+            val detail = client.get("/admin/api/model-routes/detail") {
+                header(HttpHeaders.Cookie, cookie)
+                parameter("modelId", model)
+            }.payload()
+            assertEquals(expected, detail["preferredTargets"])
+            assertEquals(HttpStatusCode.BadRequest, write(2, gift).status)
+            val auto = write(2, paid, group).payload()
+            assertEquals(2, auto["preferredTargets"]!!.jsonArray.size)
+            assertTrue(write(3).payload()["preferredTargets"]!!.jsonArray.isEmpty())
+        }
+    }
+
+    @Test
     fun orderedPreferredChannelsSaveUpToThreeAndRouteInThatOrder() = runBlocking {
         testApplication {
             application { app.install(this) }
@@ -638,7 +708,7 @@ class ModelCredentialRoutesIntegrationTest : GatewayIntegrationTestBase() {
         header(HttpHeaders.Cookie, cookie)
         header("X-CSRF-Token", csrf)
         contentType(ContentType.Application.Json)
-        setBody(Json.encodeToString(dev.soven.prismllm.api.SaveModelRoutePinRequest(
+        setBody(Json.encodeToString(SaveModelRoutePinRequest(
             modelId = model,
             pinnedChannelId = channelIds.firstOrNull(),
             expectedRevision = revision,

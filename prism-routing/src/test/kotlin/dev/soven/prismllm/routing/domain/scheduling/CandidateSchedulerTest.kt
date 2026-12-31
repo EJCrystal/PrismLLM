@@ -286,6 +286,21 @@ class CandidateSchedulerTest {
     }
 
     @Test
+    fun exactKeyOutranksHigherScoredSiblingsAndOnlyItsAliasesShareItsRank() {
+        val gift = candidate("a", "gift", 4).copy(routeWeight = 1, preferredRank = 1)
+        val alias = gift.copy(upstreamModel = "upstream-alias")
+        val backup = candidate("b", "backup", 3).copy(routeWeight = 5, preferredRank = 2)
+        val paid = candidate("a", "paid", 2).copy(routeWeight = 50, preferredRank = 3)
+        val slower = candidate("a", "other", 1).copy(routeWeight = 25, preferredRank = 3)
+        val automatic = candidate("c", "other", 0)
+        val stats = RouteCandidateStatsProvider { RouteCandidateStats() }
+        val busy = mapOf(CandidateLoadKey("a", "gift") to 10)
+        val candidates = listOf(automatic, slower, gift, paid, backup, alias)
+        val scheduled = scheduler.schedule(candidates, stats = stats, occupancy = busy, stream = true)
+        assertEquals(listOf(gift, alias, backup, paid, slower, automatic), scheduled.candidates)
+    }
+
+    @Test
     fun manualRouteWeightScalesQualityAndCanReorderCandidates() {
         val normal = candidate("a", "a-key", 0)
         val lowered = candidate("b", "b-key", 1).copy(routeWeight = 50)

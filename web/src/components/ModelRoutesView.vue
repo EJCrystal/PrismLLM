@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { copyText } from '../clipboard'
 import { ApiError } from '../types/api'
-import type { ModelRouteCredential, ModelRouteDetail, ModelRouteEditTarget, ModelRouteSummary } from '../types/api'
+import type { ModelRouteCredential, ModelRouteDetail, ModelRouteEditTarget, ModelRouteSummary, ModelRouteTarget } from '../types/api'
 import { isRouteAvailable, preferredChannelIssue, reasonLabel } from '../utils/modelRouteAvailability'
 import Icon from './Icon.vue'
 
@@ -17,7 +17,8 @@ const emit = defineEmits<{
 const models = ref<ModelRouteSummary[]>([])
 const selectedModelId = ref(props.initialModelId ?? '')
 const detail = ref<ModelRouteDetail | null>(null)
-const pinDraft = ref<string[]>([])
+const pinDraft = ref<ModelRouteTarget[]>([])
+const preferenceSection = ref<HTMLElement | null>(null)
 // 从密钥编辑返回时直接定位原模型，即使它位于目录的后续页。
 const searchDraft = ref(props.initialModelId ?? '')
 const search = ref(searchDraft.value)
@@ -44,78 +45,122 @@ let detailRequest = 0
 type PageRequest = { query: string; offset: number; restoreId?: string }
 let pendingPage: PageRequest | null = null
 
-const selectableChannels = computed(() => {
-  const byId = new Map<string, string>()
-  for (const credential of detail.value?.availableCredentials ?? []) {
-    if (isRouteAvailable(credential)) byId.set(credential.channelId, credential.channelName)
+function targetValue(target?: ModelRouteTarget): string {
+  if (!target) return ''
+  return target.credentialId ? JSON.stringify([target.channelId, target.credentialId]) : target.channelId
+}
+
+function matches(target: ModelRouteTarget, key: ModelRouteCredential): boolean {
+  return target.channelId === key.channelId && (!target.credentialId || target.credentialId === key.credentialId)
+}
+
+const savedPreferred = computed(() => detailPreferred(detail.value))
+const availableKeys = computed(() => detail.value?.availableCredentials.filter(isRouteAvailable) ?? [])
+const availableCount = computed(() => availableKeys.value.length)
+const unavailableCount = computed(() => Math.max(0, (detail.value?.availableCredentials.length ?? 0) - availableCount.value))
+const keyLabels = computed(() => {
+  const keys = detail.value?.availableCredentials ?? []
+  const counts = new Map<string, number>()
+  for (const key of keys) {
+    const label = key.credentialName + ' · ' + key.channelName
+    counts.set(label, (counts.get(label) ?? 0) + 1)
   }
-  return Array.from(byId, ([id, name]) => ({ id, name })).sort((left, right) =>
-    left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
-  )
+  return new Map(keys.map(key => {
+    const label = key.credentialName + ' · ' + key.channelName
+    return [targetValue(key), (counts.get(label) ?? 0) > 1 ? label + ' · ' + key.credentialId.slice(-8) : label]
+  }))
 })
-const savedPreferred = computed<string[]>(() => detailPreferred(detail.value))
-const unavailableChannels = computed(() => {
+function targetLabel(target: ModelRouteTarget): string {
+  if (!target.credentialId) return channelLabel(target.channelId)
+  return keyLabels.value.get(targetValue(target)) ?? target.credentialId + ' · ' + channelLabel(target.channelId)
+}
+function includesEarlierKey(order: ModelRouteTarget[], target: ModelRouteTarget, slot: number): boolean {
+  return !target.credentialId && order.slice(0, slot).some(entry => entry.channelId === target.channelId && entry.credentialId)
+}
+function groupLabel(target: ModelRouteTarget, slot: number): string {
+  if (target.credentialId) return ''
+  return includesEarlierKey(pinDraft.value, target, slot) ? ' · 其余密钥' : ' · 整个渠道'
+}
+const emptyFallbackSlots = computed(() => pinDraft.value.flatMap((target, slot) => {
+  if (!includesEarlierKey(pinDraft.value, target, slot) || !targetAvailable(target)) return []
+  const earlier = pinDraft.value.slice(0, slot)
+  const hasOtherKey = availableKeys.value.some(key => matches(target, key) && !earlier.some(entry => matches(entry, key)))
+  return hasOtherKey ? [] : [slot]
+}))
+const availableTargets = computed(() => new Set(availableKeys.value.flatMap(key => [key.channelId, targetValue(key)])))
+function targetAvailable(target: ModelRouteTarget): boolean {
+  return availableTargets.value.has(targetValue(target))
+}
+const draftIssues = computed(() => {
   const current = detail.value
-  if (!current) return []
-  const available = new Set(selectableChannels.value.map(item => item.id))
-  return [...new Set([...savedPreferred.value, ...pinDraft.value])]
-    .filter(id => id && !available.has(id))
-    .map(id => preferredChannelIssue(current, id))
+  return current ? pinDraft.value.filter(target => !targetAvailable(target)).map(target => preferredChannelIssue(current, target)) : []
 })
-const draftIssues = computed(() => unavailableChannels.value.filter(item => pinDraft.value.includes(item.channelId))
-  .sort((a, b) => pinDraft.value.indexOf(a.channelId) - pinDraft.value.indexOf(b.channelId)))
 const fallbackHint = computed(() => {
-  if (!unavailableChannels.value.some(item => savedPreferred.value.includes(item.channelId))) return ''
-  const next = savedPreferred.value.find(id => selectableChannels.value.some(channel => channel.id === id))
-  if (next) return '按已保存的顺序，首个具备可用密钥的渠道是「' + channelLabel(next) + '」。'
-  if (selectableChannels.value.length) return '首选渠道均不可用，当前按评分尝试其他渠道。'
+  if (savedPreferred.value.every(targetAvailable)) return ''
+  const next = savedPreferred.value.find(targetAvailable)
+  if (next) return '按已保存的顺序，首个配置可用的目标是「' + targetLabel(next) + '」。'
+  if (availableCount.value) return '已保存的首选均不可用，其他密钥按评分排序。'
   return '此模型暂无可用密钥，恢复后将沿用已保存的顺序。'
 })
-const preferredChannelOptions = computed(() => {
+const preferredOptions = computed(() => {
+  const channels = new Set(availableKeys.value.map(key => key.channelId))
+  const targets: ModelRouteTarget[] = [
+    ...availableKeys.value.map(({ channelId, credentialId }) => ({ channelId, credentialId })),
+    ...Array.from(channels, channelId => ({ channelId })),
+  ]
+  const options = targets.map(target => ({ target, value: targetValue(target), label: targetLabel(target) }))
+  for (const issue of draftIssues.value) {
+    options.push({ target: issue, value: targetValue(issue), label: issue.name + '（' + issue.shortLabel + '）' })
+  }
   return [
-    ...selectableChannels.value.map(channel => ({ ...channel, selectable: true })),
-    ...unavailableChannels.value.map(item => ({ id: item.channelId, name: item.name + '（' + item.shortLabel + '）', selectable: false })),
+    { name: '指定密钥', entries: options.filter(item => item.target.credentialId) },
+    { name: '整个渠道 · 按评分', entries: options.filter(item => !item.target.credentialId) },
   ]
 })
+function optionDisabled(target: ModelRouteTarget, slot: number): boolean {
+  if (targetValue(pinDraft.value[slot]) === targetValue(target)) return false
+  if (!targetAvailable(target)) return true
+  return pinDraft.value.some((other, index) => {
+    if (slot === index || other.channelId !== target.channelId) return false
+    if (other.credentialId === target.credentialId) return true
+    // 指定密钥排在整组之前，同一渠道的其他密钥才有独立的回退顺位。
+    return index < slot ? !other.credentialId : !target.credentialId
+  })
+}
 const pinChanged = computed(() => JSON.stringify(pinDraft.value) !== JSON.stringify(savedPreferred.value))
 const unavailableDraft = computed(() => draftIssues.value.length > 0)
-const canSavePin = computed(() => pinChanged.value && !unavailableDraft.value && pinConflict.value !== 'refresh' &&
-  !loadingModels.value && !loadingDetail.value && !savingPin.value && !savingCredentialPolicy.value && !props.pinEditingDisabled)
-const savedPinLabel = computed(() => {
-  return savedPreferred.value.length ? savedPreferred.value.map(channelLabel).join(' → ') : '未固定渠道'
-})
-const availableCount = computed(() => detail.value?.availableCredentials.filter(isRouteAvailable).length ?? 0)
-const unavailableCount = computed(() => Math.max(0, (detail.value?.availableCredentials.length ?? 0) - availableCount.value))
-function compareCredentials(
-  left: ModelRouteCredential,
-  right: ModelRouteCredential,
-  pinnedChannelIds: string[],
-): number {
+const pinEditingLocked = computed(() => loadingModels.value || loadingDetail.value || savingPin.value || savingCredentialPolicy.value || props.pinEditingDisabled)
+const canSavePin = computed(() => pinChanged.value && !unavailableDraft.value && pinConflict.value !== 'refresh' && !pinEditingLocked.value)
+const savedPinLabel = computed(() => savedPreferred.value.map((target, slot) =>
+  targetLabel(target) + (includesEarlierKey(savedPreferred.value, target, slot) ? ' · 其余密钥' : ''),
+).join(' → ') || '按评分自动路由')
+function savedRank(key: ModelRouteCredential): number {
+  return savedPreferred.value.findIndex(target => matches(target, key)) + 1
+}
+function rankLabel(key: ModelRouteCredential): string {
+  const rank = savedRank(key)
+  if (rank === 1) return savedPreferred.value[0].credentialId ? '首选密钥' : '首选渠道'
+  return '优先 ' + rank
+}
+function compareCredentials(left: ModelRouteCredential, right: ModelRouteCredential): number {
   const leftAvailable = isRouteAvailable(left)
   const rightAvailable = isRouteAvailable(right)
   if (leftAvailable !== rightAvailable) return leftAvailable ? -1 : 1
-  const leftRank = pinnedChannelIds.indexOf(left.channelId)
-  const rightRank = pinnedChannelIds.indexOf(right.channelId)
-  if ((leftRank < 0 ? 999 : leftRank) !== (rightRank < 0 ? 999 : rightRank)) return (leftRank < 0 ? 999 : leftRank) - (rightRank < 0 ? 999 : rightRank)
   return (
+    (savedRank(left) || 4) - (savedRank(right) || 4) ||
     left.channelName.localeCompare(right.channelName) ||
     left.channelId.localeCompare(right.channelId) ||
     left.credentialName.localeCompare(right.credentialName) ||
     left.credentialId.localeCompare(right.credentialId)
   )
 }
-const sortedCredentials = computed(() => {
-  const pinnedChannelIds = savedPreferred.value
-  return [...(detail.value?.availableCredentials ?? [])].sort((left, right) =>
-    compareCredentials(left, right, pinnedChannelIds),
-  )
-})
+const sortedCredentials = computed(() => [...(detail.value?.availableCredentials ?? [])].sort(compareCredentials))
 const filteredCredentials = computed(() => {
   if (credentialFilter.value === 'available') return sortedCredentials.value.filter(isRouteAvailable)
   if (credentialFilter.value === 'unavailable') return sortedCredentials.value.filter(item => !isRouteAvailable(item))
   return sortedCredentials.value
 })
-const pinnedOnPageCount = computed(() => models.value.filter(hasPreferredChannels).length)
+const pinnedOnPageCount = computed(() => models.value.filter(hasPreferences).length)
 const isCurrentModelCopied = computed(() => Boolean(detail.value && copiedModelId.value === detail.value.modelId))
 
 function availabilityTier(available: number, totalCount: number): 'healthy' | 'partial' | 'empty' {
@@ -196,6 +241,7 @@ function updatePinSummary(result: ModelRouteDetail): void {
       ...models.value[index],
       pinnedChannelId: result.pinnedChannelId ?? null,
       preferredChannelIds: result.preferredChannelIds ?? [],
+      preferredTargets: detailPreferred(result),
       availableCount: result.availableCredentials.filter(isRouteAvailable).length,
       totalCount: result.availableCredentials.length,
       revision: result.revision,
@@ -203,18 +249,20 @@ function updatePinSummary(result: ModelRouteDetail): void {
   }
 }
 
-function detailPreferred(result: ModelRouteDetail | null): string[] {
+function detailPreferred(result: ModelRouteDetail | null): ModelRouteTarget[] {
   if (!result) return []
-  if (result.preferredChannelIds?.length) return result.preferredChannelIds
-  return result.pinnedChannelId ? [result.pinnedChannelId] : []
+  if (result.preferredTargets) return result.preferredTargets
+  const ids = result.preferredChannelIds?.length ? result.preferredChannelIds : [result.pinnedChannelId]
+  return ids.flatMap(channelId => channelId ? [{ channelId }] : [])
 }
 
-function hasPreferredChannels(model: ModelRouteSummary): boolean {
-  return (model.preferredChannelIds?.length ?? 0) > 0 || Boolean(model.pinnedChannelId)
+function hasPreferences(model: ModelRouteSummary): boolean {
+  return Boolean(model.preferredTargets?.length || model.preferredChannelIds?.length || model.pinnedChannelId)
 }
 
 async function loadDetail(modelId: string, preserveDraft = false): Promise<void> {
   const requestId = ++detailRequest
+  const previousRevision = detail.value?.revision
   if (!preserveDraft) {
     if (credentialFilterModelId !== modelId) {
       credentialFilter.value = 'all'
@@ -234,13 +282,13 @@ async function loadDetail(modelId: string, preserveDraft = false): Promise<void>
     detail.value = result
     if (preserveDraft) {
       updatePinSummary(result)
-      pinConflict.value = 'review'
+      pinConflict.value = previousRevision !== result.revision ? 'review' : null
     } else {
       pinDraft.value = detailPreferred(result)
     }
   } catch (cause) {
     if (requestId === detailRequest) {
-      error.value = preserveDraft ? '无法读取最新首选渠道：' + showError(cause) : showError(cause)
+      error.value = preserveDraft ? '无法读取最新首选顺序：' + showError(cause) : showError(cause)
     }
   } finally {
     if (requestId === detailRequest) loadingDetail.value = false
@@ -301,7 +349,7 @@ async function loadModels(request: PageRequest = { query: search.value, offset: 
 
 function confirmDiscardDraft(): boolean {
   if (savingPin.value || !pinChanged.value) return true
-  if (!window.confirm('首选渠道尚未保存，离开页面将丢弃修改。')) return false
+  if (!window.confirm('首选顺序尚未保存，离开页面将丢弃修改。')) return false
   if (pinConflict.value === 'refresh') {
     detailRequest++
     loadingDetail.value = false
@@ -359,43 +407,44 @@ function backToModelList(): void {
 function resetPinDraft(): void {
   if (savingPin.value || savingCredentialPolicy.value || pinConflict.value === 'refresh') return
   pinDraft.value = [...savedPreferred.value]
+  pinConflict.value = null
 }
 
-function updatePreferredChannel(slot: number, event: Event): void {
+function updatePreference(slot: number, event: Event): void {
   const value = (event.target as HTMLSelectElement).value
-  if (slot === 0) {
-    if (!value) {
-      pinDraft.value = []
-      return
-    }
-    pinDraft.value = [value, ...pinDraft.value.slice(1).filter(id => id !== value)].slice(0, 3)
+  if (!value) {
+    pinDraft.value = pinDraft.value.filter((_, index) => index !== slot)
     return
   }
-  if (!pinDraft.value[slot - 1]) return
-  if (slot === 1 && !value) {
-    pinDraft.value = pinDraft.value.slice(0, 1)
-    return
-  }
+  const option = preferredOptions.value.flatMap(group => group.entries).find(item => item.value === value)
+  if (!option || optionDisabled(option.target, slot)) return
   const next = [...pinDraft.value]
-  if (value) next[slot] = value
-  else next.length = slot
-  pinDraft.value = next.filter((id, index) => Boolean(id) && next.indexOf(id) === index).slice(0, 3)
+  next[slot] = option.target
+  pinDraft.value = next
+}
+
+async function preferKey(key: ModelRouteCredential): Promise<void> {
+  if (!isRouteAvailable(key) || pinEditingLocked.value) return
+  const remaining = pinDraft.value.filter(item => targetValue(item) !== targetValue(key))
+  if (remaining.length === 3 && !window.confirm('顺位已满。将此密钥设为首选会移除第三位「' + targetLabel(remaining[2]) + '」，继续吗？')) return
+  pinDraft.value = [{ channelId: key.channelId, credentialId: key.credentialId }, ...remaining.slice(0, 2)]
+  await nextTick()
+  preferenceSection.value?.querySelector('select')?.focus({ preventScroll: true })
+  preferenceSection.value?.scrollIntoView?.({ block: 'nearest' })
 }
 
 async function savePin(): Promise<void> {
   const current = detail.value
   if (!current || current.modelId !== selectedModelId.value || !canSavePin.value) return
-  if (pinConflict.value === 'review' && !window.confirm('当前保存的首选渠道：' + savedPinLabel.value + '。确认覆盖？')) return
-  const preferredChannelIds = [...pinDraft.value]
-  const pinnedChannelId = preferredChannelIds[0] ?? null
+  if (pinConflict.value === 'review' && !window.confirm('当前保存的首选顺序：' + savedPinLabel.value + '。确认覆盖？')) return
+  const preferredTargets = [...pinDraft.value]
   savingPin.value = true
   error.value = ''
   notice.value = ''
   try {
     const saved = await api.updateModelRoutePin({
       modelId: current.modelId,
-      pinnedChannelId,
-      preferredChannelIds,
+      preferredTargets,
       expectedRevision: current.revision,
     })
     updatePinSummary(saved)
@@ -405,16 +454,20 @@ async function savePin(): Promise<void> {
       detail.value = saved
       pinDraft.value = detailPreferred(saved)
       pinConflict.value = null
-      notice.value = '首选渠道已保存。'
+      notice.value = '首选顺序已保存。'
     }
     if (loadingModels.value) {
       void loadModels(pendingPage ?? undefined)
-    } else if (pinnedChannelId === null) {
+    } else if (!preferredTargets.length) {
       void loadModels()
     }
   } catch (cause) {
     if (selectedModelId.value === current.modelId) {
-      if (cause instanceof ApiError && cause.status === 409 && cause.code === 'model_route_pin_revision_changed') {
+      if (cause instanceof ApiError && cause.status === 400 && cause.code === 'invalid_model_route_pin') {
+        // 密钥状态变化不会提升模型版本。重读可用性，保留管理员编辑的顺序。
+        pinConflict.value = 'refresh'
+        void loadDetail(current.modelId, true)
+      } else if (cause instanceof ApiError && cause.status === 409 && cause.code === 'model_route_pin_revision_changed') {
         if (pinChanged.value) {
           pinConflict.value = 'refresh'
           void loadDetail(current.modelId, true)
@@ -574,7 +627,7 @@ onBeforeUnmount(() => {
             </span>
             <span class="route-model-item-foot">
               <span class="route-model-meta">{{ model.availableCount }} / {{ model.totalCount }} 个可用密钥</span>
-              <span v-if="hasPreferredChannels(model)" class="badge info route-pin-badge">已设首选渠道</span>
+              <span v-if="hasPreferences(model)" class="badge info route-pin-badge">已设首选</span>
             </span>
             <span class="route-avail-bar" aria-hidden="true">
               <span
@@ -626,45 +679,53 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="route-detail-badges">
-              <span v-if="savedPreferred.length" class="badge info">{{ savedPreferred.length > 1 ? '优先顺序：' : '首选渠道：' }}{{ savedPinLabel }}</span>
+              <span v-if="savedPreferred.length" class="badge info">已保存顺序：{{ savedPinLabel }}</span>
               <span v-else-if="availableCount > 0" class="badge success">评分自动路由</span>
               <span class="badge neutral">自动密钥池</span>
             </div>
           </header>
 
-          <section class="route-pin-section" :class="{ 'is-pinned': Boolean(savedPreferred.length), 'is-dirty': pinChanged }" aria-labelledby="pin-title">
+          <section ref="preferenceSection" class="route-pin-section" :class="{ 'is-pinned': Boolean(savedPreferred.length), 'is-dirty': pinChanged }" aria-labelledby="pin-title">
             <div class="route-pin-copy">
               <div class="route-pin-heading">
-                <h3 id="pin-title">首选渠道</h3>
+                <h3 id="pin-title">首选顺序</h3>
                 <span v-if="pinChanged" class="badge warning route-pin-state-badge">未保存修改</span>
                 <span v-else-if="savedPreferred.length" class="badge info route-pin-state-badge">已保存</span>
               </div>
-              <p>{{ fallbackHint || '最多设置 3 个首选渠道，按顺序尝试。' }}</p>
+              <p>{{ fallbackHint || '可指定密钥，或选择整个渠道按评分挑选。额度用尽时自动顺延，恢复后重新优先。' }}</p>
             </div>
             <div class="route-pin-buttons">
               <button v-if="pinChanged && !savingPin && !savingCredentialPolicy && pinConflict !== 'refresh'" class="button ghost" type="button" @click="resetPinDraft">还原</button>
               <button class="button primary" type="button" :disabled="!canSavePin" @click="savePin">
-                {{ savingPin ? '保存中…' : '保存首选渠道' }}
+                {{ savingPin ? '保存中…' : '保存顺序' }}
               </button>
             </div>
             <div class="route-preferred-channels">
-              <label v-for="(slotName, slot) in ['首选渠道', '第二优先渠道', '第三优先渠道']" :key="slotName" class="route-priority">
+              <label v-for="(slotName, slot) in ['第一顺位', '第二顺位', '第三顺位']" :key="slotName" class="route-priority">
                 <span aria-hidden="true">{{ slot + 1 }}</span>
                 <select
-                  :aria-label="slotName" :value="pinDraft[slot] ?? ''"
-                  :class="{ 'has-issue': draftIssues.some(issue => issue.channelId === pinDraft[slot]) }"
-                  :disabled="savingPin || savingCredentialPolicy || loadingModels || props.pinEditingDisabled || (slot > 0 && !pinDraft[slot - 1])"
-                  @change="updatePreferredChannel(slot, $event)"
+                  :aria-label="slotName" :value="targetValue(pinDraft[slot])"
+                  :title="pinDraft[slot] ? targetLabel(pinDraft[slot]) : slotName"
+                  :class="{ 'has-issue': pinDraft[slot] && !targetAvailable(pinDraft[slot]) }"
+                  :disabled="pinEditingLocked || slot > pinDraft.length"
+                  @change="updatePreference(slot, $event)"
                 >
-                  <option value="">{{ slot === 0 ? '不固定渠道，全部候选按评分排序' : slot === 1 ? '第二优先（可选）' : '第三优先（可选）' }}</option>
-                  <option v-for="channel in preferredChannelOptions" :key="channel.id" :value="channel.id" :disabled="pinDraft[slot] !== channel.id && (!channel.selectable || (slot > 0 && pinDraft.includes(channel.id)))">{{ channel.name }}</option>
+                  <option value="">{{ pinDraft[slot] ? '移除此顺位' : slot === 0 ? '自动评分' : '添加备选' }}</option>
+                  <optgroup v-for="group in preferredOptions" :key="group.name" :label="group.name">
+                    <option v-for="entry in group.entries" :key="entry.value" :value="entry.value" :disabled="optionDisabled(entry.target, slot)">
+                      {{ entry.label }}{{ groupLabel(entry.target, slot) }}
+                    </option>
+                  </optgroup>
                 </select>
               </label>
             </div>
             <div v-if="pinConflict === 'review' || (pinChanged && unavailableDraft)" class="route-message error route-pin-conflict" role="alert">
-              <span><template v-if="pinConflict === 'review'">首选渠道已变更。当前保存值：{{ savedPinLabel }}。</template><template v-if="pinChanged && unavailableDraft">草稿渠道已不可用，请移除或更换后再保存。</template></span>
+              <span><template v-if="pinConflict === 'review'">首选顺序已变更。当前保存值：{{ savedPinLabel }}。</template><template v-if="pinChanged && unavailableDraft">草稿有不可用的渠道或密钥，请移除或更换后再保存。</template></span>
             </div>
-            <div v-for="issue in draftIssues" :key="detail.modelId + ':' + issue.channelId" class="route-issue">
+            <p v-for="slot in emptyFallbackSlots" :key="slot" class="route-empty-fallback">
+              第 {{ slot + 1 }} 位的「{{ channelLabel(pinDraft[slot].channelId) }}」暂无其他可用密钥，路由时会跳过此顺位。
+            </p>
+            <div v-for="issue in draftIssues" :key="targetValue(issue)" class="route-issue">
               <div class="route-issue-info">
                 <Icon name="info" :size="16" />
                 <div>
@@ -748,7 +809,7 @@ onBeforeUnmount(() => {
                 :key="[credential.channelId, credential.credentialId].join(':')"
                 class="route-credential"
                 :data-channel-id="credential.channelId" :data-credential-id="credential.credentialId" tabindex="-1"
-                :class="{ unavailable: !credential.selectable || credential.routeDisabled, pinned: savedPreferred.includes(credential.channelId), 'route-disabled': credential.routeDisabled }"
+                :class="{ unavailable: !isRouteAvailable(credential), pinned: savedRank(credential) > 0, 'route-disabled': credential.routeDisabled }"
               >
                 <div class="route-credential-title">
                   <div>
@@ -756,10 +817,10 @@ onBeforeUnmount(() => {
                     <span class="route-key-name"><Icon name="keys" :size="12" />{{ credential.credentialName }}</span>
                   </div>
                   <div class="route-credential-status">
-                    <span v-if="savedPreferred.includes(credential.channelId)" class="badge info">{{ savedPreferred.indexOf(credential.channelId) === 0 ? '首选渠道' : `优先 ${savedPreferred.indexOf(credential.channelId) + 1}` }}</span>
+                    <span v-if="savedRank(credential)" class="badge info">{{ rankLabel(credential) }}</span>
                     <span v-if="credential.routeDisabled" class="badge warning">仅此模型已禁用</span>
                     <span v-if="!credential.selectable && credential.reason !== 'route_disabled'" class="route-state unavailable">{{ reasonLabel(credential) }}</span>
-                    <span v-else-if="credential.selectable && !credential.routeDisabled && !savedPreferred.includes(credential.channelId)" class="route-state available">{{ reasonLabel(credential) }}</span>
+                    <span v-else-if="isRouteAvailable(credential) && !savedRank(credential)" class="route-state available">{{ reasonLabel(credential) }}</span>
                   </div>
                 </div>
                 <p>
@@ -770,6 +831,11 @@ onBeforeUnmount(() => {
                   <span v-else class="muted">未授权</span>
                 </p>
                 <div class="route-key-policy">
+                  <button
+                    v-if="isRouteAvailable(credential) && targetValue(pinDraft[0]) !== targetValue(credential)"
+                    class="button mini route-prefer-key" type="button" :disabled="pinEditingLocked"
+                    :aria-label="'将 ' + targetLabel(credential) + ' 设为首选'" @click="preferKey(credential)"
+                  >设为首选</button>
                   <label title="1–100，默认 100；只影响当前模型">
                     <span>此模型权重</span>
                     <input type="number" min="1" max="100" step="1" :value="credential.routeWeight ?? 100" :aria-label="`${credential.channelName} ${credential.credentialName} 在此模型的权重`" :disabled="savingPin || savingCredentialPolicy || props.pinEditingDisabled" @change="changeCredentialWeight(credential, $event)" />
@@ -877,6 +943,8 @@ onBeforeUnmount(() => {
 .route-key-policy input:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 .route-key-policy input:disabled { opacity: 0.55; }
 .route-key-policy .button { min-height: 30px; }
+.route-key-policy .route-prefer-key { margin-right: auto; color: var(--brand-deep); background: var(--brand-soft); }
+[data-theme="dark"] .route-key-policy .route-prefer-key { color: var(--brand); }
 .route-credential.route-disabled { border-left-color: var(--warning-fill); }
 .route-pin-section.is-dirty { border-color: color-mix(in srgb, var(--warning) 36%, var(--glass-border)); }
 .route-pin-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
@@ -886,6 +954,7 @@ onBeforeUnmount(() => {
 .route-pin-buttons { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .route-pin-buttons .button { flex: 0 0 auto; min-height: 38px; }
 .route-pin-conflict { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.route-pin-section .route-empty-fallback { grid-column: 1 / -1; margin: 0; color: var(--warning); overflow-wrap: anywhere; }
 .route-pool-section { display: grid; gap: 12px; padding-top: 18px; }
 .route-section-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .route-pool-filters { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }

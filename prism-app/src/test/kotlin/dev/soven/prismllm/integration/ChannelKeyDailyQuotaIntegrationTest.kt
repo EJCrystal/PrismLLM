@@ -40,6 +40,8 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.TestInstance
 import java.math.BigDecimal
 import java.sql.DriverManager
+import java.time.LocalTime
+import java.time.temporal.ChronoUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -316,27 +318,113 @@ class ChannelKeyDailyQuotaIntegrationTest : GatewayIntegrationTestBase() {
                 app.channelRepository.find(channel.id)?.keys?.single()?.state == ChannelKeyState.AUTO_TEMPORARY
             }
 
-            // 模拟停用到期：将到期时间与旧周期账本拨到上一个周期，新周期从空账本开始。
-            val previousPeriod = dailyQuotaPeriod(System.currentTimeMillis(), shanghaiSchedule) - 1
-            DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
-                connection.prepareStatement("update channel_keys set auto_disable_until = ? where id = ?").use { statement ->
-                    statement.setLong(1, System.currentTimeMillis() - 1)
-                    statement.setString(2, keyId)
-                    statement.executeUpdate()
-                }
-                connection.prepareStatement("update channel_key_daily_usage set period = ? where channel_key_id = ?").use { statement ->
-                    statement.setLong(1, previousPeriod)
-                    statement.setString(2, keyId)
-                    statement.executeUpdate()
-                }
-            }
-
+            simulateDailyReset(keyId)
             assertEquals(HttpStatusCode.OK, send().status)
             val recovered = assertNotNull(app.channelRepository.find(channel.id)).keys.single()
             assertEquals(ChannelKeyState.ACTIVE, recovered.state)
             assertNull(recovered.autoDisableUntil)
             assertNull(recovered.probeUntil)
             assertEquals(3, fake.requests.size)
+        }
+    }
+
+    @Test
+    fun preferredKeyResumesAheadOfSameChannelFallbackAfterDailyReset() = runBlocking {
+        val model = "daily-preferred-key"
+        // 将真实的每日边界设在半天后，用例中仅通过模拟重置切换周期。
+        val reset = LocalTime.now(shanghaiSchedule.timezone).plusHours(12).truncatedTo(ChronoUnit.MINUTES)
+        val channel = app.channelRepository.create(
+            name = "daily-key-pool",
+            baseUrl = "${fake.baseUrl}/ok/v1",
+            keys = listOf(
+                NewChannelKey("a-paid", app.credentialCipher.encrypt("paid"), models = listOf(model)),
+                NewChannelKey(
+                    name = "z-gift",
+                    credential = app.credentialCipher.encrypt("gift"),
+                    models = listOf(model),
+                    rateLimit = ChannelKeyRateLimitPolicy(
+                        enabled = true, dailyRequestLimit = 2, resetSchedule = shanghaiSchedule.copy(time = reset),
+                    ),
+                ),
+            ),
+            authType = "bearer",
+            protocols = GatewayProtocol.default,
+            enabled = true,
+            modelMappings = mappingsOf(model),
+        )
+        val gift = channel.keys.single { it.name == "z-gift" }
+        val clientKey = createClientKey()
+
+        testApplication {
+            application { app.install(this) }
+            val (cookie, csrf) = client.loginAdmin()
+            suspend fun configure(path: String, body: String) {
+                val response = client.put("/admin/api/model-routes$path") {
+                    header(HttpHeaders.Cookie, cookie)
+                    header("X-CSRF-Token", csrf)
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            }
+            suspend fun send() {
+                val response = client.post("/v1/chat/completions") {
+                    header(HttpHeaders.Authorization, "Bearer $clientKey")
+                    header("x-session-id", "daily-key-session")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"model":"$model","messages":[]}""")
+                }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+            }
+
+            configure(
+                "/credential-policy",
+                """{"modelId":"$model","channelId":"${channel.id}","credentialId":"${gift.id}","weight":1,"expectedRevision":0}""",
+            )
+            configure(
+                "",
+                """{
+                  "modelId":"$model",
+                  "preferredTargets":[{"channelId":"${channel.id}","credentialId":"${gift.id}"},{"channelId":"${channel.id}"}],
+                  "expectedRevision":1
+                }""".trimIndent(),
+            )
+
+            send()
+            val candidates = app.routingLiveTraces.snapshot().traces.single().candidates
+            assertEquals(gift.id, candidates.first().credentialId)
+            assertEquals(listOf(1, 2), candidates.map { it.score?.preferredRank })
+            assertEquals(listOf(1, 100), candidates.map { it.score?.value?.routeWeight })
+            send()
+            assertEquals(listOf("Bearer gift", "Bearer gift"), fake.requests.map { it.authorization })
+            awaitCondition("福利密钥用尽每日请求额度", timeoutMs = 5_000) {
+                app.channelRepository.find(channel.id)?.keys?.single { it.id == gift.id }?.state == ChannelKeyState.AUTO_TEMPORARY
+            }
+            send()
+            assertEquals("Bearer paid", fake.requests.last().authorization)
+
+            simulateDailyReset(gift.id)
+            send()
+            assertEquals(listOf("Bearer gift", "Bearer gift", "Bearer paid", "Bearer gift"), fake.requests.map { it.authorization })
+            assertEquals(1L, app.channelKeyDailyQuotaService.currentUsage(gift).requests)
+        }
+    }
+
+    // 将用量移至上个周期并使自动停用到期，下一次请求会走真实的恢复逻辑。
+    private fun simulateDailyReset(keyId: String) {
+        val now = System.currentTimeMillis()
+        DriverManager.getConnection(databaseUrl, postgres.username, postgres.password).use { connection ->
+            connection.autoCommit = false
+            connection.prepareStatement("update channel_keys set auto_disable_until = ? where id = ?").use { statement ->
+                statement.setLong(1, now - 1)
+                statement.setString(2, keyId)
+                assertEquals(1, statement.executeUpdate())
+            }
+            connection.prepareStatement("update channel_key_daily_usage set period = period - 1 where channel_key_id = ?").use { statement ->
+                statement.setString(1, keyId)
+                assertEquals(1, statement.executeUpdate())
+            }
+            connection.commit()
         }
     }
 

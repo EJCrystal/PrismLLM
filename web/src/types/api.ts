@@ -21,10 +21,16 @@ export interface ModelRouteCredential extends ModelRouteIdentity {
   routeDisabled: boolean
 }
 
+export interface ModelRouteTarget {
+  channelId: string
+  credentialId?: string
+}
+
 export interface ModelRouteSummary {
   modelId: string
   pinnedChannelId?: string | null
   preferredChannelIds?: string[]
+  preferredTargets?: ModelRouteTarget[]
   availableCount: number
   totalCount: number
   revision: number
@@ -64,6 +70,7 @@ export interface ModelRouteDetail {
   effectiveRevision?: number | null
   pinnedChannelId?: string | null
   preferredChannelIds?: string[]
+  preferredTargets?: ModelRouteTarget[]
   preferredChannels?: PreferredChannelInfo[]
   availableCredentials: ModelRouteCredential[]
 }
@@ -88,6 +95,7 @@ export interface ModelRoutePinRequest {
   modelId: string
   pinnedChannelId?: string | null
   preferredChannelIds?: string[]
+  preferredTargets?: ModelRouteTarget[]
   expectedRevision: number
 }
 

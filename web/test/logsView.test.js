@@ -523,6 +523,12 @@ describe('request log hierarchy', () => {
     assert.equal(value('推理强度'), 'max')
   })
 
+  it('points to the caller scope and model pool when routing stops before an upstream attempt', async () => {
+    const failed = fixture({ statusCode: 503, failureStage: 'routing', errorCode: 'model_credentials_unavailable', upstreamAttempts: 0 })
+    const page = await render([failed], failed)
+    assert.match(page.querySelector('.detail-error').textContent, /模型路由.*调用方密钥.*访问范围/)
+  })
+
   it('omits absent optional detail fields but keeps explicitly recorded zeros', async () => {
     const missing = fixture({ reasoningEffort: ' none ', firstTokenMs: null, clientIp: null, clientUserAgent: null, traceId: null, clientKeyId: null })
     const absent = await render([missing], missing)
